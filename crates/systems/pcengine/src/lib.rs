@@ -7,6 +7,7 @@
 //! - **SuperGrafx**: a second HuC6270, and the HuC6202 ([`vpc`]) that mixes them
 //! - **[`card`]**: HuCards
 //! - **[`backup`]**: 2 KB of backup memory
+//! - **[`memory_base`]**: Memory Base 128, for the saves of some CD games
 //! - **[`cd`]**: the CD-ROM² units, with their drive, sampled sound and RAM, up to the
 //!   Arcade Card. They need a system card.
 //!
@@ -27,6 +28,8 @@ mod bus;
 pub mod card;
 pub mod cd;
 mod debugger;
+pub mod memory_base;
+mod mouse;
 mod pad;
 mod system;
 #[cfg(test)]
@@ -38,5 +41,7 @@ pub mod vpc;
 pub use bus::{Model, Region};
 pub use cd::CdMemory;
 pub use debugger::DebugInfo;
+pub use mouse::MousePort;
 pub use pad::{buttons, PadKind, PADS};
 pub use system::{PcEngineError, PcEngineSystem};
+pub use vce::Colors;

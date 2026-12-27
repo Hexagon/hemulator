@@ -119,6 +119,95 @@ impl Phase {
     }
 }
 
+/// An entry of the sprite table
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sprite {
+    /// Position: 32, 64 for the upper left corner of the picture
+    pub x: u16,
+    pub y: u16,
+    /// 16 or 32
+    pub width: u16,
+    /// 16, 32 or 64
+    pub height: u16,
+    /// Number of the first of its patterns, which have 16x16 dots
+    pub pattern: u16,
+    /// With slow memory, only the upper two planes are used.
+    upper_half: bool,
+    /// 0 to 15. The colours are after those of the background.
+    pub palette: u8,
+    /// Over the background
+    pub in_front: bool,
+    pub flip_x: bool,
+    pub flip_y: bool,
+}
+
+impl Sprite {
+    pub fn new([y, x, code, attributes]: [u16; 4]) -> Self {
+        let is_wide = attributes & 0x100 != 0;
+        let height = [16, 32, 64, 64][(attributes >> 12 & 3) as usize];
+        // The lowest bits of the number are for the parts of a large sprite.
+        let mask = match height {
+            16 => 0,
+            32 => 2,
+            _ => 6,
+        } | is_wide as u16;
+        Self {
+            x: x & 0x3FF,
+            y: y & 0x3FF,
+            width: 16 << is_wide as u16,
+            height,
+            pattern: code >> 1 & 0x3FF & !mask,
+            upper_half: code & 1 != 0,
+            palette: (attributes & 0xF) as u8,
+            in_front: attributes & 0x80 != 0,
+            flip_x: attributes & 0x800 != 0,
+            flip_y: attributes & 0x8000 != 0,
+        }
+    }
+
+    /// The colours of its dots, 0 to 15, as it is seen
+    pub fn dots(&self, vram: &[u16]) -> Vec<u8> {
+        let (width, height) = (self.width as usize, self.height as usize);
+        let mut dots = vec![0; width * height];
+        for (at, dot) in dots.iter_mut().enumerate() {
+            let (mut x, mut y) = (at % width, at / width);
+            if self.flip_x {
+                x = width - 1 - x;
+            }
+            if self.flip_y {
+                y = height - 1 - y;
+            }
+            let pattern = self.pattern as usize | ((y / 16) << 1) | (x / 16);
+            *dot = pattern_dot(vram, pattern, x % 16, y % 16);
+        }
+        dots
+    }
+}
+
+/// Colour of a dot in one of the patterns for sprites, 0 to 15
+fn pattern_dot(vram: &[u16], pattern: usize, x: usize, y: usize) -> u8 {
+    (0..4).fold(0, |color, plane| {
+        let word = vram.get(pattern * 64 + plane * 16 + y).unwrap_or(&0);
+        color | ((((word >> (15 - x)) & 1) as u8) << plane)
+    })
+}
+
+/// The colours of the 8x8 dots of a tile of the background, 0 to 15
+pub fn tile_dots(vram: &[u16], tile: usize) -> [u8; 64] {
+    let mut all = [0; 64];
+    for (y, line) in all.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+        let word = |at| {
+            vram.get(tile * 16 + at)
+                .copied()
+                .unwrap_or(0u16)
+                .to_le_bytes()
+        };
+        let ([a, b], [c, d]) = (word(y), word(y + 8));
+        line.copy_from_slice(&dots([a, b, c, d]).to_le_bytes());
+    }
+    all
+}
+
 /// 16 dots of a sprite on one line
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 struct SpritePart {
@@ -771,25 +860,16 @@ impl Vdc {
         self.part_dots = self.dots_for_sprite();
         let line = self.line + 64;
         for n in 0..SPRITES {
-            let [y, x, code, attributes]: [u16; 4] =
-                self.sprite_table[n * 4..][..4].try_into().unwrap();
-            let height = [16, 32, 64, 64][(attributes >> 12 & 3) as usize];
-            let mut row = line.wrapping_sub(y & 0x3FF);
-            if row >= height {
+            let sprite = Sprite::new(self.sprite_table[n * 4..][..4].try_into().unwrap());
+            let mut row = line.wrapping_sub(sprite.y);
+            if row >= sprite.height {
                 continue;
             }
-            if attributes & 0x8000 != 0 {
-                row = height - 1 - row;
+            if sprite.flip_y {
+                row = sprite.height - 1 - row;
             }
-            let is_wide = attributes & 0x100 != 0;
-            let flipped = attributes & 0x800 != 0;
-            // The lowest bits of the number are for the parts of a large sprite.
-            let mask = match height {
-                16 => 0,
-                32 => 2,
-                _ => 6,
-            } | is_wide as u16;
-            let pattern = (code >> 1 & 0x3FF & !mask) | (row / 16) << 1;
+            let pattern = sprite.pattern | (row / 16) << 1;
+            let is_wide = sprite.width == 32;
             for part in 0..=is_wide as u16 {
                 if self.parts.len() == SPRITES_PER_LINE {
                     if self.regs[reg::CR] & cr::OVERFLOW != 0 {
@@ -797,16 +877,15 @@ impl Vdc {
                     }
                     return;
                 }
-                let pattern = pattern | part ^ (is_wide && flipped) as u16;
+                let pattern = pattern | part ^ (is_wide && sprite.flip_x) as u16;
                 let first = if n == 0 { dot::FIRST } else { 0 };
-                let in_front = (attributes & 0x80) << 1;
+                let in_front = if sprite.in_front { dot::IN_FRONT } else { 0 };
                 self.parts.push(SpritePart {
-                    // The lowest bit of the number is only for slow memory.
-                    address: pattern << 6 | (row & 15) | (code & 1) << 5,
+                    address: pattern << 6 | (row & 15) | (sprite.upper_half as u16) << 5,
                     planes: [0; 4],
-                    x: (x & 0x3FF) + part * 16,
-                    flipped,
-                    attributes: (attributes & 0xF) << 4 | first | in_front,
+                    x: sprite.x + part * 16,
+                    flipped: sprite.flip_x,
+                    attributes: (sprite.palette as u16) << 4 | first | in_front,
                 });
             }
         }
@@ -1085,6 +1164,37 @@ mod tests {
         ] {
             assert_eq!(at(x, y), color, "({x}, {y})");
         }
+    }
+
+    #[test]
+    fn dots_for_the_debugger() {
+        let mut vram = vec![0; VRAM_WORDS];
+        // Tile 3, second line: colours 1, 2, 4, 8 and 15
+        vram[3 * 16 + 1] = 0b0100_1000_1000_1000;
+        vram[3 * 16 + 9] = 0b0001_1000_0010_1000;
+        let tile = tile_dots(&vram, 3);
+        assert_eq!(tile[8..16], [1, 2, 4, 8, 15, 0, 0, 0]);
+        assert!(tile[..8].iter().chain(&tile[16..]).all(|&dot| dot == 0));
+        assert_eq!(tile_dots(&vram, 0xFFF), [0; 64]);
+
+        // The lower right part of a sprite with 32x32 dots has one dot in colour 9.
+        let part = 8 + 3;
+        vram[part * 64 + 2] = 0x4000;
+        vram[part * 64 + 48 + 2] = 0x4000;
+        let entry = [100, 50, 0b1011 << 1, 0x1185];
+        let sprite = Sprite::new(entry);
+        assert_eq!((sprite.x, sprite.y), (50, 100));
+        assert_eq!((sprite.width, sprite.height), (32, 32));
+        assert_eq!(
+            (sprite.pattern, sprite.palette, sprite.in_front),
+            (8, 5, true)
+        );
+        let dots = sprite.dots(&vram);
+        let place = |dots: &[u8]| dots.iter().position(|&dot| dot == 9).unwrap();
+        assert_eq!(place(&dots), 18 * 32 + 17);
+        assert_eq!(dots.iter().filter(|&&dot| dot != 0).count(), 1);
+        let flipped = Sprite::new([100, 50, 0b1011 << 1, 0x9985]);
+        assert_eq!(place(&flipped.dots(&vram)), 13 * 32 + 14);
     }
 
     #[test]

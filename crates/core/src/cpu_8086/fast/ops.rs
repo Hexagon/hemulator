@@ -643,7 +643,7 @@ impl<M: Memory8086> Cpu8086<M> {
             1 => self.reg::<2>(0) as u64,
             _ => self.reg::<W>(0) as u64 | (self.reg::<W>(2) as u64) << (W * 8),
         };
-        let (q, r) = if SIGNED {
+        let (q, r, last) = if SIGNED {
             let a = match W {
                 1 => a as i16 as i64,
                 2 => a as i32 as i64,
@@ -656,13 +656,20 @@ impl<M: Memory8086> Cpu8086<M> {
             if sign_extend::<W>(q as u32) as i32 as i64 != q {
                 return BAIL;
             }
-            (q as u32, r as u32)
+            let last = DivisionStep::signed(a < 0, r as i32, b as i32);
+            (q as u32, r as u32, last)
         } else {
             if a >> (W * 8) >= b as u64 {
                 return BAIL;
             }
-            ((a / b as u64) as u32, (a % b as u64) as u32)
+            let (q, r) = ((a / b as u64) as u32, (a % b as u64) as u32);
+            (q, r, DivisionStep::unsigned(q, r, b))
         };
+        if last.add {
+            self.alu::<ADD, W>(last.a, last.b);
+        } else {
+            self.alu::<SUB, W>(last.a, last.b);
+        }
         match W {
             1 => self.set_reg::<2>(0, q & 0xFF | (r & 0xFF) << 8),
             _ => {

@@ -397,3 +397,91 @@ fn real_mode_keeps_the_limit_of_protected_mode() {
     cpu.step();
     assert_eq!(cpu.ax & 0xFF, 0x77);
 }
+
+/// Windows 95 divides to tell an Intel processor from a Cyrix and a NexGen,
+/// which do not change the flags
+#[test]
+fn division_changes_the_flags_from_the_80386() {
+    let cyrix = [
+        0x90, 0x33, 0xC0, 0x9E, // XOR AX, AX; SAHF
+        0xB8, 5, 0, 0xBB, 2, 0, // MOV AX, 5; MOV BX, 2
+        0xF6, 0xF3, 0x9F, 0xF4, // DIV BL; LAHF; HLT
+    ];
+    let nexgen = [
+        0x90, 0xB8, 0x55, 0x55, 0x33, 0xD2, // MOV AX, 5555h; XOR DX, DX
+        0xB9, 2, 0, 0xF7, 0xF1, 0x9F, 0xF4, // MOV CX, 2; DIV CX; LAHF; HLT
+    ];
+    for model in CpuModel::ALL {
+        let is_later = model.supports_80386_instructions();
+        let ah = |program: &[u8], fast: bool| {
+            let mut cpu = cpu_with(model, program);
+            while !cpu.is_halted() {
+                if !fast || cpu.run(1000) == 0 {
+                    cpu.step();
+                }
+            }
+            cpu.ax >> 8 & 0xFF
+        };
+        for fast in [false, true] {
+            assert_eq!(ah(&cyrix, fast) != 2, is_later, "{model:?}");
+            assert_eq!(ah(&nexgen, fast) & 0x40 == 0, is_later, "{model:?}");
+        }
+    }
+}
+
+/// Results of a real 386EX, from SingleStepTests
+#[test]
+fn flags_after_division_are_those_of_a_386() {
+    // Width, signed, dividend, divisor, CF PF AF ZF SF OF afterwards
+    for (w, signed, dividend, divisor, flags) in [
+        (1, false, 0xE6DF, 0xFF, 0x095),
+        (1, false, 0x3CE2, 0x86, 0x881),
+        (1, false, 0x0396, 0x0B, 0x014),
+        (2, false, 0x6DED_8000, 0x8000, 0x044),
+        (2, false, 0x6BB1_7FFF, 0xD9F0, 0x885),
+        (4, false, 0x7254_D9C5_0000_0016, 0x92BB_061B, 0x881),
+        (4, false, 0x1DF2_64FA_8DDE_316E, 0xB6FE_4E5B, 0x000),
+        (1, true, 0x316E, 0x64, 0x085),
+        (1, true, 0x0000, 0xFF, 0x084),
+        (1, true, 0xFFFF, 0x44, 0x011),
+        // No remainder from a negative dividend
+        (1, true, 0xFFFF, 0x01, 0x055),
+        (1, true, 0xF220, 0x20, 0x045),
+        (1, true, 0xFEA2, 0xCE, 0x044),
+        (2, true, 0xF05B_4F8C, 0x4F8C, 0x011),
+        (2, true, 0xEA98_0000, 0x8000, 0x044),
+        (4, true, 0x1C40_2139, 0x0000_0001, 0x095),
+        (4, true, 0xFFFF_FFFF_E30D_4692, 0xFFFF_FFFF, 0x044),
+    ] as [(u32, bool, u64, u32, u32); 17]
+    {
+        let mod_rm = if signed { 0xFB } else { 0xF3 }; // by (E)BX
+        let program: &[u8] = match w {
+            1 => &[0x90, 0xF6, mod_rm, 0xF4],
+            2 => &[0x90, 0xF7, mod_rm, 0xF4],
+            _ => &[0x90, 0x66, 0xF7, mod_rm, 0xF4],
+        };
+        for fast in [false, true] {
+            for before in [0x002, 0x8D7] {
+                let mut cpu = cpu_with(CpuModel::Intel80486DX2, program);
+                cpu.flags = before;
+                cpu.bx = divisor;
+                (cpu.ax, cpu.dx) = match w {
+                    1 => (dividend as u32, 0),
+                    2 => (dividend as u32 & 0xFFFF, (dividend >> 16) as u32),
+                    _ => (dividend as u32, (dividend >> 32) as u32),
+                };
+                while !cpu.is_halted() {
+                    if !fast || cpu.run(1000) == 0 {
+                        cpu.step();
+                    }
+                }
+                assert_eq!(cpu.cs, 0x100);
+                assert_eq!(
+                    cpu.flags & 0x8D5,
+                    flags,
+                    "{dividend:X} / {divisor:X}, width {w}, signed {signed}, fast {fast}"
+                );
+            }
+        }
+    }
+}

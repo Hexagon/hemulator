@@ -4,7 +4,7 @@
 
 use crate::input::{button_label, buttons_for_system, VirtualButton};
 use crate::input_mapper::{CaptureBaseline, CapturedInput};
-use crate::settings::{BindingScope, InputConfig};
+use crate::settings::{BindingScope, InputConfig, PLAYERS};
 use crate::window_backend::{Key, WindowBackend};
 
 /// Which device a capture binds
@@ -124,7 +124,7 @@ impl InputDialog {
 
         ui.horizontal(|ui| {
             ui.label("Player:");
-            for p in 0..4 {
+            for p in 0..PLAYERS {
                 if ui
                     .selectable_label(self.player == p, format!("{}", p + 1))
                     .clicked()

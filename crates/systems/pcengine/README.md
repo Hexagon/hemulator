@@ -12,7 +12,8 @@ Verified with:
 
 - **`cargo test -p emu_pcengine`**: tests of the video controller (background, sprites,
   scrolling, interrupts, DMA, time for the program), the color encoder, the SuperGrafx,
-  the cards, the pads, backup memory, save states and options.
+  the cards, the pads, the mouse, backup memory, the Memory Base 128, save states and
+  options.
 - **`test_roms/pcengine/test.pce`**: smoke test for picture, raster interrupt, sprites,
   pad and sound.
 - **SingleStepTests** for the processor, see [HuC6280](https://hemulator.56k.guru/references/huc6280/).
@@ -40,7 +41,14 @@ Verified with:
   delay of the flag for playing).
 - **Our own test program** for addresses, flags, the Arcade Card and the fader, also run in
   Mednafen. The volumes of CD and sampled sound are set after it.
-- **No system card and no commercial disc have been tried yet.**
+- **hwdetect** from HuC, by John Brandwood: it finds the multitap with five pads, pads with
+  six buttons, the mouse with its movement and buttons, and the Memory Base 128. With his
+  library for it, a test of ours wrote 1 KB there and read it back.
+- **Composite colors**: 510 of the 512 are equal to the palette of
+  [TG16_Palette](https://github.com/Kitrinx/TG16_Palette), and the other two differ by one
+  step of brightness.
+- **No system card and no commercial disc have been tried yet**, nor a game that uses the
+  mouse or the Memory Base 128.
 - **The latch test of pcengine_testroms**: scrolling and turning the background off take
   effect within the range of dots that its author measured on a console.
 
@@ -69,7 +77,9 @@ Differences to Mednafen that were left, since our sources say otherwise or nothi
 | Its drive | `cd/drive.rs` | Commands and phases of the SCSI bus, CD audio. Reads images with `emu_core::optical` |
 | Sampled sound | `cd/adpcm.rs` | 64 KB RAM around an `emu_core::apu::Msm5205` |
 | Arcade Card | `cd/arcade.rs` | 2 MB RAM behind four ports |
-| Pads | `pad.rs` | Two or six buttons, multitap |
+| Pads | `pad.rs` | Two, three or six buttons, multitap |
+| Mouse | `mouse.rs` | In the place of the first or second pad |
+| Memory Base 128 | `memory_base.rs` | 128 KB behind the pad port, one bit at a time |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
 ### Timing
@@ -95,6 +105,22 @@ processor takes 3 of them, or 12 in the slow mode. A dot takes 4, 3 or 2.
 
 The VDC decides how large the picture is. 224 lines with 256, 336 or 512 dots are always
 shown, depending on the dot clock, and more if the VDC draws more than that.
+
+The VCE has no RGB output: a table turns each color into brightness and two color
+differences of 5 bits each. The option Colors shows them as a television does, or the
+plain RGB values that programs choose.
+
+## Pad Port
+
+The port has two lines out (SEL and CLR) and four in. Everything shares them:
+
+- **Pads**: SEL chooses directions or buttons. The multitap goes to the next pad when SEL
+  rises, and to the first with CLR.
+- **Mouse**: gives its movement as four nibbles in the place of the directions, one for
+  each CLR. The count begins again after a pause of about 0.55 ms.
+- **Memory Base 128**: sits between the console and the pads, and takes a bit from SEL at
+  each rise of CLR. The byte $A8, which no game sends by reading pads, wakes it. After a
+  command to read or write, with address and length, it lets the pads through again.
 
 ## Memory Map
 
@@ -150,9 +176,12 @@ from the system card, and can use the unit.
 |--------|--------|
 | Console | Automatic, PC Engine or SuperGrafx. Automatic is the SuperGrafx for files with the extension `.sgx`; nothing inside a card tells |
 | Region | America or Japan. Only a bit of the pad port differs, which some American games check |
-| Pads | 2 or 6 buttons, for all pads |
+| Pads | 2, 3 or 6 buttons, for all pads. The third button is Select or Run, as with the switch on the Avenue Pad 3 |
 | Multitap | On for games with more than one player. Off, all ports read the first pad |
+| Mouse | None, or in the place of the first or second pad. Not remembered for the next game |
 | Backup memory | Some games save there. It is new and formatted for each game |
+| Memory Base 128 | Off or on. Its contents are not in save states, since all games share them |
+| Colors | RGB or composite |
 | CD-ROM² memory | Arcade Card (256 KB + 2 MB), Super CD-ROM² (256 KB) or CD-ROM² (64 KB) |
 
 ## Known Limitations
@@ -160,9 +189,8 @@ from the system card, and can use the unit.
 - CD-ROM²: no system card and no commercial disc tried, times of seeking are estimated, no
   subchannels with text and pictures (CD+G), no change of the disc while a game runs, no
   Games Express card
-- Four of the five pads can be used in the GUI
-- No mouse, Avenue Pad 3 or Memory Base 128
-- Colors are the plain RGB values, without the errors of the VCE's composite output
+- Composite output: only its colors, not the blur between dots
+- The same kind of pad in all five places, and one mouse at a time
 
 ## References
 
@@ -177,5 +205,10 @@ from the system card, and can use the unit.
   programs for the CD-ROM unit and notes on its sampled sound and the Arcade Card
 - MAME: [CD-ROM unit](https://github.com/mamedev/mame/blob/master/src/mame/nec/pce_cd.cpp) and
   [Arcade Card](https://github.com/mamedev/mame/blob/master/src/devices/bus/pce/pce_acard.cpp) (commands of the drive, registers)
+- Pad port: MAME ([mouse](https://github.com/mamedev/mame/blob/master/src/devices/bus/pce_ctrl/mouse.cpp)),
+  [notes on the Memory Base 128](https://github.com/BlockoS/mb128) of Vincent Cruz, and the
+  library and hwdetect of John Brandwood in HuC
+- [TG16_Palette](https://github.com/Kitrinx/TG16_Palette) of Jamie Blanks (MIT): how a
+  television decodes the composite output
 - [SingleStepTests huc6280](https://github.com/SingleStepTests/huc6280)
 - [Mednafen](https://mednafen.github.io/) (run for comparison only)
