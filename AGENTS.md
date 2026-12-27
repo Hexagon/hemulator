@@ -56,6 +56,7 @@ The full CI takes about 15 minutes, most of it on Windows. **Always choose the C
 - Example: `NES: fix the sweep unit of the pulse channels [ci nes]`.
 - A system is named as its folder in `crates/systems/`. Name several with spaces, `[ci nes gb]`, or use a group: `atari`, `computers`, `nec`, `nintendo`, `sega`. The groups are in `.github/scripts/ci_scope.py`: add a new system there. An unknown word fails the CI.
 - Clippy still checks the whole workspace, so a change that breaks the GUI is found. A change in `emu_core` can affect every system: use `[ci linux]`.
+- A new mount point or machine option in a system needs a line in `crates/frontend/gui/tests/packages/names.txt`, and the test for it is in the GUI: use `[ci linux]`, not the word of the system.
 - The title is read when a commit is pushed. Set the word when you open the pull request. If you change it later, it applies from the next push. Remove the word before you push something it does not fit.
 - Skipped jobs count as passed. Run the pre-commit checks locally all the same.
 - Pushes to `main` always run everything. After a merge with a word in the title, check that run and fix what fails.
