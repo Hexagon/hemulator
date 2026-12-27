@@ -530,6 +530,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
                 self.ax = (dividend / v as u64) as u32;
                 self.dx = (dividend % v as u64) as u32;
+                self.set_division_flags(32, DivisionStep::unsigned(self.ax, self.dx, v));
                 38
             }
             _ => {
@@ -546,6 +547,8 @@ impl<M: Memory8086> Cpu8086<M> {
                 }
                 self.ax = q as u32;
                 self.dx = dividend.wrapping_rem(v) as u32;
+                let last = DivisionStep::signed(dividend < 0, self.dx as i32, v as i32);
+                self.set_division_flags(32, last);
                 43
             }
         }

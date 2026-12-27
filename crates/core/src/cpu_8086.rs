@@ -318,6 +318,7 @@ pub trait Memory8086 {
 // TODO: the Windows 3.1 tutorial reports "Invalid TrueType Font Detected";
 // probably a wrong instruction or flag result (see TODO.md)
 mod debug;
+mod division;
 mod fast;
 mod fpu;
 mod mmx;
@@ -327,6 +328,7 @@ mod pmode;
 mod segmentation;
 mod string_ops;
 mod task;
+use division::DivisionStep;
 pub use paging::FirmwareCall;
 pub use pmode::SegmentCache;
 use pmode::{Fault, IntSource, SEG_CS, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
@@ -1267,6 +1269,35 @@ impl<M: Memory8086> Cpu8086<M> {
         } else {
             quotient
         }
+    }
+
+    /// The flags that DIV and IDIV leave from the 80386 on. Older models keep
+    /// the flags here. `bits` is the width of the operand.
+    ///
+    /// Intel leaves them undefined, but programs look at them: a Cyrix or
+    /// NexGen processor does not change the flags, so Windows 95 takes a 486
+    /// that keeps them for one of those.
+    fn set_division_flags(&mut self, bits: u32, last: DivisionStep) {
+        if !self.model.supports_80386_instructions() {
+            return;
+        }
+        let shift = 32 - bits;
+        let DivisionStep { add, a, b } = last;
+        let (high_a, high_b) = (a << shift, b << shift);
+        let (r, cf, of) = if add {
+            let (r, cf) = high_a.overflowing_add(high_b);
+            (r, cf, (high_a as i32).overflowing_add(high_b as i32).1)
+        } else {
+            let (r, cf) = high_a.overflowing_sub(high_b);
+            (r, cf, (high_a as i32).overflowing_sub(high_b as i32).1)
+        };
+        self.set_flag(FLAG_CF, cf);
+        self.set_flag(FLAG_OF, of);
+        self.set_flag(FLAG_ZF, r == 0);
+        self.set_flag(FLAG_SF, (r as i32) < 0);
+        let r = r >> shift;
+        self.set_flag(FLAG_PF, Self::calc_parity(r as u8));
+        self.set_flag(FLAG_AF, (a ^ b ^ r) & 0x10 != 0);
     }
 
     /// DAA, or DAS when `subtract` is set
@@ -6183,6 +6214,12 @@ impl<M: Memory8086> Cpu8086<M> {
                                 self.ax = (self.ax & 0xFFFF_0000)
                                     | ((remainder as u32) << 8)
                                     | (quotient as u32); // Preserve upper bits
+                                let last = DivisionStep::unsigned(
+                                    quotient as u32,
+                                    remainder as u32,
+                                    divisor as u32,
+                                );
+                                self.set_division_flags(8, last);
                             }
                         }
                         self.cycles += if modbits == 0b11 { 80 } else { 86 };
@@ -6212,6 +6249,12 @@ impl<M: Memory8086> Cpu8086<M> {
                                 self.ax = (self.ax & 0xFFFF_0000)
                                     | (((rem_u8 as u16) << 8) | (quot_u8 as u16)) as u32;
                                 // Preserve upper bits
+                                let last = DivisionStep::signed(
+                                    dividend < 0,
+                                    remainder as i32,
+                                    divisor as i32,
+                                );
+                                self.set_division_flags(8, last);
                             }
                         }
                         self.cycles += if modbits == 0b11 { 101 } else { 107 };
@@ -6347,6 +6390,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                 self.ax = (self.ax & 0xFFFF_0000) | (quotient as u16 as u32); // Preserve upper bits
                                 self.dx = (self.dx & 0xFFFF_0000) | (remainder as u16 as u32);
                                 // Preserve upper bits
+                                let last =
+                                    DivisionStep::unsigned(quotient, remainder, divisor as u32);
+                                self.set_division_flags(16, last);
                             }
                         }
                         self.cycles += if modbits == 0b11 { 144 } else { 150 };
@@ -6375,6 +6421,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                     | (self.idiv_result(quotient) as u16 as u32); // Preserve upper bits
                                 self.dx = (self.dx & 0xFFFF_0000) | (remainder as u16 as u32);
                                 // Preserve upper bits
+                                let last =
+                                    DivisionStep::signed(dividend < 0, remainder, divisor as i32);
+                                self.set_division_flags(16, last);
                             }
                         }
                         self.cycles += if modbits == 0b11 { 165 } else { 171 };

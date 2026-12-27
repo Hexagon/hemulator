@@ -234,7 +234,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [x] **Hardware task switching**: ~~JMP/CALL to a TSS or task gate, task gates in the IDT and IRET with NT set raised #GP.~~ 286 and 386 TSS switches, task gates and nested-task IRET work. — `crates/core/src/cpu_8086/task.rs`
 - [x] **Segment limit checks**: ~~Memory operands were not checked against segment limits and rights.~~ From the 80286 on, operands, stack, code and jumps are checked, in `step` and `run`. — `crates/core/src/cpu_8086/segmentation.rs`
 - [x] **LOCK prefix #UD**: ~~LOCK on instructions that cannot be locked did not raise #UD.~~ From the 386 on it does. — `crates/core/src/cpu_8086.rs`
-- [ ] **386 undefined flags**: Undefined flags after shifts, BTx, BSF/BSR, MUL/DIV and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
+- [ ] **386 undefined flags**: Undefined flags after shifts, BTx, BSF/BSR, MUL and #DE differ from the real chip. Visible with `SST386_STRICT=1`. — `crates/core/src/cpu_8086/op386.rs`
 - [ ] **8086 FE /2 to /7**: These undocumented forms do 8-bit variants of CALL, JMP and PUSH on the 8086. The core ignores them. — `crates/core/src/cpu_8086.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
 - [ ] **IDE: more drives**: There are two hard disks and one CD-ROM drive. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
