@@ -1289,13 +1289,31 @@ impl Vga {
             let solid = cursor || underline;
             let bits = if solid { 0xFF } else { glyph };
             let ninth = solid || line_graphics && (0xC0..=0xDF).contains(&ch) && bits & 1 != 0;
-            for d in 0..dots {
-                let on = if d < 8 {
-                    (bits >> (7 - d)) & 1 != 0
+            let (fg, bg) = (colors[fg as usize], colors[bg as usize]);
+            // The ninth dot follows the eight of the glyph
+            let row_bits = (bits as u32) << 1 | ninth as u32;
+            let color = |d: usize| {
+                if row_bits >> (8 - d) & 1 != 0 {
+                    fg
                 } else {
-                    ninth
-                };
-                out.put(c * dots + d, colors[if on { fg } else { bg } as usize]);
+                    bg
+                }
+            };
+            // A whole character at once where it is not cut off at an edge
+            let whole = (c * dots)
+                .checked_sub(out.pan)
+                .and_then(|x| out.out.get_mut(x..x + dots));
+            match whole {
+                Some(cell) => {
+                    for (d, pixel) in cell.iter_mut().enumerate() {
+                        *pixel = color(d);
+                    }
+                }
+                None => {
+                    for d in 0..dots {
+                        out.put(c * dots + d, color(d));
+                    }
+                }
             }
         }
     }
