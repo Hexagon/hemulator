@@ -10,11 +10,15 @@ pub mod window_backend;
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
 use emu_frontend::{
-    archive, atari2600_input, c64, create_system, display_filter, frame_pacing, hemu_project,
-    input, loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
-    screenshot::save_screenshot, settings, slots::*, storage, EmulatorSystem, RuntimeState,
+    archive, atari2600_input, c64, display_filter, frame_pacing, hemu_project, input, loader,
+    machine, media, new_pc, package, pc_presets, project, rom_detect,
+    screenshot::save_screenshot,
+    session::{Mounted, Stop},
+    settings,
+    slots::*,
+    storage, EmulatorSystem, RuntimeState, Session,
 };
-use media::{flush_disk_images, MediaFiles};
+use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
 use settings::Settings;
@@ -100,30 +104,17 @@ fn system_ids() -> String {
     SystemType::ALL.map(SystemType::id).join(", ")
 }
 
-/// Ask for a file and save the running system as a project. `window` is the
-/// size of the window. Returns nothing if the user cancels.
-fn save_project(
-    sys: &EmulatorSystem,
-    runtime_state: &RuntimeState,
-    settings: &Settings,
-    window: (usize, usize),
-) -> Option<Result<PathBuf, String>> {
+/// Ask where to save the machine as a project.
+fn choose_project_file(session: &Session) -> Option<PathBuf> {
     let mut dialog = rfd::FileDialog::new().add_filter("Hemulator Project", &["hemu"]);
-    let default_name = format!("{}_project.hemu", sys.system_name());
-    let current = runtime_state.current_project_path.as_deref();
+    let default_name = format!("{}_project.hemu", session.sys.system_name());
+    let current = session.runtime.current_project_path.as_deref();
     if let Some(dir) = current.and_then(Path::parent) {
         dialog = dialog.set_directory(dir);
     }
     let name = current.and_then(Path::file_name);
     let name = name.map_or(default_name.into(), |name| name.to_string_lossy());
-    let path = dialog.set_file_name(name).save_file()?;
-
-    let dir = path.parent().unwrap_or(Path::new("."));
-    let project = project::capture(sys, runtime_state, settings, window, dir);
-    Some(match project.save(&path) {
-        Ok(()) => Ok(path),
-        Err(e) => Err(format!("Failed to save project: {e}")),
-    })
+    dialog.set_file_name(name).save_file()
 }
 
 /// Window size for a project: the one to come back to is that of the normal window.
@@ -524,8 +515,7 @@ impl CliArgs {
 /// user picks and mount it
 fn create_disk_image(
     egui_app: &mut egui_ui::EguiApp,
-    sys: &mut EmulatorSystem,
-    runtime_state: &mut RuntimeState,
+    session: &mut Session,
     request: &egui_ui::property_pane::NewDiskRequest,
 ) {
     use egui_ui::property_pane::NewDiskKind;
@@ -534,6 +524,7 @@ fn create_disk_image(
     } else {
         emu_pc::DiskFilesystem::None
     };
+    let (sys, runtime_state) = (&mut session.sys, &mut session.runtime);
     let serial = volume_serial();
     let whole = |image: Vec<u8>| emu_pc::NewHardDisk {
         size: image.len() as u64,
@@ -669,32 +660,6 @@ fn media_dialog(mount: &emu_core::MountPointInfo) -> rfd::FileDialog {
     rfd::FileDialog::new()
         .add_filter(&mount.name, &extensions)
         .add_filter("All Files", &["*"])
-}
-
-/// Put a file that the user chose in a mount point of the running system.
-/// Returns its name.
-fn mount_file(
-    sys: &mut EmulatorSystem,
-    runtime_state: &mut RuntimeState,
-    rom_hash: &mut Option<String>,
-    mount_id: &str,
-    path: &Path,
-) -> Result<String, String> {
-    let name = |path: &Path| {
-        let name = path.file_name().unwrap_or_default();
-        name.to_string_lossy().into_owned()
-    };
-    let inserted = media::insert(sys, mount_id, path)
-        .map_err(|e| format!("Failed to mount {}: {e}", name(path)))?;
-    // The game's saves belong to its hash.
-    if ["cartridge", "program", "disc"].contains(&mount_id.to_lowercase().as_str()) {
-        let hash = loader::game_hash(sys.system_type(), &inserted.data, &inserted.path);
-        *rom_hash = Some(hash);
-    }
-    runtime_state.drop_unmounted(sys);
-    let file = inserted.path.to_string_lossy().into_owned();
-    runtime_state.set_mount(mount_id.to_string(), file);
-    Ok(name(&inserted.path))
 }
 
 /// Ask where to save a new PC. The file always gets the extension of projects.
@@ -1182,14 +1147,25 @@ fn open_audio(audio: &audio_out::AudioQueue) -> Option<rodio::MixerDeviceSink> {
     }
 }
 
-/// Emulation goes no further: tell why, and do not try it again every frame. That
-/// is done after the next thing the user does, such as a reset or another game.
-fn stop_on_error(error: &dyn std::error::Error, state: &mut RuntimeState, app: &mut EguiApp) {
-    let message = format!("Emulation stopped: {error}");
+/// The emulation goes no further: tell why.
+fn show_stop(message: String, app: &mut EguiApp) {
     eprintln!("{message}");
     app.tab_manager.add_log(message.clone());
     app.status_bar.set_error(message);
-    state.stopped = true;
+}
+
+/// Run one frame of a paused machine.
+fn step_one_frame(session: &mut Session, app: &mut EguiApp) {
+    match session.step() {
+        Ok((picture, pixel_aspect, stop)) => {
+            app.screen.show(picture, pixel_aspect);
+            app.status_bar.set_message(match stop {
+                Some(stop) => format!("Stopped at {stop}"),
+                None => "Stepped one frame".to_string(),
+            });
+        }
+        Err(message) => show_stop(message, app),
+    }
 }
 
 /// Why `--no-gui` has nothing to show
@@ -1344,12 +1320,7 @@ fn main() {
     // Configure rate limit from settings
     log_config.set_rate_limit(settings.log_rate_limit);
 
-    // Create runtime state for tracking current project and mounts
-    let mut runtime_state = RuntimeState::new();
-
-    let mut sys: EmulatorSystem = EmulatorSystem::NES(Box::default());
-    let mut rom_hash: Option<String> = None;
-    let mut rom_loaded = false;
+    let mut session = Session::new();
     let mut status_message = String::new();
 
     // The system the user asked for starts even without a game.
@@ -1361,8 +1332,7 @@ fn main() {
         })
     });
     if let Some(system) = system {
-        sys = create_system(system, &settings);
-        rom_loaded = true;
+        session.start_system(system, &settings);
         status_message = format!("Clean {} system started", system.name());
         println!("{status_message}");
     }
@@ -1381,20 +1351,16 @@ fn main() {
                 package_to_open = Some(path);
             }
         } else if hemu_project::is_project(&path) {
-            match project::open(&path, &settings) {
+            match session.open_project(&path, &settings) {
                 Ok(opened) => {
                     for problem in &opened.problems {
                         eprintln!("{problem}");
                     }
                     println!("Loaded project: {}", path.display());
-                    sys = opened.sys;
-                    runtime_state = opened.runtime_state;
-                    rom_hash = opened.rom_hash;
-                    rom_loaded = true;
                     project_display = opened.display;
                     project_problems = opened.problems;
                     status_message = "Project loaded".to_string();
-                    if let Some(path) = &runtime_state.current_project_path {
+                    if let Some(path) = &session.runtime.current_project_path {
                         settings.add_recent_file(path.to_string_lossy().into_owned());
                     }
                     if let Err(e) = settings.save() {
@@ -1408,20 +1374,14 @@ fn main() {
                 }
             }
         } else {
-            let request = loader::Request {
-                path: &path,
-                system,
-                current: None,
-                bios: cli_args.bios_path.as_deref().map(Path::new),
-            };
-            match loader::load(request, &settings) {
-                Ok(game) => {
-                    settings.add_recent_file(game.path.to_string_lossy().into_owned());
+            let bios = cli_args.bios_path.as_deref().map(Path::new);
+            match session.open_game(&path, system, bios, &settings) {
+                Ok((path, message)) => {
+                    settings.add_recent_file(path.to_string_lossy().into_owned());
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
-                    status_message = game.start(&mut sys, &mut runtime_state, &mut rom_hash);
-                    rom_loaded = true;
+                    status_message = message;
                     println!("{status_message}");
                 }
                 Err(e) => {
@@ -1440,8 +1400,8 @@ fn main() {
             std::process::exit(1);
         }
     };
-    if rom_loaded {
-        apply_debug_options(&mut sys);
+    if session.loaded {
+        apply_debug_options(&mut session.sys);
     }
 
     // Handle slot-based loading (primarily for PC system)
@@ -1453,16 +1413,16 @@ fn main() {
         || cli_args.slot5.is_some()
         || cli_args.bios_path.is_some();
 
-    if has_slot_args && !rom_loaded {
+    if has_slot_args && !session.loaded {
         // Auto-select PC mode when slot files are provided
         let pc_sys = emu_pc::PcSystem::new();
-        sys = EmulatorSystem::PC(Box::new(pc_sys));
-        rom_loaded = true;
+        session.sys = EmulatorSystem::PC(Box::new(pc_sys));
+        session.loaded = true;
         println!("Auto-selected PC mode for slot-based loading");
     }
 
     // Load slot files for PC system
-    if let EmulatorSystem::PC(_) = sys {
+    if let EmulatorSystem::PC(_) = session.sys {
         let bios = cli_args.bios_path.as_ref().or(cli_args.slot1.as_ref());
         for (id, file) in [
             ("BIOS", bios),
@@ -1472,14 +1432,14 @@ fn main() {
             (emu_pc::FOLDER_MOUNT, cli_args.slot5.as_ref()),
         ] {
             let Some(file) = file else { continue };
-            match media::insert(&mut sys, id, Path::new(file)) {
+            match media::insert(&mut session.sys, id, Path::new(file)) {
                 Ok(inserted) => {
                     for message in inserted.messages {
                         eprintln!("{message}");
                     }
                     let file = inserted.path.to_string_lossy().into_owned();
                     println!("Loaded {id} from: {file}");
-                    runtime_state.set_mount(id.to_string(), file);
+                    session.runtime.set_mount(id.to_string(), file);
                 }
                 Err(e) => {
                     eprintln!("Failed to load {id} from {file}: {e}");
@@ -1498,11 +1458,11 @@ fn main() {
 
     // Apply debug options after slot loading
     if has_slot_args {
-        apply_debug_options(&mut sys);
+        apply_debug_options(&mut session.sys);
     }
 
     // Get resolution from the system
-    let (width, height) = sys.resolution();
+    let (width, height) = session.sys.resolution();
 
     // Window size is user-resizable and persisted; buffer size stays at native resolution.
     let (window_width, window_height) = match &project_display {
@@ -1520,7 +1480,7 @@ fn main() {
     {
         eprintln!("Running in headless mode for debug dump...");
 
-        if !rom_loaded {
+        if !session.loaded {
             eprintln!("Error: No ROM loaded. Debug dump requires a loaded ROM.");
             std::process::exit(1);
         }
@@ -1560,7 +1520,7 @@ fn main() {
         eprintln!();
 
         // Apply debug options (tracing, breakpoints) before starting emulation
-        apply_debug_options(&mut sys);
+        apply_debug_options(&mut session.sys);
 
         // Track the latest frame for screenshot on dump
         let mut latest_frame: Option<Frame> = None;
@@ -1568,27 +1528,28 @@ fn main() {
         // Run emulation loop until trigger condition is met
         loop {
             // Step one frame
-            match sys.step_frame() {
+            match session.sys.step_frame() {
                 Ok(frame) => {
                     // Store the latest frame for screenshot (move pixels instead of cloning)
                     latest_frame = Some(frame);
 
                     // Get actual CPU cycles from the system
-                    total_cycles = sys.get_total_cycles();
+                    total_cycles = session.sys.get_total_cycles();
 
                     // Check for trigger conditions
-                    let breakpoint_hit = sys.check_breakpoint();
-                    let should_dump =
-                        if let (Some(pc_trigger), Some(debugger)) = (trigger_pc, sys.debugger()) {
-                            let cpu_state = debugger.get_cpu_state();
-                            cpu_state.pc == pc_trigger
-                        } else {
-                            false
-                        } || if let Some(cycle_trigger) = trigger_cycles {
-                            total_cycles >= cycle_trigger
-                        } else {
-                            false
-                        } || breakpoint_hit.is_some();
+                    let breakpoint_hit = session.sys.check_breakpoint();
+                    let should_dump = if let (Some(pc_trigger), Some(debugger)) =
+                        (trigger_pc, session.sys.debugger())
+                    {
+                        let cpu_state = debugger.get_cpu_state();
+                        cpu_state.pc == pc_trigger
+                    } else {
+                        false
+                    } || if let Some(cycle_trigger) = trigger_cycles {
+                        total_cycles >= cycle_trigger
+                    } else {
+                        false
+                    } || breakpoint_hit.is_some();
 
                     if should_dump {
                         if let Some(stop) = breakpoint_hit {
@@ -1599,7 +1560,7 @@ fn main() {
                         eprintln!("Generating debug dump...");
 
                         // Dump instruction trace if tracing was enabled
-                        if let Some(tracer) = sys.instruction_tracer() {
+                        if let Some(tracer) = session.sys.instruction_tracer() {
                             if tracer.is_enabled() {
                                 let trace_file = cli_args
                                     .trace_dump_file
@@ -1618,7 +1579,7 @@ fn main() {
                         }
 
                         match generate_debug_dump(
-                            &sys,
+                            &session.sys,
                             dump_file,
                             total_cycles,
                             latest_frame.as_ref(),
@@ -1643,8 +1604,12 @@ fn main() {
                     eprintln!("\nEmulation error after {} cycles: {}", total_cycles, e);
                     eprintln!("Generating debug dump at error point...");
 
-                    match generate_debug_dump(&sys, dump_file, total_cycles, latest_frame.as_ref())
-                    {
+                    match generate_debug_dump(
+                        &session.sys,
+                        dump_file,
+                        total_cycles,
+                        latest_frame.as_ref(),
+                    ) {
                         Ok(()) => {
                             eprintln!("✓ Debug dump written to {}", dump_file);
                             std::process::exit(1);
@@ -1663,7 +1628,11 @@ fn main() {
                 eprintln!("\nNo dump: nothing triggered it in {MAX_FRAMES} frames.");
                 eprintln!(
                     "Current PC: ${:04X}",
-                    sys.debugger().map(|d| d.get_cpu_state().pc).unwrap_or(0)
+                    session
+                        .sys
+                        .debugger()
+                        .map(|d| d.get_cpu_state().pc)
+                        .unwrap_or(0)
                 );
                 std::process::exit(1);
             }
@@ -1672,15 +1641,15 @@ fn main() {
     // ===== END HEADLESS MODE =====
 
     // Without the GUI there is no other way to choose a game.
-    if cli_args.no_gui && (load_failed || !rom_loaded || !sys.has_required_mounts()) {
+    if cli_args.no_gui && (load_failed || !session.loaded || !session.sys.has_required_mounts()) {
         if !load_failed {
-            eprintln!("Error: {}", nothing_to_run(&sys, rom_loaded));
+            eprintln!("Error: {}", nothing_to_run(&session.sys, session.loaded));
         }
         std::process::exit(1);
     }
 
     let title = if cli_args.no_gui {
-        format!("Hemulator - {}", sys.display_name())
+        format!("Hemulator - {}", session.sys.display_name())
     } else {
         "Hemulator - Multi-System Emulator".to_string()
     };
@@ -1712,8 +1681,8 @@ fn main() {
     // Initialize egui app
     let mut egui_app = EguiApp::new();
     egui_app.no_gui = cli_args.no_gui;
-    egui_app.property_pane.system_name = sys.display_name().to_string();
-    egui_app.set_system_loaded(rom_loaded, sys.display_name()); // Initialize menu state based on whether system is loaded
+    egui_app.property_pane.system_name = session.sys.display_name().to_string();
+    egui_app.set_system_loaded(session.loaded, session.sys.display_name()); // Initialize menu state based on whether system is loaded
 
     let gpu_name = egui_backend.gpu_name();
     if window_backend::is_software_gpu(&gpu_name) {
@@ -1727,9 +1696,9 @@ fn main() {
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
     // Initialize menu bar display filter state from settings
-    egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
+    egui_app.menu_bar.current_filter = session.runtime.display_filter(&settings);
     egui_app.status_bar.set_message(status_message.clone());
-    if let Some(path) = &runtime_state.current_project_path {
+    if let Some(path) = &session.runtime.current_project_path {
         report_project_loaded(&mut egui_app, path, &project_problems);
     }
     // Initialize recent files menu
@@ -1744,9 +1713,6 @@ fn main() {
     let _stream = open_audio(&audio);
     crash::show_messages();
 
-    // Timing trackers - reset when ROM is loaded
-    let mut emulation_start_time = Instant::now(); // Time when emulation started
-    let mut total_emulated_time = Duration::ZERO; // Total time emulated so far
     let mut last_frame = Instant::now();
     let mut idle = frame_pacing::Idle::default();
     idle.wake();
@@ -1765,55 +1731,8 @@ fn main() {
     let mut system_ran = false; // In the last iteration
     const GUI_UPDATE_INTERVAL: u64 = 8; // Update GUI every 8th frame
 
-    // Track when emulation becomes active to reset timing
-    let mut was_emulation_active = false;
-
-    // Track emulation speed changes to reset timing
-    let mut previous_emulation_speed = settings.emulation_speed;
     let mut resume_speed = 1.0; // The speed before the pause
     let mut fast_forward = false;
-    const SPEED_CHANGE_THRESHOLD: f64 = 0.001; // Minimum change to detect speed adjustment
-
-    // Debug dump tracking
-
-    // Audio sample rate
-    const SAMPLE_RATE: usize = audio_out::SAMPLE_RATE as usize;
-    let mut audio_sample_remainder: f64 = 0.0;
-
-    // Store latest frame buffer for screenshots
-
-    #[allow(dead_code)]
-    fn blend_over(base: &[u32], overlay: &[u32]) -> Vec<u32> {
-        debug_assert_eq!(base.len(), overlay.len());
-        let mut out = Vec::with_capacity(base.len());
-        for (b, o) in base.iter().copied().zip(overlay.iter().copied()) {
-            let a = (o >> 24) & 0xFF;
-            if a == 0 {
-                out.push(b);
-                continue;
-            }
-            if a == 255 {
-                out.push(0xFF00_0000 | (o & 0x00FF_FFFF));
-                continue;
-            }
-
-            let inv = 255 - a;
-            let br = (b >> 16) & 0xFF;
-            let bg = (b >> 8) & 0xFF;
-            let bb = b & 0xFF;
-
-            let or = (o >> 16) & 0xFF;
-            let og = (o >> 8) & 0xFF;
-            let ob = o & 0xFF;
-
-            let r = (or * a + br * inv) / 255;
-            let g = (og * a + bg * inv) / 255;
-            let b = (ob * a + bb * inv) / 255;
-
-            out.push(0xFF00_0000 | (r << 16) | (g << 8) | b);
-        }
-        out
-    }
 
     // Track ROM loaded state to run certain updates only on transitions
     // Starts as false so a ROM loaded from the command line / auto-load is treated as
@@ -1825,7 +1744,6 @@ fn main() {
     // so cap it to ~30 Hz.
     const INSPECTOR_REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     let mut last_inspector_refresh: Option<Instant> = None;
-    let mut media_files = MediaFiles::new();
     let mut last_window_size = egui_backend.get_size();
 
     // Without the GUI the messages of the status bar go to the terminal. Those from
@@ -1859,11 +1777,11 @@ fn main() {
                 break;
             }
             // The system does not catch up with the time it stood still.
-            was_emulation_active = false;
+            session.rest();
         }
 
         // Save files of the game, and what it has written
-        let update = media_files.update(&mut sys, rom_hash.as_deref(), &mut runtime_state);
+        let update = session.update_files();
         for line in update.log {
             if cli_args.no_gui {
                 println!("{line}");
@@ -1880,7 +1798,7 @@ fn main() {
             let window_size = egui_backend.get_size();
             if window_size != last_window_size && !egui_backend.is_window_enlarged() {
                 last_window_size = window_size;
-                if runtime_state.current_project_path.is_none() {
+                if session.runtime.current_project_path.is_none() {
                     (settings.window_width, settings.window_height) = window_size;
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {e}");
@@ -1890,26 +1808,28 @@ fn main() {
         }
 
         // Detect transition: ROM has just been loaded or unloaded this frame
-        let rom_state_changed = rom_loaded != prev_rom_loaded;
+        let rom_state_changed = session.loaded != prev_rom_loaded;
 
         // Keep inspector tabs in sync with the running system. `update_system` is a
         // no-op unless the system type changed, so this also covers switching from
         // one system to another without unloading in between.
-        if rom_loaded {
-            egui_app.dock_layout.update_system(sys.system_type());
+        if session.loaded {
+            egui_app
+                .dock_layout
+                .update_system(session.sys.system_type());
         }
         if rom_state_changed {
-            if rom_loaded && !cli_args.no_gui {
+            if session.loaded && !cli_args.no_gui {
                 // Enable GUI message capture for the log tab
                 emu_core::logging::LogConfig::global().enable_gui_capture();
-            } else if !rom_loaded {
+            } else if !session.loaded {
                 egui_app.dock_layout.clear_system();
             }
-            prev_rom_loaded = rom_loaded;
+            prev_rom_loaded = session.loaded;
         }
 
         // Only increment frame counter when emulation is active
-        if rom_loaded && settings.emulation_speed > 0.0 {
+        if session.loaded && settings.emulation_speed > 0.0 {
             frame_counter = frame_counter.wrapping_add(1);
         }
         // Update GUI more frequently when paused or no ROM loaded
@@ -1929,14 +1849,14 @@ fn main() {
         // Update egui app state (only periodically to reduce overhead)
         if should_update_gui {
             egui_app.property_pane.update_fps(current_fps);
-            let emulation = sys.emulation_info();
+            let emulation = session.sys.emulation_info();
             if emulation != egui_app.property_pane.emulation {
                 egui_app.status_bar.emulation = emulation.clone();
                 egui_app.property_pane.emulation = emulation;
             }
             egui_app.property_pane.paused = settings.emulation_speed == 0.0;
             egui_app.property_pane.speed = settings.emulation_speed as f32;
-            egui_app.property_pane.cpu_freq_target = Some(sys.cpu_mhz());
+            egui_app.property_pane.cpu_freq_target = Some(session.sys.cpu_mhz());
             egui_app.property_pane.emulation_speed_percent =
                 (settings.emulation_speed * 100.0) as i32;
 
@@ -1945,36 +1865,36 @@ fn main() {
             egui_app.property_pane.num_joysticks_detected = egui_backend.num_joysticks();
 
             // Update input configuration from settings
-            let input = runtime_state.input(&settings);
+            let input = session.runtime.input(&settings);
             egui_app.property_pane.mouse_enabled = input.mouse_enabled;
             egui_app.property_pane.mouse_sensitivity = input.mouse_sensitivity;
-            egui_app.menu_bar.current_filter = runtime_state.display_filter(&settings);
+            egui_app.menu_bar.current_filter = session.runtime.display_filter(&settings);
 
             // Determine input config source
-            if runtime_state.input_override.is_some() {
+            if session.runtime.input_override.is_some() {
                 egui_app.property_pane.input_config_source = egui_ui::InputConfigSource::Project;
             } else {
                 egui_app.property_pane.input_config_source = egui_ui::InputConfigSource::Global;
             }
 
             // Update target FPS from system timing
-            if rom_loaded {
-                egui_app.property_pane.target_fps = sys.frame_rate_hz() as f32;
+            if session.loaded {
+                egui_app.property_pane.target_fps = session.sys.frame_rate_hz() as f32;
             }
 
             // Update mount points from current system
-            // For PC systems, show mount points even when rom_loaded is false
+            // For PC systems, show mount points even when session.loaded is false
             // because PC can boot from disk images without a ROM file
-            let is_pc_system = matches!(sys, EmulatorSystem::PC(_));
-            if rom_loaded || is_pc_system {
+            let is_pc_system = matches!(session.sys, EmulatorSystem::PC(_));
+            if session.loaded || is_pc_system {
                 use egui_ui::property_pane::MountPoint;
-                let mount_points_info = sys.mount_points();
+                let mount_points_info = session.sys.mount_points();
                 egui_app.property_pane.mount_points = mount_points_info
                     .iter()
                     .map(|mp| MountPoint {
                         id: mp.id.clone(),
                         name: mp.name.clone(),
-                        mounted_file: runtime_state.get_mount(&mp.id).map(|s| {
+                        mounted_file: session.runtime.get_mount(&mp.id).map(|s| {
                             // Show just the filename, not the full path
                             std::path::Path::new(s)
                                 .file_name()
@@ -1989,8 +1909,8 @@ fn main() {
             }
 
             // Update PC-specific property pane fields if PC is loaded
-            if rom_loaded {
-                if let EmulatorSystem::PC(pc_sys) = &sys {
+            if session.loaded {
+                if let EmulatorSystem::PC(pc_sys) = &session.sys {
                     // Read BDA values
                     use egui_ui::property_pane::PcBdaValues;
                     let bda = pc_sys.read_bda_values();
@@ -2010,38 +1930,38 @@ fn main() {
             }
 
             egui_app.property_pane.machine_options =
-                if rom_loaded && egui_app.property_pane.panels.machine {
-                    machine::options(&sys, runtime_state.c64_input)
+                if session.loaded && egui_app.property_pane.panels.machine {
+                    machine::options(&session.sys, session.runtime.c64_input)
                 } else {
                     Vec::new()
                 };
-            egui_app.property_pane.presets = match &sys {
+            egui_app.property_pane.presets = match &session.sys {
                 EmulatorSystem::PC(_) => &pc_presets::PC_PRESETS,
                 _ => &[],
             };
             egui_app.property_pane.has_freeze_button =
-                matches!(&sys, EmulatorSystem::C64(s) if s.has_freeze_button());
+                matches!(&session.sys, EmulatorSystem::C64(s) if s.has_freeze_button());
 
             // Update PC config tab if PC is loaded (deprecated, but keep for backward compat)
-            if rom_loaded {
+            if session.loaded {
                 // PC Config tab is deprecated - removed
             }
 
             // Update menu bar state for new menu features
-            let mount_points = sys.mount_points();
+            let mount_points = session.sys.mount_points();
             let has_required_mount = mount_points
                 .iter()
-                .any(|mp| mp.required && sys.is_mounted(&mp.id));
+                .any(|mp| mp.required && session.sys.is_mounted(&mp.id));
             // An MSX has a game without needing any
-            egui_app.menu_bar.rom_loaded = has_required_mount || rom_hash.is_some();
-            let slots_of = state_owner(&sys, rom_hash.as_deref(), &runtime_state).ok();
+            egui_app.menu_bar.rom_loaded = has_required_mount || session.rom_hash.is_some();
+            let slots_of = session.state_owner().ok();
             if slots_of != egui_app.menu_bar.save_slots_of {
                 // The pieces that the PC has kept belong to the states it had
                 let before = egui_app.menu_bar.save_slots_of.as_deref();
-                if let Err(e) = store_pc_disk_pieces(&mut sys, before) {
+                if let Err(e) = store_pc_disk_pieces(&mut session.sys, before) {
                     egui_app.status_bar.set_error(e);
                 }
-                if let (EmulatorSystem::PC(pc), Some(owner)) = (&mut sys, &slots_of) {
+                if let (EmulatorSystem::PC(pc), Some(owner)) = (&mut session.sys, &slots_of) {
                     keep_pc_disk_pieces(pc, owner);
                 }
                 egui_app.menu_bar.save_slots = slots_of.as_deref().map(slot_times);
@@ -2061,7 +1981,7 @@ fn main() {
         // Update debug info if inspector is visible (contains Debug tab)
         if refresh_inspector {
             use system_adapter::SystemDebugInfo;
-            let debug_info = match &sys {
+            let debug_info = match &session.sys {
                 EmulatorSystem::NES(s) => SystemDebugInfo::from_nes(&s.get_debug_info()),
                 EmulatorSystem::GameBoy(s) => SystemDebugInfo::from_gb(&s.debug_info()),
                 EmulatorSystem::GBA(s) => {
@@ -2092,16 +2012,16 @@ fn main() {
                 }
                 EmulatorSystem::SG1000(s) => {
                     if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger(sys.display_name(), debugger)
+                        SystemDebugInfo::from_debugger(session.sys.display_name(), debugger)
                     } else {
-                        SystemDebugInfo::new(sys.display_name().to_string())
+                        SystemDebugInfo::new(session.sys.display_name().to_string())
                     }
                 }
                 EmulatorSystem::MSX(s) => {
                     if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger(sys.display_name(), debugger)
+                        SystemDebugInfo::from_debugger(session.sys.display_name(), debugger)
                     } else {
-                        SystemDebugInfo::new(sys.display_name().to_string())
+                        SystemDebugInfo::new(session.sys.display_name().to_string())
                     }
                 }
                 EmulatorSystem::PS1(s) => {
@@ -2128,7 +2048,7 @@ fn main() {
                 EmulatorSystem::NDS(s) => SystemDebugInfo::from_debugger("Nintendo DS", s.as_ref()),
                 EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
                 EmulatorSystem::Atari800(s) => {
-                    SystemDebugInfo::from_debugger(sys.display_name(), s.as_ref())
+                    SystemDebugInfo::from_debugger(session.sys.display_name(), s.as_ref())
                 }
                 EmulatorSystem::Atari7800(s) => SystemDebugInfo::from_atari7800(&s.debug_info()),
                 EmulatorSystem::MegaDrive(s) => {
@@ -2151,96 +2071,140 @@ fn main() {
 
             // Populate enhanced debug state using the Debugger trait (if available)
             use emu_core::debug::Debugger;
-            let enhanced_state_opt = match &sys {
+            let enhanced_state_opt = match &session.sys {
                 EmulatorSystem::NES(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("NES", debugger, &sys))
+                    Some(create_enhanced_debug_state("NES", debugger, &session.sys))
                 }
                 EmulatorSystem::SMS(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("SMS", debugger, &sys))
+                    Some(create_enhanced_debug_state("SMS", debugger, &session.sys))
                 }
                 EmulatorSystem::SNES(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("SNES", debugger, &sys))
+                    Some(create_enhanced_debug_state("SNES", debugger, &session.sys))
                 }
                 EmulatorSystem::GameBoy(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Game Boy", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Game Boy",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::GBA(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("GBA", debugger, &sys))
+                    Some(create_enhanced_debug_state("GBA", debugger, &session.sys))
                 }
                 EmulatorSystem::Atari2600(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Atari 2600", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Atari 2600",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::PC(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("PC", debugger, &sys))
+                    Some(create_enhanced_debug_state("PC", debugger, &session.sys))
                 }
                 EmulatorSystem::N64(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("N64", debugger, &sys))
+                    Some(create_enhanced_debug_state("N64", debugger, &session.sys))
                 }
                 EmulatorSystem::Chip8(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("CHIP-8", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "CHIP-8",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::ColecoVision(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("ColecoVision", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "ColecoVision",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::SG1000(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state(
-                        sys.display_name(),
+                        session.sys.display_name(),
                         debugger,
-                        &sys,
+                        &session.sys,
                     ))
                 }
                 EmulatorSystem::MSX(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state(
-                        sys.display_name(),
+                        session.sys.display_name(),
                         debugger,
-                        &sys,
+                        &session.sys,
                     ))
                 }
                 EmulatorSystem::PS1(_) => None,
                 EmulatorSystem::Saturn(_) => None,
                 EmulatorSystem::GameAndWatch(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Game & Watch", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Game & Watch",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::NDS(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Nintendo DS", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Nintendo DS",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::Atari5200(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Atari 5200", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Atari 5200",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::Atari800(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Atari 800", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Atari 800",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::Atari7800(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Atari 7800", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Atari 7800",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::MegaDrive(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("Mega Drive", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "Mega Drive",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::PcEngine(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("PC Engine", debugger, &sys))
+                    Some(create_enhanced_debug_state(
+                        "PC Engine",
+                        debugger,
+                        &session.sys,
+                    ))
                 }
                 EmulatorSystem::C64(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("C64", debugger, &sys))
+                    Some(create_enhanced_debug_state("C64", debugger, &session.sys))
                 }
             };
 
@@ -2250,7 +2214,7 @@ fn main() {
                     .update_enhanced_debug_state(enhanced_state.clone());
 
                 // Update cached memory for the current view
-                let debugger: Option<&dyn Debugger> = match &sys {
+                let debugger: Option<&dyn Debugger> = match &session.sys {
                     EmulatorSystem::NES(s) => Some(s.as_ref()),
                     EmulatorSystem::SMS(s) => Some(s.as_ref()),
                     EmulatorSystem::SNES(s) => Some(s.as_ref()),
@@ -2295,7 +2259,7 @@ fn main() {
 
         // Update tile viewer data if inspector is visible (contains Tiles tab)
         if refresh_inspector {
-            match &sys {
+            match &session.sys {
                 EmulatorSystem::NES(s) => {
                     let nes_data = s.get_tile_viewer_data();
                     let tile_data = egui_ui::SystemTileData::NES(egui_ui::NesTileData {
@@ -2602,7 +2566,7 @@ fn main() {
                 EmulatorSystem::SG1000(s) => {
                     let sg_data = s.get_tile_viewer_data();
                     let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
-                        system: sys.display_name(),
+                        system: session.sys.display_name(),
                         vram: sg_data.vram,
                         palette: sg_data.palette,
                         registers: sg_data.registers,
@@ -2612,7 +2576,7 @@ fn main() {
                 EmulatorSystem::MSX(s) => {
                     let (vram, palette, registers) = s.video_memory();
                     let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
-                        system: sys.display_name(),
+                        system: session.sys.display_name(),
                         vram: vram.to_vec(),
                         palette,
                         registers: registers.to_vec(),
@@ -2649,9 +2613,9 @@ fn main() {
                     });
                     egui_app.tab_manager.update_system_tile_data(tile_data);
                 }
-                EmulatorSystem::N64(sys) => {
-                    let vi_data = sys.get_vi_inspector_data();
-                    let rdp_data = sys.get_rdp_inspector_data();
+                EmulatorSystem::N64(n64) => {
+                    let vi_data = n64.get_vi_inspector_data();
+                    let rdp_data = n64.get_rdp_inspector_data();
 
                     egui_app.tab_manager.update_n64_vi_data(egui_ui::N64ViData {
                         status: vi_data.status,
@@ -2688,7 +2652,7 @@ fn main() {
                         });
 
                     // Update cartridge data
-                    let debug = sys.get_debug_info();
+                    let debug = n64.get_debug_info();
                     let cart_data = egui_ui::CartridgeData {
                         system_name: "N64".to_string(),
                         crc32: 0, // N64 ROM CRC requires specific algorithm; not computed yet
@@ -2718,11 +2682,11 @@ fn main() {
             }
 
             // Update mount point information for Mounts tab
-            let mount_points = sys.mount_points();
+            let mount_points = session.sys.mount_points();
             let mount_info: Vec<egui_ui::MountInfo> = mount_points
                 .into_iter()
                 .map(|mp| {
-                    let mounted_file = runtime_state.current_mounts.get(&mp.id).cloned();
+                    let mounted_file = session.runtime.current_mounts.get(&mp.id).cloned();
                     egui_ui::MountInfo {
                         id: mp.id,
                         name: mp.name,
@@ -2736,7 +2700,7 @@ fn main() {
         }
 
         // Update menu bar system loaded state before rendering UI
-        egui_app.set_system_loaded(rom_loaded, sys.display_name());
+        egui_app.set_system_loaded(session.loaded, session.sys.display_name());
 
         // Render egui UI
         egui_app.screen.square_pixels = settings.square_pixels;
@@ -2744,18 +2708,18 @@ fn main() {
         // stopped for something that the user must see
         egui_app.picture_only = (cli_args.no_gui
             || egui_backend.is_fullscreen() && !settings.fullscreen_with_gui)
-            && rom_loaded
-            && sys.has_required_mounts()
-            && !runtime_state.stopped;
+            && session.loaded
+            && session.sys.has_required_mounts()
+            && !session.runtime.stopped;
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
 
         // Input configuration dialog (edits the active input config)
         if egui_app.input_dialog.open {
-            let system_id = sys.system_name().to_string();
+            let system_id = session.sys.system_name().to_string();
             let system_id = (system_id != "pc").then_some(system_id.as_str());
             let pads = egui_backend.gamepads();
-            let global = runtime_state.input_override.is_none();
-            let cfg = match runtime_state.input_override.as_mut() {
+            let global = session.runtime.input_override.is_none();
+            let cfg = match session.runtime.input_override.as_mut() {
                 Some(c) => c,
                 None => &mut settings.input,
             };
@@ -2774,8 +2738,8 @@ fn main() {
 
         // Keyboard shortcuts do the same as the menus. While a text is edited or a
         // binding is captured the keys belong to the GUI.
-        let host_key = &runtime_state.input(&settings).host_modifier;
-        let needs_host_key = rom_loaded && sys.has_keyboard();
+        let host_key = &session.runtime.input(&settings).host_modifier;
+        let needs_host_key = session.loaded && session.sys.has_keyboard();
         egui_app.menu_bar.shortcut_host_key = needs_host_key.then(|| host_key.clone());
         let shortcut = shortcuts::pressed(
             |key| egui_backend.is_key_down(key),
@@ -2793,12 +2757,12 @@ fn main() {
         }
 
         // Tab makes the system run faster while it is held, unless a game uses the key
-        let free = rom_loaded
+        let free = session.loaded
             && !egui_backend.egui_ctx().egui_wants_keyboard_input()
             && !egui_app.input_dialog.is_capturing()
             && (needs_host_key || {
-                let input = runtime_state.input(&settings);
-                !input.uses_key(Some(sys.system_name()), shortcuts::FAST_FORWARD)
+                let input = session.runtime.input(&settings);
+                !input.uses_key(Some(session.sys.system_name()), shortcuts::FAST_FORWARD)
             });
         egui_backend.tab_is_shortcut = free;
         if free
@@ -2819,31 +2783,14 @@ fn main() {
         let mut game_to_open = None;
         let mut file_to_mount = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
-            runtime_state.stopped = false;
+            session.runtime.stopped = false;
             use egui_ui::menu_bar::MenuAction;
-            // Actions that replace the running system: save disk writes first.
-            if matches!(
-                action,
-                MenuAction::NewProjectSystem(_)
-                    | MenuAction::NewProjectAutoDetect
-                    | MenuAction::OpenRecentFile(_)
-                    | MenuAction::OpenProject
-                    | MenuAction::ImportPackage
-                    | MenuAction::ExportPackage
-                    | MenuAction::EjectCartridge
-            ) {
-                for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                    egui_app.tab_manager.add_log(line);
-                }
-            }
             match action {
                 MenuAction::NewProjectSystem(system_name) => {
                     egui_app.archive_dialog.close();
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
-                            sys = create_system(system, &settings);
-                            rom_hash = None;
-                            runtime_state.clear_mounts();
+                            session.start_system(system, &settings);
                             egui_app.tab_manager.clear_debug_state();
                             let message = match system {
                                 SystemType::C64 => {
@@ -2853,11 +2800,11 @@ fn main() {
                             };
                             configure_system_ui(
                                 &mut egui_app,
-                                &sys,
+                                &session.sys,
                                 system.name(),
-                                &mut rom_loaded,
+                                &mut session.loaded,
                                 &message,
-                                &runtime_state,
+                                &session.runtime,
                             );
                         }
                         None => egui_app
@@ -2934,15 +2881,15 @@ fn main() {
                         .set_message("Recent files cleared".to_string());
                 }
                 MenuAction::Reset => {
-                    if rom_loaded {
-                        sys.reset();
+                    if session.loaded {
+                        session.sys.reset();
                         egui_app.status_bar.set_message("System reset".to_string());
                     } else {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
                     }
                 }
                 MenuAction::Pause => {
-                    if rom_loaded {
+                    if session.loaded {
                         settings.emulation_speed = 0.0;
                         egui_app.property_pane.emulation_speed_percent = 0;
                         egui_app.status_bar.set_message("Paused".to_string());
@@ -2951,7 +2898,7 @@ fn main() {
                     }
                 }
                 MenuAction::Resume => {
-                    if rom_loaded {
+                    if session.loaded {
                         settings.emulation_speed = resume_speed;
                         egui_app.property_pane.emulation_speed_percent =
                             (resume_speed * 100.0) as i32;
@@ -2962,25 +2909,13 @@ fn main() {
                 }
                 MenuAction::Step => {
                     // Step one frame when paused
-                    if rom_loaded && settings.emulation_speed == 0.0 {
-                        match sys.step_frame() {
-                            Ok(frame) => {
-                                let pixel_aspect = sys.pixel_aspect(&frame);
-                                egui_app.screen.show(frame, pixel_aspect);
-                                let message = match sys.check_breakpoint() {
-                                    Some(stop) => format!("Stopped at {stop}"),
-                                    None => "Stepped one frame".to_string(),
-                                };
-                                egui_app.status_bar.set_message(message);
-                            }
-                            Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
-                        }
+                    if session.loaded && settings.emulation_speed == 0.0 {
+                        step_one_frame(&mut session, &mut egui_app);
                     }
                 }
                 MenuAction::SaveState(slot) => {
-                    let saved =
-                        save_state_to_slot(&mut sys, rom_hash.as_deref(), &runtime_state, slot);
-                    let owner = state_owner(&sys, rom_hash.as_deref(), &runtime_state).ok();
+                    let saved = session.save_state(slot);
+                    let owner = session.state_owner().ok();
                     egui_app.menu_bar.save_slots = owner.as_deref().map(slot_times);
                     match saved {
                         Ok(message) => {
@@ -2990,17 +2925,13 @@ fn main() {
                         Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
-                MenuAction::LoadState(slot) => {
-                    let loaded =
-                        load_state_from_slot(&mut sys, rom_hash.as_deref(), &runtime_state, slot);
-                    match loaded {
-                        Ok(message) => {
-                            egui_app.tab_manager.add_log(message.clone());
-                            egui_app.status_bar.set_message(message);
-                        }
-                        Err(e) => egui_app.status_bar.set_error(e),
+                MenuAction::LoadState(slot) => match session.load_state(slot) {
+                    Ok(message) => {
+                        egui_app.tab_manager.add_log(message.clone());
+                        egui_app.status_bar.set_message(message);
                     }
-                }
+                    Err(e) => egui_app.status_bar.set_error(e),
+                },
                 MenuAction::SetSpeed(speed) => {
                     settings.emulation_speed = speed as f64 / 100.0;
                     egui_app.property_pane.emulation_speed_percent = speed;
@@ -3035,27 +2966,28 @@ fn main() {
                     }
                 }
                 MenuAction::EjectCartridge => {
+                    session.save_media();
                     // Find the first required mount point and eject it
-                    let mount_points = sys.mount_points();
+                    let mount_points = session.sys.mount_points();
                     if let Some(mp) = mount_points.iter().find(|mp| mp.required) {
-                        if let Err(e) = sys.unmount(&mp.id) {
+                        if let Err(e) = session.sys.unmount(&mp.id) {
                             egui_app
                                 .status_bar
                                 .set_message(format!("Error ejecting: {}", e));
                         } else {
-                            runtime_state.drop_unmounted(&sys);
-                            rom_hash = None;
+                            session.runtime.drop_unmounted(&session.sys);
+                            session.rom_hash = None;
                             egui_app
                                 .status_bar
                                 .set_message("Cartridge ejected".to_string());
                             egui_app.tab_manager.add_log(format!("Ejected {}", mp.name));
-                            update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                            update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
                         }
                     }
                 }
                 MenuAction::SetDisplayFilter(filter) => {
-                    if runtime_state.display_filter.is_some() {
-                        runtime_state.display_filter = Some(filter);
+                    if session.runtime.display_filter.is_some() {
+                        session.runtime.display_filter = Some(filter);
                     } else {
                         settings.display_filter = filter;
                         if let Err(e) = settings.save() {
@@ -3075,14 +3007,14 @@ fn main() {
                     }
                 }
                 MenuAction::ConfigureInput => {
-                    let id = sys.system_name().to_string();
+                    let id = session.sys.system_name().to_string();
                     egui_app
                         .input_dialog
                         .open((id != "pc").then_some(id.as_str()));
                 }
                 MenuAction::Screenshot => {
                     // Take screenshot of current frame
-                    if rom_loaded {
+                    if session.loaded {
                         if egui_app.screen.frame().is_some() {
                             let system_name = egui_app.property_pane.system_name.replace(" ", "_");
                             let pixels_per_point = egui_backend.egui_ctx().pixels_per_point();
@@ -3210,7 +3142,8 @@ fn main() {
                     egui_app.status_bar.set_message(msg.to_string());
                 }
                 MenuAction::ExportPackage => {
-                    let items = package::contents(&sys, &runtime_state);
+                    session.save_media();
+                    let items = package::contents(&session.sys, &session.runtime);
                     egui_app.package_dialog.open(items);
                 }
                 MenuAction::ImportPackage => {
@@ -3224,21 +3157,19 @@ fn main() {
                         .add_filter("All Files", &["*"])
                         .pick_file();
                 }
-                MenuAction::SaveProject if !rom_loaded => {
+                MenuAction::SaveProject if !session.loaded => {
                     egui_app
                         .status_bar
                         .set_message("No system loaded to save".to_string());
                 }
                 MenuAction::SaveProject => {
                     let window = project_window(&egui_backend, &settings);
-                    match save_project(&sys, &runtime_state, &settings, window) {
+                    let saved = choose_project_file(&session).map(|path| {
+                        session.save_project(path.clone(), &mut settings, window)?;
+                        Ok::<_, String>(path)
+                    });
+                    match saved {
                         Some(Ok(path)) => {
-                            settings.add_recent_file(path.to_string_lossy().into_owned());
-                            // It is on in the running machine because the user
-                            // turned it on.
-                            if machine::reaches_local_network(&sys) {
-                                settings.allow_local_network(&path);
-                            }
                             if let Err(e) = settings.save() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
                             }
@@ -3247,10 +3178,6 @@ fn main() {
                             egui_app
                                 .status_bar
                                 .set_success(format!("Project saved: {name}"));
-                            // From now on the filter is the project's own.
-                            runtime_state.display_filter =
-                                Some(runtime_state.display_filter(&settings));
-                            runtime_state.current_project_path = Some(path);
                         }
                         Some(Err(e)) => egui_app.status_bar.set_error(e),
                         None => {}
@@ -3279,10 +3206,6 @@ fn main() {
                 });
                 match created {
                     Some(Ok(path)) => {
-                        // It replaces the running system: save disk writes first.
-                        for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                            egui_app.tab_manager.add_log(line);
-                        }
                         egui_app.new_pc_dialog.close();
                         project_to_open = Some(path);
                     }
@@ -3294,9 +3217,6 @@ fn main() {
         }
 
         for file in egui_backend.take_dropped_files() {
-            for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                egui_app.tab_manager.add_log(line);
-            }
             if hemu_project::is_project(&file) {
                 project_to_open = Some(file);
             } else {
@@ -3305,13 +3225,17 @@ fn main() {
         }
         if let Some(items) = egui_app.package_dialog.show(egui_backend.egui_ctx()) {
             // The system has run on since the dialog was opened.
-            for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                egui_app.tab_manager.add_log(line);
-            }
+            session.save_media();
             let window = project_window(&egui_backend, &settings);
-            let project = project::capture(&sys, &runtime_state, &settings, window, Path::new("."));
-            let current_project = runtime_state.current_project_path.as_deref();
-            match export_package(&sys, project, &items, current_project) {
+            let project = project::capture(
+                &session.sys,
+                &session.runtime,
+                &settings,
+                window,
+                Path::new("."),
+            );
+            let current_project = session.runtime.current_project_path.as_deref();
+            match export_package(&session.sys, project, &items, current_project) {
                 Some(Ok(job)) => {
                     egui_app.package_dialog.close();
                     file_job = Some(job);
@@ -3341,9 +3265,6 @@ fn main() {
         }
         match egui_app.archive_dialog.show(egui_backend.egui_ctx()) {
             Some((FilePurpose::Game, path)) => {
-                for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                    egui_app.tab_manager.add_log(line);
-                }
                 game_to_open = Some(path);
             }
             Some((FilePurpose::Mount(id), path)) => file_to_mount = Some((id, path)),
@@ -3355,28 +3276,22 @@ fn main() {
             egui_app.package_dialog.close();
         }
         if let Some(path) = game_to_open {
-            let request = loader::Request {
-                path: &path,
-                system: None,
-                current: rom_loaded.then_some((&mut sys, &runtime_state)),
-                bios: cli_args.bios_path.as_deref().map(Path::new),
-            };
-            match loader::load(request, &settings) {
-                Ok(game) => {
-                    settings.add_recent_file(game.path.to_string_lossy().into_owned());
+            let bios = cli_args.bios_path.as_deref().map(Path::new);
+            match session.open_game(&path, None, bios, &settings) {
+                Ok((path, message)) => {
+                    settings.add_recent_file(path.to_string_lossy().into_owned());
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
                     egui_app.update_recent_files(settings.get_recent_files().to_vec());
-                    let message = game.start(&mut sys, &mut runtime_state, &mut rom_hash);
                     egui_app.tab_manager.clear_debug_state();
                     configure_system_ui(
                         &mut egui_app,
-                        &sys,
-                        sys.display_name(),
-                        &mut rom_loaded,
+                        &session.sys,
+                        session.sys.display_name(),
+                        &mut session.loaded,
                         &message,
-                        &runtime_state,
+                        &session.runtime,
                     );
                 }
                 Err(e) => egui_app.status_bar.set_error(e),
@@ -3384,19 +3299,16 @@ fn main() {
         }
 
         if let Some(path) = project_to_open {
-            match project::open(&path, &settings) {
+            match session.open_project(&path, &settings) {
                 Ok(opened) => {
-                    sys = opened.sys;
-                    runtime_state = opened.runtime_state;
-                    rom_hash = opened.rom_hash;
                     egui_app.tab_manager.clear_debug_state();
                     configure_system_ui(
                         &mut egui_app,
-                        &sys,
-                        sys.display_name(),
-                        &mut rom_loaded,
+                        &session.sys,
+                        session.sys.display_name(),
+                        &mut session.loaded,
                         "",
-                        &runtime_state,
+                        &session.runtime,
                     );
                     let display = opened.display.as_ref();
                     if let Some(display) = display.filter(|_| !egui_backend.is_window_enlarged()) {
@@ -3417,11 +3329,11 @@ fn main() {
 
         // Handle property pane actions
         if let Some(action) = egui_app.property_pane.take_action() {
-            runtime_state.stopped = false;
+            session.runtime.stopped = false;
             use egui_ui::property_pane::PropertyAction;
             match action {
                 PropertyAction::MountFile(mount_id) => {
-                    let path = choose_media(&sys, &mount_id);
+                    let path = choose_media(&session.sys, &mount_id);
                     file_to_mount = path.map(|path| (mount_id, path));
                 }
                 PropertyAction::MountFolder(mount_id) => {
@@ -3429,12 +3341,9 @@ fn main() {
                         .set_title("Folder for the hard drive")
                         .pick_folder();
                     if let Some(path) = folder {
-                        for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                            egui_app.tab_manager.add_log(line);
-                        }
-                        match media::insert(&mut sys, &mount_id, &path) {
-                            Ok(media::Inserted {
-                                messages: skipped, ..
+                        match session.mount(&mount_id, &path) {
+                            Ok(Mounted {
+                                left_out: skipped, ..
                             }) => {
                                 let folder = path.to_string_lossy().into_owned();
                                 let mut message = format!("Mounted {folder}");
@@ -3447,96 +3356,66 @@ fn main() {
                                     egui_app.tab_manager.add_log(line);
                                 }
                                 egui_app.status_bar.set_message(message);
-                                runtime_state.set_mount(mount_id, folder);
-                                update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                                update_tab_mount_info(
+                                    &mut egui_app,
+                                    &session.sys,
+                                    &session.runtime,
+                                );
                             }
                             Err(e) => egui_app.status_bar.set_error(e),
                         }
                     }
                 }
                 PropertyAction::EjectFile(mount_id) => {
-                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                        egui_app.tab_manager.add_log(line);
-                    }
-                    if let Err(e) = sys.unmount(&mount_id) {
+                    if let Err(e) = session.eject(&mount_id) {
                         egui_app
                             .status_bar
                             .set_message(format!("Error ejecting: {}", e));
                     } else {
-                        runtime_state.current_mounts.remove(&mount_id);
-                        runtime_state.missing_mounts.remove(&mount_id);
-                        runtime_state.drop_unmounted(&sys);
                         egui_app.status_bar.set_message("Ejected".to_string());
                         egui_app
                             .tab_manager
                             .add_log(format!("Ejected {}", mount_id));
                         // Update mount_info so welcome screen shows ready state
-                        update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
                     }
                 }
                 PropertyAction::CreateDisk(request) => {
-                    create_disk_image(&mut egui_app, &mut sys, &mut runtime_state, &request);
+                    create_disk_image(&mut egui_app, &mut session, &request);
                 }
                 PropertyAction::SetMachineOptions { changes, filter } => {
-                    let mut restarted = false;
-                    // The type of the machine decides what the others can be.
-                    let mut changes = changes;
-                    let options = sys.machine_options();
-                    let model = emu_core::options::machine_model(&options).map(|option| option.id);
-                    changes.sort_by_key(|(id, _)| model != Some(*id));
-                    for (id, value) in changes {
-                        let input = &mut runtime_state.c64_input;
-                        if let Err(e) = machine::set(&mut sys, input, id, &value) {
-                            egui_app.status_bar.set_message(format!("Not changed: {e}"));
-                            continue;
-                        }
-                        let options = machine::options(&sys, runtime_state.c64_input);
-                        let Some(option) = options.iter().find(|option| option.id == id) else {
-                            continue;
-                        };
-                        restarted |= option.restarts;
-                        // The choice is the user's from now on.
-                        runtime_state.closed_local_network.remove(id);
-                        // The user opens the local network to this project.
-                        if machine::opens_local_network(id, &option.value) {
-                            if let Some(project) = &runtime_state.current_project_path {
-                                settings.allow_local_network(project);
-                            }
-                        }
-                        let value = option.label_of(&option.value);
-                        egui_app
-                            .tab_manager
-                            .add_log(format!("{}: {value}", option.label));
-                        // A project has settings of its own.
-                        if runtime_state.current_project_path.is_none() {
-                            machine::remember(&mut settings, &sys, option);
-                        }
+                    let changed = session.set_options(changes, &mut settings);
+                    for line in changed.log {
+                        egui_app.tab_manager.add_log(line);
+                    }
+                    for e in changed.errors {
+                        egui_app.status_bar.set_message(format!("Not changed: {e}"));
                     }
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save config.json: {e}");
                     }
                     if let Some(filter) = filter {
                         // It belongs to this machine and not to other systems.
-                        runtime_state.display_filter = Some(filter);
+                        session.runtime.display_filter = Some(filter);
                         egui_app.menu_bar.current_filter = filter;
                         egui_app
                             .status_bar
                             .set_message(format!("Filter: {}", filter.name()));
                     }
-                    if restarted {
+                    if changed.restarted {
                         egui_app
                             .status_bar
                             .set_message("Restarted with the new settings".to_string());
-                        update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
+                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
                     }
                 }
                 PropertyAction::PressFreeze => {
-                    if let EmulatorSystem::C64(s) = &mut sys {
+                    if let EmulatorSystem::C64(s) = &mut session.sys {
                         s.press_freeze();
                     }
                 }
                 PropertyAction::ConfigureInput => {
-                    let id = sys.system_name().to_string();
+                    let id = session.sys.system_name().to_string();
                     egui_app
                         .input_dialog
                         .open((id != "pc").then_some(id.as_str()));
@@ -3546,7 +3425,7 @@ fn main() {
                     match source {
                         InputConfigSource::Global => {
                             // Clear project-specific input override
-                            runtime_state.input_override = None;
+                            session.runtime.input_override = None;
                             egui_app.property_pane.input_config_source = InputConfigSource::Global;
                             // Update property pane to show current global settings
                             egui_app.property_pane.mouse_enabled = settings.input.mouse_enabled;
@@ -3561,12 +3440,12 @@ fn main() {
                         }
                         InputConfigSource::Project => {
                             // Create project-specific input override if not exists
-                            if runtime_state.input_override.is_none() {
-                                runtime_state.input_override = Some(settings.input.clone());
+                            if session.runtime.input_override.is_none() {
+                                session.runtime.input_override = Some(settings.input.clone());
                             }
                             egui_app.property_pane.input_config_source = InputConfigSource::Project;
                             // Update property pane to show project-specific settings
-                            if let Some(ref input_override) = runtime_state.input_override {
+                            if let Some(ref input_override) = session.runtime.input_override {
                                 egui_app.property_pane.mouse_enabled = input_override.mouse_enabled;
                                 egui_app.property_pane.mouse_sensitivity =
                                     input_override.mouse_sensitivity;
@@ -3605,7 +3484,7 @@ fn main() {
 
         // Handle input configuration changes from property pane
         // Sync mouse settings back to the appropriate config (global or project-specific)
-        let input = runtime_state.input(&settings);
+        let input = session.runtime.input(&settings);
         let input_config_changed = input.mouse_enabled != egui_app.property_pane.mouse_enabled
             || (input.mouse_sensitivity - egui_app.property_pane.mouse_sensitivity).abs() > 0.01;
 
@@ -3629,7 +3508,7 @@ fn main() {
                 }
                 egui_ui::InputConfigSource::Project => {
                     // Update project-specific override
-                    if let Some(ref mut input_override) = runtime_state.input_override {
+                    if let Some(ref mut input_override) = session.runtime.input_override {
                         input_override.mouse_enabled = egui_app.property_pane.mouse_enabled;
                         input_override.mouse_sensitivity = egui_app.property_pane.mouse_sensitivity;
                         // Note: Project will be saved when user explicitly saves the project
@@ -3643,19 +3522,19 @@ fn main() {
 
         // Handle tab actions (e.g., create new project)
         if let Some(action) = egui_app.tab_manager.take_action() {
-            runtime_state.stopped = false;
+            session.runtime.stopped = false;
             use egui_ui::TabAction;
             match action {
                 TabAction::SelectCartridge => {
                     // Find the first required mount point that's not mounted (cartridge/rom)
-                    let mount_points = sys.mount_points();
+                    let mount_points = session.sys.mount_points();
                     let mount_point = mount_points.into_iter().find(|mp| {
                         let id = mp.id.to_lowercase();
                         let is_game = id.contains("cartridge") || id.contains("rom");
-                        mp.required && !sys.is_mounted(&mp.id) && is_game
+                        mp.required && !session.sys.is_mounted(&mp.id) && is_game
                     });
                     if let Some(mount_point) = mount_point {
-                        let path = choose_media(&sys, &mount_point.id);
+                        let path = choose_media(&session.sys, &mount_point.id);
                         file_to_mount = path.map(|path| (mount_point.id, path));
                     }
                 }
@@ -3663,42 +3542,31 @@ fn main() {
         }
 
         if let Some((mount_id, path)) = file_to_mount {
-            match media::choices(&sys, &mount_id, &path) {
+            match media::choices(&session.sys, &mount_id, &path) {
                 Ok(files) if files.len() > 1 => {
                     let purpose = FilePurpose::Mount(mount_id);
                     egui_app.archive_dialog.open(purpose, path, files);
                 }
-                _ => {
-                    for line in flush_disk_images(&mut sys, &runtime_state, None) {
-                        egui_app.tab_manager.add_log(line);
+                _ => match session.mount(&mount_id, &path) {
+                    Ok(Mounted { name, .. }) => {
+                        egui_app.status_bar.set_message(format!("Mounted {name}"));
+                        egui_app
+                            .tab_manager
+                            .add_log(format!("Mounted {name} to {mount_id}"));
+                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
                     }
-                    match mount_file(
-                        &mut sys,
-                        &mut runtime_state,
-                        &mut rom_hash,
-                        &mount_id,
-                        &path,
-                    ) {
-                        Ok(name) => {
-                            egui_app.status_bar.set_message(format!("Mounted {name}"));
-                            egui_app
-                                .tab_manager
-                                .add_log(format!("Mounted {name} to {mount_id}"));
-                            update_tab_mount_info(&mut egui_app, &sys, &runtime_state);
-                        }
-                        Err(e) => egui_app.status_bar.set_error(e),
-                    }
-                }
+                    Err(e) => egui_app.status_bar.set_error(e),
+                },
             }
         }
 
         // Handle debug tab actions (pause, resume, step)
         if let Some(debug_action) = egui_app.tab_manager.take_debug_action() {
-            runtime_state.stopped = false;
+            session.runtime.stopped = false;
             use egui_ui::DebugAction;
             match debug_action {
                 DebugAction::Pause => {
-                    if rom_loaded {
+                    if session.loaded {
                         settings.emulation_speed = 0.0;
                         egui_app.property_pane.emulation_speed_percent = 0;
                         egui_app.status_bar.set_message("Paused".to_string());
@@ -3707,7 +3575,7 @@ fn main() {
                     }
                 }
                 DebugAction::Resume => {
-                    if rom_loaded {
+                    if session.loaded {
                         settings.emulation_speed = resume_speed;
                         egui_app.property_pane.emulation_speed_percent =
                             (resume_speed * 100.0) as i32;
@@ -3718,24 +3586,13 @@ fn main() {
                 }
                 DebugAction::Step => {
                     // Step one frame when paused
-                    if rom_loaded && settings.emulation_speed == 0.0 {
-                        match sys.step_frame() {
-                            Ok(frame) => {
-                                let pixel_aspect = sys.pixel_aspect(&frame);
-                                egui_app.screen.show(frame, pixel_aspect);
-                                let message = match sys.check_breakpoint() {
-                                    Some(stop) => format!("Stopped at {stop}"),
-                                    None => "Stepped one frame".to_string(),
-                                };
-                                egui_app.status_bar.set_message(message);
-                            }
-                            Err(e) => stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app),
-                        }
+                    if session.loaded && settings.emulation_speed == 0.0 {
+                        step_one_frame(&mut session, &mut egui_app);
                     }
                 }
                 DebugAction::StartTrace(filename) => {
-                    if rom_loaded {
-                        let tracers = sys.instruction_tracers_mut();
+                    if session.loaded {
+                        let tracers = session.sys.instruction_tracers_mut();
                         if !tracers.is_empty() {
                             for tracer in tracers {
                                 tracer.clear();
@@ -3754,12 +3611,12 @@ fn main() {
                     }
                 }
                 DebugAction::StopTrace => {
-                    if rom_loaded {
-                        for tracer in sys.instruction_tracers_mut() {
+                    if session.loaded {
+                        for tracer in session.sys.instruction_tracers_mut() {
                             tracer.set_enabled(false);
                         }
                         // Of the processor that the debugger shows
-                        if let Some(tracer) = sys.instruction_tracer() {
+                        if let Some(tracer) = session.sys.instruction_tracer() {
                             if let Some(filename) = &egui_app.tab_manager.trace_filename {
                                 match tracer.dump_to_file(filename) {
                                     Ok(_) => {
@@ -3778,9 +3635,9 @@ fn main() {
                     }
                 }
                 DebugAction::SetGbAudioChannels(mask) => {
-                    if rom_loaded {
-                        if let EmulatorSystem::GameBoy(sys) = &mut sys {
-                            sys.set_audio_channel_mask(mask);
+                    if session.loaded {
+                        if let EmulatorSystem::GameBoy(gb) = &mut session.sys {
+                            gb.set_audio_channel_mask(mask);
                             egui_app
                                 .status_bar
                                 .set_message("Updated GB audio channels".to_string());
@@ -3788,9 +3645,9 @@ fn main() {
                     }
                 }
                 DebugAction::SetNesPpuConfig(cfg) => {
-                    if rom_loaded {
-                        if let EmulatorSystem::NES(sys) = &mut sys {
-                            sys.set_sprite0_config(cfg);
+                    if session.loaded {
+                        if let EmulatorSystem::NES(nes) = &mut session.sys {
+                            nes.set_sprite0_config(cfg);
                             egui_app
                                 .status_bar
                                 .set_message("Updated NES sprite 0 hit configuration".to_string());
@@ -3798,14 +3655,17 @@ fn main() {
                     }
                 }
                 DebugAction::SelectProcessor(processor) => {
-                    sys.select_processor(processor);
+                    session.sys.select_processor(processor);
                     // Show it at once, also when paused
                     last_inspector_refresh = None;
                 }
                 DebugAction::AddBreakpoint(processor, breakpoint) => {
-                    let message = if rom_loaded {
+                    let message = if session.loaded {
                         let message = format!("Added {breakpoint}");
-                        sys.breakpoint_manager_mut(processor).add(breakpoint);
+                        session
+                            .sys
+                            .breakpoint_manager_mut(processor)
+                            .add(breakpoint);
                         message
                     } else {
                         "No ROM loaded".to_string()
@@ -3813,9 +3673,13 @@ fn main() {
                     egui_app.status_bar.set_message(message);
                 }
                 DebugAction::RemoveBreakpoint(processor, breakpoint) => {
-                    let message = if !rom_loaded {
+                    let message = if !session.loaded {
                         "No ROM loaded".to_string()
-                    } else if sys.breakpoint_manager_mut(processor).remove(&breakpoint) {
+                    } else if session
+                        .sys
+                        .breakpoint_manager_mut(processor)
+                        .remove(&breakpoint)
+                    {
                         format!("Removed {breakpoint}")
                     } else {
                         format!("There is no {breakpoint}")
@@ -3826,7 +3690,7 @@ fn main() {
         }
 
         // Handle host key + fullscreen toggle (switch between Fullscreen and Fullscreen with GUI)
-        if let Some(host_key) = string_to_key(&runtime_state.input(&settings).host_modifier) {
+        if let Some(host_key) = string_to_key(&session.runtime.input(&settings).host_modifier) {
             if egui_backend.is_key_down(host_key) && egui_backend.is_key_pressed(Key::F11, false) {
                 egui_backend.consume_key(Key::F11);
                 // Toggle between fullscreen modes
@@ -3864,121 +3728,45 @@ fn main() {
 
         egui_app
             .screen
-            .set_filter(runtime_state.display_filter(&settings));
+            .set_filter(session.runtime.display_filter(&settings));
 
         // When the next frame of the system is due, if it runs
         let mut next_frame_due = None;
 
-        // Step emulation frame if ROM is loaded, all required mounts are satisfied, and not paused
-        if rom_loaded
-            && sys.has_required_mounts()
-            && settings.emulation_speed > 0.0
-            && !runtime_state.stopped
-        {
-            // Reset timing when emulation becomes active or speed changes
-            let is_emulation_active = true;
-            let emulation_speed = if fast_forward {
-                let fast = egui_ui::menu_bar::FAST_FORWARD_SPEED as f64 / 100.0;
-                settings.emulation_speed.max(fast)
-            } else {
-                settings.emulation_speed
-            };
-            let speed_changed =
-                (emulation_speed - previous_emulation_speed).abs() > SPEED_CHANGE_THRESHOLD;
-
-            if (!was_emulation_active && is_emulation_active) || speed_changed {
-                emulation_start_time = Instant::now();
-                total_emulated_time = Duration::ZERO;
-                previous_emulation_speed = emulation_speed;
-            }
-            was_emulation_active = is_emulation_active;
-
-            // Calculate time since emulation started
-            let time_since_start = emulation_start_time.elapsed();
-
-            // Get target frame time
-            let frame_rate = sys.frame_rate_hz();
-            let target_frame_duration = Duration::from_secs_f64(1.0 / frame_rate);
-
-            // Calculate how many frames we need to emulate to catch up
-            // Emulation speed affects the target emulated time, not the frame count
-            let desired_emulated_time_secs = time_since_start.as_secs_f64() * emulation_speed;
-            let current_emulated_time_secs = total_emulated_time.as_secs_f64();
-            let time_diff_secs = (desired_emulated_time_secs - current_emulated_time_secs).max(0.0);
-
-            // Determine how many frames to step based on time difference
-            // Calculate the actual number of frames we need to catch up
-            // We step all necessary frames but only the last one gets drawn
-            let frames_behind = (time_diff_secs / target_frame_duration.as_secs_f64()) as usize;
-
-            // Step due frames within the iteration's time budget, so a host
-            // that cannot keep up still presents (nearly) every frame.
-            let step_start = Instant::now();
-            let mut frames_to_step: usize = 0;
-            loop {
-                let spent = step_start.elapsed();
-                let another = if cli_args.benchmark {
-                    frame_pacing::step_another_in_benchmark(spent)
-                } else {
-                    frame_pacing::step_another(frames_to_step, frames_behind, spent)
-                };
-                if !another {
-                    break;
+        let emulation_speed = if fast_forward && settings.emulation_speed > 0.0 {
+            let fast = egui_ui::menu_bar::FAST_FORWARD_SPEED as f64 / 100.0;
+            settings.emulation_speed.max(fast)
+        } else {
+            settings.emulation_speed
+        };
+        let gain = audio_out::system_gain(session.sys.system_type());
+        let ran = session.run(emulation_speed, cli_args.benchmark, |played| {
+            egui_app.screen.show(played.picture, played.pixel_aspect);
+            audio.push_frame_samples(played.samples, played.sound_frames, gain);
+        });
+        if let Some(ran) = ran {
+            next_frame_due = Some(ran.next);
+            fps_window_emulated += ran.frames;
+            match ran.stop {
+                Some(Stop::Breakpoint(stop)) => {
+                    settings.emulation_speed = 0.0;
+                    egui_app.property_pane.emulation_speed_percent = 0;
+                    egui_app.status_bar.set_message(format!("Paused at {stop}"));
                 }
-                frames_to_step += 1;
-                // Step the frame
-                match sys.step_frame() {
-                    Ok(frame) => {
-                        let pixel_aspect = sys.pixel_aspect(&frame);
-                        egui_app.screen.show(frame, pixel_aspect);
-
-                        // Handle audio for each stepped frame
-                        let frame_seconds = sys.last_frame_seconds();
-                        total_emulated_time += Duration::from_secs_f64(frame_seconds);
-                        let samples_per_frame_f =
-                            SAMPLE_RATE as f64 * frame_seconds + audio_sample_remainder;
-                        let samples_per_frame = samples_per_frame_f.floor() as usize;
-                        audio_sample_remainder = samples_per_frame_f - samples_per_frame as f64;
-                        let audio_samples = sys.audio_samples(samples_per_frame);
-                        let gain = audio_out::system_gain(sys.system_type());
-                        audio.push_frame_samples(&audio_samples, samples_per_frame, gain);
-
-                        if let Some(stop) = sys.check_breakpoint() {
-                            settings.emulation_speed = 0.0;
-                            egui_app.property_pane.emulation_speed_percent = 0;
-                            egui_app.status_bar.set_message(format!("Paused at {stop}"));
-                            break;
-                        }
-                        if sys.is_off() {
-                            let message = "The PC is off. Reset starts it";
-                            egui_app.status_bar.set_message(message.to_string());
-                        }
-                    }
-                    Err(e) => {
-                        stop_on_error(e.as_ref(), &mut runtime_state, &mut egui_app);
-                        break;
-                    }
+                Some(Stop::Error(message)) => show_stop(message, &mut egui_app),
+                None if ran.frames > 0 && session.sys.is_off() => {
+                    let message = "The PC is off. Reset starts it";
+                    egui_app.status_bar.set_message(message.to_string());
                 }
+                None => {}
             }
-
-            fps_window_emulated += frames_to_step;
-
-            // A host slower than real time runs the emulation slower instead
-            // of accumulating an ever-growing backlog.
-            total_emulated_time = frame_pacing::drop_backlog(
-                total_emulated_time,
-                Duration::from_secs_f64(desired_emulated_time_secs),
-            );
-            let next_frame = (total_emulated_time + target_frame_duration).as_secs_f64();
-            next_frame_due =
-                Some(emulation_start_time + Duration::from_secs_f64(next_frame / emulation_speed));
 
             // Handle keyboard input for emulator
             // We check if egui wants input (e.g., text field focused) and only skip controller updates then.
             // This allows controller input to work even when docked panels are visible.
             let egui_wants_input = egui_backend.egui_ctx().egui_wants_keyboard_input();
 
-            if let EmulatorSystem::SG1000(sg1000_sys) = &mut sys {
+            if let EmulatorSystem::SG1000(sg1000_sys) = &mut session.sys {
                 // Keyboard of the SC-3000, with the same rules as for the PC below
                 for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
                     if !(pressed && egui_wants_input) {
@@ -3989,7 +3777,7 @@ fn main() {
                     sg1000_sys.release_all_keys();
                 }
             }
-            if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+            if let EmulatorSystem::MSX(msx_sys) = &mut session.sys {
                 for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
                     if !(pressed && egui_wants_input) {
                         msx_sys.key_event(scancode as u32, pressed);
@@ -3999,7 +3787,7 @@ fn main() {
                     msx_sys.release_all_keys();
                 }
             }
-            if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
+            if let EmulatorSystem::Atari800(atari_sys) = &mut session.sys {
                 for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
                     if !(pressed && egui_wants_input) {
                         atari_sys.key_event(scancode as u32, pressed);
@@ -4009,24 +3797,24 @@ fn main() {
                     atari_sys.release_all_keys();
                 }
             }
-            if let EmulatorSystem::C64(c64_sys) = &mut sys {
-                let input_cfg = runtime_state.input(&settings);
+            if let EmulatorSystem::C64(c64_sys) = &mut session.sys {
+                let input_cfg = session.runtime.input(&settings);
                 let keys = egui_backend.get_sdl2_key_events().to_vec();
                 let typing = !egui_wants_input && !egui_app.input_dialog.is_capturing();
-                let config = runtime_state.c64_input;
+                let config = session.runtime.c64_input;
                 apply_c64_input(c64_sys, &egui_backend, input_cfg, config, &keys, typing);
                 if egui_backend.take_keyboard_focus_lost() {
                     c64_sys.release_all_keys();
                 }
             } else {
                 // Always update, even if egui has focus
-                let input_cfg = runtime_state.input(&settings);
+                let input_cfg = session.runtime.input(&settings);
                 // While a binding is captured the press must not reach the game
                 if !egui_app.input_dialog.is_capturing() {
-                    apply_controller_input(&mut sys, &egui_backend, input_cfg);
+                    apply_controller_input(&mut session.sys, &egui_backend, input_cfg);
                 }
             }
-            if let EmulatorSystem::PC(pc_sys) = &mut sys {
+            if let EmulatorSystem::PC(pc_sys) = &mut session.sys {
                 // PC keys go to the emulated keyboard by physical position, in
                 // order. Presses only while egui does not want the keyboard;
                 // releases always, so no key stays down in the guest.
@@ -4040,15 +3828,12 @@ fn main() {
                     pc_sys.release_all_keys();
                 }
             }
-        } else {
-            // Emulation is not active
-            was_emulation_active = false;
         }
 
         // Mouse capture for the emulated mouse of the PC, C64, MSX and PC Engine and for paddles
         // and balls:
         // click the display to capture, Ctrl+F10 to release
-        let has_mouse = match &sys {
+        let has_mouse = match &session.sys {
             EmulatorSystem::PC(_) => true,
             EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
             EmulatorSystem::C64(s) => c64::uses_mouse(s),
@@ -4059,8 +3844,8 @@ fn main() {
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
             && has_mouse
-            && rom_loaded
-            && sys.has_required_mounts()
+            && session.loaded
+            && session.sys.has_required_mounts()
             && settings.emulation_speed > 0.0;
         if std::mem::take(&mut egui_app.tab_manager.emulator_clicked)
             && has_mouse
@@ -4085,7 +3870,7 @@ fn main() {
         if egui_backend.is_mouse_captured() {
             if !mouse_allowed {
                 egui_backend.set_mouse_captured(false);
-            } else if let EmulatorSystem::PC(pc_sys) = &mut sys {
+            } else if let EmulatorSystem::PC(pc_sys) = &mut session.sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 if dx != 0 || dy != 0 {
@@ -4097,21 +3882,21 @@ fn main() {
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
                 pc_sys.mouse_wheel(egui_backend.take_mouse_wheel());
-            } else if let EmulatorSystem::MSX(msx_sys) = &mut sys {
+            } else if let EmulatorSystem::MSX(msx_sys) = &mut session.sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
                 msx_sys.move_mouse(x, y);
                 let [left, right, _] = egui_backend.mouse_buttons();
                 msx_sys.set_mouse_buttons(left, right);
-            } else if let EmulatorSystem::PcEngine(pce_sys) = &mut sys {
+            } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
                 pce_sys.move_mouse(x, y);
                 let [left, right, _] = egui_backend.mouse_buttons();
                 pce_sys.set_mouse_buttons(left, right);
-            } else if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
+            } else if let EmulatorSystem::Atari800(atari_sys) = &mut session.sys {
                 // Both paddles of a pair: one for each axis
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
@@ -4123,20 +3908,20 @@ fn main() {
                         atari_sys.press_paddle_button(paddle);
                     }
                 }
-            } else if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
+            } else if let EmulatorSystem::Atari2600(atari_sys) = &mut session.sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 let motion = [dx as f32 * scale, dy as f32 * scale];
                 let button = egui_backend.mouse_buttons()[0];
                 atari2600_input::apply_mouse(atari_sys, motion, button);
-            } else if let EmulatorSystem::C64(c64_sys) = &mut sys {
+            } else if let EmulatorSystem::C64(c64_sys) = &mut session.sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;
                 let motion = [dx as f32 * scale, dy as f32 * scale];
                 let [left, right, _] = egui_backend.mouse_buttons();
-                c64::apply_mouse(c64_sys, motion, [left, right], runtime_state.c64_input);
+                c64::apply_mouse(c64_sys, motion, [left, right], session.runtime.c64_input);
             }
-        } else if let EmulatorSystem::PcEngine(pce_sys) = &mut sys {
+        } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
             pce_sys.set_mouse_buttons(false, false);
         }
 
@@ -4145,10 +3930,10 @@ fn main() {
             .tab_manager
             .emulator_pointer
             .filter(|_| egui_app.property_pane.mouse_enabled);
-        if let EmulatorSystem::NDS(nds_sys) = &mut sys {
+        if let EmulatorSystem::NDS(nds_sys) = &mut session.sys {
             nds_sys.set_pen(pointer.and_then(|(position, pressed)| pressed.then_some(position)));
         }
-        if let EmulatorSystem::Atari2600(atari_sys) = &mut sys {
+        if let EmulatorSystem::Atari2600(atari_sys) = &mut session.sys {
             atari2600_input::apply_pointer(
                 atari_sys,
                 pointer.map(|(position, _)| position),
@@ -4164,7 +3949,7 @@ fn main() {
         }
 
         if cli_args.no_gui {
-            if runtime_state.stopped {
+            if session.runtime.stopped {
                 break; // The error has been printed
             }
             if egui_app.status_bar.message != printed_message {
@@ -4211,10 +3996,11 @@ fn main() {
     }
 
     // Persist guest writes to mounted disk images before exiting.
-    for line in flush_disk_images(&mut sys, &runtime_state, None) {
+    let stopped = session.runtime.stopped;
+    for line in session.close() {
         println!("{}", line);
     }
-    if cli_args.no_gui && runtime_state.stopped {
+    if cli_args.no_gui && stopped {
         std::process::exit(1);
     }
 }
@@ -4222,6 +4008,7 @@ fn main() {
 #[cfg(test)]
 mod cli_tests {
     use super::*;
+    use emu_frontend::create_system;
 
     fn parse(arguments: &str) -> Result<CliArgs, String> {
         CliArgs::parse(arguments.split_whitespace().map(String::from))
