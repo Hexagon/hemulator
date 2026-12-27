@@ -283,7 +283,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Projects and packages
 
 ### Medium
-- [ ] **PC save states after the disk has changed**: a state is refused when a hard disk differs from the time it was saved. Keeping what the PC overwrites since a state, beside the state, would let the disk go back with it. Hard disks of 2 GB or more have no states at all. — `crates/systems/pc/src/state.rs`
+- [ ] **PC save states with large hard disks**: hard disks of 2 GB or more, which are used from their file, have no save states. A print of the whole disk takes too long to make; the changed blocks of `DiskFile` could be kept instead. — `crates/systems/pc/src/state.rs`
 - [ ] **Save states in packages**: they stay in the data folder, by the hash of the game. `saves/` is reserved in the format for them; see "Project and Package Format" in `AGENTS.md`. — `crates/frontend/gui/src/package.rs`
 
 ### Low

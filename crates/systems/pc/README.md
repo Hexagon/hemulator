@@ -411,7 +411,7 @@ screenshot. Without it every key goes to the guest.
 See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing limitations.
 
 **Technical Limitations**:
-- **Save states do not hold the disks**: a state has a print of each hard disk (size and a hash per 64 KB), and is refused when a disk differs, see `src/state.rs`. Hard disks of 2 GB or more, which are used from their file, have no save states
+- **Save states do not hold the disks**: a state has a print of each hard disk (size and a hash per 64 KB). Pieces that a state names are kept before they are written over, and put back when the state is loaded, see `src/state.rs`. Hard disks of 2 GB or more, which are used from their file, have no save states
   - Disk writes happen in memory; the GUI writes modified images back to their files on eject, remount, system/project switch and exit
 - INT 10h (Video BIOS) extensively implemented (teletype, cursor control, scrolling, character I/O and all standard mode sets)
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)

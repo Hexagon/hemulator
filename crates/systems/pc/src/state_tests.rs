@@ -470,3 +470,214 @@ fn no_states_with_a_hard_disk_in_a_file() {
     let message = error(pc.load_state(&state));
     assert!(message.contains("2 GB"), "{message}");
 }
+
+/// Write `value` over a sector of C: as the BIOS does for DOS
+fn write_sector(pc: &mut PcSystem, lba: u32, value: u8) {
+    assert_eq!(
+        pc.cpu.bus_mut().disk_write_lba(0x80, lba, 1, &[value; 512]),
+        0
+    );
+}
+
+fn disk_c(pc: &PcSystem) -> Vec<u8> {
+    let disk = pc.cpu.bus().hard_drive(0).unwrap();
+    disk.as_slice().unwrap().to_vec()
+}
+
+/// The pieces of the hard disks that this state consists of
+fn pieces_of(state: &serde_json::Value) -> Vec<emu_core::disk_storage::DiskPiece> {
+    PcSystem::disk_pieces_of_state(&serde_json::to_vec(state).unwrap())
+}
+
+#[test]
+fn the_hard_disk_goes_back_with_a_state() {
+    let new = || full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+    let mut pc = new();
+    run(&mut pc, 200);
+    let state = pc.save_state();
+    let disk = disk_c(&pc);
+    pc.keep_disk_pieces(pieces_of(&state));
+
+    // In two pieces of the disk, one of them twice
+    write_sector(&mut pc, 300, 0xAA);
+    write_sector(&mut pc, 301, 0xBB);
+    write_sector(&mut pc, 9000, 0xCC);
+    assert_ne!(disk_c(&pc), disk);
+    pc.mark_media_saved("HardDrive");
+    run(&mut pc, 20);
+
+    pc.load_state(&state).unwrap();
+    assert_eq!(disk_c(&pc), disk);
+    // The file of the disk has to change too
+    let ranges = pc.modified_ranges("HardDrive").unwrap();
+    let piece = emu_core::disk_storage::DiskPrint::PIECE;
+    let bytes: usize = ranges.iter().map(|range| range.len()).sum();
+    assert_eq!(bytes, 2 * piece);
+    assert!(pc.save_state() == state);
+
+    // And it goes on as a machine whose disk never changed
+    let mut other = new();
+    other.load_state(&state).unwrap();
+    goes_on_the_same(&mut pc, &mut other, 100);
+}
+
+/// Each state has the disk of its moment, in any order
+#[test]
+fn the_hard_disk_goes_back_and_forth_between_states() {
+    let mut pc = full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+    run(&mut pc, 100);
+    let mut moments = Vec::new();
+    for value in 1..=3 {
+        let state = pc.save_state();
+        moments.push((state, disk_c(&pc)));
+        pc.keep_disk_pieces(moments.iter().flat_map(|(state, _)| pieces_of(state)));
+        write_sector(&mut pc, 300, value);
+        write_sector(&mut pc, 5000 * value as u32, value);
+        run(&mut pc, 5);
+    }
+    for index in [0, 2, 1, 2, 0] {
+        let (state, disk) = &moments[index];
+        pc.load_state(state).unwrap();
+        assert!(disk_c(&pc) == *disk, "moment {index}");
+        write_sector(&mut pc, 700, index as u8);
+    }
+}
+
+/// The frontend keeps the pieces in files, and gives back those that are needed
+#[test]
+fn stored_pieces_of_the_hard_disk_are_given_back() {
+    let mut pc = full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+    run(&mut pc, 100);
+    let state = pc.save_state();
+    let disk = disk_c(&pc);
+    pc.keep_disk_pieces(pieces_of(&state));
+    assert!(pc.missing_disk_pieces(&state).is_empty());
+    write_sector(&mut pc, 300, 1);
+    write_sector(&mut pc, 9000, 1);
+
+    let stored: Vec<_> = pc.new_disk_pieces();
+    let mut stored: Vec<_> = stored.into_iter().map(|(p, d)| (p, d.to_vec())).collect();
+    assert_eq!(stored.len(), 2);
+    assert!(pc.new_disk_pieces().is_empty());
+    pc.disk_pieces_stored();
+    stored.sort();
+    let mut missing = pc.missing_disk_pieces(&state);
+    missing.sort();
+    assert_eq!(missing, [stored[0].0, stored[1].0]);
+
+    // Without them the state is not loaded, and nothing is changed
+    let changed = disk_c(&pc);
+    let message = error(pc.load_state(&state));
+    assert!(message.contains("was not kept"), "{message}");
+    let (first, second) = (stored[0].clone(), stored[1].clone());
+    assert!(pc.give_disk_piece(first.0, first.1));
+    let message = error(pc.load_state(&state));
+    assert!(message.contains("about 64 KB"), "{message}");
+    assert!(disk_c(&pc) == changed);
+    // A damaged piece is not taken
+    let mut damaged = second.1.clone();
+    damaged[5] ^= 1;
+    assert!(!pc.give_disk_piece(second.0, damaged));
+    assert!(pc.load_state(&state).is_err());
+
+    assert!(pc.give_disk_piece(second.0, second.1));
+    pc.load_state(&state).unwrap();
+    assert!(disk_c(&pc) == disk);
+}
+
+/// Another disk in the drive has nothing to do with the pieces that are kept
+#[test]
+fn pieces_of_another_hard_disk_are_not_used() {
+    let mut pc = full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+    run(&mut pc, 100);
+    let state = pc.save_state();
+    pc.keep_disk_pieces(pieces_of(&state));
+    write_sector(&mut pc, 300, 1);
+
+    let mut other = hard_disk();
+    other[0x12345] ^= 1;
+    pc.mount("HardDrive", &other).unwrap();
+    let message = error(pc.load_state(&state));
+    assert!(message.contains("was not kept"), "{message}");
+    assert!(disk_c(&pc) == other);
+}
+
+/// For any installed system, as [`states_of_a_disk`]: save a state every
+/// `PC_STATE_EVERY` frames while the system writes to its disk (let it, with
+/// `PC_STATE_KEYS`), then load each of them in the same machine. The disk has to be as it was then, and the
+/// machine has to go on as one that got a copy of the disk of that moment.
+#[test]
+#[ignore]
+fn a_disk_goes_back_to_each_state() {
+    let Ok(disk) = std::env::var("PC_STATE_DISK") else {
+        return;
+    };
+    let number = |name: &str, or: usize| {
+        let value = std::env::var(name).ok();
+        value.map_or(or, |value| value.parse().unwrap())
+    };
+    let settings = std::env::var("PC_STATE_SETTINGS").unwrap_or_default();
+    let new = |disk: &[u8]| {
+        let mut pc = PcSystem::new();
+        for setting in settings.split(',').filter(|setting| !setting.is_empty()) {
+            let (id, value) = setting.split_once('=').unwrap();
+            pc.set_machine_option(id, value).unwrap();
+        }
+        pc.mount("HardDrive", disk).unwrap();
+        pc.set_boot_priority(BootPriority::HardDriveFirst);
+        pc.boot_delay_frames = 0;
+        pc
+    };
+    let (every, compare) = (
+        number("PC_STATE_EVERY", 600),
+        number("PC_STATE_COMPARE", 300),
+    );
+    let mut pc = new(&std::fs::read(disk).unwrap());
+    let keys = std::env::var("PC_STATE_KEYS").unwrap_or_default();
+    let keys = keys.split_whitespace().map(|key| {
+        let (frame, code) = key.split_once(':').unwrap();
+        let code = u8::from_str_radix(code, 16).unwrap();
+        (frame.parse::<usize>().unwrap(), code)
+    });
+    let keys: Vec<_> = keys.collect();
+    let mut frame = 0;
+    let mut run_with_keys = |pc: &mut PcSystem, frames: usize| {
+        for _ in 0..frames {
+            for &(_, code) in keys.iter().filter(|(at, _)| *at == frame) {
+                pc.key_event(crate::PcKey::Set1(code), true);
+            }
+            for &(_, code) in keys.iter().filter(|(at, _)| *at + 4 == frame) {
+                pc.key_event(crate::PcKey::Set1(code), false);
+            }
+            run(pc, 1);
+            frame += 1;
+        }
+    };
+    let mut moments = Vec::new();
+    for _ in 0..number("PC_STATE_FRAMES", 6000) / every {
+        run_with_keys(&mut pc, every);
+        moments.push((pc.save_state(), disk_c(&pc)));
+        pc.keep_disk_pieces(moments.iter().flat_map(|(state, _)| pieces_of(state)));
+    }
+    run_with_keys(&mut pc, every);
+    if let Ok(dir) = std::env::var("PC_STATE_SHOTS") {
+        let picture = pc.step_frame().unwrap();
+        let mut file = format!("P6 {} {} 255\n", picture.width, picture.height).into_bytes();
+        let pixels = picture.pixels.iter();
+        file.extend(pixels.flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+        std::fs::write(format!("{dir}/end.ppm"), file).unwrap();
+    }
+    for (index, (state, disk)) in moments.iter().enumerate().rev() {
+        let print = emu_core::disk_storage::DiskPrint::of(disk);
+        let now = emu_core::disk_storage::DiskPrint::of(&disk_c(&pc));
+        let changed = print.changed_pieces(&now).unwrap();
+        pc.load_state(state).unwrap();
+        assert!(disk_c(&pc) == *disk, "the disk of moment {index}");
+        let mut other = new(disk);
+        other.load_state(state).unwrap();
+        let sound = |pc: &mut PcSystem, _| pc.get_audio_samples(735);
+        let result = check_save_state(&mut pc, &mut other, compare, sound);
+        println!("moment {index}: {changed} pieces taken back, {result:?}");
+        assert_eq!(result, Ok(()));
+    }
+}

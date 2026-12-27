@@ -6,7 +6,7 @@
 //! gigabytes needs almost no memory, and the file changes at the same moments as
 //! that of a disk in memory.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -116,6 +116,145 @@ impl DiskPrint {
             let pairs = self.pieces.iter().zip(&other.pieces);
             pairs.filter(|(a, b)| a != b).count()
         })
+    }
+}
+
+/// One piece of [`DiskPrint::PIECE`] bytes of a disk as it was at some moment
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DiskPiece {
+    /// Which disk of the machine
+    pub disk: u8,
+    /// Its number on the disk, from 0
+    pub piece: u32,
+    /// The [`content_hash`] of what it held
+    pub hash: u64,
+}
+
+impl DiskPiece {
+    /// The pieces that a disk with this print consisted of
+    pub fn of_print(disk: u8, print: &DiskPrint) -> impl Iterator<Item = DiskPiece> + '_ {
+        let pieces = print.pieces.iter().enumerate();
+        pieces.map(move |(piece, hash)| DiskPiece {
+            disk,
+            piece: piece as u32,
+            hash: *hash,
+        })
+    }
+
+    /// A name for a file to keep it in
+    pub fn file_name(&self) -> String {
+        format!("{}-{:06x}-{:016x}", self.disk, self.piece, self.hash)
+    }
+
+    /// The piece that a name of [`Self::file_name`] is for
+    pub fn from_file_name(name: &str) -> Option<Self> {
+        let mut parts = name.split('-');
+        let piece = Self {
+            disk: parts.next()?.parse().ok()?,
+            piece: u32::from_str_radix(parts.next()?, 16).ok()?,
+            hash: u64::from_str_radix(parts.next()?, 16).ok()?,
+        };
+        (parts.next().is_none() && piece.file_name() == name).then_some(piece)
+    }
+
+    /// Where it is on a disk of `size` bytes
+    pub fn range(&self, size: usize) -> std::ops::Range<usize> {
+        let start = (self.piece as usize).saturating_mul(DiskPrint::PIECE);
+        start.min(size)..start.saturating_add(DiskPrint::PIECE).min(size)
+    }
+}
+
+/// Keeps what is on a disk before it is written over, for the pieces that are
+/// wanted: those that a saved moment of the machine consists of. With them the
+/// disk can be taken back to that moment.
+///
+/// Call [`Self::before_write`] before every write to a disk in memory.
+#[derive(Debug, Default)]
+pub struct PieceKeeper {
+    wanted: HashSet<DiskPiece>,
+    /// Pieces by disk that have been looked at since [`Self::want`]. What is in
+    /// them now is not wanted, or is kept.
+    seen: HashMap<u8, Vec<bool>>,
+    kept: HashMap<DiskPiece, Vec<u8>>,
+    /// Those of `kept` that [`Self::take_new`] has not given yet
+    new: Vec<DiskPiece>,
+}
+
+impl PieceKeeper {
+    /// Name all the pieces to keep from now on. Those kept that are not among
+    /// them are dropped.
+    pub fn want(&mut self, wanted: impl IntoIterator<Item = DiskPiece>) {
+        self.wanted = wanted.into_iter().collect();
+        self.seen.clear();
+        self.kept.retain(|piece, _| self.wanted.contains(piece));
+        self.new.retain(|piece| self.wanted.contains(piece));
+    }
+
+    /// Look at every piece again: the disk is another one, or was changed
+    /// without [`Self::before_write`]
+    pub fn disk_changed(&mut self, disk: u8) {
+        self.seen.remove(&disk);
+    }
+
+    /// `length` bytes from `offset` of `image` are about to change
+    pub fn before_write(&mut self, disk: u8, image: &[u8], offset: u64, length: usize) {
+        if self.wanted.is_empty() || length == 0 || offset >= image.len() as u64 {
+            return;
+        }
+        let pieces = image.len().div_ceil(DiskPrint::PIECE);
+        let seen = self.seen.entry(disk).or_default();
+        seen.resize(pieces, false);
+        let first = offset as usize / DiskPrint::PIECE;
+        let last = (offset as usize).saturating_add(length - 1) / DiskPrint::PIECE;
+        for number in first..=last.min(pieces - 1) {
+            if std::mem::replace(&mut seen[number], true) {
+                continue;
+            }
+            let start = number * DiskPrint::PIECE;
+            let data = &image[start..(start + DiskPrint::PIECE).min(image.len())];
+            let piece = DiskPiece {
+                disk,
+                piece: number as u32,
+                hash: content_hash(data),
+            };
+            if self.wanted.contains(&piece) && !self.kept.contains_key(&piece) {
+                self.kept.insert(piece, data.to_vec());
+                self.new.push(piece);
+            }
+        }
+    }
+
+    /// The pieces kept since the last call, to store them where they outlive
+    /// the machine. They stay here too.
+    pub fn take_new(&mut self) -> Vec<(DiskPiece, &[u8])> {
+        let new = std::mem::take(&mut self.new);
+        let kept = &self.kept;
+        let found = new.into_iter();
+        found
+            .filter_map(|piece| Some((piece, kept.get(&piece)?.as_slice())))
+            .collect()
+    }
+
+    /// Forget the data of pieces that are stored elsewhere and can be given
+    /// back with [`Self::give`]
+    pub fn forget_stored(&mut self) {
+        let new: HashSet<_> = self.new.iter().copied().collect();
+        self.kept.retain(|piece, _| new.contains(piece));
+    }
+
+    /// Give back a piece that was stored elsewhere. It is not taken if it is
+    /// not what its name says.
+    pub fn give(&mut self, piece: DiskPiece, data: Vec<u8>) -> bool {
+        let right = content_hash(&data) == piece.hash;
+        if right {
+            self.kept.entry(piece).or_insert(data);
+        }
+        right
+    }
+
+    /// What a piece held, if it is kept
+    pub fn kept(&self, piece: &DiskPiece) -> Option<&[u8]> {
+        self.kept.get(piece).map(Vec::as_slice)
     }
 }
 
@@ -333,6 +472,60 @@ pub fn allow_holes(_: &File) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pieces_are_kept_before_they_are_written_over() {
+        let piece = DiskPrint::PIECE;
+        let mut disk = vec![1u8; piece * 2 + 100];
+        let print = DiskPrint::of(&disk);
+        let mut keeper = PieceKeeper::default();
+        // Nothing is wanted yet
+        keeper.before_write(0, &disk, 0, 10);
+        assert!(keeper.take_new().is_empty());
+
+        keeper.want(DiskPiece::of_print(0, &print));
+        // A write over the border of the second and the last, short piece
+        let at = piece * 2 - 1;
+        keeper.before_write(0, &disk, at as u64, 2);
+        disk[at..at + 2].fill(9);
+        let new = keeper.take_new();
+        let numbers: Vec<_> = new
+            .iter()
+            .map(|(piece, data)| (piece.piece, data.len()))
+            .collect();
+        assert_eq!(numbers, [(1, piece), (2, 100)]);
+        assert!(new.iter().all(|(_, data)| data.iter().all(|v| *v == 1)));
+        // Not again, and not what is not as in the print any more
+        keeper.before_write(0, &disk, at as u64, 2);
+        assert!(keeper.take_new().is_empty());
+
+        // Stored elsewhere, they can be forgotten and given back
+        let second = DiskPiece::of_print(0, &print).nth(1).unwrap();
+        assert!(keeper.kept(&second).is_some());
+        keeper.forget_stored();
+        assert!(keeper.kept(&second).is_none());
+        assert!(!keeper.give(second, vec![2; piece]));
+        assert!(keeper.give(second, vec![1; piece]));
+        assert_eq!(keeper.kept(&second).map(<[u8]>::len), Some(piece));
+
+        // A piece of another disk at the same place is another piece
+        keeper.before_write(1, &vec![1u8; piece], 0, 1);
+        assert!(keeper.take_new().is_empty());
+    }
+
+    #[test]
+    fn a_piece_has_a_file_name() {
+        let piece = DiskPiece {
+            disk: 1,
+            piece: 0x1F,
+            hash: 0xABCD,
+        };
+        let name = piece.file_name();
+        assert_eq!(name, "1-00001f-000000000000abcd");
+        assert_eq!(DiskPiece::from_file_name(&name), Some(piece));
+        assert_eq!(DiskPiece::from_file_name("1-1f-abcd"), None);
+        assert_eq!(DiskPiece::from_file_name("state1.json"), None);
+    }
     use std::path::PathBuf;
 
     fn test_file(name: &str, data: &[u8]) -> PathBuf {

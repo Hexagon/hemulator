@@ -4,7 +4,7 @@ use crate::storage;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -15,6 +15,10 @@ pub const SAVE_SLOTS: usize = 5;
 
 /// Battery RAM of a game, in its folder in [`GameSaves::saves_dir`]
 pub const SAVE_RAM_FILE: &str = "saveram.srm";
+
+/// Folder with what the hard disks of a PC held when its states were saved,
+/// in the pieces that were written over since
+const PIECES_DIR: &str = "disk";
 
 /// Up to version 0.0.40-3 all slots were in this file.
 const OLD_FILE: &str = "states.json";
@@ -135,6 +139,43 @@ impl GameSaves {
         storage::write_atomic(&self.slot_path(slot), state)
     }
 
+    /// The states of all slots that are used
+    pub fn states(&self) -> Vec<Vec<u8>> {
+        let slots = Self::slots();
+        slots
+            .filter_map(|slot| fs::read(self.slot_path(slot)).ok())
+            .collect()
+    }
+
+    fn pieces_dir(&self) -> PathBuf {
+        self.dir.join(PIECES_DIR)
+    }
+
+    /// Keep a piece of a hard disk that a save state of a PC needs
+    pub fn store_piece(&self, name: &str, data: &[u8]) -> io::Result<()> {
+        let path = self.pieces_dir().join(name);
+        if path.exists() {
+            return Ok(());
+        }
+        storage::write_atomic(&path, data)
+    }
+
+    pub fn piece(&self, name: &str) -> Option<Vec<u8>> {
+        fs::read(self.pieces_dir().join(name)).ok()
+    }
+
+    /// Remove the pieces that no state needs any more
+    pub fn keep_only_pieces(&self, needed: &HashSet<String>) {
+        let Ok(files) = fs::read_dir(self.pieces_dir()) else {
+            return;
+        };
+        for file in files.flatten() {
+            if !needed.contains(file.file_name().to_string_lossy().as_ref()) {
+                let _ = fs::remove_file(file.path());
+            }
+        }
+    }
+
     pub fn load(&self, slot: u8) -> Result<Vec<u8>, String> {
         fs::read(self.slot_path(slot)).map_err(|e| match e.kind() {
             ErrorKind::NotFound => format!("slot {slot} is empty"),
@@ -164,6 +205,31 @@ mod tests {
         let hash = GameSaves::rom_hash(b"test rom data");
         assert_eq!(hash.len(), 64);
         assert_eq!(hash, GameSaves::rom_hash(b"test rom data"));
+    }
+
+    #[test]
+    fn pieces_of_a_hard_disk_are_kept_until_no_state_needs_them() {
+        let dir = storage::test_dir("pieces");
+        let saves = GameSaves::in_dir(dir.join("pc"));
+        assert!(saves.states().is_empty());
+        saves.save(2, b"two").unwrap();
+        saves.save(4, b"four").unwrap();
+        assert_eq!(saves.states(), [b"two".to_vec(), b"four".to_vec()]);
+
+        assert_eq!(saves.piece("0-a"), None);
+        saves.keep_only_pieces(&HashSet::new());
+        saves.store_piece("0-a", b"first").unwrap();
+        saves.store_piece("0-b", b"second").unwrap();
+        // What is there is not written again
+        saves.store_piece("0-a", b"other").unwrap();
+        assert_eq!(saves.piece("0-a"), Some(b"first".to_vec()));
+
+        saves.keep_only_pieces(&HashSet::from(["0-b".to_string()]));
+        assert_eq!(saves.piece("0-a"), None);
+        assert_eq!(saves.piece("0-b"), Some(b"second".to_vec()));
+        // The states are not pieces
+        assert_eq!(saves.states().len(), 2);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

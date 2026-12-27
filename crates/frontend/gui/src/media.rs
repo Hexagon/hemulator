@@ -351,6 +351,7 @@ pub fn flush_disk_images(
     only: Option<&str>,
 ) -> Vec<String> {
     let mut log = Vec::new();
+    log.extend(store_disk_pieces(sys, runtime_state).err());
     for mp in sys.mount_points() {
         if only.is_some_and(|o| o != mp.id) {
             continue;
@@ -404,6 +405,16 @@ fn save_medium(
     })
 }
 
+/// Before a hard disk of a PC is saved: store what its save states need of the
+/// disk as it was
+fn store_disk_pieces(sys: &mut EmulatorSystem, runtime_state: &RuntimeState) -> Result<(), String> {
+    if !matches!(sys, EmulatorSystem::PC(_)) {
+        return Ok(());
+    }
+    let owner = crate::pc_state_owner(runtime_state);
+    crate::store_pc_disk_pieces(sys, owner.as_deref())
+}
+
 /// How often changed media are saved while a system runs
 const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -413,6 +424,7 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// [`flush_disk_images`] only.
 fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
     let mut errors = Vec::new();
+    errors.extend(store_disk_pieces(sys, runtime_state).err());
     for mp in sys.mount_points() {
         let Some(path) = runtime_state.get_mount(&mp.id).cloned() else {
             continue;
