@@ -2,6 +2,36 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.46](https://github.com/Hexagon/hemulator/releases/tag/v0.0.46) - 2026-12-27
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.46 -->
+
+### What's Changed
+#### New features
+* PC: start from a CD, and Windows 98 uses its hard disk driver by @Oliodh in https://github.com/Hexagon/hemulator/pull/1109
+* Export and import projects as packages by @Hexagon in https://github.com/Hexagon/hemulator/pull/1147
+* PC: machine types that decide the hardware and the BIOS by @Hexagon in https://github.com/Hexagon/hemulator/pull/1162
+* PC: BIOS functions for systems up to Windows XP and Linux by @Hexagon in https://github.com/Hexagon/hemulator/pull/1166
+* PC: faster disks and CDs with DMA, and a PS/2 mouse, on the machine types with PCI by @Hexagon in https://github.com/Hexagon/hemulator/pull/1171
+* PC: machine type "Pentium with ACPI", for Windows 2000 and XP (untested) and Linux by @Hexagon in https://github.com/Hexagon/hemulator/pull/1172
+#### Bug fixes
+* hemu --version: list all systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1113
+* Super Mario Kart shows its tracks, and each N64 controller has a Controller Pak by @Oliodh in https://github.com/Hexagon/hemulator/pull/1124
+* PC: BIOS functions use the lower half of SI, DI and BX, so more CDs start by @Hexagon in https://github.com/Hexagon/hemulator/pull/1126
+* NES homebrew can save on UNROM 512 cartridges, and PC programs get the right answers about the CD drive by @Oliodh in https://github.com/Hexagon/hemulator/pull/1141
+* PC: Pentium models have the CR4 register by @Hexagon in https://github.com/Hexagon/hemulator/pull/1150
+* PC: do not lose a disk interrupt when the CD-ROM drive also asks for one by @Hexagon in https://github.com/Hexagon/hemulator/pull/1151
+* PC Engine: run homebrew cards with 2 MB by @Hexagon in https://github.com/Hexagon/hemulator/pull/1160
+* Game Boy Advance games are as loud as other systems, and no longer clip by @Oliodh in https://github.com/Hexagon/hemulator/pull/1153
+* Atari 2600: keep high scores that FA2 cartridges save by @Hexagon in https://github.com/Hexagon/hemulator/pull/1168
+* PC Engine: raise the volume toward that of the other systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1170
+#### Documentation
+* Docs: when to change Start from during Windows 95 Setup by @Hexagon in https://github.com/Hexagon/hemulator/pull/1121
+* Docs: Windows 95 can be installed with the 3D card in place by @Hexagon in https://github.com/Hexagon/hemulator/pull/1159
+* Docs: tick the sound box in Windows 95 Setup by @Hexagon in https://github.com/Hexagon/hemulator/pull/1167
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.45...v0.0.46
+
 ## [v0.0.45](https://github.com/Hexagon/hemulator/releases/tag/v0.0.45) - 2026-12-26
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.45 -->
