@@ -140,6 +140,32 @@ impl Call {
     }
 }
 
+/// Instructions with a helper of their own: the memory accesses that native
+/// code cannot do itself most often.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Memory {
+    Lw,
+    Lhu,
+    Sh,
+    Sw,
+    Cache,
+}
+
+impl Memory {
+    const COUNT: usize = Memory::Cache as usize + 1;
+
+    fn of(w: u32) -> Option<Self> {
+        Some(match w >> 26 {
+            0x23 => Memory::Lw,
+            0x25 => Memory::Lhu,
+            0x29 => Memory::Sh,
+            0x2B => Memory::Sw,
+            0x2F => Memory::Cache,
+            _ => return None,
+        })
+    }
+}
+
 /// Code to compile: instructions as the instruction cache has them.
 pub(crate) struct Region {
     pc: u32,
@@ -354,8 +380,10 @@ impl Native {
             off,
             table: self.table.as_ptr() as usize,
             instruction_stub: stubs.instruction,
+            memory_stubs: stubs.memory,
             fill_stub: stubs.fill,
             instruction: instruction::<B> as *const () as usize,
+            memory: memory_helpers::<B>(),
             quick: quick_helpers::<B>(),
         };
         let compiler = Compiler::start("vr4300-jit", CODE_SPACE, move |space, region| {
@@ -507,9 +535,11 @@ struct Stubs {
     enter: Enter,
     /// Stands in for a region where there is none: ends native code.
     miss: usize,
-    /// [`instruction`] and [`fill`] for use on rarely taken paths, where the
-    /// code around the call wants to keep its registers.
+    /// [`instruction`], [`memory_helpers`] and [`fill`] for use on rarely
+    /// taken paths, where the code around the call wants to keep its
+    /// registers.
     instruction: usize,
+    memory: [usize; Memory::COUNT],
     fill: usize,
 }
 
@@ -543,10 +573,18 @@ impl Stubs {
             })
         };
         let instruction = keep_registers(instruction::<B> as *const () as usize)?;
+        let mut memory = Vec::with_capacity(Memory::COUNT);
+        for helper in memory_helpers::<B>() {
+            memory.push(keep_registers(helper)?);
+        }
         let fill = keep_registers(fill::<B> as *const () as usize)?;
 
         if !space.finish() {
             return None;
+        }
+        let mut addresses = [0; Memory::COUNT];
+        for (address, stub) in addresses.iter_mut().zip(memory) {
+            *address = space.address(stub)?;
         }
         // SAFETY: finished code with the signature of `Enter`.
         let enter = unsafe { std::mem::transmute::<usize, Enter>(space.address(enter)?) };
@@ -555,6 +593,7 @@ impl Stubs {
             enter,
             miss: space.address(miss)?,
             instruction: space.address(instruction)?,
+            memory: addresses,
             fill: space.address(fill)?,
             _space: space,
         })
@@ -570,9 +609,12 @@ struct Env {
     table: usize,
     /// See [`Stubs`].
     instruction_stub: usize,
+    memory_stubs: [usize; Memory::COUNT],
     fill_stub: usize,
     /// [`instruction`].
     instruction: usize,
+    /// Helpers for [`Memory`] instructions.
+    memory: [usize; Memory::COUNT],
     /// Helpers for [`Quick`] operations.
     quick: [usize; Quick::COUNT],
 }
@@ -589,8 +631,11 @@ struct Offsets {
     itlb: i32,
     /// Numbers of the contents of the instruction cache lines.
     ids: i32,
-    /// `page` and `dirty` of the first data cache line, and its bytes.
+    /// `page`, `tag`, `valid` and `dirty` of the first data cache line, and
+    /// its bytes.
     page: i32,
+    tag: i32,
+    valid: i32,
     dirty: i32,
     data: i32,
     link_left: i32,
@@ -616,6 +661,8 @@ impl Offsets {
             itlb: at(offset_of!(Vr4300<B>, itlb)),
             ids: at(offset_of!(Vr4300<B>, icache) + offset_of!(ICache, ids)),
             page: at(tags + offset_of!(DTag, page)),
+            tag: at(tags + offset_of!(DTag, tag)),
+            valid: at(tags + offset_of!(DTag, valid)),
             dirty: at(tags + offset_of!(DTag, dirty)),
             data: at(offset_of!(Vr4300<B>, dcache) + offset_of!(DCache, data)),
             link_left: at(link + offset_of!(Link, left)),
@@ -645,6 +692,27 @@ unsafe extern "C" fn instruction<B: Vr4300Bus>(cpu: *mut u8, left: i64, call: u6
 /// [`Vr4300::native_fill`] for native code. Bit 0 of `pc` marks a delay slot.
 unsafe extern "C" fn fill<B: Vr4300Bus>(cpu: *mut u8, left: i64, pc: u64, id: u64) -> i64 {
     cpu_at::<B>(cpu).native_fill(left, pc & !1, pc & 1 != 0, id as u32)
+}
+
+/// Addresses of [`Vr4300::native_memory`] for each instruction.
+fn memory_helpers<B: Vr4300Bus>() -> [usize; Memory::COUNT] {
+    let mut table = [0; Memory::COUNT];
+    macro_rules! helpers {
+        ($($op:ident)*) => {$({
+            unsafe extern "C" fn memory<B: Vr4300Bus>(
+                cpu: *mut u8,
+                left: i64,
+                call: u64,
+                pc: u64,
+            ) -> i64 {
+                cpu_at::<B>(cpu).native_memory(Memory::$op, left, Call::unpack(call), pc)
+            }
+            table[Memory::$op as usize] = memory::<B> as *const () as usize;
+        })*};
+    }
+    helpers!(Lw Lhu Sh Sw Cache);
+    debug_assert!(table.iter().all(|f| *f != 0));
+    table
 }
 
 /// Addresses of [`Vr4300::native_quick`] for each operation.
