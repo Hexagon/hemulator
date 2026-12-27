@@ -39,6 +39,18 @@ pub struct Opened {
 pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     let path = absolute(path);
     let project = HemuProject::load(&path).map_err(|e| e.to_string())?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    build(project, dir, Some(&path), settings)
+}
+
+/// [`open`] for a project that has been read. `path` is its file, if it has one. Without
+/// it, this is a machine that the user has set up here.
+pub fn build(
+    project: HemuProject,
+    dir: &Path,
+    path: Option<&Path>,
+    settings: &Settings,
+) -> Result<Opened, String> {
     let mut problems = Vec::new();
     if project.version > VERSION {
         problems.push("Made by a newer version of Hemulator, some settings may be missing".into());
@@ -55,7 +67,7 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     let mut sys = create_system(system, &settings);
     machine::model_of_project(&project, &sys)?;
     let mut values = machine::of_project(&project);
-    if !settings.allows_local_network(&path) {
+    if path.is_some_and(|path| !settings.allows_local_network(path)) {
         let closed = &mut runtime_state.closed_local_network;
         problems.extend(machine::close_local_network(&mut values, closed));
     }
@@ -63,17 +75,11 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     let errors = errors.into_iter();
     problems.extend(errors.map(|e| format!("Machine setting not used: {e}")));
 
-    let rom_hash = mount_files(
-        &project,
-        path.parent().unwrap_or(Path::new(".")),
-        &mut sys,
-        &mut runtime_state,
-        &mut problems,
-    );
+    let rom_hash = mount_files(&project, dir, &mut sys, &mut runtime_state, &mut problems);
     sys.update_post_screen();
     runtime_state.input_override = project.input;
     runtime_state.display_filter = project.display.as_ref().map(|d| d.display_filter);
-    runtime_state.current_project_path = Some(path);
+    runtime_state.current_project_path = path.map(Path::to_path_buf);
     Ok(Opened {
         sys,
         runtime_state,

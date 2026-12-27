@@ -16,7 +16,7 @@ use super::{side_bar, theme};
 use crate::commands::Command;
 use crate::settings::{Panels, ScalingMode, SidePanel};
 use egui::{CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup};
-use egui_dock::DockArea;
+use egui_dock::{DockArea, DockState};
 
 fn fill(color: Color32) -> Frame {
     Frame::new().fill(color)
@@ -91,6 +91,27 @@ impl EguiApp {
         let tab = Tab::Machine(view.id);
         self.machines.push(view);
         self.dock_layout.show_tab(tab);
+    }
+
+    /// Replace all machines, by those of the last time the program ran.
+    pub fn set_machines(
+        &mut self,
+        views: Vec<MachineView>,
+        mut layout: DockState<Tab>,
+        active: MachineId,
+    ) {
+        layout.retain_tabs(|tab| match tab {
+            Tab::Machine(id) => views.iter().any(|view| view.id == *id),
+            _ => true,
+        });
+        self.dock_layout.main_state = layout;
+        // Each one has a tab, whatever the file says.
+        let active = views.iter().find(|view| view.id == active);
+        let active = active.or(views.first()).map(|view| view.id);
+        for id in views.iter().map(|view| view.id).chain(active) {
+            self.dock_layout.show_tab(Tab::Machine(id));
+        }
+        self.machines = views;
     }
 
     /// Go to an empty tab, if there is one.

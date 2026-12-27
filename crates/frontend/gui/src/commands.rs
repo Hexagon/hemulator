@@ -68,6 +68,7 @@ pub enum Command {
     ConfigureInput,
 
     Settings,
+    ToggleReopenMachines,
     ShowHelp,
     OpenDataFolder,
     About,
@@ -107,7 +108,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 33] = [
+pub static COMMANDS: [Entry; 34] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -155,6 +156,12 @@ pub static COMMANDS: [Entry; 33] = [
         Needs::Nothing,
         "Settings",
         "Display, sound, input and window",
+    ),
+    entry(
+        Command::ToggleReopenMachines,
+        Needs::Nothing,
+        "Open Last Machines at Start",
+        "Let the next start open the machines that are open now, or not",
     ),
     entry(Command::Exit, Needs::Nothing, "Exit", "Quit the emulator"),
     entry(

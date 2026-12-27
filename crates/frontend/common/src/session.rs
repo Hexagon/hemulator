@@ -6,7 +6,7 @@
 //! sound.
 
 use crate::frame_pacing;
-use crate::hemu_project::DisplaySettings;
+use crate::hemu_project::{absolute, DisplaySettings, HemuProject};
 use crate::loader::{self, Request};
 use crate::media::{self, flush_disk_images, MediaFiles, Update};
 use crate::rom_detect::SystemType;
@@ -89,6 +89,16 @@ pub struct OpenedProject {
     pub display: Option<DisplaySettings>,
     /// What could not be restored, for the user
     pub problems: Vec<String>,
+}
+
+/// A machine that is to be there the next time the program starts, also if it has not
+/// been saved as a project
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedMachine {
+    /// The machine as it was, with absolute paths
+    project: HemuProject,
+    /// The file of its project
+    path: Option<PathBuf>,
 }
 
 /// What [`Session::set_options`] did
@@ -254,6 +264,39 @@ impl Session {
             display: opened.display,
             problems: opened.problems,
         })
+    }
+
+    /// What [`Self::reopen`] needs to build the machine again
+    pub fn describe(&self, settings: &Settings) -> SavedMachine {
+        let dir = Path::new(".");
+        let mut project = project::capture(&self.sys, &self.runtime, settings, (0, 0), dir);
+        for file in project.mounts.values_mut() {
+            *file = absolute(Path::new(file)).to_string_lossy().into_owned();
+        }
+        if self.runtime.display_filter.is_none() {
+            project.display = None;
+        }
+        SavedMachine {
+            project,
+            path: self.runtime.current_project_path.clone(),
+        }
+    }
+
+    /// Build a machine from an earlier run of the program. It has just been turned on.
+    /// Returns what could not be restored, for the user.
+    pub fn reopen(
+        &mut self,
+        saved: SavedMachine,
+        settings: &Settings,
+    ) -> Result<Vec<String>, String> {
+        self.save_media();
+        let path = saved.path.as_deref();
+        let opened = project::build(saved.project, Path::new("."), path, settings)?;
+        self.sys = opened.sys;
+        self.runtime = opened.runtime_state;
+        self.rom_hash = opened.rom_hash;
+        self.loaded = true;
+        Ok(opened.problems)
     }
 
     /// Save the machine as a project, which it belongs to from now on. `window` is the
@@ -570,6 +613,20 @@ mod tests {
         session.runtime.stopped = true;
         session.benchmark = true;
         assert!(session.run(|_| panic!()).is_none());
+    }
+
+    #[test]
+    fn a_machine_is_built_again_from_its_description() {
+        let settings = Settings::default();
+        let session = nes();
+        let text = serde_json::to_string(&session.describe(&settings)).unwrap();
+        let mut again = Session::new();
+        let saved = serde_json::from_str(&text).unwrap();
+        assert!(again.reopen(saved, &settings).unwrap().is_empty());
+        assert_eq!(again.rom_hash, session.rom_hash);
+        assert_eq!(again.title(), "test");
+        assert!(again.can_run() && again.runtime.current_project_path.is_none());
+        assert!(again.runtime.display_filter.is_none());
     }
 
     #[test]

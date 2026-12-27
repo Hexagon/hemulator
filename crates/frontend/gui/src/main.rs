@@ -10,7 +10,7 @@ pub mod snapshot;
 mod system_adapter;
 pub mod window_backend;
 
-use egui_ui::{EguiApp, MachineView, Tab};
+use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
     archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
@@ -1650,6 +1650,7 @@ fn main() {
     egui_app.show_panels(settings.panels);
     egui_app.show_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
+    egui_app.menu_bar.reopen_machines = settings.reopen_machines;
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
     // Initialize menu bar display filter state from settings
@@ -1678,10 +1679,22 @@ fn main() {
             std::process::exit(1);
         })
     };
-    let mut machines = vec![start_machine(0, session)];
-    machines[0].activate();
-    let mut active = 0; // Its id
-    let mut next_id = 1;
+    // Those of the last time, unless the user has asked for something to start with
+    let keep_tabs =
+        !cli_args.no_gui && !load_failed && !session.loaded && package_to_open.is_none();
+    let mut machines = Vec::new();
+    if keep_tabs && settings.reopen_machines {
+        machines = machines::reopen_tabs(&mut egui_app, &settings, &audio);
+    }
+    if machines.is_empty() {
+        machines.push(start_machine(0, session));
+        machines[0].activate();
+    }
+    // Its id. There is no such machine yet when the last ones have been opened.
+    let mut active = if machines[0].waits { MachineId::MAX } else { 0 };
+    let ids = machines.iter().map(|machine| machine.id);
+    let mut next_id = ids.max().unwrap_or(0) + 1;
+    let mut tabs_changed = false;
 
     let mut last_frame = Instant::now();
     let mut idle = frame_pacing::Idle::default();
@@ -1729,6 +1742,7 @@ fn main() {
     // Main event loop with egui
     loop {
         for id in egui_app.take_closed() {
+            tabs_changed = true;
             if let Some(place) = machines.iter().position(|machine| machine.id == id) {
                 for line in machines.remove(place).runner.close() {
                     egui_app.tab_manager.add_log(line);
@@ -1745,6 +1759,13 @@ fn main() {
             machines.push(start_machine(next_id, session));
             egui_app.add_machine(view);
             next_id += 1;
+            tabs_changed = true;
+        }
+        if std::mem::take(&mut tabs_changed) && keep_tabs {
+            // Also here, in case the program does not end as it should
+            if let Err(e) = machines::save_tabs(&machines, &mut egui_app, &settings) {
+                egui_app.tab_manager.add_log(e);
+            }
         }
 
         let chosen = egui_app.chosen_machine().unwrap_or(active);
@@ -2368,6 +2389,20 @@ fn main() {
                     egui_app
                         .status_bar
                         .set_message(format!("Filter: {}", filter.name()));
+                }
+                Command::ToggleReopenMachines => {
+                    settings.reopen_machines = !settings.reopen_machines;
+                    egui_app.menu_bar.reopen_machines = settings.reopen_machines;
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
+                    let does = if settings.reopen_machines {
+                        "opens"
+                    } else {
+                        "does not open"
+                    };
+                    let message = format!("The next start {does} the machines again");
+                    egui_app.status_bar.set_message(message);
                 }
                 Command::Settings => egui_app.tab_manager.show_tab(Tab::Settings),
                 Command::CommandPalette => egui_app.command_palette.toggle(),
@@ -3366,6 +3401,11 @@ fn main() {
     }
 
     // Persist guest writes to mounted disk images before exiting.
+    if keep_tabs {
+        if let Err(e) = machines::save_tabs(&machines, &mut egui_app, &settings) {
+            eprintln!("The open machines were not saved: {e}");
+        }
+    }
     for machine in machines {
         for line in machine.runner.close() {
             println!("{}", line);
