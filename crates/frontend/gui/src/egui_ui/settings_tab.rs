@@ -18,13 +18,14 @@ enum Setting {
     Mouse,
     MouseSpeed,
     Buttons,
+    InterfaceSize,
     SidePanel,
     Reopen,
     DataFolder,
 }
 
 /// Group, name, description, and other words that find it
-const SETTINGS: [(Setting, &str, &str, &str, &str); 11] = [
+const SETTINGS: [(Setting, &str, &str, &str, &str); 12] = [
     (
         Setting::Filter,
         "Display",
@@ -68,6 +69,13 @@ const SETTINGS: [(Setting, &str, &str, &str, &str); 11] = [
         "Keys and gamepads",
         "Which keys and buttons the emulated controllers have, and the key for shortcuts.",
         "keyboard controller joystick bindings mapping host player",
+    ),
+    (
+        Setting::InterfaceSize,
+        "Window",
+        "Size",
+        "Texts and controls of this window. The picture of the machine stays as it is.",
+        "zoom scale font big small dpi",
     ),
     (
         Setting::SidePanel,
@@ -223,6 +231,23 @@ fn control(
         Setting::Buttons => {
             let clicked = ui.button("Configure...").clicked();
             clicked.then_some(Command::ConfigureInput)
+        }
+        Setting::InterfaceSize => {
+            let mut picked = None;
+            ComboBox::from_id_salt("interface_size")
+                .selected_text(format!("{} %", menu.interface_size))
+                .show_ui(ui, |ui| {
+                    for size in [80, 90, 100, 110, 125, 150, 175, 200] {
+                        let text = format!("{size} %");
+                        if ui
+                            .selectable_label(menu.interface_size == size, text)
+                            .clicked()
+                        {
+                            picked = Some(Command::SetInterfaceSize(size));
+                        }
+                    }
+                });
+            picked
         }
         Setting::SidePanel => {
             let mut on = menu.side_panel != SidePanel::Hidden;

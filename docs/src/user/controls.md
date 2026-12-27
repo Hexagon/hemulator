@@ -400,6 +400,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+Shift+P | Command palette |
 | Ctrl+B | Show or hide the side panel |
 | Ctrl+J | Show or hide the inspector |
+| F6 | Use the window with the keyboard: Tab goes on, Enter chooses, Esc gives the keys back to the machine |
 | Ctrl+, | Settings |
 | Ctrl+L | Library |
 | Ctrl+T | New tab |

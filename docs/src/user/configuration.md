@@ -10,17 +10,22 @@ nav_order: 3
 
 ## The Window
 
+![A Super Nintendo game and a PC with FreeDOS beside each other in Hemulator](/img/window-tabs.png)
+
 - **Icons at the left edge**: open the [library](#library), the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
 - **Side panel**: the media and the hardware of the machine, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width
 - **Tabs**: one for each [machine](#several-machines), and one for the settings when they are open. Drag a tab to put it beside another one
 - **Search** in the menu bar (Ctrl+Shift+P): finds commands, systems, filters and recent games
-- **Settings** (Ctrl+,): display, sound, input and window, with a search
+- **Settings** (Ctrl+,): display, sound, input and window, with a search. **Size** makes the texts and controls of the window bigger or smaller
+- **Keyboard**: F6 (with the [host key](controls.md) on computers) gives the keys to the window. Tab goes on, Enter chooses, and Esc gives the keys back to the machine
 
 In fullscreen without menus only the picture is shown.
 
 ### Library
 
 **File → Library** (Ctrl+L) shows the games and projects that you used last, and those in the folders that you add to it. Click one to open it.
+
+![The library with free homebrew games](/img/window-library.png)
 
 - **Add Folder...** looks for games in a folder and the folders in it. The system is found from the contents of each file, also for games in zip archives. Programs for DOS are left out, except when they are in a project
 - **Pictures** are from the last time you played a game here. Hemulator does not download any
@@ -43,6 +48,8 @@ Each game, project or system that you open gets a tab of its own. An empty tab i
 ## Inspector Panel
 
 The Inspector is a panel with debugging tools for the active machine. Show or hide it with Ctrl+J, the icon at the left edge or **View → Inspector**. It is below the picture; **View → Inspector Beside the Picture** moves it to the right of it, where it gets more height.
+
+![The Inspector beside the picture, with registers and disassembly](/img/window-inspector.png)
 
 The Inspector provides several tabs with debugging information:
 

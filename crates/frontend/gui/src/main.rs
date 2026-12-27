@@ -1659,6 +1659,8 @@ fn main() {
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.reopen_machines = settings.reopen_machines;
     egui_app.menu_bar.inspector_beside = settings.inspector_beside;
+    egui_app.menu_bar.interface_size = settings.interface_size;
+    egui_backend.set_interface_size(settings.interface_size);
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
     // Initialize menu bar display filter state from settings
@@ -2595,6 +2597,15 @@ fn main() {
                             "Fullscreen disabled"
                         };
                         egui_app.status_bar.set_message(msg.to_string());
+                    }
+                }
+                Command::FocusPanels => egui_backend.focus_interface(),
+                Command::SetInterfaceSize(size) => {
+                    settings.interface_size = size;
+                    egui_app.menu_bar.interface_size = size;
+                    egui_backend.set_interface_size(size);
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
                     }
                 }
                 Command::MoveInspector => {
