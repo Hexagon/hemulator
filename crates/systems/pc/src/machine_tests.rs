@@ -6,10 +6,12 @@ use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
 
 /// Each type with a processor that belongs in it
-const MACHINES: [(MachineType, CpuModel, u32); 8] = [
+const MACHINES: [(MachineType, CpuModel, u32); 9] = [
     (MachineType::Xt, CpuModel::Intel8088, 640),
     (MachineType::At, CpuModel::Intel80286, 1024),
+    // Not offered any more, but kept
     (MachineType::At, CpuModel::Intel80386, 8192),
+    (MachineType::Isa386, CpuModel::Intel80386, 8192),
     (MachineType::Pci486, CpuModel::Intel80486DX2, 8192),
     (MachineType::PciPentium, CpuModel::IntelPentiumMMX, 16384),
     (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX, 32768),
@@ -89,7 +91,10 @@ fn chips_answer_only_where_they_exist() {
         assert_eq!(bus.io_read(0xC6) == 0x34, has_at_chips, "{kind:?}: DMA");
         assert_eq!(bus.io_read(0x64) != 0xFF, has_at_chips, "{kind:?}: 8042");
         // Port 92h came with the PS/2.
-        let has_port_92 = !matches!(kind, MachineType::Xt | MachineType::At);
+        let has_port_92 = !matches!(
+            kind,
+            MachineType::Xt | MachineType::At | MachineType::Isa386
+        );
         assert_eq!(bus.io_read(0x92) != 0xFF, has_port_92, "{kind:?}: 92h");
 
         bus.io_write_dword(0xCF8, 0x8000_0000);
@@ -169,12 +174,12 @@ fn the_bios_has_the_functions_of_the_machine() {
         // Extended memory
         let (_, carry) = call(0x15, 0x8800, 0);
         assert_eq!(carry, kind == Xt, "{kind:?}");
-        let has_extensions = !matches!(kind, Xt | At);
+        let has_extensions = !matches!(kind, Xt | At | Isa386);
         let (ah, carry) = call(0x15, 0xE801, 0);
         assert_eq!((ah, carry) != NONE, has_extensions, "{kind:?}: E801h");
         let is_modern = kind.hardware(CpuModel::IntelPentium).modern_bios;
         let expected = match kind {
-            Xt | At => (1, true),
+            Xt | At | Isa386 => (1, true),
             Unrestricted => (0x30, false),
             _ => (0x21, false),
         };
@@ -270,7 +275,7 @@ fn the_rom_runs_on_an_8088() {
 #[test]
 fn dos_starts_on_every_type() {
     std::thread::scope(|scope| {
-        for config in &MACHINES[..5] {
+        for config in &MACHINES[..6] {
             scope.spawn(move || {
                 let (mut sys, _) = boot_to_prompt_with(machine(*config)).unwrap();
                 type_text(&mut sys, "echo hi\r");
@@ -292,7 +297,10 @@ fn a_cd_starts_only_where_the_bios_can() {
             .unwrap();
         sys.set_boot_priority(BootPriority::CdOnly);
         let starts = sys.cpu.bus().boot_disk().is_some();
-        let old = matches!(config.0, MachineType::Xt | MachineType::At);
+        let old = matches!(
+            config.0,
+            MachineType::Xt | MachineType::At | MachineType::Isa386
+        );
         assert_eq!(starts, !old, "{config:?}");
     }
 }
@@ -337,19 +345,13 @@ fn parts_follow_the_type() {
         ),
         (
             "Pci486",
-            [
-                "Intel80486DX4",
-                "65536",
-                "SVGA",
-                "Voodoo2",
-                "SoundBlaster16",
-            ],
+            ["Intel80486DX4", "65536", "SVGA", "None", "SoundBlaster16"],
         ),
         (
             "At",
-            ["Intel80386", "16384", "VGA", "None", "SoundBlaster16"],
+            ["Intel80286", "16384", "VGA", "None", "SoundBlaster16"],
         ),
-        ("Xt", ["Intel80188", "640", "VGA", "None", "None"]),
+        ("Xt", ["Intel8088", "640", "VGA", "None", "None"]),
         ("Pci486", ["Intel80486", "1024", "VGA", "None", "None"]),
         // Nothing is changed that does not have to be.
         (
@@ -789,6 +791,7 @@ fn a_monochrome_adapter_is_in_the_equipment() {
         (MachineType::Unrestricted, true),
         (MachineType::Xt, true),
         (MachineType::At, true),
+        (MachineType::Isa386, true),
         (MachineType::Pci486, false),
         (MachineType::PciPentium, false),
         (MachineType::AcpiPentium, false),
@@ -796,4 +799,40 @@ fn a_monochrome_adapter_is_in_the_equipment() {
         assert_eq!(machine.fits_video(VideoAdapterType::Mda), fits);
         assert_eq!(machine.fits_video(VideoAdapterType::Hercules), fits);
     }
+}
+
+/// Parts that version 0.0.47 offered stay in the machines that have them, until
+/// they are taken out.
+#[test]
+fn parts_that_are_not_offered_any_more_stay() {
+    for (machine, id, kept, instead) in [
+        ("Xt", "cpu_model", "Intel80186", "Intel8088"),
+        ("At", "cpu_model", "Intel80386", "Intel80286"),
+        ("Pci486", "accelerator", "Voodoo2", "None"),
+    ] {
+        let mut sys = PcSystem::new();
+        let offers = |sys: &PcSystem, value: &str| {
+            let options = sys.machine_options();
+            let option = options.iter().find(|o| o.id == id).unwrap();
+            let choice = option.choices.iter().find(|c| c.value == value).unwrap();
+            (option.value.clone(), choice.fits(Some(machine)))
+        };
+        sys.set_machine_option("machine_type", machine).unwrap();
+        assert!(!offers(&sys, kept).1, "{machine}");
+        // As a project does it when it opens
+        sys.set_machine_option(id, kept).unwrap();
+        sys.set_machine_option("machine_type", machine).unwrap();
+        sys.set_machine_option("memory_kb", "640").ok();
+        sys.reset();
+        assert_eq!(offers(&sys, kept), (kept.into(), true));
+        sys.set_machine_option(id, instead).unwrap();
+        assert_eq!(offers(&sys, kept), (instead.into(), false));
+    }
+
+    // A 386 in an AT goes along to its own motherboard.
+    let mut sys = PcSystem::new();
+    sys.set_machine_option("machine_type", "At").unwrap();
+    sys.set_machine_option("cpu_model", "Intel80386").unwrap();
+    sys.set_machine_option("machine_type", "Isa386").unwrap();
+    assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
 }

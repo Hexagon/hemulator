@@ -7,8 +7,8 @@
   os_reports.py check                     Fail if data, page, issue form and emulator disagree
 
 The data is docs/os-reports.json, in the order of the page. For each system: `needs`, what
-kind of PC it takes, `unfit`, the PC types that are too old for it, and `types`, what is known
-for each PC type. A type in neither has not been tried. Maintainers can edit the data for
+kind of PC it takes, `unfit`, the motherboards that are too old for it, and `types`, what is known
+for each motherboard. One in neither has not been tried. Maintainers can edit the data for
 what they have tested themselves. The answers of an issue are checked as in game_reports.py,
 and text from its free fields is never printed or stored.
 """
@@ -31,17 +31,18 @@ OPEN_REPORTS = (f"https://github.com/{g.REPO}/issues?q=is%3Aissue+is%3Aopen+"
 
 # The names in the emulator, with what is special about each
 TYPES = {
-    "XT": "8086 to 80188 and up to 640 KB of memory, for DOS.",
-    "AT": "80286 or 80386 and up to 16 MB of memory. It cannot start from a CD.",
-    "486 with PCI": "486 and up to 64 MB of memory. The presets for Windows 3.1 and "
-                    "Windows 95 use it.",
-    "Pentium with PCI": "Pentium or Pentium MMX and up to 128 MB of memory.",
-    "Pentium with ACPI": "Pentium or Pentium MMX and up to 256 MB of memory. The type for the "
-                         "newest systems.",
-    "Pentium with 440FX": "Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The type for "
-                          "SeaBIOS instead of the built-in BIOS.",
-    "Unrestricted": "Any processor with any parts. Projects from before there were PC types "
-                    "open with it.",
+    "IBM XT (8088)": "8088 and up to 640 KB of memory, for DOS.",
+    "IBM AT (80286)": "80286 and up to 16 MB of memory. It cannot start from a CD.",
+    "386 ISA": "80386 and up to 16 MB of memory. It cannot start from a CD.",
+    "486 PCI": "486 and up to 64 MB of memory. The presets for Windows 3.1 and "
+               "Windows 95 use it.",
+    "430VX (Pentium)": "Pentium or Pentium MMX and up to 128 MB of memory.",
+    "430TX (Pentium, ACPI)": "Pentium or Pentium MMX and up to 256 MB of memory. The choice for "
+                             "the newest systems.",
+    "440FX (external BIOS)": "Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The choice "
+                             "for SeaBIOS instead of the built-in BIOS.",
+    "Generic (no limits)": "Any processor with any parts. Projects from before there was a "
+                           "choice of motherboard open with it.",
 }
 STATUS = {"works": "✅ Works", "partly": "🟡 Partly", "fails": "❌ Does not start"}
 WAYS = {
@@ -56,7 +57,7 @@ def read_report(issue):
     get = lambda name: answers.get(name, "")
     report = {
         "name": g.clean_title(get("Operating system")),
-        "type": g.choice(get("PC type"), TYPES, "the PC type"),
+        "type": g.choice(get("Motherboard"), TYPES, "the motherboard"),
         "way": g.choice(get("How do you run it?"), WAYS, "the way to run it"),
         "result": g.choice(get("Does it work?"), g.RESULTS, "the result"),
         "version": g.clean_version(get("Hemulator version")),
@@ -142,7 +143,7 @@ def page(systems):
     return f"""---
 title: "Operating Systems"
 seo_title: "Operating Systems That Run on the PC | Hemulator"
-description: "Which versions of DOS, Windows, Linux and other operating systems run in Hemulator's PC emulator, for each PC type from XT to Pentium."
+description: "Which versions of DOS, Windows, Linux and other operating systems run in Hemulator's PC emulator, for each motherboard from the XT to Pentium."
 parent: "Game Compatibility"
 nav_order: {len(g.SYSTEMS) + 1}
 edit_url: ""
@@ -152,7 +153,7 @@ edit_url: ""
 
 # Operating Systems on the PC
 
-What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is chosen in **File → New PC...** and **View → Machine**. Choose it before you install: an installed system may not start on another type.
+What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which is chosen in **File → New PC...** and **View → Machine**. Choose it before you install: an installed system may not start on another one.
 
 **[Report an operating system]({NEW_REPORT})**, also when it runs well. Reports of problems [stay open]({OPEN_REPORTS}) until they are solved.
 
@@ -164,7 +165,7 @@ What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is
 
 </div>
 
-✅ works · 🟡 runs, with problems or only partly tested · ❌ does not start · ? not tested yet · – needs a newer PC than this type
+✅ works · 🟡 runs, with problems or only partly tested · ❌ does not start · ? not tested yet · – needs a newer PC than this
 
 **Version** below is the first version with that result, or the one in the newest report.
 
@@ -185,11 +186,11 @@ def check():
             raise Invalid(f"the name is not in its clean form, or is in the list twice: {name}")
         seen.add(g.title_key(name))
         if [t for t in TYPES if t in s["types"]] != list(s["types"]):
-            raise Invalid(f"{name}: a PC type is unknown or not in order")
+            raise Invalid(f"{name}: a motherboard is unknown or not in order")
         if not set(s["unfit"]) <= set(TYPES) - set(s["types"]):
-            raise Invalid(f"{name}: `unfit` has an unknown PC type, or one with a result")
+            raise Invalid(f"{name}: `unfit` has an unknown motherboard, or one with a result")
         if s["unfit"] and not s["needs"]:
-            raise Invalid(f"{name}: `needs` does not say why some PC types do not fit")
+            raise Invalid(f"{name}: `needs` does not say why some motherboards do not fit")
         for machine, t in s["types"].items():
             where = f"{name}, {machine}"
             if set(t) != {"status", "version", "note", "reports"}:
@@ -207,7 +208,7 @@ def check():
         raise Invalid(f"the choices in {FORM.name} are not those in os_reports.py")
     machines = re.findall(r'Self::\w+ => "([^"]+)"', MACHINES.read_text(encoding="utf-8"))
     if set(machines) != set(TYPES):
-        raise Invalid("the PC types are not those of the emulator")
+        raise Invalid("the motherboards are not those of the emulator")
     print(f"{len(systems)} operating systems, all in order")
 
 

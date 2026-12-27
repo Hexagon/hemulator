@@ -264,7 +264,8 @@ mod tests {
         // This one belongs to the game.
         assert_eq!(next["controllers1"], AUTOMATIC);
         let other = create_system(SystemType::Atari7800, &settings);
-        assert!(other.machine_options().iter().all(|o| o.value == "off"));
+        let new = create_system(SystemType::Atari7800, &Settings::default());
+        assert_eq!(other.machine_options(), new.machine_options());
     }
 
     #[test]

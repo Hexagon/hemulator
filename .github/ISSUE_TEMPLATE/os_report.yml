@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for trying an operating system and telling us how it went! One report for each system and PC type, please. The title can stay as it is.
+        Thanks for trying an operating system and telling us how it went! One report for each system and motherboard, please. The title can stay as it is.
 
         - **It works**: it is added to the [list of operating systems](https://hemulator.56k.guru/compatibility/operating-systems/), and this issue is closed.
         - **It has problems**: this issue stays open until they are solved.
@@ -23,16 +23,17 @@ body:
   - type: dropdown
     id: type
     attributes:
-      label: PC type
-      description: Shown as Machine type under View → Machine.
+      label: Motherboard
+      description: Shown under View → Machine. Version 0.0.47 and earlier call it Machine type, with [other names](https://hemulator.56k.guru/user/systems/pc/#motherboard).
       options:
-        - XT
-        - AT
-        - 486 with PCI
-        - Pentium with PCI
-        - Pentium with ACPI
-        - Pentium with 440FX
-        - Unrestricted
+        - IBM XT (8088)
+        - IBM AT (80286)
+        - 386 ISA
+        - 486 PCI
+        - 430VX (Pentium)
+        - 430TX (Pentium, ACPI)
+        - 440FX (external BIOS)
+        - Generic (no limits)
     validations:
       required: true
 

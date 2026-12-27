@@ -14,7 +14,7 @@ nav_order: 18
 
 ## What Runs
 
-The [list of operating systems](../../compatibility/operating-systems.md) shows what runs on each [machine type](#machine-type). In short:
+The [list of operating systems](../../compatibility/operating-systems.md) shows what runs on each [motherboard](#motherboard). In short:
 
 - **MS-DOS**: 6.22 installs from its floppies and boots from the hard disk; 3.3 and 6.21 boot. HIMEM.SYS, EMM386 (EMS and upper memory) and SMARTDRV work
 - **FreeDOS**
@@ -27,13 +27,13 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 
 **File → New PC...** sets up a PC in one go: the hardware, a new hard disk, and the floppy, CD or folder to install from. It is saved as a [project file](#project-files) with the hard disk beside it, and starts at once.
 
-| Preset | Hardware | Hard disk | Screen filter |
-|--------|----------|-----------|---------------|
-| **IBM XT** | XT: 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
-| **DOS gaming** | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
-| **Windows 3.1** | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
-| **Windows 95** | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
-| **Windows 95 3D** | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+| Preset | Motherboard | Hardware | Hard disk | Screen filter |
+|--------|-------------|----------|-----------|---------------|
+| **IBM XT** | IBM XT (8088) | 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
+| **DOS gaming** | 486 PCI | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
+| **Windows 3.1** | 486 PCI | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
+| **Windows 95** | 486 PCI | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+| **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 
 The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
 
@@ -83,43 +83,59 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem, network card, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the motherboard, processor, memory, video adapter, 3D card, sound card, modem, network card, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
-### Machine Type
+### Motherboard
 
-The machine type is the motherboard. It decides which parts fit, which chips there are and what the built-in BIOS can do, so that old programs find an old PC, and new systems a new one.
+The motherboard decides which parts fit, which chips there are and what the built-in BIOS can do, so that old programs find an old PC, and new systems a new one.
 
-| Machine type | Processor | Memory | Video | Also |
-|---|---|---|---|---|
-| **XT** | 8086 to 80188 | up to 640 KB | MDA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
-| **AT** | 80286, 80386 | 512 KB to 16 MB | MDA to VGA | Clock, IDE controller |
-| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off, DMA for the disks, PS/2 mouse |
-| **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
-| **Pentium with ACPI** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | As the Pentium with PCI, and ACPI: for Windows 2000 and XP, and Linux |
-| **Pentium with 440FX** | Pentium, Pentium MMX | 16 to 256 MB | SVGA | As the Pentium with PCI, with the chipset that [SeaBIOS](#use-another-bios) needs |
-| **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
+| Motherboard | Processor | Memory | Video | 3D card | Sound Blaster 16 | Network card | Mouse |
+|---|---|---|---|---|---|---|---|
+| **IBM XT (8088)** | 8088 | 256 to 640 KB | MDA to VGA | – | – | – | Serial |
+| **IBM AT (80286)** | 80286 | 512 KB to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
+| **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
+| **486 PCI** | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
+| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
+| **440FX (external BIOS)** | Pentium, Pentium MMX | 16 to 256 MB | SVGA | ✅ | ✅ | All | Serial, PS/2 |
+| **Generic (no limits)** | All | All | All | ✅ | ✅ | All | Serial |
 
-- The other lists only show what fits. When you change the type, a part that does not fit is replaced by the nearest one that does
-- **Unrestricted** is how the PC was before there were machine types. Projects from then open with it, and nothing in them changes. Keep it for a PC with an installed system: with another type, Windows can ask for new drivers
-- With [another BIOS](#use-another-bios), the type only decides the hardware
-- Systems from the late 1990s and later, such as Linux, need one of the types with PCI. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
-- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **Pentium with ACPI**
-- **Pentium with ACPI** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose the type before you install: Windows 2000 and XP may not start with another one
+What the built-in BIOS and the chips offer:
+
+| Motherboard | Clock | Disks | Start from CD | Power management | Up to v0.0.47 called |
+|---|---|---|---|---|---|
+| **IBM XT (8088)** | No: DOS asks for the date and time | Floppies and hard disks, no CD-ROM drive | – | – | XT |
+| **IBM AT (80286)** | ✅ | IDE | – | – | AT |
+| **386 ISA** | ✅ | IDE | – | – | AT, with an 80386 |
+| **486 PCI** | ✅ | IDE with DMA | ✅ | APM | 486 with PCI |
+| **430VX (Pentium)** | ✅ | IDE with DMA | ✅ | APM | Pentium with PCI |
+| **430TX (Pentium, ACPI)** | ✅ | IDE with DMA | ✅ | APM, ACPI | Pentium with ACPI |
+| **440FX (external BIOS)** | ✅ | IDE with DMA | ✅ | APM | |
+| **Generic (no limits)** | ✅ | IDE | ✅ | – | Unrestricted |
+
+- The other lists only show what fits. When you change the motherboard, a part that does not fit is replaced by the nearest one that does
+- A project from an earlier version keeps all its parts, also those that are not offered for its motherboard any more, such as a 3D card with a 486. Once you change such a part, it is not in the list again
+- **486 PCI** has the same chips on the PCI bus as the 430VX, which real 486 motherboards did not. The 440FX was made for the Pentium Pro, which Hemulator does not have, and is there for [SeaBIOS](#use-another-bios)
+- **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and nothing in them changes. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
+- With [another BIOS](#use-another-bios), the motherboard only decides the hardware
+- Systems from the late 1990s and later, such as Linux, need **486 PCI** or later. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
+- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **430TX (Pentium, ACPI)**
+- **430TX (Pentium, ACPI)** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose it before you install: Windows 2000 and XP may not start with another one
 
 ### Use Another BIOS
 
 The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file as **BIOS** under **View → Mount Points** and choose **Emulation → Reset**. Eject it to get HemuBIOS back.
 
-| BIOS | Machine type | Result |
+| BIOS | Motherboard | Result |
 |---|---|---|
-| [SeaBIOS](https://www.seabios.org/) 1.16.3, `bios.bin` or `bios-256k.bin` | **Pentium with 440FX** | Works: starts from floppy, hard disk and CD. Tested with FreeDOS, Windows 3.1, Windows 95 and Tiny Core Linux |
+| [SeaBIOS](https://www.seabios.org/) 1.16.3, `bios.bin` or `bios-256k.bin` | **440FX (external BIOS)** | Works: starts from floppy, hard disk and CD. Tested with FreeDOS, Windows 3.1, Windows 95 and Tiny Core Linux |
 | Bochs BIOS | Any | Does not work. It relies on details of the Bochs emulator that real hardware does not have |
 
-- A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the other machine types
+- A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the others
 - The BIOS file does the start-up test, the start screen, the keyboard and the disks. Power management and ACPI are only there if the BIOS brings them
 - An EGA, VGA or SVGA adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
 - **Start from** is stored in the clock memory the way SeaBIOS reads it. Another BIOS may have its own setup for that
-- An installed Windows can ask for new drivers when you change to **Pentium with 440FX**, since it is another motherboard
+- An installed Windows can ask for new drivers when you change to **440FX (external BIOS)**, since it is another motherboard
 
 ### Processor
 
@@ -149,7 +165,7 @@ The picture is made line by line, so colors, modes and scrolling can change in t
 
 ### 3D Card
 
-Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a machine type with PCI, or a 486 or later in an unrestricted machine.
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a motherboard for the Pentium, or a 486 or later in a generic PC.
 
 - **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
 - **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
@@ -195,7 +211,7 @@ The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulat
 Choose a card under **View → Machine → Network card**:
 
 - **NE2000 compatible** is an Ethernet card for the ISA bus, which DOS, Windows 3.11, Windows 95 and later, OS/2 and Linux have drivers for. You tell the driver its ports and interrupt. The XT has no slot for it
-- **Realtek RTL8029AS** is the same kind of card for the PCI bus, for the machine types with PCI. Systems with Plug and Play, such as Windows 95 and later and Linux, find it and set it up themselves
+- **Realtek RTL8029AS** is the same kind of card for the PCI bus, for the motherboards with PCI. Systems with Plug and Play, such as Windows 95 and later and Linux, find it and set it up themselves
 
 | | NE2000 compatible | Realtek RTL8029AS |
 |---|---|---|
@@ -251,7 +267,7 @@ What a router with NAT cannot carry:
 
 ### PCI Bus
 
-The machine types with PCI, and unrestricted machines from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -259,14 +275,14 @@ All machines from the 80286 have an IDE controller with the hard disk and an ATA
 
 An XT uses its hard disks through the BIOS and has no CD-ROM drive.
 
-To start the PC from a bootable CD, which takes a machine type with PCI or an unrestricted machine, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
+To start the PC from a bootable CD, which takes a motherboard with PCI or a generic PC, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
 
 The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
 
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
-- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The machine types with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
+- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 with the serial mouse, and COM2 for the modem
 - **Printer**: a printer is always connected to LPT1, see [Printing](#printing)
@@ -302,11 +318,11 @@ A `.hemu` project file keeps the mounted disks and the hardware settings, and wh
 }
 ```
 
-Only `version` and `system` are required. An unknown value is replaced by the default, and the status bar says so. A project with an unknown machine type does not open, since an installed system could be damaged by another machine. A value that does not fit the machine type is not used.
+Only `version` and `system` are required. An unknown value is replaced by the default, and the status bar says so. A project with an unknown motherboard does not open, since an installed system could be damaged by another machine. A value that does not fit the motherboard is not used.
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
@@ -314,7 +330,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
-| `network_card` | `None` | `None`, `Ne2000`, `Rtl8029` (machine types with PCI) |
+| `network_card` | `None` | `None`, `Ne2000`, `Rtl8029` (motherboards with PCI) |
 | `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
@@ -338,8 +354,8 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
-- **Power management**: no standby or hibernation. ACPI needs the machine type **Pentium with ACPI**
-- **Windows 95 moved to Pentium with ACPI**: Windows 95 is older than the chipset of this type. If it was installed with another type, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the type you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
+- **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
+- **Windows 95 moved to 430TX (Pentium, ACPI)**: Windows 95 is older than the chipset of this motherboard. If it was installed with another one, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the motherboard you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98** has only been tested in part, and **Windows 2000 and XP** not at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run
 - **Timing** is not cycle-accurate
 

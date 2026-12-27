@@ -1,6 +1,8 @@
 //! Complete PCs to choose from, for the Machine section and the New PC guide.
 
 use crate::display_filter::DisplayFilter;
+use emu_core::options::OptionValue;
+use emu_pc::MachineType;
 
 /// A PC with hardware that suits an operating system or a kind of programs
 #[derive(Debug, PartialEq)]
@@ -19,6 +21,15 @@ pub struct PcPreset {
     pub has_cd_rom: bool,
     /// How to start, for the New PC guide
     pub first_step: &'static str,
+}
+
+impl PcPreset {
+    /// Name of the motherboard
+    pub fn motherboard(&self) -> &'static str {
+        let value = self.machine.iter().find(|(id, _)| *id == "machine_type");
+        let machine = value.and_then(|(_, value)| MachineType::from_value(value));
+        machine.unwrap_or_default().name()
+    }
 }
 
 pub const PC_PRESETS: [PcPreset; 5] = [
@@ -122,3 +133,16 @@ pub const PC_PRESETS: [PcPreset; 5] = [
 
 const WINDOWS_95_FIRST_STEP: &str = "Start from a Windows 95 boot floppy. As drive D:, choose the \
      folder on your computer that has the WIN95 folder of the CD in it.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_has_a_real_motherboard() {
+        for preset in &PC_PRESETS {
+            let name = preset.motherboard();
+            assert_ne!(name, MachineType::Unrestricted.name(), "{}", preset.name);
+        }
+    }
+}

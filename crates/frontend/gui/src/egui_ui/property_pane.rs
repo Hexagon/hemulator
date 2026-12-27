@@ -573,7 +573,8 @@ impl PropertyPane {
             .show_ui(ui, |ui| {
                 for preset in self.presets {
                     let hover = format!(
-                        "{}\nScreen filter: {}",
+                        "Motherboard: {}\n{}\nScreen filter: {}",
+                        preset.motherboard(),
                         preset.hardware,
                         preset.filter.name()
                     );
@@ -900,7 +901,7 @@ mod tests {
         };
         pick(&mut pane, "Xt");
         let chosen = |pane: &PropertyPane, id| pane.chosen_value(id).unwrap().to_string();
-        assert_eq!(chosen(&pane, "cpu_model"), "Intel80188");
+        assert_eq!(chosen(&pane, "cpu_model"), "Intel8088");
         assert_eq!(chosen(&pane, "memory_kb"), "640");
         // What the machine has already is no change.
         assert_eq!(pane.machine_choices.len(), 3);
