@@ -4,19 +4,14 @@
 //! - RFC 1035 (domain names)
 
 use crate::settings::SharedSettings;
+use emu_nat::dns::{self, question, reply, NAME_ERROR, SERVER_FAILURE, TYPE_A};
 use emu_nat::Access;
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 /// Lookups at once
 const LIMIT: usize = 16;
-/// How long the emulated computer may remember an address, in seconds
-const LIFETIME: u32 = 300;
-
-const TYPE_A: u16 = 1;
-const NAME_ERROR: u8 = 3;
-const SERVER_FAILURE: u8 = 2;
 
 /// A question that is being looked up
 struct Answer {
@@ -39,65 +34,12 @@ pub struct NameServer {
     names: HashMap<Ipv4Addr, String>,
 }
 
-/// Name and type of the only question in `packet`, and where it ends
-fn question(packet: &[u8]) -> Option<(String, u16, usize)> {
-    let header = packet.get(..12)?;
-    // A standard query with one question
-    if header[2] & 0xF8 != 0 || header[4..6] != [0, 1] {
-        return None;
-    }
-    let mut name = String::new();
-    let mut at = 12;
-    loop {
-        let length = usize::from(*packet.get(at)?);
-        at += 1;
-        if length == 0 {
-            break;
-        }
-        // A question needs no pointers
-        if length > 63 {
-            return None;
-        }
-        if !name.is_empty() {
-            name.push('.');
-        }
-        let label = packet.get(at..at + length)?;
-        let good = |b: &u8| b.is_ascii_alphanumeric() || b"-_".contains(b);
-        if !label.iter().all(good) {
-            return None;
-        }
-        name.extend(label.iter().map(|&b| b.to_ascii_lowercase() as char));
-        at += length;
-    }
-    let kind = packet.get(at..at + 4)?;
-    Some((name, u16::from_be_bytes([kind[0], kind[1]]), at + 4))
-}
-
-/// The answer to the question in `packet`
-fn reply(packet: &[u8], error: u8, addresses: &[Ipv4Addr]) -> Vec<u8> {
-    let end = question(packet).map_or(12, |(_, _, end)| end);
-    let mut reply = packet[..end].to_vec();
-    reply[2] = 0x80 | packet[2] & 1;
-    reply[3] = 0x80 | error;
-    reply[4..12].fill(0);
-    reply[5] = u8::from(end > 12);
-    reply[7] = addresses.len() as u8;
-    for address in addresses {
-        // The name of the question, type A, class IN
-        reply.extend([0xC0, 12, 0, 1, 0, 1]);
-        reply.extend(LIFETIME.to_be_bytes());
-        reply.extend([0, 4]);
-        reply.extend(address.octets());
-    }
-    reply
-}
-
 /// Addresses of `name` that the emulated computer may use
 fn look_up(name: &str, access: Access) -> Vec<Ipv4Addr> {
-    let found = (name, 80).to_socket_addrs().into_iter().flatten();
-    let mut addresses: Vec<Ipv4Addr> = found
-        .filter(|found| access.allows(found.ip()))
-        .filter_map(|found| match found.ip() {
+    let mut addresses: Vec<Ipv4Addr> = dns::look_up(name)
+        .into_iter()
+        .filter(|&found| access.allows(found))
+        .filter_map(|found| match found {
             IpAddr::V4(address) => Some(address),
             IpAddr::V6(_) => None,
         })

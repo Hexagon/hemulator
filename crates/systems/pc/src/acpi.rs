@@ -54,6 +54,28 @@ fn table(name: &[u8; 4], revision: u8, data: &[u8]) -> Vec<u8> {
     table
 }
 
+/// What the interrupts of the PCI slots can be in the DSDT: IRQ 10 or 11, in a
+/// descriptor that says so as a set of bits
+const SLOT_IRQS: [u8; 4] = [0x23, 0x00, 0x0C, 0x18];
+
+/// The DSDT, with the interrupts that the PCI slots can have: `pci_irqs`, a set
+/// of bits, of which the table can name IRQ 10 and 11
+pub(crate) fn description(pci_irqs: u16) -> Vec<u8> {
+    let mut table = DSDT.to_vec();
+    let [_, high] = pci_irqs.to_le_bytes();
+    if high & SLOT_IRQS[2] == SLOT_IRQS[2] {
+        return table;
+    }
+    for at in 0..table.len() - SLOT_IRQS.len() {
+        if table[at..at + SLOT_IRQS.len()] == SLOT_IRQS {
+            table[at + 2] &= high;
+        }
+    }
+    table[9] = 0;
+    crate::bios_tables::set_checksum(&mut table, 9);
+    table
+}
+
 /// The pointer to the tables, for the ROM
 pub fn root_pointer(memory_kb: u32) -> Vec<u8> {
     let mut pointer = b"RSD PTR \0".to_vec();
@@ -152,7 +174,7 @@ impl PcCpu {
         for (at, table) in [
             (tables, table(b"RSDT", 1, &fixed.to_le_bytes())),
             (fixed, fixed_table(facs, dsdt)),
-            (dsdt, DSDT.to_vec()),
+            (dsdt, description(self.cpu.memory.pci_irqs())),
             (facs, firmware),
         ] {
             for (address, byte) in (at..).zip(table) {

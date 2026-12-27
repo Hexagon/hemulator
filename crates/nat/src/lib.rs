@@ -11,17 +11,33 @@
 //! connections. [`Rules`] decide which connections pass, and can answer one
 //! themselves.
 //!
+//! [`Router`] is the whole of it for a network card: Ethernet frames in and out,
+//! with ARP, a DHCP server, and [`Open`] rules that let everything through and
+//! pass questions about names on to the name server of the host.
+//!
 //! # Not implemented
-//! - Ping of other computers than the router
-//! - IP fragments from the guest
 //! - Connections to the guest, such as those of active FTP
+//! - Other protocols than TCP, UDP and ping, and IPv6
+//! - Broadcasts and multicast
+//! - Ping of other computers than the router on Windows
+//! - Errors of ICMP, such as "time exceeded": `traceroute` shows nothing
 //!
 //! # References
 //! - RFC 791 (IP), RFC 768 (UDP), RFC 792 (ICMP), RFC 9293 (TCP)
 
 mod access;
+pub mod dns;
+mod fragments;
+mod open;
+mod ping;
+mod router;
 
 pub use access::Access;
+pub use open::{Open, SharedAccess};
+pub use router::Router;
+
+use fragments::Fragments;
+use ping::Pings;
 
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::phy::{self, Device, DeviceCapabilities, Medium};
@@ -30,7 +46,7 @@ use smoltcp::time::{Duration as TcpDuration, Instant};
 use smoltcp::wire::{HardwareAddress, IpAddress, IpCidr};
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, TcpStream, UdpSocket};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::time::Duration;
 
@@ -46,6 +62,9 @@ pub struct Params {
     pub queue: usize,
     /// Bytes of a TCP connection that wait for the guest, and for the other end
     pub buffers: (usize, usize),
+    /// Put IP fragments from the guest together, and send UDP packets that are
+    /// longer than `mtu` in fragments. Without it those are lost, or cut off.
+    pub fragments: bool,
 }
 
 /// How often the connections are looked after
@@ -54,6 +73,9 @@ const INTERVAL_NS: u64 = 2_000_000;
 const UDP_LIFETIME_NS: u64 = 120_000_000_000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[cfg(test)]
+pub(crate) const PROTOCOL_ICMP: u8 = protocol::ICMP;
+
 mod protocol {
     pub const ICMP: u8 = 1;
     pub const TCP: u8 = 6;
@@ -61,7 +83,7 @@ mod protocol {
 }
 
 /// The checksum of IP, over the parts one after the other
-fn checksum(parts: &[&[u8]]) -> u16 {
+pub(crate) fn checksum(parts: &[&[u8]]) -> u16 {
     let mut sum = 0u32;
     for part in parts {
         for pair in part.chunks(2) {
@@ -76,7 +98,7 @@ fn checksum(parts: &[&[u8]]) -> u16 {
 }
 
 /// An IP packet around `data`
-fn ip_packet(kind: u8, from: Ipv4Addr, to: Ipv4Addr, data: &[u8]) -> Vec<u8> {
+pub(crate) fn ip_packet(kind: u8, from: Ipv4Addr, to: Ipv4Addr, data: &[u8]) -> Vec<u8> {
     let mut packet = vec![0x45, 0, 0, 0, 0, 0, 0x40, 0, 64, kind, 0, 0];
     packet[2..4].copy_from_slice(&(20 + data.len() as u16).to_be_bytes());
     packet.extend(from.octets());
@@ -146,6 +168,22 @@ pub enum Connect {
     Refuse,
     /// It is answered here
     Answer(Box<dyn Peer>),
+    /// It goes on to another address than the guest asked for
+    To(SocketAddr),
+}
+
+/// What happens to a UDP packet from the guest that does not belong to a flow
+/// that is open
+pub enum Datagram {
+    /// It goes on to the address that the guest asked for, as do those that
+    /// follow, and answers come back
+    Pass,
+    /// It is lost
+    Drop,
+    /// It is answered here
+    Answer(Vec<u8>),
+    /// As `Pass`, to another address than the guest asked for
+    To(SocketAddr),
 }
 
 /// Who decides what the guest reaches
@@ -153,12 +191,20 @@ pub trait Rules {
     /// A TCP connection that the guest asks for
     fn connect(&mut self, flow: Flow) -> Connect;
 
-    /// Whether UDP packets pass to the address and port
-    fn allows_udp(&mut self, flow: Flow) -> bool;
+    /// A UDP packet from the guest that does not belong to a flow
+    fn datagram(&mut self, flow: Flow, data: &[u8]) -> Datagram;
 
-    /// A UDP packet to the router itself, and the answer if there is one at once.
-    /// Later answers go through [`Nat::send_udp`].
-    fn datagram(&mut self, flow: Flow, data: &[u8]) -> Option<Vec<u8>>;
+    /// Whether the guest may ping the address
+    fn allows_ping(&mut self, _to: Ipv4Addr) -> bool {
+        false
+    }
+
+    /// A UDP packet for the guest that the rules have made themselves, such as
+    /// a late answer: the port of the router that it comes from, the port of
+    /// the guest, and the content
+    fn poll(&mut self) -> Option<(u16, u16, Vec<u8>)> {
+        None
+    }
 }
 
 struct Connection {
@@ -261,6 +307,8 @@ pub struct Nat<R> {
     connections: Vec<Connection>,
     attempts: Vec<Attempt>,
     udp: Vec<UdpFlow>,
+    fragments: Fragments,
+    pings: Pings,
 }
 
 impl<R: Rules> Nat<R> {
@@ -289,6 +337,8 @@ impl<R: Rules> Nat<R> {
             connections: Vec::new(),
             attempts: Vec::new(),
             udp: Vec::new(),
+            fragments: Fragments::default(),
+            pings: Pings::default(),
         }
     }
 
@@ -303,6 +353,14 @@ impl<R: Rules> Nat<R> {
             return;
         }
         self.next_ns = self.now_ns + INTERVAL_NS;
+        while let Some((from, port, data)) = self.rules.poll() {
+            self.send_udp((self.router, from), port, &data);
+        }
+        self.fragments.advance(INTERVAL_NS);
+        for (from, reply) in self.pings.poll(INTERVAL_NS) {
+            let packet = ip_packet(protocol::ICMP, from, self.guest, &reply);
+            self.packets.output.push_back(packet);
+        }
         self.finish_attempts();
         self.move_udp();
         self.run_tcp();
@@ -330,8 +388,15 @@ impl<R: Rules> Nat<R> {
         };
         let address = |at: usize| Ipv4Addr::from(<[u8; 4]>::try_from(&packet[at..at + 4]).unwrap());
         let (from, to) = (address(12), address(16));
-        let fragment = u16::from_be_bytes([packet[6], packet[7]]) & 0x3FFF != 0;
-        if from != self.guest || fragment || checksum(&[&packet[..header]]) != 0 {
+        if from != self.guest || checksum(&[&packet[..header]]) != 0 {
+            return;
+        }
+        if u16::from_be_bytes([packet[6], packet[7]]) & 0x3FFF != 0 {
+            if self.params.fragments {
+                if let Some(whole) = self.fragments.add(&packet[..length], header) {
+                    self.receive(&whole);
+                }
+            }
             return;
         }
         match packet[9] {
@@ -346,9 +411,15 @@ impl<R: Rules> Nat<R> {
     // ICMP and UDP
     // --------------------------------------------------------------
 
-    /// Answer a ping. Those to other computers would need special rights.
+    /// Answer a ping, or pass it on
     fn receive_icmp(&mut self, to: Ipv4Addr, data: &[u8]) {
-        if to != self.router || data.len() < 8 || data[0] != 8 {
+        if data.len() < 8 || data[0] != 8 {
+            return;
+        }
+        if to != self.router {
+            if checksum(&[data]) == 0 && self.rules.allows_ping(to) {
+                self.pings.send(to, data);
+            }
             return;
         }
         let mut reply = data.to_vec();
@@ -363,7 +434,26 @@ impl<R: Rules> Nat<R> {
     /// Send a UDP packet to a port of the guest
     pub fn send_udp(&mut self, from: (Ipv4Addr, u16), port: u16, data: &[u8]) {
         let packet = udp_packet(from, (self.guest, port), data);
-        self.packets.output.push_back(packet);
+        if packet.len() <= self.params.mtu || !self.params.fragments {
+            self.packets.output.push_back(packet);
+            return;
+        }
+        let parts = self.fragments.split(&packet, self.params.mtu);
+        self.packets.output.extend(parts);
+    }
+
+    /// End the connections and flows to the addresses that `closed` names
+    pub fn close(&mut self, closed: impl Fn(Ipv4Addr) -> bool) {
+        for connection in &self.connections {
+            if closed(connection.flow.to) {
+                let socket = self.sockets.get_mut::<tcp::Socket>(connection.socket);
+                socket.abort();
+            }
+        }
+        self.attempts.retain(|attempt| !closed(attempt.flow.to));
+        self.udp.retain(|udp| !closed(udp.flow.to));
+        self.pings.close(closed);
+        self.run_tcp();
     }
 
     fn receive_udp(&mut self, to: Ipv4Addr, data: &[u8]) {
@@ -376,14 +466,19 @@ impl<R: Rules> Nat<R> {
         let Some(content) = data.get(8..length) else {
             return;
         };
-        if to == self.router {
-            if let Some(answer) = self.rules.datagram(flow, content) {
-                self.send_udp((to, flow.to_port), flow.port, &answer);
-            }
-            return;
-        }
         let known = self.udp.iter().position(|udp| udp.flow == flow);
-        let index = known.or_else(|| self.open_udp(flow));
+        let index = known.or_else(|| {
+            let to = match self.rules.datagram(flow, content) {
+                Datagram::Pass => SocketAddr::from((flow.to, flow.to_port)),
+                Datagram::To(to) => to,
+                Datagram::Drop => return None,
+                Datagram::Answer(answer) => {
+                    self.send_udp((to, flow.to_port), flow.port, &answer);
+                    return None;
+                }
+            };
+            self.open_udp(flow, to)
+        });
         if let Some(index) = index {
             let udp = &mut self.udp[index];
             udp.idle_ns = 0;
@@ -392,18 +487,19 @@ impl<R: Rules> Nat<R> {
         }
     }
 
-    fn open_udp(&mut self, flow: Flow) -> Option<usize> {
-        if !self.rules.allows_udp(flow) {
-            return None;
-        }
+    fn open_udp(&mut self, flow: Flow, to: SocketAddr) -> Option<usize> {
         if self.udp.len() >= self.params.connections {
             let oldest = (0..self.udp.len()).max_by_key(|&i| self.udp[i].idle_ns)?;
             self.udp.swap_remove(oldest);
         }
-        let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        let own: SocketAddr = match to {
+            SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+            SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+        };
+        let socket = UdpSocket::bind(own).ok()?;
         socket.set_nonblocking(true).ok()?;
         // Only this computer can answer
-        socket.connect((flow.to, flow.to_port)).ok()?;
+        socket.connect(to).ok()?;
         let idle_ns = 0;
         self.udp.push(UdpFlow {
             flow,
@@ -415,8 +511,10 @@ impl<R: Rules> Nat<R> {
 
     fn move_udp(&mut self) {
         self.udp.retain(|udp| udp.idle_ns < UDP_LIFETIME_NS);
-        // What fits in a packet of Ethernet. Longer ones are cut off.
-        let mut buffer = [0; 1472];
+        // Without fragments: what fits in a packet of Ethernet. Longer ones
+        // are cut off.
+        let size = if self.params.fragments { 65_507 } else { 1472 };
+        let mut buffer = vec![0; size];
         for index in 0..self.udp.len() {
             let udp = &mut self.udp[index];
             udp.idle_ns += INTERVAL_NS;
@@ -473,14 +571,14 @@ impl<R: Rules> Nat<R> {
             self.refuse(flow, packet);
             return;
         }
-        match self.rules.connect(flow) {
-            Connect::Pass => {}
+        let address = match self.rules.connect(flow) {
+            Connect::Pass => SocketAddr::from((flow.to, flow.to_port)),
+            Connect::To(to) => to,
             Connect::Refuse => return self.refuse(flow, packet),
             Connect::Answer(peer) => return self.accept(flow, packet, peer),
-        }
+        };
         let (sender, stream) = channel();
         std::thread::spawn(move || {
-            let address = SocketAddr::from((flow.to, flow.to_port));
             let connected = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
                 .and_then(|stream| stream.set_nonblocking(true).map(|()| stream));
             // Nobody listens after the call has ended
@@ -622,3 +720,6 @@ impl Connection {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

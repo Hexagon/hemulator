@@ -46,6 +46,9 @@ use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
 struct RuntimeState {
     /// Currently loaded .hemu project file path (if any)
     current_project_path: Option<PathBuf>,
+    /// What the project had for the options that were turned off when it was
+    /// opened, because the user has not let it reach the local network
+    closed_local_network: machine::Values,
     /// Current mount points (mount_id -> file_path)
     /// This is runtime-only and not persisted to config.json
     current_mounts: HashMap<String, String>,
@@ -70,6 +73,7 @@ impl RuntimeState {
     fn new() -> Self {
         Self {
             current_project_path: None,
+            closed_local_network: machine::Values::new(),
             current_mounts: HashMap::new(),
             input_override: None,
             c64_input: c64::InputConfig::default(),
@@ -108,6 +112,7 @@ impl RuntimeState {
     /// What runs from now on does not belong to the open project.
     fn leave_project(&mut self) {
         self.current_project_path = None;
+        self.closed_local_network.clear();
         self.input_override = None;
         self.display_filter = None;
         self.missing_mounts.clear();
@@ -5189,6 +5194,11 @@ fn main() {
                     match save_project(&sys, &runtime_state, &settings, window) {
                         Some(Ok(path)) => {
                             settings.add_recent_file(path.to_string_lossy().into_owned());
+                            // It is on in the running machine because the user
+                            // turned it on.
+                            if machine::reaches_local_network(&sys) {
+                                settings.allow_local_network(&path);
+                            }
                             if let Err(e) = settings.save() {
                                 eprintln!("Warning: Failed to save settings: {}", e);
                             }
@@ -5445,6 +5455,14 @@ fn main() {
                             continue;
                         };
                         restarted |= option.restarts;
+                        // The choice is the user's from now on.
+                        runtime_state.closed_local_network.remove(id);
+                        // The user opens the local network to this project.
+                        if machine::opens_local_network(id, &option.value) {
+                            if let Some(project) = &runtime_state.current_project_path {
+                                settings.allow_local_network(project);
+                            }
+                        }
                         let value = option.label_of(&option.value);
                         egui_app
                             .tab_manager

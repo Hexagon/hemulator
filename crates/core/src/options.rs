@@ -10,8 +10,8 @@ use std::fmt::{self, Debug};
 
 /// Value of an option that the system decides by itself
 pub const AUTOMATIC: &str = "Automatic";
-const ON: &str = "on";
-const OFF: &str = "off";
+pub const ON: &str = "on";
+pub const OFF: &str = "off";
 
 /// One setting, with the values that it can have
 #[derive(Debug, Clone, PartialEq, Eq)]

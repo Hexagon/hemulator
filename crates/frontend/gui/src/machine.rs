@@ -7,7 +7,7 @@
 use crate::hemu_project::HemuProject;
 use crate::settings::Settings;
 use crate::{c64, EmulatorSystem};
-use emu_core::options::{machine_model, parse, Choice, MachineOption, OptionError, AUTOMATIC};
+use emu_core::options::{machine_model, parse, Choice, MachineOption, OptionError, AUTOMATIC, OFF};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -41,6 +41,63 @@ pub fn set(
         _ => return sys.set_machine_option(id, value),
     }
     Ok(())
+}
+
+/// The options that let a machine reach this computer and the local network,
+/// and what they are called
+const LOCAL_NETWORK: [(&str, &str); 2] = [
+    ("network_local_network", "Network: reach local network"),
+    ("internet_local_network", "Internet: reach local network"),
+];
+
+/// Whether setting the option to the value opens the local network
+pub fn opens_local_network(id: &str, value: &str) -> bool {
+    LOCAL_NETWORK.iter().any(|(option, _)| *option == id) && !value.eq_ignore_ascii_case(OFF)
+}
+
+/// Whether the machine reaches the local network
+pub fn reaches_local_network(sys: &EmulatorSystem) -> bool {
+    let options = sys.machine_options();
+    options
+        .iter()
+        .any(|option| opens_local_network(option.id, &option.value))
+}
+
+/// Turn off what would let the machine of a project reach the local network.
+/// The project may come from someone else, and an old system that is online
+/// with known holes must not be a way into the network of the user. Returns
+/// what to tell the user, if anything was on. `closed` gets what the project
+/// had, so that saving the project keeps it.
+pub fn close_local_network(values: &mut Values, closed: &mut Values) -> Option<String> {
+    let mut names = Vec::new();
+    for (id, label) in LOCAL_NETWORK {
+        if let Some(value) = values.get_mut(id) {
+            if opens_local_network(id, value) {
+                closed.insert(id.into(), std::mem::replace(value, OFF.into()));
+                names.push(format!("\"{label}\""));
+            }
+        }
+    }
+    (!names.is_empty()).then(|| {
+        format!(
+            "This project wants to reach your local network. That is off until you \
+             turn on {} under View → Machine",
+            names.join(" and ")
+        )
+    })
+}
+
+/// What a project gets for the options that were turned off when it was
+/// opened: what it had, as long as they are still off. The permission belongs
+/// to this computer, the wish to the project.
+pub fn keep_closed(values: &mut Values, closed: &Values) {
+    for (id, wanted) in closed {
+        if let Some(value) = values.get_mut(id) {
+            if value.eq_ignore_ascii_case(OFF) {
+                value.clone_from(wanted);
+            }
+        }
+    }
 }
 
 /// Set several options, the model of the machine first: it decides what the
