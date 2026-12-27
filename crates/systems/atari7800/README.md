@@ -80,7 +80,9 @@ $0040-$00FF: RAM, the same as $2040
 $0140-$01FF: RAM, the same as $2140
 $0280-$02FF: RIOT ports and timer
 $0480-$04FF: RIOT RAM
+$1000-$17FF: RAM of the High Score Cart
 $1800-$27FF: 4 KB RAM
+$3000-$3FFF: ROM of the High Score Cart
 $3000-$FFFF: Cartridge, BIOS at the end until INPTCTRL turns it off
 ```
 
@@ -114,7 +116,8 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 ## Known Limitations
 
 - No Atari 2600 mode
-- No High Score Cart, SaveKey or expansion module
+- No expansion module
+- The High Score Cart is only tested with a program made for it, not with the original ROM
 - Only joysticks; no light gun, paddles, trackball, keypad or driving controller
 - No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
 - When MARIA runs out of time, the byte it reads at that moment lands in the line buffer after the right one. Here it is lost

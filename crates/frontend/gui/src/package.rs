@@ -101,7 +101,7 @@ pub fn contents(sys: &EmulatorSystem, runtime_state: &RuntimeState) -> Vec<Packa
         } else if path.is_dir() {
             Some("Your own files")
         } else if is_own_save && media::is_shared_card(&path) {
-            Some("Has the saves of all your games")
+            Some("Shared by all your games")
         } else {
             None
         };

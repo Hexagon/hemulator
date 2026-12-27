@@ -4,7 +4,8 @@
 //! banks of the ROM in parts of the slot, selected by writes to the ROM. There is
 //! no standard for it, and nothing in the file tells which one the cartridge has.
 //! [`Mapper::detect`] finds out from the program, which is mostly right; for the
-//! rest the user can choose.
+//! rest the user can choose. RAM with a battery is found when the program writes to
+//! it, see [`Cartridge::guessed`].
 //!
 //! # References
 //! - <https://www.msx.org/wiki/MegaROM_Mappers>
@@ -19,6 +20,9 @@ use serde::{Deserialize, Serialize};
 
 /// Banks are 8 KB. Mappers with banks of 16 KB switch two at a time.
 const BANK: usize = 0x2000;
+
+/// Most RAM that a cartridge with a guessed mapper has: one bank for each window
+const GUESSED_RAM: usize = 4 * BANK;
 
 /// ROM of the FM-PAC, by C-BIOS
 static MUSIC_ROM: &[u8] = include_bytes!("../assets/cbios_music_cart.rom");
@@ -273,6 +277,10 @@ pub struct State {
     /// Where the registers of the SCC are, as the upper byte of the address
     scc_window: Option<u8>,
     dac: u8,
+    /// Guessed ASCII mappers: the bank of RAM in each window, if the program has
+    /// selected a bank beyond the ROM
+    #[serde(default)]
+    beyond: [Option<u8>; 8],
 }
 
 /// An inserted cartridge
@@ -280,9 +288,26 @@ pub struct Cartridge {
     rom: Vec<u8>,
     state: State,
     save_file: SaveFile,
+    /// The mapper is a guess, so there can be RAM that is not found yet
+    finds_ram: bool,
 }
 
 impl Cartridge {
+    /// A cartridge with the mapper that [`Mapper::detect`] finds.
+    ///
+    /// Nothing in the ROM tells whether there is RAM. With the ASCII mappers a
+    /// program reaches it through bank numbers beyond the ROM, which show the ROM
+    /// again on cartridges without RAM. Writing there has no effect on those, so
+    /// a program that does it has RAM. Until then nothing is different, and the
+    /// RAM begins with the ROM that was seen there. So a program without RAM
+    /// that writes there all the same still finds what it has not written to.
+    pub fn guessed(rom: Vec<u8>) -> Self {
+        let mapper = Mapper::detect(&rom);
+        let mut cartridge = Self::new(rom, mapper);
+        cartridge.finds_ram = matches!(mapper, Mapper::Ascii8 | Mapper::Ascii16);
+        cartridge
+    }
+
     pub fn new(rom: Vec<u8>, mapper: Mapper) -> Self {
         let mut cartridge = Self {
             rom,
@@ -297,8 +322,10 @@ impl Cartridge {
                 mode: 0,
                 scc_window: None,
                 dac: 0x80,
+                beyond: [None; 8],
             },
             save_file: SaveFile::default(),
+            finds_ram: false,
         };
         if mapper == Mapper::FmPac {
             // The two switches are seen at the end of the RAM
@@ -341,7 +368,8 @@ impl Cartridge {
         self.state.registers = [0; 4];
         self.state.scc_window = None;
         self.state.dac = 0x80;
-        if !mapper.has_battery() {
+        self.state.beyond = [None; 8];
+        if !mapper.has_battery() && !self.finds_ram {
             self.state.ram.fill(0xFF);
         }
         let rom = |banks: [u16; 4]| {
@@ -508,7 +536,12 @@ impl Cartridge {
             Mapper::Ascii16 | Mapper::Ascii16Sram2 | Mapper::Ascii16Sram8 => {
                 if address & 0xE800 == 0x6000 {
                     let page = 1 + (address as usize >> 12 & 1);
-                    if value == 0x10 && self.state.mapper != Mapper::Ascii16 {
+                    if self.finds_ram {
+                        for half in 0..2 {
+                            let bank = value as u16 * 2 + half;
+                            self.select_guessed(page * 2 + half as usize, bank, half as u8);
+                        }
+                    } else if value == 0x10 && self.state.mapper != Mapper::Ascii16 {
                         self.state.banks[page * 2] = Bank::Ram(0);
                         self.state.banks[page * 2 + 1] = Bank::Ram(BANK as u32);
                     } else {
@@ -537,9 +570,49 @@ impl Cartridge {
     }
 
     fn write_ram(&mut self, address: u16, value: u8) {
+        let beyond = self.state.beyond[address as usize / BANK];
+        if self.finds_ram && beyond.is_some() && self.state.ram.is_empty() {
+            if self.peek(address) == value {
+                return;
+            }
+            self.find_ram();
+        }
         if let Bank::Ram(start) = self.state.banks[address as usize / BANK] {
             let at = (start as usize + address as usize % BANK) % self.state.ram.len();
             self.state.ram[at] = value;
+        }
+    }
+
+    /// Select 8 KB with a guessed mapper: the RAM, if it is known to be there and
+    /// the number is beyond the ROM
+    fn select_guessed(&mut self, place: usize, bank: u16, ram_bank: u8) {
+        self.select(place, bank);
+        self.state.beyond[place] = (bank > self.mask()).then_some(ram_bank);
+        self.show_found_ram();
+    }
+
+    /// The program writes beyond the ROM, so there is RAM
+    fn find_ram(&mut self) {
+        let mut ram = vec![0xFF; GUESSED_RAM];
+        for (bank, beyond) in self.state.banks.iter().zip(self.state.beyond) {
+            if let (Bank::Rom(bank), Some(ram_bank)) = (bank, beyond) {
+                let seen = self.rom.get(*bank as usize * BANK..).unwrap_or_default();
+                let length = seen.len().min(BANK);
+                ram[ram_bank as usize * BANK..][..length].copy_from_slice(&seen[..length]);
+            }
+        }
+        self.state.ram = ram;
+        self.show_found_ram();
+    }
+
+    fn show_found_ram(&mut self) {
+        if self.state.ram.is_empty() {
+            return;
+        }
+        for (bank, beyond) in self.state.banks.iter_mut().zip(self.state.beyond) {
+            if let Some(ram_bank) = beyond {
+                *bank = Bank::Ram((ram_bank as usize * BANK) as u32);
+            }
         }
     }
 
@@ -575,6 +648,9 @@ impl Cartridge {
     }
 
     fn select_ascii8(&mut self, place: usize, value: u8) {
+        if self.finds_ram {
+            return self.select_guessed(place, value as u16, value & 3);
+        }
         let blocks = self.state.ram.len().div_ceil(BANK);
         // The bit above those for the ROM selects the RAM
         let ram_bit = match self.state.mapper {
@@ -764,7 +840,18 @@ impl Cartridge {
         self.state.mapper.has_battery()
     }
 
+    /// Has a battery, or can turn out to have one
+    pub fn can_save(&self) -> bool {
+        self.has_battery() || self.finds_ram
+    }
+
     pub fn attach_save(&mut self, data: &[u8]) {
+        if self.finds_ram && !data.is_empty() {
+            // Smaller RAM repeats
+            let ram = data.iter().copied().cycle().take(GUESSED_RAM).collect();
+            self.state.ram = ram;
+            self.show_found_ram();
+        }
         self.save_file.attach(&mut self.state.ram, data);
     }
 
@@ -792,13 +879,20 @@ impl Cartridge {
     }
 
     /// Replace the state with a saved one, if it is from the same hardware
-    pub fn restore(&mut self, state: State) -> Result<(), &'static str> {
+    pub fn restore(&mut self, mut state: State) -> Result<(), &'static str> {
+        let sizes = [state.ram.len(), self.state.ram.len()];
+        if self.finds_ram && sizes == [0, GUESSED_RAM] {
+            // From before the RAM was found: it stays as it is
+            state.ram.clone_from(&self.state.ram);
+        }
+        let found_ram = self.finds_ram && sizes == [GUESSED_RAM, 0];
         let fits = |bank: &Bank| match bank {
             Bank::Ram(start) => (*start as usize) < state.ram.len().max(BANK),
             _ => true,
         };
         if state.mapper != self.state.mapper
-            || state.ram.len() != self.state.ram.len()
+            || state.ram.len() != self.state.ram.len() && !found_ram
+            || state.beyond.iter().flatten().any(|bank| *bank > 3)
             || state.scc.is_some() != self.state.scc.is_some()
             || state.fm.is_some() != self.state.fm.is_some()
             || !state.banks.iter().all(fits)
@@ -810,6 +904,7 @@ impl Cartridge {
         if let (Some(chip), Some(scc)) = (&mut self.state.scc, scc) {
             chip.restore(scc);
         }
+        self.show_found_ram();
         Ok(())
     }
 }
@@ -989,6 +1084,114 @@ mod tests {
             cartridge.write(0x4001, 0x22);
             assert_eq!(cartridge.peek(0x4001), 0x5A);
         }
+    }
+
+    /// A program that selects its banks as the ASCII mappers want it
+    fn ascii_rom(banks: usize, addresses: &[u16]) -> Vec<u8> {
+        let mut rom = rom(banks);
+        for (i, address) in addresses.iter().enumerate() {
+            let [low, high] = address.to_le_bytes();
+            rom[0x100 + i * 3..][..3].copy_from_slice(&[0x32, low, high]);
+        }
+        rom
+    }
+
+    const ASCII8: &[u16] = &[0x6000, 0x6800, 0x7000, 0x7800];
+    const ASCII16: &[u16] = &[0x6000, 0x7000];
+
+    #[test]
+    fn ram_is_found_when_it_is_written() {
+        for (registers, mapper, select) in [
+            (ASCII8, Mapper::Ascii8, 0x20),
+            (ASCII16, Mapper::Ascii16, 0x10),
+        ] {
+            let new = || Cartridge::guessed(ascii_rom(32, registers));
+            let mut cartridge = new();
+            assert_eq!(cartridge.mapper(), mapper);
+            assert!(cartridge.can_save() && !cartridge.has_battery());
+            cartridge.attach_save(&[]);
+            // A write to the ROM, and one that changes nothing
+            cartridge.write(0x7000, 1);
+            cartridge.write(0x8001, 0x5A);
+            cartridge.write(0x7000, select);
+            let seen_before = cartridge.peek(0x8700);
+            cartridge.write(0x8700, seen_before);
+            assert!(cartridge.unsaved().is_none());
+
+            cartridge.write(0x8001, 0x5A);
+            assert_eq!(cartridge.peek(0x8001), 0x5A);
+            assert_eq!(cartridge.peek(0x8700), seen_before, "the rest is the ROM");
+            let saved = cartridge.unsaved().unwrap().to_vec();
+            cartridge.mark_saved();
+            cartridge.write(0x7000, 1);
+            assert_ne!(cartridge.peek(0x8001), 0x5A);
+            // The lower half shows it, but cannot be written
+            cartridge.write(0x6000, select);
+            cartridge.write(0x4001, 0x22);
+            assert_eq!(cartridge.peek(0x4001), 0x5A);
+            cartridge.reset();
+            cartridge.write(0x7000, select);
+            assert_eq!(cartridge.peek(0x8001), 0x5A, "the battery keeps it");
+            assert!(cartridge.unsaved().is_none());
+
+            // The next time it is there before the first write. A file for 2 KB
+            // of RAM repeats, as such RAM does.
+            for (file, at) in [(&saved[..], 0x8001), (&saved[..0x800], 0x9801)] {
+                let mut next = new();
+                next.attach_save(file);
+                assert!(next.unsaved().is_none());
+                next.write(0x7000, select);
+                assert_eq!(next.peek(at), 0x5A);
+            }
+        }
+    }
+
+    #[test]
+    fn a_chosen_mapper_without_ram_has_none() {
+        let mut cartridge = Cartridge::new(ascii_rom(32, ASCII8), Mapper::Ascii8);
+        cartridge.write(0x7000, 0x21);
+        cartridge.write(0x8001, 0x5A);
+        assert_eq!(cartridge.peek(0x8001), 1);
+        assert!(!cartridge.can_save());
+    }
+
+    #[test]
+    fn four_banks_of_ram_are_found() {
+        let mut cartridge = Cartridge::guessed(ascii_rom(32, ASCII8));
+        for bank in 0..4 {
+            cartridge.write(0x7000, 0x20 + bank);
+            cartridge.write(0x8000, 0xA0 + bank);
+        }
+        for bank in 0..4 {
+            cartridge.write(0x7800, 0x20 + bank);
+            assert_eq!(cartridge.peek(0xA000), 0xA0 + bank);
+        }
+    }
+
+    #[test]
+    fn states_from_before_and_after_the_ram_is_found() {
+        let new = || {
+            let mut cartridge = Cartridge::guessed(ascii_rom(32, ASCII8));
+            cartridge.attach_save(&[]);
+            cartridge.write(0x7000, 0x20);
+            cartridge
+        };
+        let mut cartridge = new();
+        let before = cartridge.state().clone();
+        cartridge.write(0x8000, 0x5A);
+        let after = cartridge.state().clone();
+        cartridge.mark_saved();
+        // An old state does not take the saves away
+        cartridge.write(0x7000, 0);
+        cartridge.restore(before).unwrap();
+        assert_eq!(cartridge.peek(0x8000), 0x5A);
+        assert!(cartridge.unsaved().is_none());
+        let mut other = new();
+        other.restore(after.clone()).unwrap();
+        assert_eq!(other.peek(0x8000), 0x5A);
+        assert!(other.unsaved().is_some());
+        let mut chosen = Cartridge::new(ascii_rom(32, ASCII8), Mapper::Ascii8);
+        assert!(chosen.restore(after).is_err());
     }
 
     #[test]

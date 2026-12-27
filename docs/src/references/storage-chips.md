@@ -1,11 +1,11 @@
 ---
-title: "WD2793 and 93C EEPROM"
-seo_title: "WD2793 and 93C46-93C86 Emulation: Commands and Status"
-description: "How Hemulator emulates the WD2793 floppy controller of the MSX and the serial EEPROMs 93C56 and 93C86 of cartridges: commands, timing, gaps and Rust use."
+title: "WD2793, 93C and 24C EEPROM"
+seo_title: "WD2793, 93C and 24C EEPROM Emulation: Commands and Status"
+description: "How Hemulator emulates the WD2793 floppy controller of the MSX and serial EEPROMs of the 93C and 24C families: commands, timing, gaps and Rust use."
 parent: "CPU & Hardware References"
 ---
 
-# WD2793 and 93C EEPROM in Hemulator
+# WD2793, 93C and 24C EEPROM in Hemulator
 
 > **Not a specification.** This page documents how Hemulator emulates the chips and how much of them is implemented. For the definition of the real chips, use the sources under [References](#references).
 
@@ -18,6 +18,7 @@ Chips that read and write what stays when the power is off. The floppy controlle
 | WD2793, also FD1793, MB8877 and VL2793 | [`Wd2793`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/wd2793.rs) | Disk drives of the MSX | ✅ All commands, byte by byte. Double density with a clock of 1 MHz only |
 | Floppy drive | [`FloppyDrive`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/floppy/drive.rs) | With the WD2793 | ⚠️ Up to 83 cylinders. A disk keeps only its sectors of 512 bytes, at most ten on a track, not unusual formats |
 | Serial EEPROM 93C56, 93C86 | [`Eeprom93c`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/eeprom_93c.rs) | Game Boy cartridges with MBC7, C64 cartridge GMod2 | ✅ All commands. ⚠️ A write takes no time |
+| Serial EEPROM 24C02, 24C256, X24C01 | [`Eeprom24c`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/eeprom_24c.rs) | SaveKey of the Atari 2600 and 7800 (24C256) | ✅ All transfers. ⚠️ A write takes no time |
 
 **Checked with**: unit tests of the commands, and disks that the MSX has written and read. See the [README of the MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md).
 
@@ -59,6 +60,20 @@ Memory in words of 16 bits, with one line for the clock and one for data in each
 
 `set_pins` returns true when the contents have changed, so that the system knows when to save.
 
+## 24C EEPROM
+
+Memory in bytes on an I2C bus: one line for the clock and one for data, which both sides can pull low.
+
+| On the bus | Meaning |
+|------------|---------|
+| Data falls while the clock is high | Start |
+| Data rises while the clock is high | Stop. What was written is kept from here on |
+| Eight bits, then a ninth clock | A byte. The receiver confirms it by pulling data low in the ninth |
+
+After a start comes a control byte, %1010 with three bits for the number of the chip and one for the direction (1 is read), then the address: one byte for the 24C02, two for the 24C256. Reads go on through the whole memory, writes stay within a page of 8 or 64 bytes. The older X24C01 has no control byte. Its first byte is the address with the direction, and the lowest bit comes first.
+
+`set_lines` takes the levels that the system drives and `output` gives the one of the chip. `SaveKey` in [`save_key.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/save_key.rs) connects a 24C256 to a joystick port.
+
 ## Using the Chips from Rust
 
 ```rust
@@ -95,4 +110,7 @@ fn main() {
 - Western Digital WD279X-02 Floppy Disk Formatter/Controller Family data sheet
 - ECMA-100, Data interchange on 90 mm flexible disk cartridges
 - Microchip DS11168, 93LC46/56/66 data sheet
+- Microchip DS21203, 24LC256 data sheet
+- Atmel 0180, AT24C01A/02/04/08A/16A data sheet
+- Xicor X24C01 data sheet
 - STMicroelectronics M93C86, M93C76, M93C66, M93C56, M93C46 data sheet

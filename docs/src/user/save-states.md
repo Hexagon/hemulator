@@ -38,9 +38,11 @@ What a game saves by itself is kept without save states, as on the real machine:
 
 | System | Kept in |
 |--------|---------|
-| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn, PC Engine, Nintendo DS, cartridges for MSX and C64, Atari 2600 cartridges with flash memory for scores (FA2, 28 KB) | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
+| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn, PC Engine, Nintendo DS, cartridges for MSX and C64, Atari 2600 cartridges with flash memory for scores (FA2, 28 KB), and the SaveKey of the Atari 2600 and 7800 | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
 | N64 Controller Paks | `saves/<rom_hash>/controller_pak1.mpk` to `controller_pak4.mpk` |
 | PC Engine Memory Base 128 | `saves/pcengine/memory_base.mb128`, shared by all games |
+| High Score Cart of the Atari 7800 | `saves/atari7800/high_score_cart.ram`, shared by all games |
+| Settings in the clock of the MSX2 | `saves/msx2/clock.ram`, shared by all programs |
 | PS1 memory card | `saves/ps1/memcard1.mcr`, shared by all games |
 | Disks for PC, C64, Atari 800 and MSX, tapes for C64, SC-3000 and MSX | The mounted file itself |
 | Disks and tapes in a [zip archive](getting-started.md#games-in-zip-archives) | A copy in `saves/zip/`. The archive is not changed |

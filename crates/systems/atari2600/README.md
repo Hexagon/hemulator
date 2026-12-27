@@ -145,7 +145,8 @@ rare and not known to matter in a game:
 - The time of ARM code is that of a chip with one bank of flash memory. Boards
   with 128 KB have two banks and are slightly faster.
 - The light gun also sees black parts of the picture.
-- No CompuMate, SaveKey, AtariVox, QuadTari, MindLink or KidVid.
+- No CompuMate, QuadTari, MindLink or KidVid. Of the AtariVox only the memory, which is that
+  of the SaveKey.
 
 See `TODO.md`.
 
