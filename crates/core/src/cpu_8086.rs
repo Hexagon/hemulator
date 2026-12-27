@@ -297,7 +297,8 @@ pub trait Memory8086 {
         false
     }
 
-    /// All RAM as one array, whatever addresses it has
+    /// All RAM as one array, whatever addresses it has. It stays where it
+    /// is, with the same length, during a call of `Cpu8086::run`.
     fn ram(&self) -> &[u8] {
         &[]
     }

@@ -423,9 +423,64 @@ impl<M: Memory8086> Cpu8086<M> {
             add(by_size!(w, unary_reg, NOT), Kind::UnaryReg(NOT, w));
             add(by_size!(w, unary_reg, NEG), Kind::UnaryReg(NEG, w));
         }
+        for w in [1, 2, 4] {
+            add(by_size!(w, mov_reg_mem), Kind::MovRegMem(w));
+            add(by_size!(w, mov_mem_reg), Kind::MovMemReg(w));
+            add(by_size!(w, mov_mem_imm), Kind::MovMemImm(w));
+            for op in [ADD, OR, ADC, SBB, AND, SUB, XOR, CMP, TEST] {
+                add(alu!(op, w, alu_reg_mem), Kind::AluRegMem(op, w));
+            }
+            for op in [CMP, TEST] {
+                add(alu!(op, w, alu_mem_reg), Kind::AluMemReg(op, w));
+                add(alu!(op, w, alu_mem_imm), Kind::AluMemImm(op, w));
+            }
+        }
         for w in [2, 4] {
             add(by_word!(w, lea), Kind::Lea(w));
+            add(by_word!(w, push_reg), Kind::PushReg(w));
+            add(by_word!(w, push_imm), Kind::PushImm(w));
+            add(by_word!(w, pop_reg), Kind::PopReg(w));
         }
+        add(
+            Self::extend_reg::<false, 1, 2>,
+            Kind::ExtendReg(false, 1, 2),
+        );
+        add(
+            Self::extend_reg::<false, 1, 4>,
+            Kind::ExtendReg(false, 1, 4),
+        );
+        add(
+            Self::extend_reg::<false, 2, 2>,
+            Kind::ExtendReg(false, 2, 2),
+        );
+        add(
+            Self::extend_reg::<false, 2, 4>,
+            Kind::ExtendReg(false, 2, 4),
+        );
+        add(Self::extend_reg::<true, 1, 2>, Kind::ExtendReg(true, 1, 2));
+        add(Self::extend_reg::<true, 1, 4>, Kind::ExtendReg(true, 1, 4));
+        add(Self::extend_reg::<true, 2, 2>, Kind::ExtendReg(true, 2, 2));
+        add(Self::extend_reg::<true, 2, 4>, Kind::ExtendReg(true, 2, 4));
+        add(
+            Self::extend_mem::<false, 1, 2>,
+            Kind::ExtendMem(false, 1, 2),
+        );
+        add(
+            Self::extend_mem::<false, 1, 4>,
+            Kind::ExtendMem(false, 1, 4),
+        );
+        add(
+            Self::extend_mem::<false, 2, 2>,
+            Kind::ExtendMem(false, 2, 2),
+        );
+        add(
+            Self::extend_mem::<false, 2, 4>,
+            Kind::ExtendMem(false, 2, 4),
+        );
+        add(Self::extend_mem::<true, 1, 2>, Kind::ExtendMem(true, 1, 2));
+        add(Self::extend_mem::<true, 1, 4>, Kind::ExtendMem(true, 1, 4));
+        add(Self::extend_mem::<true, 2, 2>, Kind::ExtendMem(true, 2, 2));
+        add(Self::extend_mem::<true, 2, 4>, Kind::ExtendMem(true, 2, 4));
         // The parity conditions (10 and 11) stay with their handlers
         for cc in (0..16).filter(|cc| cc >> 1 != 5) {
             add(conditions!(cc, jcc), Kind::Jcc(cc));
