@@ -306,11 +306,6 @@ impl N64System {
         }
     }
 
-    /// Get debugger interface for this system
-    pub fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
-        Some(self)
-    }
-
     /// Take text printed by the ROM to the IS-Viewer 64 debug console.
     pub fn take_debug_output(&mut self) -> String {
         self.cpu.bus_mut().take_isviewer_output()
@@ -635,6 +630,10 @@ impl System for N64System {
 
     fn supports_save_states(&self) -> bool {
         true
+    }
+
+    fn debugger(&self) -> Option<&dyn emu_core::debug::Debugger> {
+        Some(self)
     }
 
     fn get_total_cycles(&self) -> u64 {

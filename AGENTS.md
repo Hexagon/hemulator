@@ -417,7 +417,14 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
 
 ### Keyboard Shortcuts
 
-All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`EmulatorSystem::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
+All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`Machine::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
+
+### Machine and Window
+
+The frontend has two parts: the machine (systems, media, saves, projects) and the window. The machine part must work without the window, so that other frontends can use it, such as one with only the picture or one without any window (issue #1215):
+
+- Never use egui, SDL2 or file dialogs in it. It gives back results and messages, and the window shows them
+- What the frontend can do with any system is in the trait `Machine` in `crates/frontend/gui/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
 
 ### ROM Loading
 
@@ -429,7 +436,7 @@ ROMs are auto-detected based on their format:
 - **The others**: mostly by file extension, and by content where several systems share one, such as `.bin`, `.rom`, `.cue` and `.iso`. See `rom_detect.rs`
 - Unsupported formats show clear error messages
 
-All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/gui/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `main.rs`; the loader finds the mount point for the game by its id.
+All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/gui/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `system/mod.rs`, with a file for it in the `system` folder; the loader finds the mount point for the game by its id.
 
 ROM loading workflow:
 1. User opens ROM via the start page, Ctrl+O, the File menu or a command-line argument
