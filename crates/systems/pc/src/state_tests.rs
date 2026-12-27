@@ -74,6 +74,7 @@ fn every_kind_of_machine_goes_on_the_same() {
         (MachineType::Xt, CpuModel::Intel8088),
         (MachineType::At, CpuModel::Intel80286),
         (MachineType::Isa386, CpuModel::Intel80386),
+        (MachineType::Intel420, CpuModel::Intel80486DX2),
         (MachineType::Pci486, CpuModel::Intel80486DX2),
         (MachineType::PciPentium, CpuModel::IntelPentium),
         (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX),

@@ -211,7 +211,7 @@ Do not type passwords or card numbers there: the line between the browser and He
 
 ### Drive C: Became Slow in Windows 95
 
-This happens when you change the motherboard of an installed Windows 95 to **430TX (Pentium, ACPI)**. Windows 95 does not know the disk controller of that chipset, and only uses one of its two channels. It halts once with a message about "Standard Dual PCI IDE Controller", and then uses drive C: in MS-DOS compatibility mode. Real PCs had [the same problem](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM). A new installation with this motherboard is not affected.
+This happens when you change the motherboard of an installed Windows 95 to **430TX (Pentium, ACPI)**. For **420ZX (486)**, see [below](#windows-95-moved-to-420zx-486). Windows 95 does not know the disk controller of the 430TX, and only uses one of its two channels. It halts once with a message about "Standard Dual PCI IDE Controller", and then uses drive C: in MS-DOS compatibility mode. Real PCs had [the same problem](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM). A new installation with this motherboard is not affected.
 
 If you have a copy of the hard disk from before the change, the easiest way is to use it with the old motherboard. To repair Windows instead:
 
@@ -219,5 +219,13 @@ If you have a copy of the hard disk from before the change, the easiest way is t
 2. On the **Settings** tab, choose **Both IDE Channels enabled** and press **OK**. If Windows wants to restart, answer **No**.
 3. Choose **Start → Run**, type `regedit`, and open `HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\VxD\IOS`. Delete the value **NoIDE**, and nothing else.
 4. Restart Windows. The **Performance** tab under **Control Panel → System** no longer lists drive C:. Drive A: is still there.
+
+### Windows 95 Moved to 420ZX (486)
+
+The disks of this motherboard are not on the PCI bus. An installation from another motherboard looks for them there, so drive C: is slow, in MS-DOS compatibility mode. A new installation is not affected. To repair Windows:
+
+1. Let Windows restart when it asks for it at the first start.
+2. Open **Control Panel → Add New Hardware**, and let Windows look for the new hardware. It takes a few minutes.
+3. Press **Finish** and restart. The **Performance** tab under **Control Panel → System** then says that the system is configured for optimal performance.
 
 Other problems: [report them on GitHub](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml). The full list of what the PC emulator supports is in [Supported Systems](../user/systems/pc.md).

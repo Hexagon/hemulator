@@ -48,6 +48,12 @@
         "note": "Installs from its floppies and starts from the hard disk. Runs Windows 3.1",
         "reports": []
       },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.46",
@@ -94,6 +100,12 @@
       "386 ISA": {
         "status": "works",
         "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
         "note": "Starts from a floppy",
         "reports": []
       },
@@ -146,6 +158,12 @@
         "status": "works",
         "version": "0.0.46",
         "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "An installation from another motherboard starts to the Program Manager",
         "reports": []
       },
       "486 PCI": {
@@ -210,6 +228,12 @@
         "note": "Installs and starts to the desktop with 16 MB and VGA",
         "reports": []
       },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Installs and starts to the desktop, with SVGA. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.47",
@@ -266,6 +290,7 @@
       "IBM XT (8088)",
       "IBM AT (80286)",
       "386 ISA",
+      "420ZX (486)",
       "486 PCI"
     ],
     "types": {}
@@ -277,6 +302,7 @@
       "IBM XT (8088)",
       "IBM AT (80286)",
       "386 ISA",
+      "420ZX (486)",
       "486 PCI"
     ],
     "types": {}
@@ -304,6 +330,7 @@
       "IBM XT (8088)",
       "IBM AT (80286)",
       "386 ISA",
+      "420ZX (486)",
       "486 PCI"
     ],
     "types": {
@@ -324,6 +351,12 @@
       "386 ISA"
     ],
     "types": {
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Starts from the CD to the desktop, with network card and power off",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.46",
@@ -432,6 +465,7 @@
       "IBM XT (8088)",
       "IBM AT (80286)",
       "386 ISA",
+      "420ZX (486)",
       "486 PCI"
     ],
     "types": {

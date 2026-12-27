@@ -1275,6 +1275,9 @@ impl System for PcSystem {
         // The whole machine belongs to one installation.
         let mut options = vec![
             MachineOption::new("machine_type", "Motherboard", self.machine_type())
+                .limited(|machine: MachineType, this: MachineType| {
+                    this.is_offered() || this == machine
+                })
                 .defines_machine()
                 .restarts()
                 .per_game(),

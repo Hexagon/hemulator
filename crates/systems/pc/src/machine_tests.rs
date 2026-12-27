@@ -6,12 +6,13 @@ use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
 
 /// Each type with a processor that belongs in it
-const MACHINES: [(MachineType, CpuModel, u32); 9] = [
+const MACHINES: [(MachineType, CpuModel, u32); 10] = [
     (MachineType::Xt, CpuModel::Intel8088, 640),
     (MachineType::At, CpuModel::Intel80286, 1024),
     // Not offered any more, but kept
     (MachineType::At, CpuModel::Intel80386, 8192),
     (MachineType::Isa386, CpuModel::Intel80386, 8192),
+    (MachineType::Intel420, CpuModel::Intel80486DX2, 8192),
     (MachineType::Pci486, CpuModel::Intel80486DX2, 8192),
     (MachineType::PciPentium, CpuModel::IntelPentiumMMX, 16384),
     (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX, 32768),
@@ -103,6 +104,7 @@ fn chips_answer_only_where_they_exist() {
         let expected = match kind {
             MachineType::AcpiPentium => 0x7100_8086,
             MachineType::Pentium440Fx => 0x1237_8086,
+            MachineType::Intel420 => 0x0483_8086,
             _ if has_pci => 0x7030_8086,
             _ => !0,
         };
@@ -344,19 +346,19 @@ fn parts_follow_the_type() {
             ],
         ),
         (
-            "Pci486",
-            ["Intel80486DX4", "65536", "SVGA", "None", "SoundBlaster16"],
+            "Intel420",
+            ["Intel80486DX4", "131072", "SVGA", "None", "SoundBlaster16"],
         ),
         (
             "At",
             ["Intel80286", "16384", "VGA", "None", "SoundBlaster16"],
         ),
         ("Xt", ["Intel8088", "640", "VGA", "None", "None"]),
-        ("Pci486", ["Intel80486", "1024", "VGA", "None", "None"]),
+        ("Intel420", ["Intel80486", "2048", "VGA", "None", "None"]),
         // Nothing is changed that does not have to be.
         (
             "Unrestricted",
-            ["Intel80486", "1024", "VGA", "None", "None"],
+            ["Intel80486", "2048", "VGA", "None", "None"],
         ),
     ];
     for (machine, [cpu, memory, video, card, sound]) in steps {
@@ -392,7 +394,9 @@ fn the_rom_has_the_tables_of_the_machine() {
         for (name, size) in names {
             let at = find(name).map(|paragraph| paragraph * 16);
             let is_modern = config.0.hardware(config.1).modern_bios;
-            assert_eq!(at.is_some(), is_modern, "{config:?}");
+            // SMBIOS came with the Pentium.
+            let expected = is_modern && (name != b"_SM_" || config.0 != MachineType::Intel420);
+            assert_eq!(at.is_some(), expected, "{config:?}");
             assert!(at.is_none_or(|at| sum(&rom[at..at + size]) == 0));
         }
         // The descriptions are as many and as long as the entry says.
@@ -456,7 +460,7 @@ fn the_bios_has_entries_for_protected_mode() {
 
 #[test]
 fn power_management_turns_the_machine_off() {
-    let mut sys = machine((MachineType::Pci486, CpuModel::Intel80486, 8192));
+    let mut sys = machine((MachineType::Intel420, CpuModel::Intel80486, 8192));
     sys.cpu.bios_post();
     #[rustfmt::skip]
     start(&mut sys, &[
@@ -792,6 +796,7 @@ fn a_monochrome_adapter_is_in_the_equipment() {
         (MachineType::Xt, true),
         (MachineType::At, true),
         (MachineType::Isa386, true),
+        (MachineType::Intel420, false),
         (MachineType::Pci486, false),
         (MachineType::PciPentium, false),
         (MachineType::AcpiPentium, false),
@@ -835,4 +840,76 @@ fn parts_that_are_not_offered_any_more_stay() {
     sys.set_machine_option("cpu_model", "Intel80386").unwrap();
     sys.set_machine_option("machine_type", "Isa386").unwrap();
     assert_eq!(sys.cpu_model(), CpuModel::Intel80386);
+}
+
+/// The motherboard with the chipset of the 486 has its disks on the ISA bus, so
+/// nothing on the PCI bus tells of them.
+#[test]
+fn the_486_has_its_own_chipset() {
+    let mut sys = machine((MachineType::Intel420, CpuModel::Intel80486, 8192));
+    let mut image = vec![0; 1 << 20];
+    image[512..1024].fill(0xA5);
+    sys.mount("HardDrive", &image).unwrap();
+    sys.set_machine_option("network_card", "Rtl8029").unwrap();
+    sys.set_machine_option("video_mode", "SVGA").unwrap();
+    sys.cpu.bios_post();
+    let bus = sys.cpu.bus_mut();
+    let mut devices = Vec::new();
+    for function in 0..=0xFF_u32 {
+        let mut config = |register: u32| {
+            bus.io_write_dword(0xCF8, 0x8000_0000 | function << 8 | register);
+            bus.io_read_dword(0xCFC)
+        };
+        let (id, class) = (config(0x00), config(0x08));
+        if id != !0 {
+            devices.push((function >> 3, function & 7, id, class));
+        }
+    }
+    let expected = [
+        (0, 0, 0x0483_8086, 0x0600_0001),
+        (2, 0, 0x0484_8086, 0),
+        (4, 0, 0x8029_10EC, 0x0200_0000),
+        (6, 0, 0x00B8_1013, 0x0300_0000),
+    ];
+    assert_eq!(devices, expected);
+    // The interrupt of the network card, in slot 3
+    bus.io_write_dword(0xCF8, 0x8000_1060);
+    assert_eq!(bus.io_read_dword(0xCFC), 0x800B_8080);
+
+    // Sector 1, read by the processor
+    for (port, value) in [
+        (0x1F6, 0xE0),
+        (0x1F2, 1),
+        (0x1F3, 1),
+        (0x1F4, 0),
+        (0x1F5, 0),
+    ] {
+        bus.io_write(port, value);
+    }
+    bus.io_write(0x1F7, 0x20);
+    // One sector takes the disk less than this.
+    sys.cpu.bus_mut().tick(50_000_000, 50_000_000);
+    assert_eq!(sys.cpu.bus_mut().io_read(0x1F7) & 0x88, 0x08);
+    assert_eq!(sys.cpu.bus_mut().io_read_word(0x1F0), 0xA5A5);
+}
+
+/// The first 486 motherboard, with chips that no real one had, is only there for the
+/// machines that have it.
+#[test]
+fn the_old_486_motherboard_stays_where_it_is() {
+    let offered = |sys: &PcSystem, machine: &str| {
+        let option = &sys.machine_options()[0];
+        let offered = option.choices.iter().filter(|c| c.fits(Some(machine)));
+        offered.map(|c| c.value.clone()).collect::<Vec<_>>()
+    };
+    let mut sys = PcSystem::new();
+    let new = offered(&sys, "Unrestricted");
+    assert_eq!(new.len(), MachineType::ALL.len() - 1);
+    assert!(!new.contains(&"Pci486".into()));
+    sys.set_machine_option("machine_type", "Pci486").unwrap();
+    assert!(offered(&sys, "Pci486").contains(&"Pci486".into()));
+    sys.set_machine_option("memory_kb", "65536").unwrap();
+    sys.reset();
+    assert_eq!(sys.machine_type(), MachineType::Pci486);
+    assert_eq!(sys.cpu_model(), CpuModel::Intel80486);
 }

@@ -19,6 +19,8 @@
 //! - Chips and Technologies, CS8230 AT/386 CHIPSet data sheet: up to 16 MB
 //! - Intel 430VX (290553): up to 128 MB, and 430TX (290559): up to 256 MB, both for
 //!   the Pentium
+//! - Intel 82420 PCIset (1993) and 82378ZB (290571): the chips of a 486 with PCI.
+//!   The board is like the ASUS PCI/I-486SP3G, with its IDE on the ISA bus
 //! - Orchid Righteous 3D user's guide: a Voodoo card for Pentium systems with PCI
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
@@ -40,10 +42,11 @@ pub enum MachineType {
     /// Successor of the AT with a 386. It has the same hardware as [`Self::At`],
     /// which had this processor too before there was this type.
     Isa386,
-    /// 486 with PCI
-    // TODO: It has the chipset of the Pentium (430VX), with DMA for the disks. A
-    // real one, such as the Intel 420, has to be a type of its own.
+    /// 486 with the chipset of the Pentium (430VX), which no real one had. Only for
+    /// the machines that have it: [`Self::Intel420`] took its place.
     Pci486,
+    /// 486 with PCI and the chipset that Intel made for it (420ZX), from about 1995
+    Intel420,
     /// Pentium with PCI
     PciPentium,
     /// Pentium with PCI and ACPI, from about 1998
@@ -88,6 +91,10 @@ pub struct Hardware {
     /// The chipset is the 440FX. Not in older save states.
     #[serde(default)]
     pub is_440fx: bool,
+    /// The chipset is the 420ZX, which has no IDE controller: the disks are on the
+    /// ISA bus. Not in older save states.
+    #[serde(default)]
+    pub is_420zx: bool,
 }
 
 const PC_XT: u8 = 0xFE;
@@ -95,6 +102,11 @@ const PC_AT: u8 = 0xFC;
 const PS2_MODEL_80: u8 = 0xF8;
 
 impl Hardware {
+    /// Whether the BIOS describes the machine (SMBIOS), which came with the Pentium
+    pub fn has_smbios(&self) -> bool {
+        self.modern_bios && !self.is_420zx
+    }
+
     /// Whether a chip of the motherboard can answer at the port. Others than
     /// those that some machines lack are always there.
     pub fn has_port(&self, port: u16) -> bool {
@@ -112,10 +124,11 @@ impl Hardware {
 }
 
 impl MachineType {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Xt,
         Self::At,
         Self::Isa386,
+        Self::Intel420,
         Self::Pci486,
         Self::PciPentium,
         Self::AcpiPentium,
@@ -129,11 +142,18 @@ impl MachineType {
             Self::Xt => "IBM XT (8088)",
             Self::At => "IBM AT (80286)",
             Self::Isa386 => "386 ISA",
+            Self::Intel420 => "420ZX (486)",
             Self::Pci486 => "486 PCI",
             Self::PciPentium => "430VX (Pentium)",
             Self::AcpiPentium => "430TX (Pentium, ACPI)",
             Self::Pentium440Fx => "440FX (external BIOS)",
         }
+    }
+
+    /// Whether a new machine can have it. The others stay in the machines that have
+    /// them.
+    pub fn is_offered(self) -> bool {
+        self != Self::Pci486
     }
 
     /// The motherboard with a processor, which only matters to
@@ -150,6 +170,7 @@ impl MachineType {
             ide_dma: true,
             acpi: false,
             is_440fx: false,
+            is_420zx: false,
         };
         match self {
             Self::Unrestricted => Hardware {
@@ -173,6 +194,7 @@ impl MachineType {
                 ide_dma: false,
                 acpi: false,
                 is_440fx: false,
+                is_420zx: false,
             },
             Self::At | Self::Isa386 => Hardware {
                 port_92: false,
@@ -180,6 +202,11 @@ impl MachineType {
                 bios_extensions: false,
                 modern_bios: false,
                 ide_dma: false,
+                ..pci_board
+            },
+            Self::Intel420 => Hardware {
+                ide_dma: false,
+                is_420zx: true,
                 ..pci_board
             },
             Self::Pci486 | Self::PciPentium => pci_board,
@@ -201,7 +228,7 @@ impl MachineType {
             Self::Xt => cpu == CpuModel::Intel8088,
             Self::At => cpu == CpuModel::Intel80286,
             Self::Isa386 => cpu == CpuModel::Intel80386,
-            Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
+            Self::Intel420 | Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
             // The 440FX was made for the Pentium Pro, which there is none of here.
             Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => is_pentium,
         }
@@ -226,6 +253,7 @@ impl MachineType {
             // The 286 and the DMA controllers reach no more.
             Self::At => (512..=16 * MB).contains(&kb),
             Self::Isa386 => (MB..=16 * MB).contains(&kb),
+            Self::Intel420 => (2 * MB..=128 * MB).contains(&kb),
             Self::Pci486 => (MB..=64 * MB).contains(&kb),
             Self::PciPentium => (8 * MB..=128 * MB).contains(&kb),
             Self::AcpiPentium | Self::Pentium440Fx => (16 * MB..=256 * MB).contains(&kb),
@@ -238,7 +266,7 @@ impl MachineType {
             Self::Unrestricted => true,
             // The SVGA adapter is a PCI card.
             Self::Xt | Self::At | Self::Isa386 => adapter != Svga,
-            Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga),
+            Self::Intel420 | Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga),
             Self::PciPentium | Self::AcpiPentium => matches!(adapter, Vga | Svga),
             // Its BIOSes look for the adapter on the PCI bus.
             Self::Pentium440Fx => adapter == Svga,
@@ -321,6 +349,7 @@ mod tests {
                 ide_dma: false,
                 acpi: false,
                 is_440fx: false,
+                is_420zx: false,
             };
             assert_eq!(hardware, before, "{cpu:?}");
         }
@@ -336,7 +365,8 @@ mod tests {
         }
         // The motherboards for each processor, besides the one without limits
         for cpu in CpuModel::ALL {
-            let types = MachineType::ALL.iter().filter(|m| m.fits_cpu(cpu));
+            let offered = MachineType::ALL.iter().filter(|m| m.is_offered());
+            let types = offered.filter(|m| m.fits_cpu(cpu));
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
                 _ if cpu.supports_pentium_instructions() => 3,

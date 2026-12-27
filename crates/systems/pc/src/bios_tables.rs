@@ -3,7 +3,7 @@
 //! - `$PIR`: which interrupts the slots of the PCI bus can have
 //! - `_32_`: the BIOS32 service directory, which tells where the PCI BIOS is for
 //!   programs in protected mode
-//! - `_SM_`: SMBIOS, a description of the machine
+//! - `_SM_`: SMBIOS, a description of the machine, not in the BIOS of a 486
 //! - `RSD PTR `: where the ACPI tables are, see [`crate::acpi`]
 //! - A ROM of the video adapter at C000h, which INT 10h goes through. X servers
 //!   that use the VESA BIOS only call it there.
@@ -93,6 +93,9 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
         put(ACPI_POINTER, &crate::acpi::root_pointer(memory_kb));
     }
 
+    if !hardware.has_smbios() {
+        return;
+    }
     let (count, longest, tables) = smbios_tables(cpu, memory_kb);
     put(SMBIOS_TABLES, &tables);
     let mut entry = b"_SM_\0\x1F\x02\x01".to_vec();

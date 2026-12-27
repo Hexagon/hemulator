@@ -34,8 +34,10 @@ TYPES = {
     "IBM XT (8088)": "8088 and up to 640 KB of memory, for DOS.",
     "IBM AT (80286)": "80286 and up to 16 MB of memory. It cannot start from a CD.",
     "386 ISA": "80386 and up to 16 MB of memory. It cannot start from a CD.",
-    "486 PCI": "486 and up to 64 MB of memory. The presets for Windows 3.1 and "
-               "Windows 95 use it.",
+    "420ZX (486)": "486 and up to 128 MB of memory. The presets for Windows 3.1 and "
+                   "Windows 95 use it.",
+    "486 PCI": "486 and up to 64 MB of memory. Only projects from v0.0.48 and earlier have it: "
+               "**420ZX (486)** took its place.",
     "430VX (Pentium)": "Pentium or Pentium MMX and up to 128 MB of memory.",
     "430TX (Pentium, ACPI)": "Pentium or Pentium MMX and up to 256 MB of memory. The choice for "
                              "the newest systems.",
