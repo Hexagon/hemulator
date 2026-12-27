@@ -218,14 +218,31 @@ struct Page {
     /// Linear address of the page when it can be read or written directly
     read: u32,
     write: u32,
-    /// Offset in RAM minus the linear address
+    /// Offset in RAM minus the linear address. For a page of a device:
+    /// physical minus linear address.
     add: u32,
+    /// Linear address of a page whose accesses need more than `read` and
+    /// `write` can say, with what is known about it in the low bits. 0 when
+    /// there is none.
+    ///
+    /// - [`DEVICE_READ`], [`DEVICE_WRITE`]: the page is not RAM, and the
+    ///   page tables allow the access. It goes to [`Memory8086::read`] or
+    ///   [`Memory8086::write`] without asking the page tables again.
+    /// - [`WATCHED_WRITE`]: the page is RAM with decoded instructions, and
+    ///   the page tables allow writes. They go to the RAM, and the
+    ///   [`CodeWatch`] is told.
+    device: u32,
 }
+
+const DEVICE_READ: u32 = 1;
+const DEVICE_WRITE: u32 = 2;
+const WATCHED_WRITE: u32 = 4;
 
 const EMPTY_PAGE: Page = Page {
     read: NO_PAGE,
     write: NO_PAGE,
     add: 0,
+    device: 0,
 };
 
 /// The pages in use, for supervisor and user accesses
@@ -289,7 +306,7 @@ impl Pages {
             return;
         }
         let page = &self.pages[n];
-        if page.read != NO_PAGE || page.write != NO_PAGE {
+        if page.read != NO_PAGE || page.write != NO_PAGE || page.device != 0 {
             // Listed when it was filled in
             return;
         }
@@ -728,12 +745,20 @@ impl<M: Memory8086> Cpu8086<M> {
         self.fast.pages.mark_used(n);
         let page = &mut self.fast.pages.pages[n];
         let add = offset.wrapping_sub(tag);
-        if page.add != add || (page.read != tag && page.write != tag) {
+        if page.add != add
+            || (page.read != tag && page.write != tag)
+            || page.device & (DEVICE_READ | DEVICE_WRITE) != 0
+        {
             *page = Page { add, ..EMPTY_PAGE };
         }
         page.read = tag;
-        if write && !has_code {
-            page.write = tag;
+        if write {
+            if has_code {
+                page.device = tag | WATCHED_WRITE;
+            } else {
+                page.write = tag;
+                page.device = 0;
+            }
         }
         Some(offset)
     }
@@ -802,6 +827,15 @@ impl<M: Memory8086> Cpu8086<M> {
     #[inline(never)]
     fn load_slow(&mut self, lin: u32, size: u32) -> Option<u32> {
         if (lin & 0xFFF) + size <= 0x1000 {
+            let page = self.fast.pages.pages[self.page_index(lin)];
+            if page.device & !DEVICE_WRITE == lin & 0xFFFF_F000 | DEVICE_READ {
+                let first = lin.wrapping_add(page.add);
+                let mut v = 0;
+                for i in 0..size {
+                    v |= (self.memory.read(first + i) as u32) << (8 * i);
+                }
+                return Some(v);
+            }
             if let Some(offset) = self.map_page(lin, false) {
                 let at = (offset + (lin & 0xFFF)) as usize;
                 return Some(match size {
@@ -810,6 +844,13 @@ impl<M: Memory8086> Cpu8086<M> {
                     _ => self.ram_get::<4>(at),
                 });
             }
+            let first = self.probe(lin, false)?;
+            self.map_device(lin, first, DEVICE_READ);
+            let mut v = 0;
+            for i in 0..size {
+                v |= (self.memory.read(first + i) as u32) << (8 * i);
+            }
+            return Some(v);
         }
         let last = self.probe(lin.wrapping_add(size - 1), false)?;
         let first = self.probe(lin, false)?;
@@ -886,7 +927,31 @@ impl<M: Memory8086> Cpu8086<M> {
     fn store_slow(&mut self, lin: u32, v: u32, size: u32) -> Flow {
         let within = (lin & 0xFFF) + size <= 0x1000;
         if within {
-            self.map_page(lin, true);
+            let page = self.fast.pages.pages[self.page_index(lin)];
+            if page.device & !DEVICE_READ == lin & 0xFFFF_F000 | DEVICE_WRITE {
+                let first = lin.wrapping_add(page.add);
+                for i in 0..size {
+                    self.memory.write(first + i, (v >> (8 * i)) as u8);
+                }
+                return self.after_slow_store();
+            }
+            if page.device == lin & 0xFFFF_F000 | WATCHED_WRITE {
+                return self.store_watched(lin, v, size);
+            }
+            if self.map_page(lin, true).is_none() {
+                let Some(first) = self.probe(lin, true) else {
+                    return BAIL;
+                };
+                self.map_device(lin, first, DEVICE_WRITE);
+                for i in 0..size {
+                    self.memory.write(first + i, (v >> (8 * i)) as u8);
+                }
+                return self.after_slow_store();
+            }
+            let page = self.fast.pages.pages[self.page_index(lin)];
+            if page.device == lin & 0xFFFF_F000 | WATCHED_WRITE {
+                return self.store_watched(lin, v, size);
+            }
         }
         let Some(last) = self.probe(lin.wrapping_add(size - 1), true) else {
             return BAIL;
@@ -898,11 +963,62 @@ impl<M: Memory8086> Cpu8086<M> {
             self.memory
                 .write(Self::part(lin, first, last, size, i), (v >> (8 * i)) as u8);
         }
+        self.after_slow_store()
+    }
+
+    /// Write within a page of RAM that holds decoded instructions, which
+    /// the page table entry of `lin` says
+    fn store_watched(&mut self, lin: u32, v: u32, size: u32) -> Flow {
+        let n = self.page_index(lin);
+        let at = lin.wrapping_add(self.fast.pages.pages[n].add) as usize;
+        match size {
+            1 => self.ram_set::<1>(at, v),
+            2 => self.ram_set::<2>(at, v),
+            _ => self.ram_set::<4>(at, v),
+        }
+        let Some(watch) = self.memory.code_watch() else {
+            return NEXT;
+        };
+        let last = at + size as usize - 1;
+        // The marks are for pieces of 64 bytes
+        let changed = watch.written(at) | (last >> 6 != at >> 6 && watch.written(last));
+        if changed {
+            self.fast.code_changed = true;
+            return EXIT;
+        }
+        if !watch.is_marked(at) {
+            // Its instructions are gone: write directly from now on
+            let page = &mut self.fast.pages.pages[n];
+            page.write = lin & 0xFFFF_F000;
+            page.device = 0;
+        }
+        NEXT
+    }
+
+    /// EXIT when a write through [`Memory8086::write`] changed decoded
+    /// instructions
+    #[inline(always)]
+    fn after_slow_store(&mut self) -> Flow {
         if self.memory.code_watch().is_some_and(|w| w.has_changes()) {
             self.fast.code_changed = true;
             return EXIT;
         }
         NEXT
+    }
+
+    /// Remember that the page with `lin` is not RAM, is at `physical` and
+    /// allows `access`
+    fn map_device(&mut self, lin: u32, physical: u32, access: u32) {
+        let n = self.page_index(lin);
+        let tag = lin & 0xFFFF_F000;
+        self.fast.pages.mark_used(n);
+        let page = &mut self.fast.pages.pages[n];
+        let add = physical.wrapping_sub(lin);
+        if page.device & 0xFFFF_F000 != tag || page.add != add || page.device == 0 {
+            *page = Page { add, ..EMPTY_PAGE };
+            page.device = tag;
+        }
+        page.device |= access;
     }
 
     /// Read, change and write. `f` runs only when both accesses succeed.
@@ -919,6 +1035,11 @@ impl<M: Memory8086> Cpu8086<M> {
             let v = f(self, v);
             self.ram_set::<W>(at, v);
             return NEXT;
+        }
+        if page.device == lin.wrapping_add(W - 1) & 0xFFFF_F000 | WATCHED_WRITE {
+            let v = self.ram_get::<W>(lin.wrapping_add(page.add) as usize);
+            let v = f(self, v);
+            return self.store_watched(lin, v, W);
         }
         if self.probe(lin, true).is_none() || self.probe(lin.wrapping_add(W - 1), true).is_none() {
             return BAIL;
@@ -941,6 +1062,7 @@ mod tests {
             read: 0x1000,
             write: 0x1000,
             add: 0,
+            device: 0,
         };
     }
 
