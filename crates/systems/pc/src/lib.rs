@@ -69,6 +69,7 @@ pub use disk_image::{
     MAX_FAT16_MB, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
 };
 pub use emu_core::cpu_8086::CpuModel as PcCpuModel; // Re-export for external use
+pub use emu_core::disk_storage::DiskPiece;
 pub use emu_core::floppy::{
     create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
 };
@@ -4099,6 +4100,46 @@ mod freedos_regression {
             .modified_media("HardDrive")
             .expect("write to C: should modify the hard disk image");
         assert!(image.windows(11).any(|w| w == b"HEMU       "));
+    }
+
+    /// DOS keeps parts of the disk in memory. With a save state it gets the
+    /// disk of that moment back, and goes on from there.
+    #[test]
+    fn dos_gets_its_hard_disk_back_with_a_save_state() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80386);
+        let hd = create_hard_disk(20, DiskFilesystem::Fat, 0x2026_1227).unwrap();
+        sys.mount("HardDrive", &hd).unwrap();
+        let Some((mut sys, _)) = boot_to_prompt_with(sys) else {
+            eprintln!("x86boot.img not found, skipping");
+            return;
+        };
+        let run = |sys: &mut PcSystem| (0..300).for_each(|_| drop(sys.step_frame()));
+        let has = |sys: &PcSystem, name: &[u8; 11]| {
+            let disk = sys.cpu.bus().hard_drive(0).unwrap().as_slice().unwrap();
+            disk.windows(11).any(|w| w == name)
+        };
+        type_text(&mut sys, "c:\r");
+        type_text(&mut sys, "md first\r");
+        run(&mut sys);
+        let state = sys.save_state();
+        let text = serde_json::to_vec(&state).unwrap();
+        sys.keep_disk_pieces(PcSystem::disk_pieces_of_state(&text));
+
+        type_text(&mut sys, "md second\r");
+        type_text(&mut sys, "dir\r");
+        run(&mut sys);
+        assert!(screen_text(&sys).contains("SECOND"));
+        assert!(has(&sys, b"SECOND     "));
+
+        sys.load_state(&state).unwrap();
+        assert!(has(&sys, b"FIRST      ") && !has(&sys, b"SECOND     "));
+        type_text(&mut sys, "md third\r");
+        type_text(&mut sys, "dir\r");
+        run(&mut sys);
+        let text = screen_text(&sys);
+        assert!(text.contains("FIRST") && text.contains("THIRD"), "{text}");
+        assert!(!text.contains("SECOND"), "{text}");
+        assert!(has(&sys, b"THIRD      ") && !has(&sys, b"SECOND     "));
     }
 
     /// A file with a new hard disk, with holes where the system has them

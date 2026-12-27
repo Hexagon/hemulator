@@ -31,7 +31,10 @@ Versions up to 0.0.40-3 kept all slots in `states.json`. It is split when the ga
 
 A state of the PC holds its memory, processor and cards, but not what is on its disks. It belongs to the project, or without a project to the first disk that is mounted, and is stored in `saves/pc-<hash of that path>/`.
 
-- **The hard disks must be as they were when the state was saved.** If the PC has written to a hard disk since then, the state is not loaded and the status bar says so. Loading it would let the PC write over the newer files with what it remembers of the older ones. So a state can be loaded right after it was saved, or after you have put back a copy of the disk from that moment. The same goes for a [folder of the host](systems/pc.md#use-a-folder-as-drive-d) used as a drive: its files must be unchanged
+- **Loading a state takes the hard disk back too.** The PC remembers what was on its disk, so the disk has to be as it was at that moment: everything written to the hard disk after the state was saved is undone, on the disk image file as well. Files that you want to keep from after that moment have to be copied out first, for example to a floppy disk image or a [folder of the host](systems/pc.md#use-a-folder-as-drive-d)
+- For this, what the PC writes over on the hard disk is kept in `saves/pc-<hash>/disk/` while there are states that need it. The folder grows with what has changed on the disk since the oldest state, and shrinks when a slot is saved over
+- A state cannot be loaded if the disk image was changed in another way since it was saved: by another program, by another version of Hemulator, or in a project without these states. The status bar says so, and nothing is changed
+- A folder of the host used as a drive is never taken back. A state is not loaded while files in the folder differ from the time of the state
 - The state is only for the same machine: machine type, processor, memory, cards and BIOS must be the same
 - Another floppy disk or CD than at the time of the state stays in its drive. The PC sees it as a disk that was changed
 - A call of the modem is ended, as when the line is lost. The network card is connected again, but programs lose their open connections

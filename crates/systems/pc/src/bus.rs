@@ -26,7 +26,9 @@ use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::{CpuModel, Memory8086};
-use emu_core::disk_storage::{content_hash, DiskFile, DiskImage, DiskPrint, DiskStorage};
+use emu_core::disk_storage::{
+    content_hash, DiskFile, DiskImage, DiskPiece, DiskPrint, DiskStorage, PieceKeeper,
+};
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
@@ -72,6 +74,34 @@ struct HardDisks<'a> {
     changes: &'a mut [MediaChanges; 4],
     /// Counts the writes to each
     writes: &'a mut [u64; 2],
+    keeper: &'a mut PieceKeeper,
+    /// The second one has the files of a folder of the host
+    folder: bool,
+}
+
+/// A hard disk image of which the pieces that a save state needs are kept
+/// before they are written over
+struct Watched<'a> {
+    image: &'a mut DiskImage,
+    keeper: Option<&'a mut PieceKeeper>,
+    disk: u8,
+}
+
+impl DiskStorage for Watched<'_> {
+    fn size(&self) -> u64 {
+        self.image.size()
+    }
+
+    fn read_at(&self, offset: u64, data: &mut [u8]) -> bool {
+        self.image.read_at(offset, data)
+    }
+
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> bool {
+        if let (Some(keeper), Some(image)) = (&mut self.keeper, self.image.as_slice()) {
+            keeper.before_write(self.disk, image, offset, data.len());
+        }
+        self.image.write_at(offset, data)
+    }
 }
 
 impl DmaMemory for PcBus {
@@ -95,6 +125,10 @@ impl AtaHost for HardDisks<'_> {
             return false;
         };
         let start = lba as u64 * ata::SECTOR as u64;
+        if let (Some(memory), false) = (image.as_slice(), self.folder && drive == 1) {
+            self.keeper
+                .before_write(drive as u8, memory, start, data.len());
+        }
         if !image.write_at(start, data) {
             return false;
         }
@@ -353,6 +387,10 @@ pub struct PcBus {
     /// Counts the writes to each hard disk
     #[serde(skip)]
     hard_drive_writes: [u64; 2],
+    /// Keeps what save states need of the hard disks before it is written
+    /// over, see [`crate::state`]
+    #[serde(skip)]
+    pub(crate) piece_keeper: PieceKeeper,
     /// Disk controller
     disk_controller: DiskController,
     /// Boot priority order
@@ -591,6 +629,7 @@ impl PcBus {
             shared_folder: None,
             folder_report: SyncReport::default(),
             hard_drive_writes: [0; 2],
+            piece_keeper: PieceKeeper::default(),
             disk_controller: DiskController::new(),
             boot_priority: BootPriority::default(),
             boot_sector_loaded: false,
@@ -1083,6 +1122,8 @@ impl PcBus {
                 images: &mut self.hard_drives,
                 changes: &mut self.media_changes,
                 writes: &mut self.hard_drive_writes,
+                keeper: &mut self.piece_keeper,
+                folder: self.shared_folder.is_some(),
             };
             channel.advance(ns, &mut disk);
         }
@@ -1582,6 +1623,7 @@ impl PcBus {
         self.shared_folder = running.shared_folder.take();
         self.folder_report = std::mem::take(&mut running.folder_report);
         self.hard_drive_writes = running.hard_drive_writes;
+        self.piece_keeper = std::mem::take(&mut running.piece_keeper);
         self.media_changes = std::mem::take(&mut running.media_changes);
         self.boot_priority = running.boot_priority;
         for drive in 0..2 {
@@ -1625,6 +1667,7 @@ impl PcBus {
         other.hard_drives = std::mem::take(&mut self.hard_drives);
         other.shared_folder = self.shared_folder.take();
         other.folder_report = std::mem::take(&mut self.folder_report);
+        other.piece_keeper = std::mem::take(&mut self.piece_keeper);
         other.connect_hard_drives();
         if let Some(disc) = self.cd_drive_mut().take_disc() {
             other.insert_disc(disc);
@@ -1710,6 +1753,7 @@ impl PcBus {
 
     fn set_hard_drive(&mut self, index: usize, image: Option<DiskImage>) {
         self.hard_drives[index] = image;
+        self.piece_keeper.disk_changed(index as u8);
         self.media_changes[HARD_DISK_SLOT + index].clear();
         if index == 1 {
             self.shared_folder = None;
@@ -1797,18 +1841,55 @@ impl PcBus {
         }
     }
 
-    fn disk_image_mut(&mut self, drive: u8) -> Option<&mut dyn DiskStorage> {
+    /// Let `write` change the disk in a BIOS drive
+    fn write_disk<R>(
+        &mut self,
+        drive: u8,
+        write: impl FnOnce(Option<&mut dyn DiskStorage>) -> R,
+    ) -> R {
         fn disk<T: DiskStorage>(image: &mut Option<T>) -> Option<&mut dyn DiskStorage> {
             image.as_mut().map(|image| image as _)
         }
         match self.floppy_slot(drive) {
-            Some(0) => disk(&mut self.floppy_a),
-            Some(_) => disk(&mut self.floppy_b),
+            Some(0) => write(disk(&mut self.floppy_a)),
+            Some(_) => write(disk(&mut self.floppy_b)),
             None => {
-                let index = self.hard_drive_index(drive)?;
-                disk(&mut self.hard_drives[index])
+                let Some(index) = self.hard_drive_index(drive) else {
+                    return write(None);
+                };
+                let Some(image) = self.hard_drives[index].as_mut() else {
+                    return write(None);
+                };
+                // The disk of a folder is never taken back
+                let folder = index == 1 && self.shared_folder.is_some();
+                let mut watched = Watched {
+                    image,
+                    keeper: (!folder).then_some(&mut self.piece_keeper),
+                    disk: index as u8,
+                };
+                write(Some(&mut watched))
             }
         }
+    }
+
+    /// Put back what the pieces held, which are all kept and fit the first (0)
+    /// or second (1) hard disk. What they replace is kept if it is wanted.
+    pub(crate) fn take_back_hard_disk(&mut self, index: usize, pieces: &[DiskPiece]) {
+        let Some(DiskImage::Memory(image)) = &mut self.hard_drives[index] else {
+            return;
+        };
+        for piece in pieces {
+            let range = piece.range(image.len());
+            self.piece_keeper
+                .before_write(index as u8, image, range.start as u64, range.len());
+            if let Some(data) = self.piece_keeper.kept(piece) {
+                image[range.clone()].copy_from_slice(data);
+                self.media_changes[HARD_DISK_SLOT + index].mark(range);
+            }
+        }
+        // What is there now is wanted again
+        self.piece_keeper.disk_changed(index as u8);
+        self.hard_drive_writes[index] += 1;
     }
 
     /// Image of the first (0) or second (1) hard drive
@@ -1978,7 +2059,9 @@ impl PcBus {
             return 0x03; // Write protect error
         }
         let mut controller = std::mem::take(&mut self.disk_controller);
-        let status = controller.write_sectors(request, buffer, self.disk_image_mut(request.drive));
+        let status = self.write_disk(request.drive, |disk| {
+            controller.write_sectors(request, buffer, disk)
+        });
         self.disk_controller = controller;
         if status == 0 {
             let written = self.disk_controller.last_write();
@@ -2028,7 +2111,9 @@ impl PcBus {
             return 0x03; // Write protect error
         }
         let mut controller = std::mem::take(&mut self.disk_controller);
-        let status = controller.write_sectors_lba(lba, count, buffer, self.disk_image_mut(drive));
+        let status = self.write_disk(drive, |disk| {
+            controller.write_sectors_lba(lba, count, buffer, disk)
+        });
         self.disk_controller = controller;
         if status == 0 {
             let written = self.disk_controller.last_write();

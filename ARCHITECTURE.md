@@ -502,14 +502,22 @@ and are not in the state:
 - The state names the settings that make the machine and a hash of the BIOS,
   and is refused on another machine.
 - It holds a `DiskPrint` of each hard disk in memory: its size and a hash of
-  every 64 KB. A state is refused when a disk differs, since the guest would
-  write over newer files with its older view of the file system. Floppy disks
-  and CDs that differ stay in their drives and are reported as changed media.
+  every 64 KB. The guest has an older view of the file system and would write
+  it over newer files, so loading takes the hard disks back to the state.
+  `emu_core::disk_storage::PieceKeeper` keeps each 64 KB piece that a state
+  names before it is written over; the frontend names the states
+  (`keep_disk_pieces`), stores the pieces in `saves/pc-<hash>/disk/`
+  (`new_disk_pieces`) and gives back the missing ones before a load
+  (`missing_disk_pieces`, `give_disk_piece`). A piece is checked against its
+  hash, and a state is refused unless all of them are there. A shared folder
+  is never taken back. Floppy disks and CDs that differ stay in their drives
+  and are reported as changed media.
 - Host connections are not saved: the modem loses its call, the network card
   gets a new router.
 - The frontend keeps the states by project path, not by a ROM hash.
-- The ignored test `states_of_a_disk` runs any disk image with given settings
-  and compares at several moments (`PC_STATE_DISK`, `PC_STATE_SETTINGS`).
+- The ignored tests `states_of_a_disk` and `a_disk_goes_back_to_each_state`
+  run any disk image with given settings and compare at several moments
+  (`PC_STATE_DISK`, `PC_STATE_SETTINGS`, `PC_STATE_KEYS`).
 
 ## Memory Management
 
