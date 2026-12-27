@@ -1,8 +1,8 @@
 //! Tab manager for left panel
 
-use super::menu_bar::MenuAction;
 use super::pixel_canvas::PixelCanvas;
 use super::start_page;
+use crate::commands::Command;
 use crate::screen::Screen;
 use crate::settings::ScalingMode;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
@@ -468,9 +468,6 @@ pub enum TabAction {
 /// Debug actions that can be triggered from the debug tab
 #[derive(Debug, Clone, PartialEq)]
 pub enum DebugAction {
-    Step,               // Step one instruction
-    Pause,              // Pause emulation
-    Resume,             // Resume emulation
     StartTrace(String), // Start instruction tracing with specified filename
     StopTrace,          // Stop instruction tracing and dump to file
     /// Show another processor of the system
@@ -506,7 +503,7 @@ pub struct TabManager {
     pub system_name: String,
     pub pending_action: Option<TabAction>,
     /// Something picked on the start page that the menus do too
-    pub pending_menu_action: Option<MenuAction>,
+    pub pending_menu_action: Option<Command>,
     /// Shown on the start page
     pub recent_files: Vec<String>,
     pub pending_debug_action: Option<DebugAction>,
@@ -1185,15 +1182,15 @@ impl TabManager {
                 ui.label(egui::RichText::new("Controls:").strong());
 
                 if ui.button("⏸ Pause").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Pause);
+                    self.pending_menu_action = Some(Command::Pause);
                 }
 
                 if ui.button("▶ Resume").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Resume);
+                    self.pending_menu_action = Some(Command::Resume);
                 }
 
                 if ui.button("⏭ Step").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Step);
+                    self.pending_menu_action = Some(Command::Step);
                 }
 
                 ui.separator();

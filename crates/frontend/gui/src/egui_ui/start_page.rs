@@ -1,8 +1,8 @@
 //! What the emulator tab shows while there is no picture: the start page and, for a
 //! system without its cartridge, a page to pick one.
 
-use super::menu_bar::MenuAction;
-use crate::shortcuts::{self, Command};
+use crate::commands::Command;
+use crate::shortcuts;
 use egui::{vec2, Align, Button, Layout, RichText, ScrollArea, Ui};
 
 const BUTTON_WIDTH: f32 = 300.0;
@@ -28,7 +28,7 @@ fn wide_button(ui: &mut Ui, button: Button) -> egui::Response {
 }
 
 /// Page without a system. Returns what the user picked.
-pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<MenuAction> {
+pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
     let mut action = None;
     page(ui, |ui, height| {
         let icon = (height * 0.25).clamp(64.0, 200.0);
@@ -45,31 +45,29 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<MenuAction> {
         );
         ui.add_space(height * 0.04);
 
-        for (text, hover, command, picked) in [
+        for (text, hover, command) in [
             (
                 "Open Game...",
                 "Load a ROM, disk or CD image. The system is detected.",
                 Command::OpenGame,
-                MenuAction::NewProjectAutoDetect,
             ),
             (
                 "Open Project...",
                 "Load a saved .hemu project",
                 Command::OpenProject,
-                MenuAction::OpenProject,
             ),
         ] {
             let button = Button::new(RichText::new(text).size(16.0))
-                .shortcut_text(shortcuts::label(command, None));
+                .shortcut_text(shortcuts::label(&command, None));
             if wide_button(ui, button).on_hover_text(hover).clicked() {
-                action = Some(picked);
+                action = Some(command);
             }
             ui.add_space(4.0);
         }
         let button = Button::new(RichText::new("New PC...").size(16.0)).shortcut_text("");
         let hover = "Set up a PC for DOS or Windows, with a hard disk";
         if wide_button(ui, button).on_hover_text(hover).clicked() {
-            action = Some(MenuAction::NewPc);
+            action = Some(Command::NewPc);
         }
 
         ui.add_space(height * 0.03);
@@ -87,7 +85,7 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<MenuAction> {
             ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
                 let button = Button::new(name).truncate().frame(false);
                 if ui.add(button).on_hover_text(path).clicked() {
-                    action = Some(MenuAction::OpenRecentFile(path.clone()));
+                    action = Some(Command::OpenRecentFile(path.clone()));
                 }
             });
         }

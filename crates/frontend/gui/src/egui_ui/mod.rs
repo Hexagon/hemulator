@@ -23,7 +23,6 @@ mod status_bar;
 mod tabs;
 
 pub use layout::EguiApp;
-pub use menu_bar::MenuAction;
 pub use pcengine_tabs::PcEngineTileData;
 pub use property_pane::{InputConfigSource, PropertyAction};
 pub use tabs::{

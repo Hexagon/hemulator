@@ -417,7 +417,7 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
 
 ### Keyboard Shortcuts
 
-All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`Machine::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
+All that the user can ask for is a `Command` in `crates/frontend/gui/src/commands.rs`, with its name, description and condition in the table there. Menus, shortcuts and buttons give commands, and only the main loop carries them out. All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main loop and the menu labels both use it. Never write a key into a menu text. Systems whose keyboard gets every key (`Machine::has_keyboard`) need the host modifier. Update docs/src/user/controls.md when the table changes.
 
 ### Machine and Window
 

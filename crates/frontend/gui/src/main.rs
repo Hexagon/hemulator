@@ -1,4 +1,5 @@
 mod audio_out;
+pub mod commands;
 mod crash;
 pub mod egui_ui;
 pub mod input_mapper;
@@ -2784,9 +2785,9 @@ fn main() {
         let mut file_to_mount = None;
         if let Some(action) = egui_app.menu_bar.take_action() {
             session.runtime.stopped = false;
-            use egui_ui::menu_bar::MenuAction;
+            use commands::Command;
             match action {
-                MenuAction::NewProjectSystem(system_name) => {
+                Command::NewSystem(system_name) => {
                     egui_app.archive_dialog.close();
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
@@ -2812,7 +2813,7 @@ fn main() {
                             .set_error(format!("Unknown system: {system_name}")),
                     }
                 }
-                MenuAction::NewProjectAutoDetect => {
+                Command::OpenGame => {
                     let mut all_games = archive::GAME_EXTENSIONS.to_vec();
                     all_games.push("zip");
                     let file = rfd::FileDialog::new()
@@ -2861,8 +2862,8 @@ fn main() {
                         file => game_to_open = file,
                     }
                 }
-                MenuAction::NewPc => egui_app.new_pc_dialog.open(),
-                MenuAction::OpenRecentFile(file) => {
+                Command::NewPc => egui_app.new_pc_dialog.open(),
+                Command::OpenRecentFile(file) => {
                     let file = PathBuf::from(file);
                     if hemu_project::is_project(&file) {
                         project_to_open = Some(file);
@@ -2870,7 +2871,7 @@ fn main() {
                         game_to_open = Some(file);
                     }
                 }
-                MenuAction::ClearRecentFiles => {
+                Command::ClearRecentFiles => {
                     settings.clear_recent_files();
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {}", e);
@@ -2880,7 +2881,7 @@ fn main() {
                         .status_bar
                         .set_message("Recent files cleared".to_string());
                 }
-                MenuAction::Reset => {
+                Command::Reset => {
                     if session.loaded {
                         session.sys.reset();
                         egui_app.status_bar.set_message("System reset".to_string());
@@ -2888,32 +2889,29 @@ fn main() {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
                     }
                 }
-                MenuAction::Pause => {
+                Command::Pause | Command::Resume | Command::PauseResume => {
+                    let pause = match action {
+                        Command::Pause => true,
+                        Command::Resume => false,
+                        _ => settings.emulation_speed > 0.0,
+                    };
                     if session.loaded {
-                        settings.emulation_speed = 0.0;
-                        egui_app.property_pane.emulation_speed_percent = 0;
-                        egui_app.status_bar.set_message("Paused".to_string());
-                    } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
-                    }
-                }
-                MenuAction::Resume => {
-                    if session.loaded {
-                        settings.emulation_speed = resume_speed;
+                        settings.emulation_speed = if pause { 0.0 } else { resume_speed };
                         egui_app.property_pane.emulation_speed_percent =
-                            (resume_speed * 100.0) as i32;
-                        egui_app.status_bar.set_message("Resumed".to_string());
+                            (settings.emulation_speed * 100.0) as i32;
+                        let message = if pause { "Paused" } else { "Resumed" };
+                        egui_app.status_bar.set_message(message.to_string());
                     } else {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
                     }
                 }
-                MenuAction::Step => {
+                Command::Step => {
                     // Step one frame when paused
                     if session.loaded && settings.emulation_speed == 0.0 {
                         step_one_frame(&mut session, &mut egui_app);
                     }
                 }
-                MenuAction::SaveState(slot) => {
+                Command::SaveState(slot) => {
                     let saved = session.save_state(slot);
                     let owner = session.state_owner().ok();
                     egui_app.menu_bar.save_slots = owner.as_deref().map(slot_times);
@@ -2925,14 +2923,14 @@ fn main() {
                         Err(e) => egui_app.status_bar.set_error(e),
                     }
                 }
-                MenuAction::LoadState(slot) => match session.load_state(slot) {
+                Command::LoadState(slot) => match session.load_state(slot) {
                     Ok(message) => {
                         egui_app.tab_manager.add_log(message.clone());
                         egui_app.status_bar.set_message(message);
                     }
                     Err(e) => egui_app.status_bar.set_error(e),
                 },
-                MenuAction::SetSpeed(speed) => {
+                Command::SetSpeed(speed) => {
                     settings.emulation_speed = speed as f64 / 100.0;
                     egui_app.property_pane.emulation_speed_percent = speed;
                     egui_app.menu_bar.current_speed = speed;
@@ -2940,9 +2938,9 @@ fn main() {
                         .status_bar
                         .set_message(format!("Speed set to {}%", speed));
                 }
-                action @ (MenuAction::SetVolume(..) | MenuAction::ToggleMute) => {
+                action @ (Command::SetVolume(..) | Command::ToggleMute) => {
                     let mut done = true;
-                    if let MenuAction::SetVolume(volume, last) = action {
+                    if let Command::SetVolume(volume, last) = action {
                         settings.volume = volume;
                         settings.muted = false;
                         done = last;
@@ -2965,7 +2963,7 @@ fn main() {
                         }
                     }
                 }
-                MenuAction::EjectCartridge => {
+                Command::EjectCartridge => {
                     session.save_media();
                     // Find the first required mount point and eject it
                     let mount_points = session.sys.mount_points();
@@ -2985,7 +2983,11 @@ fn main() {
                         }
                     }
                 }
-                MenuAction::SetDisplayFilter(filter) => {
+                Command::SetDisplayFilter(_) | Command::NextFilter => {
+                    let filter = match action {
+                        Command::SetDisplayFilter(filter) => filter,
+                        _ => session.runtime.display_filter(&settings).next(),
+                    };
                     if session.runtime.display_filter.is_some() {
                         session.runtime.display_filter = Some(filter);
                     } else {
@@ -2999,20 +3001,20 @@ fn main() {
                         .status_bar
                         .set_message(format!("Filter: {}", filter.name()));
                 }
-                MenuAction::ShowPanels(panels) => {
+                Command::ShowPanels(panels) => {
                     egui_app.show_panels(panels);
                     settings.panels = panels;
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {e}");
                     }
                 }
-                MenuAction::ConfigureInput => {
+                Command::ConfigureInput => {
                     let id = session.sys.system_name().to_string();
                     egui_app
                         .input_dialog
                         .open((id != "pc").then_some(id.as_str()));
                 }
-                MenuAction::Screenshot => {
+                Command::Screenshot => {
                     // Take screenshot of current frame
                     if session.loaded {
                         if egui_app.screen.frame().is_some() {
@@ -3049,7 +3051,7 @@ fn main() {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
                     }
                 }
-                MenuAction::ShowHelp => {
+                Command::ShowHelp => {
                     if let Err(e) = open::that("https://hemulator.56k.guru/user") {
                         egui_app
                             .status_bar
@@ -3061,7 +3063,7 @@ fn main() {
                     }
                 }
 
-                MenuAction::OpenDataFolder => {
+                Command::OpenDataFolder => {
                     let dir = storage::data_dir();
                     match open::that(dir) {
                         Ok(()) => egui_app
@@ -3072,10 +3074,10 @@ fn main() {
                             .set_error(format!("Cannot open {}: {e}", dir.display())),
                     }
                 }
-                MenuAction::About => {
+                Command::About => {
                     egui_app.tab_manager.show_about_tab();
                 }
-                MenuAction::SetScaling(mode) => {
+                Command::SetScaling(mode) => {
                     settings.scaling_mode = mode;
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {e}");
@@ -3084,7 +3086,7 @@ fn main() {
                         .status_bar
                         .set_message(format!("Scaling: {}", mode.name()));
                 }
-                MenuAction::ToggleSquarePixels => {
+                Command::ToggleSquarePixels => {
                     settings.square_pixels = !settings.square_pixels;
                     egui_app.menu_bar.square_pixels = settings.square_pixels;
                     if let Err(e) = settings.save() {
@@ -3097,7 +3099,7 @@ fn main() {
                     };
                     egui_app.status_bar.set_message(shape.to_string());
                 }
-                MenuAction::Fullscreen => {
+                Command::Fullscreen => {
                     settings.fullscreen = !settings.fullscreen;
                     settings.fullscreen_with_gui = false;
                     if let Err(e) = egui_backend.set_fullscreen(settings.fullscreen) {
@@ -3114,7 +3116,7 @@ fn main() {
                         egui_app.status_bar.set_message(msg.to_string());
                     }
                 }
-                MenuAction::FullscreenWithGui => {
+                Command::FullscreenWithGui => {
                     settings.fullscreen = !settings.fullscreen;
                     settings.fullscreen_with_gui = settings.fullscreen;
                     if let Err(e) = egui_backend.set_fullscreen(settings.fullscreen) {
@@ -3131,7 +3133,7 @@ fn main() {
                         egui_app.status_bar.set_message(msg.to_string());
                     }
                 }
-                MenuAction::ShowInspector => {
+                Command::ToggleInspector => {
                     // Toggle inspector dock visibility
                     egui_app.dock_layout.toggle_inspector();
                     let msg = if egui_app.dock_layout.inspector_visible {
@@ -3141,28 +3143,28 @@ fn main() {
                     };
                     egui_app.status_bar.set_message(msg.to_string());
                 }
-                MenuAction::ExportPackage => {
+                Command::ExportPackage => {
                     session.save_media();
                     let items = package::contents(&session.sys, &session.runtime);
                     egui_app.package_dialog.open(items);
                 }
-                MenuAction::ImportPackage => {
+                Command::ImportPackage => {
                     package_to_open = rfd::FileDialog::new()
                         .add_filter("Hemulator Package", &[package::EXTENSION])
                         .pick_file();
                 }
-                MenuAction::OpenProject => {
+                Command::OpenProject => {
                     project_to_open = rfd::FileDialog::new()
                         .add_filter("Hemulator Project", &["hemu", package::EXTENSION])
                         .add_filter("All Files", &["*"])
                         .pick_file();
                 }
-                MenuAction::SaveProject if !session.loaded => {
+                Command::SaveProject if !session.loaded => {
                     egui_app
                         .status_bar
                         .set_message("No system loaded to save".to_string());
                 }
-                MenuAction::SaveProject => {
+                Command::SaveProject => {
                     let window = project_window(&egui_backend, &settings);
                     let saved = choose_project_file(&session).map(|path| {
                         session.save_project(path.clone(), &mut settings, window)?;
@@ -3183,7 +3185,7 @@ fn main() {
                         None => {}
                     }
                 }
-                MenuAction::Exit => {
+                Command::Exit => {
                     // Exit the application by breaking out of the main loop
                     break;
                 }
@@ -3565,31 +3567,6 @@ fn main() {
             session.runtime.stopped = false;
             use egui_ui::DebugAction;
             match debug_action {
-                DebugAction::Pause => {
-                    if session.loaded {
-                        settings.emulation_speed = 0.0;
-                        egui_app.property_pane.emulation_speed_percent = 0;
-                        egui_app.status_bar.set_message("Paused".to_string());
-                    } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
-                    }
-                }
-                DebugAction::Resume => {
-                    if session.loaded {
-                        settings.emulation_speed = resume_speed;
-                        egui_app.property_pane.emulation_speed_percent =
-                            (resume_speed * 100.0) as i32;
-                        egui_app.status_bar.set_message("Resumed".to_string());
-                    } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
-                    }
-                }
-                DebugAction::Step => {
-                    // Step one frame when paused
-                    if session.loaded && settings.emulation_speed == 0.0 {
-                        step_one_frame(&mut session, &mut egui_app);
-                    }
-                }
                 DebugAction::StartTrace(filename) => {
                     if session.loaded {
                         let tracers = session.sys.instruction_tracers_mut();
