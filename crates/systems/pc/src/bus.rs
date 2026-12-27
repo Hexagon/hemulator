@@ -25,6 +25,7 @@ use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::{CpuModel, Memory8086};
+use emu_core::disk_storage::{DiskFile, DiskImage, DiskStorage};
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
@@ -45,6 +46,7 @@ use emu_core::vga::{gd5446, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
 use emu_dialup::{Provider, Settings, SharedSettings};
 use std::collections::BTreeSet;
+use std::ops::Range;
 
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
@@ -61,18 +63,11 @@ const HARD_DISK_SLOT: usize = 2;
 
 /// The hard disk images as their IDE channel sees them
 struct HardDisks<'a> {
-    images: &'a mut [Option<Vec<u8>>; 2],
+    images: &'a mut [Option<DiskImage>; 2],
     /// Those of all drives, as in [`PcBus`]
     changes: &'a mut [MediaChanges; 4],
     /// Counts the writes to each
     writes: &'a mut [u64; 2],
-}
-
-impl HardDisks<'_> {
-    fn range(lba: u32, length: usize) -> std::ops::Range<usize> {
-        let start = lba as usize * ata::SECTOR;
-        start..start + length
-    }
 }
 
 impl DmaMemory for PcBus {
@@ -87,31 +82,32 @@ impl DmaMemory for PcBus {
 
 impl AtaHost for HardDisks<'_> {
     fn read_sectors(&mut self, drive: usize, lba: u32, data: &mut [u8]) -> bool {
-        let range = Self::range(lba, data.len());
-        match self.images[drive]
-            .as_ref()
-            .and_then(|image| image.get(range))
-        {
-            Some(sectors) => {
-                data.copy_from_slice(sectors);
-                true
-            }
-            None => false,
-        }
+        let image = self.images[drive].as_ref();
+        image.is_some_and(|image| image.read_at(lba as u64 * ata::SECTOR as u64, data))
     }
 
     fn write_sectors(&mut self, drive: usize, lba: u32, data: &[u8]) -> bool {
-        let range = Self::range(lba, data.len());
-        let image = self.images[drive].as_mut();
-        match image.and_then(|i| i.get_mut(range.clone())) {
-            Some(sectors) => {
-                sectors.copy_from_slice(data);
-                self.changes[HARD_DISK_SLOT + drive].mark(range);
-                self.writes[drive] += 1;
-                true
-            }
-            None => false,
+        let Some(image) = self.images[drive].as_mut() else {
+            return false;
+        };
+        let start = lba as u64 * ata::SECTOR as u64;
+        if !image.write_at(start, data) {
+            return false;
         }
+        mark_changed(
+            &mut self.changes[HARD_DISK_SLOT + drive],
+            image,
+            start..start + data.len() as u64,
+        );
+        self.writes[drive] += 1;
+        true
+    }
+}
+
+/// Remember what was written to a hard disk. One in a file does that itself.
+fn mark_changed(changes: &mut MediaChanges, image: &DiskImage, written: Range<u64>) {
+    if image.as_slice().is_some() {
+        changes.mark(written.start as usize..written.end as usize);
     }
 }
 
@@ -330,7 +326,7 @@ pub struct PcBus {
     /// Media written since mount/last save: [A:, B:, first and second hard disk]
     media_changes: [MediaChanges; 4],
     /// Images of the two hard disks
-    hard_drives: [Option<Vec<u8>>; 2],
+    hard_drives: [Option<DiskImage>; 2],
     /// The folder of the host that the second hard disk has the files of
     shared_folder: Option<SharedFolder>,
     /// What happened in the folder while the PC restarted
@@ -455,8 +451,8 @@ pub struct PcBus {
 
 /// How the IDE drive itself describes a hard disk. It has at most 16 heads; the
 /// BIOS shows more of them if it translates.
-pub(crate) fn ide_geometry(image: &[u8]) -> DiskGeometry {
-    let total = (image.len() / ata::SECTOR).min(1 << 28) as u32;
+pub(crate) fn ide_geometry(image: &dyn DiskStorage) -> DiskGeometry {
+    let total = (image.size() / ata::SECTOR as u64).min(1 << 28) as u32;
     let (sectors, heads) = match crate::disk::disk_geometry(0x80, image) {
         (_, sectors, heads @ 1..=16) => (sectors, heads),
         _ => (63, 16),
@@ -1229,8 +1225,10 @@ impl PcBus {
                 (drive, boot.segment, program)
             }
             _ => {
-                let image = self.disk_image(drive).unwrap_or_default();
-                (drive, BOOT_SEGMENT, image[..512].to_vec())
+                let sector = self
+                    .disk_image(drive)
+                    .and_then(|image| image.first_sector());
+                (drive, BOOT_SEGMENT, sector.unwrap_or([0; 512]).to_vec())
             }
         };
         for (address, byte) in ((segment as u32) << 4..).zip(program) {
@@ -1257,14 +1255,12 @@ impl PcBus {
             BootPriority::CdOnly => &[CD_DRIVE],
         };
         drives.iter().copied().find(|&drive| {
-            let image = match drive {
+            let sector = match drive {
                 CD_DRIVE => return self.cd_boot().is_some(),
-                FLOPPY => self.floppy_a(),
-                _ => self.hard_drive(0),
+                FLOPPY => self.floppy_a.as_ref().and_then(|f| f.first_sector()),
+                _ => self.hard_drive(0).and_then(|disk| disk.first_sector()),
             };
-            image
-                .and_then(|image| image.get(..512))
-                .is_some_and(|sector| crate::disk::is_bootable(drive, sector))
+            sector.is_some_and(|sector| crate::disk::is_bootable(drive, &sector))
         })
     }
 
@@ -1425,7 +1421,21 @@ impl PcBus {
 
     /// Mount the first (0) or second (1) hard drive
     pub fn mount_hard_drive(&mut self, index: usize, data: Vec<u8>) {
-        self.set_hard_drive(index, Some(data));
+        self.set_hard_drive(index, Some(DiskImage::Memory(data)));
+    }
+
+    /// Mount the first (0) or second (1) hard drive without reading all of it
+    pub fn mount_hard_drive_file(&mut self, index: usize, file: DiskFile) {
+        self.set_hard_drive(index, Some(DiskImage::File(file)));
+    }
+
+    /// The file that is used as the first (0) or second (1) hard drive
+    pub fn hard_drive_file(&self, index: usize) -> Option<&DiskFile> {
+        self.hard_drives[index].as_ref()?.as_file()
+    }
+
+    pub fn hard_drive_file_mut(&mut self, index: usize) -> Option<&mut DiskFile> {
+        self.hard_drives[index].as_mut()?.as_file_mut()
     }
 
     /// Unmount the first (0) or second (1) hard drive
@@ -1433,7 +1443,7 @@ impl PcBus {
         self.set_hard_drive(index, None);
     }
 
-    fn set_hard_drive(&mut self, index: usize, image: Option<Vec<u8>>) {
+    fn set_hard_drive(&mut self, index: usize, image: Option<DiskImage>) {
         self.hard_drives[index] = image;
         self.media_changes[HARD_DISK_SLOT + index].clear();
         if index == 1 {
@@ -1446,7 +1456,7 @@ impl PcBus {
 
     /// Mount a folder of the host as the second hard drive. `image` is its disk.
     pub fn mount_shared_folder(&mut self, folder: SharedFolder, image: Vec<u8>) {
-        self.set_hard_drive(1, Some(image));
+        self.mount_hard_drive(1, image);
         self.shared_folder = Some(folder);
     }
 
@@ -1464,7 +1474,8 @@ impl PcBus {
     /// last time.
     pub fn sync_shared_folder(&mut self) -> SyncReport {
         let changes = &mut self.media_changes[HARD_DISK_SLOT + 1];
-        if let (Some(folder), Some(image)) = (&mut self.shared_folder, &self.hard_drives[1]) {
+        let image = self.hard_drives[1].as_ref().and_then(DiskImage::as_slice);
+        if let (Some(folder), Some(image)) = (&mut self.shared_folder, image) {
             let ranges = changes.ranges(image.len());
             if !ranges.is_empty() && folder.sync(image, &ranges, &mut self.folder_report).is_ok() {
                 changes.clear();
@@ -1486,7 +1497,7 @@ impl PcBus {
                         let path = folder.path().display();
                         report.messages.push(format!("Read {path} again"));
                         report.messages.extend(skipped);
-                        self.set_hard_drive(1, Some(image));
+                        self.mount_hard_drive(1, image);
                     }
                     Err(e) => report.errors.push(e),
                 }
@@ -1499,33 +1510,43 @@ impl PcBus {
     /// Connect the hard disks to their IDE channel, or remove them
     fn connect_hard_drives(&mut self) {
         for (i, image) in self.hard_drives.iter().enumerate() {
-            let geometry = image.as_deref().map(ide_geometry);
+            let geometry = image.as_ref().map(|image| ide_geometry(image));
             self.ata[0].set_disk(i, geometry);
         }
     }
 
     /// Image behind a BIOS drive number (00h/01h floppies, 80h/81h hard disks)
-    pub fn disk_image(&self, drive: u8) -> Option<&[u8]> {
+    pub fn disk_image(&self, drive: u8) -> Option<&dyn DiskStorage> {
+        fn disk<T: DiskStorage>(image: &Option<T>) -> Option<&dyn DiskStorage> {
+            image.as_ref().map(|image| image as _)
+        }
         if drive == 0 && self.cd_floppy.is_some() {
-            return self.cd_floppy.as_deref();
+            return disk(&self.cd_floppy);
         }
         match self.floppy_slot(drive) {
-            Some(slot) => self.image_in_slot(slot),
-            None => self.hard_drives[self.hard_drive_index(drive)?].as_deref(),
+            Some(0) => disk(&self.floppy_a),
+            Some(_) => disk(&self.floppy_b),
+            None => disk(&self.hard_drives[self.hard_drive_index(drive)?]),
         }
     }
 
-    fn disk_image_mut(&mut self, drive: u8) -> Option<&mut Vec<u8>> {
+    fn disk_image_mut(&mut self, drive: u8) -> Option<&mut dyn DiskStorage> {
+        fn disk<T: DiskStorage>(image: &mut Option<T>) -> Option<&mut dyn DiskStorage> {
+            image.as_mut().map(|image| image as _)
+        }
         match self.floppy_slot(drive) {
-            Some(0) => self.floppy_a.as_mut(),
-            Some(_) => self.floppy_b.as_mut(),
-            None => self.hard_drives[self.hard_drive_index(drive)?].as_mut(),
+            Some(0) => disk(&mut self.floppy_a),
+            Some(_) => disk(&mut self.floppy_b),
+            None => {
+                let index = self.hard_drive_index(drive)?;
+                disk(&mut self.hard_drives[index])
+            }
         }
     }
 
     /// Image of the first (0) or second (1) hard drive
-    pub fn hard_drive(&self, index: usize) -> Option<&[u8]> {
-        self.hard_drives[index].as_deref()
+    pub fn hard_drive(&self, index: usize) -> Option<&DiskImage> {
+        self.hard_drives[index].as_ref()
     }
 
     fn cd_drive(&self) -> &Cdrom {
@@ -1591,26 +1612,27 @@ impl PcBus {
     }
 
     /// The bytes `written` of the disk with this BIOS drive number were written.
-    fn mark_media_changed(&mut self, drive: u8, written: std::ops::Range<usize>) {
-        let hard_drive = || self.hard_drive_index(drive).map(|i| HARD_DISK_SLOT + i);
-        let slot = self.floppy_slot(drive).or_else(hard_drive);
-        if let Some(marks) = slot.and_then(|slot| self.deleted_sectors.get_mut(slot)) {
-            marks.retain(|sector| !written.contains(sector));
-        }
-        if let Some(slot) = slot {
+    fn mark_media_changed(&mut self, drive: u8, written: Range<u64>) {
+        if let Some(slot) = self.floppy_slot(drive) {
+            let written = written.start as usize..written.end as usize;
+            self.deleted_sectors[slot].retain(|sector| !written.contains(sector));
             self.media_changes[slot].mark(written);
-            if let Some(disk) = slot.checked_sub(HARD_DISK_SLOT) {
-                self.hard_drive_writes[disk] += 1;
+        } else if let Some(disk) = self.hard_drive_index(drive) {
+            if let Some(image) = &self.hard_drives[disk] {
+                let changes = &mut self.media_changes[HARD_DISK_SLOT + disk];
+                mark_changed(changes, image, written);
             }
+            self.hard_drive_writes[disk] += 1;
         }
     }
 
-    /// Image of A:, B:, the first or the second hard disk (0 to 3)
+    /// Image of A:, B:, the first or the second hard disk (0 to 3) if it is in
+    /// memory
     fn image_in_slot(&self, slot: usize) -> Option<&[u8]> {
         match slot {
             0 => self.floppy_a(),
             1 => self.floppy_b(),
-            _ => self.hard_drive(slot - HARD_DISK_SLOT),
+            _ => self.hard_drive(slot - HARD_DISK_SLOT)?.as_slice(),
         }
     }
 
@@ -2533,7 +2555,7 @@ impl FdcHost for PcBus {
         };
         let img = self.floppy_image(drive).unwrap();
         img[off..off + 512].copy_from_slice(data);
-        self.mark_media_changed(drive, off..off + 512);
+        self.mark_media_changed(drive, off as u64..off as u64 + 512);
         true
     }
 
@@ -2748,7 +2770,10 @@ mod tests {
             Memory8086::io_write_word(&mut bus, 0x1F0, 0xBBAA);
         }
         wait_for_slave_irq(&mut bus, 14);
-        assert_eq!(bus.hard_drive(0).unwrap()[6 * 512..][..2], [0xAA, 0xBB]);
+        assert_eq!(
+            bus.hard_drive(0).unwrap().as_slice().unwrap()[6 * 512..][..2],
+            [0xAA, 0xBB]
+        );
         assert!(bus.modified_disk_image(HARD_DISK_SLOT).is_some());
     }
 
@@ -3011,7 +3036,7 @@ mod tests {
         bus.mount_hard_drive(0, hd.clone());
 
         assert!(bus.hard_drive(0).is_some());
-        assert_eq!(bus.hard_drive(0).unwrap().len(), 10 * 1024 * 1024);
+        assert_eq!(bus.hard_drive(0).unwrap().size(), 10 * 1024 * 1024);
     }
 
     #[test]

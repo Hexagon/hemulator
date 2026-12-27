@@ -61,12 +61,28 @@ impl NewDiskKind {
 pub struct NewDiskRequest {
     pub mount_id: String,
     pub kind: NewDiskKind,
-    /// Partition and format it (FAT16 hard disk / FAT12 floppy)
+    /// Partition and format it (FAT16 or FAT32 hard disk / FAT12 floppy)
     pub formatted: bool,
 }
 
 /// Hard disk sizes offered in the "New disk" dialog (MB)
-pub(super) const HARD_DISK_SIZES_MB: [u32; 7] = [20, 40, 100, 250, 504, 1024, 2047];
+pub(super) const HARD_DISK_SIZES_MB: [u32; 11] = [
+    20,
+    40,
+    100,
+    250,
+    504,
+    1024,
+    2047,
+    4 * 1024,
+    8 * 1024,
+    16 * 1024,
+    32 * 1024,
+];
+
+/// Shown when a size above the limit of FAT16 is chosen
+pub(super) const FAT32_NOTE: &str =
+    "FAT32: for Windows 95 OSR2 and later, and Linux. MS-DOS and older Windows cannot read it.";
 
 const FLOPPY_FORMATS: [(FloppyFormat, &str); 4] = [
     (FloppyFormat::Floppy1_44M, "1.44 MB (3.5\" HD)"),
@@ -786,11 +802,16 @@ impl PropertyPane {
                                     ui.selectable_value(size_mb, mb, size_label(mb));
                                 }
                             });
-                        ui.checkbox(&mut req.formatted, "Partition and format (FAT16)")
-                            .on_hover_text(
-                                "Ready to use as C: right away: one active FAT16 partition, \
-                                 like FDISK + FORMAT. Untick for a blank disk.",
-                            );
+                        let is_fat32 = *size_mb > emu_pc::MAX_FAT16_MB;
+                        let name = if is_fat32 { "FAT32" } else { "FAT16" };
+                        ui.checkbox(&mut req.formatted, format!("Partition and format ({name})"))
+                            .on_hover_text(format!(
+                                "Ready to use as C: right away: one active {name} partition, \
+                             like FDISK + FORMAT. Untick for a blank disk."
+                            ));
+                        if is_fat32 {
+                            ui.label(egui::RichText::new(FAT32_NOTE).weak());
+                        }
                     }
                     NewDiskKind::Floppy(format) => {
                         ui.label("Format:");
@@ -831,6 +852,7 @@ impl PropertyPane {
 pub(super) fn size_label(mb: u32) -> String {
     match mb {
         504 => "504 MB (recommended for Windows 95)".to_string(),
+        mb if mb > emu_pc::MAX_FAT16_MB => format!("{} GB (FAT32)", mb / 1024),
         mb if mb >= 1024 => format!("{:.1} GB", mb as f32 / 1024.0),
         mb => format!("{} MB", mb),
     }

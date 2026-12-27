@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -111,6 +111,82 @@ pub fn write_ranges(path: &Path, image: &[u8], ranges: &[Range<usize>]) -> io::R
     Ok(())
 }
 
+/// Copy `source` to the empty `file`. Long runs of zeros become holes, which take no
+/// space where the file system can do that. Returns the number of bytes.
+pub fn copy_with_holes(source: &mut dyn Read, file: &mut File) -> io::Result<u64> {
+    const BLOCK: usize = 0x1_0000;
+    let mut block = Vec::with_capacity(BLOCK);
+    let mut has_holes = false;
+    let mut size = 0;
+    loop {
+        block.clear();
+        source.take(BLOCK as u64).read_to_end(&mut block)?;
+        if block.is_empty() {
+            break;
+        }
+        if block.iter().any(|&byte| byte != 0) {
+            file.seek(SeekFrom::Start(size))?;
+            file.write_all(&block)?;
+        } else if !has_holes {
+            allow_holes(file);
+            has_holes = true;
+        }
+        size += block.len() as u64;
+    }
+    file.set_len(size)?;
+    Ok(size)
+}
+
+/// Fill the empty `file` with `start` and then zeros up to `size` bytes.
+pub fn write_start(file: &mut File, start: &[u8], size: u64) -> io::Result<()> {
+    allow_holes(file);
+    copy_with_holes(&mut &*start, file)?;
+    file.set_len(size)
+}
+
+/// Let a file have holes. Windows needs to be told: otherwise a write near the end
+/// of a new disk of many gigabytes first fills all that is before it. Not all file
+/// systems have holes, and the file is right without them too.
+#[cfg(windows)]
+fn allow_holes(file: &File) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    use std::ptr::{null, null_mut};
+
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn DeviceIoControl(
+            device: *mut c_void,
+            code: u32,
+            input: *const c_void,
+            input_size: u32,
+            output: *mut c_void,
+            output_size: u32,
+            returned: *mut u32,
+            overlapped: *mut c_void,
+        ) -> i32;
+    }
+    let mut returned = 0;
+    // SAFETY: the handle is open for as long as `file` is borrowed. The function
+    // takes no input or output buffer for this code, and `returned` outlives it.
+    unsafe {
+        DeviceIoControl(
+            file.as_raw_handle(),
+            FSCTL_SET_SPARSE,
+            null(),
+            0,
+            null_mut(),
+            0,
+            &mut returned,
+            null_mut(),
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn allow_holes(_: &File) {}
+
 /// Rename a file that cannot be read to `<name>.broken` (or `.broken2`, ...),
 /// so that a new file does not overwrite it. Returns the new path.
 pub fn set_aside(path: &Path) -> io::Result<PathBuf> {
@@ -194,6 +270,37 @@ mod tests {
         fs::write(&path, b"abc").unwrap();
         write_ranges(&path, b"ABCDEFGH", &[1..2, 2..3]).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"ABCDEFGH");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn zeros_become_holes() {
+        let dir = test_dir("holes");
+        let path = dir.join("a.img");
+        let mut data = vec![0; 0x5_0123];
+        data[0x2_0005] = 1;
+        let mut file = File::create(&path).unwrap();
+        let size = copy_with_holes(&mut &data[..], &mut file).unwrap();
+        assert_eq!(size, data.len() as u64);
+        assert!(fs::read(&path).unwrap() == data);
+
+        // Much larger than the space that a test may take
+        let path = dir.join("b.img");
+        let size = 100 << 30;
+        let mut file = File::create(&path).unwrap();
+        write_start(&mut file, b"start", size).unwrap();
+        file.seek(SeekFrom::Start(size - 3)).unwrap();
+        file.write_all(b"end").unwrap();
+        let metadata = fs::metadata(&path).unwrap();
+        assert_eq!(metadata.len(), size);
+        #[cfg(target_os = "linux")]
+        assert!(std::os::unix::fs::MetadataExt::blocks(&metadata) < 1000);
+        #[cfg(windows)]
+        {
+            const SPARSE_FILE: u32 = 0x200;
+            use std::os::windows::fs::MetadataExt;
+            assert_ne!(metadata.file_attributes() & SPARSE_FILE, 0);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

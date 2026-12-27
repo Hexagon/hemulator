@@ -1,6 +1,6 @@
 //! The New PC guide: choose a preset, a hard disk and what to install from.
 
-use super::property_pane::{size_label, HARD_DISK_SIZES_MB};
+use super::property_pane::{size_label, FAT32_NOTE, HARD_DISK_SIZES_MB};
 use crate::pc_presets::{PcPreset, PC_PRESETS};
 use egui::{Button, RichText, Ui};
 use std::collections::BTreeMap;
@@ -127,6 +127,9 @@ impl NewPcDialog {
                     ui.selectable_value(size, choice, label(choice));
                 }
             });
+        if size.is_some_and(|mb| mb > emu_pc::MAX_FAT16_MB) {
+            ui.label(RichText::new(FAT32_NOTE).weak());
+        }
 
         ui.add_space(8.0);
         ui.label(RichText::new("3. Install from").strong());

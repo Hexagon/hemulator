@@ -2,8 +2,9 @@
 
 use crate::egui_ui::new_pc_dialog::NewPcRequest;
 use crate::hemu_project::{relative_path, DisplaySettings, HemuProject};
+use crate::storage;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 
 /// Save the PC as the project `path`, with its hard disk in the same folder.
@@ -35,9 +36,9 @@ pub fn create(
 
     let mut hard_disk = None;
     if let Some(size_mb) = request.hard_disk_mb {
-        let image = emu_pc::create_hard_disk(size_mb, emu_pc::DiskFilesystem::Fat, volume_serial)
+        let disk = emu_pc::new_hard_disk(size_mb, emu_pc::DiskFilesystem::Fat, volume_serial)
             .map_err(|e| e.to_string())?;
-        let file = write_new(path, &image).map_err(|e| format!("Cannot save hard disk: {e}"))?;
+        let file = write_new(path, &disk).map_err(|e| format!("Cannot save hard disk: {e}"))?;
         let name = relative_path(&file, dir);
         project.mounts.insert("HardDrive".into(), name);
         hard_disk = Some(file);
@@ -52,7 +53,7 @@ pub fn create(
 
 /// Write a disk image named after the project. An existing file is never
 /// replaced: it can be the hard disk of another PC.
-fn write_new(project: &Path, image: &[u8]) -> io::Result<PathBuf> {
+fn write_new(project: &Path, disk: &emu_pc::NewHardDisk) -> io::Result<PathBuf> {
     let stem = project.file_stem().unwrap_or_default().to_string_lossy();
     let mut number = 1;
     let (path, mut file) = loop {
@@ -67,7 +68,7 @@ fn write_new(project: &Path, image: &[u8]) -> io::Result<PathBuf> {
             Err(e) => return Err(e),
         }
     };
-    if let Err(e) = file.write_all(image) {
+    if let Err(e) = storage::write_start(&mut file, &disk.start, disk.size) {
         drop(file);
         let _ = fs::remove_file(&path);
         return Err(e);

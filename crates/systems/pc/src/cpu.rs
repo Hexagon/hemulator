@@ -3346,7 +3346,7 @@ impl PcCpu {
         let bus = &self.cpu.memory;
         let total = match drive {
             crate::cd_boot::CD_DRIVE => bus.cd_sectors().map(|sectors| sectors as u64),
-            _ => bus.disk_image(drive).map(|image| image.len() as u64 / 512),
+            _ => bus.disk_image(drive).map(|image| image.size() / 512),
         };
         let end = packet.lba as u64 + packet.sectors as u64;
         let status = match total {
