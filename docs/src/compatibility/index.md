@@ -20,7 +20,7 @@ The performance is that of the player's computer. How well each system works in 
 
 ## Operating Systems on the PC
 
-**[Which operating systems run](operating-systems.md)** on each PC type, from DOS on an XT to Linux on a Pentium, has a page of its own, and its own [report form](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml).
+**[Which operating systems run](operating-systems.md)** on each motherboard, from DOS on an XT to Linux on a Pentium, has a page of its own, and its own [report form](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml).
 
 ## Systems
 

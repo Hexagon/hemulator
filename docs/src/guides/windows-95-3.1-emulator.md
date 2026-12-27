@@ -19,7 +19,7 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 **Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem or a network card, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
 
-The [list of operating systems](../compatibility/operating-systems.md) shows what runs on each PC type. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+The [list of operating systems](../compatibility/operating-systems.md) shows what runs on each motherboard. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 
@@ -198,7 +198,7 @@ Do not type passwords or card numbers there: the line between the browser and He
 
 | Problem | Try |
 |---------|-----|
-| Setup says that it needs a 386 or better | Check **View → Machine**: choose Intel 80386 and press **Apply and restart** |
+| Setup says that it needs a 386 or better | Check **View → Machine**: choose the motherboard **386 ISA** or later and press **Apply and restart** |
 | Setup reports too little memory | Set 16 MB in the same place, and check that `HIMEM.SYS` is loaded |
 | "No bootable disk" | Check that the floppy image is a boot disk, and that it is mounted as Floppy A: |
 | The PC starts Setup again after the restart | Eject the floppy |
@@ -211,9 +211,9 @@ Do not type passwords or card numbers there: the line between the browser and He
 
 ### Drive C: Became Slow in Windows 95
 
-This happens when you change the machine type of an installed Windows 95 to **Pentium with ACPI**. Windows 95 does not know the disk controller of that chipset, and only uses one of its two channels. It halts once with a message about "Standard Dual PCI IDE Controller", and then uses drive C: in MS-DOS compatibility mode. Real PCs had [the same problem](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM). A new installation with this type is not affected.
+This happens when you change the motherboard of an installed Windows 95 to **430TX (Pentium, ACPI)**. Windows 95 does not know the disk controller of that chipset, and only uses one of its two channels. It halts once with a message about "Standard Dual PCI IDE Controller", and then uses drive C: in MS-DOS compatibility mode. Real PCs had [the same problem](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM). A new installation with this motherboard is not affected.
 
-If you have a copy of the hard disk from before the change, the easiest way is to use it with the old machine type. To repair Windows instead:
+If you have a copy of the hard disk from before the change, the easiest way is to use it with the old motherboard. To repair Windows instead:
 
 1. Open **Control Panel → System → Device Manager → Hard disk controllers**, and double-click **Standard Dual PCI IDE Controller**.
 2. On the **Settings** tab, choose **Both IDE Channels enabled** and press **OK**. If Windows wants to restart, answer **No**.

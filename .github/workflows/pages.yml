@@ -16,7 +16,7 @@ on:
       - "docs/**"
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/scripts/**"
-      - "crates/systems/pc/src/machine.rs" # Its PC types are on the site
+      - "crates/systems/pc/src/machine.rs" # Its motherboards are on the site
       - ".github/workflows/pages.yml"
 
   # Allows you to run this workflow manually from the Actions tab

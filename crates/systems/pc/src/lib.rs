@@ -1292,7 +1292,7 @@ impl System for PcSystem {
     fn machine_options(&self) -> Vec<MachineOption> {
         // The whole machine belongs to one installation.
         let mut options = vec![
-            MachineOption::new("machine_type", "Machine type", self.machine_type())
+            MachineOption::new("machine_type", "Motherboard", self.machine_type())
                 .defines_machine()
                 .restarts()
                 .per_game(),
@@ -1331,6 +1331,11 @@ impl System for PcSystem {
                 .restarts()
                 .per_game(),
         ];
+        // Parts that are not offered any more stay where they are.
+        let machine = self.machine_type().value();
+        for option in &mut options {
+            option.keep_current(&machine);
+        }
         if self.video_adapter().is_monochrome() {
             // After the adapter
             let color = MachineOption::new("monitor_color", "Monitor color", self.phosphor());
@@ -1479,10 +1484,10 @@ impl System for PcSystem {
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
-        if !(machine.fits_cpu(cpu_model)
+        if !(machine.keeps_cpu(cpu_model)
             && machine.fits_memory(memory.0)
             && machine.fits_video(video)
-            && machine.fits_accelerator(accelerator)
+            && machine.keeps_accelerator(accelerator)
             && machine.fits_sound_card(sound)
             && machine.fits_network_card(network.card)
             && machine.fits_mouse(mouse))
@@ -4516,6 +4521,52 @@ mod chipset_tests {
         assert_eq!(sys.cpu.bus().read(0x500), 0x42, "resumed at 0000:7E00");
         let regs = sys.cpu.get_registers();
         assert_eq!(regs.cs, 0);
+        assert_eq!(sys.cpu.bus_mut().rtc.peek(0x0F), 0, "shutdown code cleared");
+        assert!(!sys.cpu.cpu.in_protected_mode(), "back in real mode");
+    }
+
+    /// Code 09h, the end of a block move: registers and an interrupt frame on the
+    /// stack at 40:67
+    #[test]
+    fn protected_mode_return_through_shutdown_code_09() {
+        let program = [
+            0xFA, // CLI
+            0xB0, 0x0F, 0xE6, 0x70, // MOV AL,0Fh; OUT 70h,AL
+            0xB0, 0x09, 0xE6, 0x71, // MOV AL,09h; OUT 71h,AL (shutdown code)
+            0xC7, 0x06, 0x67, 0x04, 0x00, 0x60, // MOV word [0467h],6000h
+            0xC7, 0x06, 0x69, 0x04, 0x00, 0x00, // MOV word [0469h],0000h
+            0xB8, 0x01, 0x00, // MOV AX,1
+            0x0F, 0x01, 0xF0, // LMSW AX (PE=1)
+            0xEB, 0x00, // JMP $+2 (flush)
+            0xB0, 0xFE, 0xE6, 0x64, // MOV AL,FEh; OUT 64h,AL (pulse reset)
+            0xEB, 0xFE, // JMP $ (not reached)
+        ];
+        let mut sys = system_with_program(CpuModel::Intel80286, &program);
+        // DS, ES, DI, SI, BP, SP, BX, DX, CX, AX, then IP, CS and flags with carry
+        let stack = [
+            0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777, 0x8888, 0x9999, 0xAAAA, 0x7E00,
+            0x0000, 0x0003,
+        ];
+        for (address, word) in (0x6000..).step_by(2).zip(stack) {
+            for (i, byte) in u16::to_le_bytes(word).into_iter().enumerate() {
+                sys.cpu.bus_mut().write(address + i as u32, byte);
+            }
+        }
+        // JMP $
+        sys.cpu.bus_mut().write(0x7E00, 0xEB);
+        sys.cpu.bus_mut().write(0x7E01, 0xFE);
+        let _ = sys.step_frame();
+        let regs = sys.cpu.get_registers();
+        assert_eq!((regs.cs, regs.ip, regs.flags & 0x41), (0, 0x7E00, 0x40));
+        assert_eq!((regs.ds, regs.es), (0x1111, 0x2222));
+        assert_eq!((regs.ss, regs.sp), (0, 0x6000 + 26));
+        let general = [
+            regs.di, regs.si, regs.bp, regs.bx, regs.dx, regs.cx, regs.ax,
+        ];
+        assert_eq!(
+            general.map(|value| value & 0xFFFF),
+            [0x3333, 0x4444, 0x5555, 0x7777, 0x8888, 0x9999, 0x00AA]
+        );
         assert_eq!(sys.cpu.bus_mut().rtc.peek(0x0F), 0, "shutdown code cleared");
         assert!(!sys.cpu.cpu.in_protected_mode(), "back in real mode");
     }

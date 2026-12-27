@@ -631,3 +631,95 @@ fn cr4_tsd_keeps_rdtsc_in_ring0() {
         assert_eq!(cpu.ip, ip);
     }
 }
+
+/// The table of the 80286 LOADALL at 800h, with code at 9000h, data above 1 MB and
+/// all other fields different from each other
+fn loadall_table(msw: u16) -> [u8; 0x66] {
+    let mut table = [0; 0x66];
+    let mut word = |at: usize, value: u16| table[at..at + 2].copy_from_slice(&value.to_le_bytes());
+    word(0x06, msw);
+    word(0x16, 0x0030); // TR
+    word(0x18, 0x0003); // flags: carry
+    word(0x1A, 0x0010); // IP
+    word(0x1C, 0x0028); // LDTR
+    for (i, selector) in [0x1111, 0x2222, 0x0900, 0x4444].into_iter().enumerate() {
+        word(0x1E + 2 * i, selector); // DS, SS, CS, ES
+    }
+    for i in 0..8 {
+        word(0x26 + 2 * i, 0xA000 + i as u16); // DI, SI, BP, SP, BX, DX, CX, AX
+    }
+    let caches = [
+        (0x04_0000u32, 0x93u8, 0xFFFFu16), // ES
+        (0x00_9000, 0x9B, 0xFFFF),         // CS
+        (0x05_0000, 0x93, 0xFFFF),         // SS
+        (0x18_0000, 0x93, 0xFFFF),         // DS
+        (0x01_2345, 0x00, 0x0123),         // GDT
+        (0x02_0000, 0x82, 0x0077),         // LDT
+        (0x03_4567, 0x00, 0x0456),         // IDT
+        (0x03_0000, 0x83, 0x002B),         // TSS
+    ];
+    for (i, (base, access, limit)) in caches.into_iter().enumerate() {
+        let at = 0x36 + 6 * i;
+        table[at..at + 3].copy_from_slice(&base.to_le_bytes()[..3]);
+        table[at + 3] = access;
+        table[at + 4..at + 6].copy_from_slice(&limit.to_le_bytes());
+    }
+    table
+}
+
+#[test]
+fn loadall_reaches_extended_memory_from_real_mode() {
+    let mut cpu = Cpu8086::with_model(Mem::new(), CpuModel::Intel80286);
+    cpu.memory.load(0x800, &loadall_table(0));
+    cpu.memory.load(0x7C00, &[0x0F, 0x05]);
+    // MOV AL,[0005] ; MOV ES:[DI],AL
+    cpu.memory
+        .load(0x9010, &[0xA0, 0x05, 0x00, 0x26, 0x88, 0x05]);
+    cpu.memory.load(0x18_0005, &[0x5A]);
+    (cpu.cs, cpu.ip) = (0, 0x7C00);
+    cpu.reset_segment_caches();
+    run(&mut cpu, 1);
+    assert!(!cpu.in_protected_mode());
+    assert_eq!((cpu.cs, cpu.ip, cpu.flags), (0x0900, 0x0010, 0x0003));
+    assert_eq!(
+        (cpu.ds, cpu.ss, cpu.es, cpu.di, cpu.si, cpu.bp, cpu.sp),
+        (0x1111, 0x2222, 0x4444, 0xA000, 0xA001, 0xA002, 0xA003)
+    );
+    assert_eq!(
+        (cpu.bx, cpu.dx, cpu.cx, cpu.ax),
+        (0xA004, 0xA005, 0xA006, 0xA007)
+    );
+    let state = &cpu.protected_mode;
+    assert_eq!((state.gdtr.base, state.gdtr.limit), (0x01_2345, 0x0123));
+    assert_eq!((state.idtr.base, state.idtr.limit), (0x03_4567, 0x0456));
+    assert_eq!((state.ldtr, state.tr), (0x0028, 0x0030));
+    run(&mut cpu, 2);
+    assert_eq!(cpu.memory.data[0x04_A000], 0x5A);
+}
+
+#[test]
+fn loadall_enters_but_does_not_leave_protected_mode() {
+    let mut cpu = Cpu8086::with_model(Mem::new(), CpuModel::Intel80286);
+    cpu.memory.load(0x800, &loadall_table(1));
+    cpu.memory.load(0x7C00, &[0x0F, 0x05]);
+    (cpu.cs, cpu.ip) = (0, 0x7C00);
+    cpu.reset_segment_caches();
+    run(&mut cpu, 1);
+    assert!(cpu.in_protected_mode());
+
+    let mut cpu = boot_pm(CpuModel::Intel80286);
+    cpu.memory.load(0x800, &loadall_table(0));
+    cpu.memory.load(CODE0, &[0x0F, 0x05]);
+    run(&mut cpu, 1);
+    assert_eq!(cpu.ip, 0x0010);
+    assert!(cpu.in_protected_mode());
+}
+
+#[test]
+fn later_processors_have_no_loadall() {
+    let mut cpu = boot_pm(CpuModel::Intel80386);
+    cpu.memory.load(0x800, &loadall_table(0));
+    cpu.memory.load(CODE0, &[0x0F, 0x05]);
+    run(&mut cpu, 1);
+    assert_eq!((cpu.cs, cpu.ip), (SEL_HANDLERS, 0xFF00));
+}

@@ -4,7 +4,7 @@
     "needs": "",
     "unfit": [],
     "types": {
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Starts from a floppy",
@@ -17,7 +17,7 @@
     "needs": "",
     "unfit": [],
     "types": {
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Starts from a floppy",
@@ -30,37 +30,43 @@
     "needs": "",
     "unfit": [],
     "types": {
-      "XT": {
+      "IBM XT (8088)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Installs from its floppies and starts from the hard disk",
         "reports": []
       },
-      "AT": {
+      "IBM AT (80286)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
+      "386 ISA": {
         "status": "works",
         "version": "0.0.46",
         "note": "Installs from its floppies and starts from the hard disk. Runs Windows 3.1",
         "reports": []
       },
-      "486 with PCI": {
+      "486 PCI": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the hard disk and runs Windows 3.1",
         "reports": []
       },
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the hard disk and runs Windows 3.1",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the hard disk and runs Windows 3.1",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Installs from its floppies and starts from the hard disk. HIMEM, EMM386 and SMARTDRV work",
@@ -73,43 +79,49 @@
     "needs": "",
     "unfit": [],
     "types": {
-      "XT": {
+      "IBM XT (8088)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy",
         "reports": []
       },
-      "AT": {
+      "IBM AT (80286)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy",
         "reports": []
       },
-      "486 with PCI": {
+      "386 ISA": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy",
         "reports": []
       },
-      "Pentium with PCI": {
+      "486 PCI": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy",
         "reports": []
       },
-      "Pentium with 440FX": {
+      "430TX (Pentium, ACPI)": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
         "status": "works",
         "version": "0.0.48",
         "note": "Starts from a floppy, also with SeaBIOS",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Starts from a floppy or the hard disk",
@@ -121,40 +133,46 @@
     "name": "Windows 3.1",
     "needs": "a 286",
     "unfit": [
-      "XT"
+      "IBM XT (8088)"
     ],
     "types": {
-      "AT": {
-        "status": "works",
-        "version": "0.0.46",
-        "note": "386 enhanced mode, with the MS-DOS Prompt",
-        "reports": []
-      },
-      "486 with PCI": {
-        "status": "works",
-        "version": "0.0.46",
-        "note": "386 enhanced mode, with the MS-DOS Prompt",
-        "reports": []
-      },
-      "Pentium with PCI": {
-        "status": "works",
-        "version": "0.0.46",
-        "note": "386 enhanced mode, with the MS-DOS Prompt",
-        "reports": []
-      },
-      "Pentium with ACPI": {
-        "status": "works",
-        "version": "0.0.46",
-        "note": "386 enhanced mode, with the MS-DOS Prompt",
-        "reports": []
-      },
-      "Pentium with 440FX": {
+      "IBM AT (80286)": {
         "status": "works",
         "version": "0.0.48",
-        "note": "With SeaBIOS. An installation from another type starts to the Program Manager",
+        "note": "Standard mode, to the Program Manager",
         "reports": []
       },
-      "Unrestricted": {
+      "386 ISA": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "486 PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "430VX (Pentium)": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "430TX (Pentium, ACPI)": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "With SeaBIOS. An installation from another motherboard starts to the Program Manager",
+        "reports": []
+      },
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Standard and 386 enhanced mode, with the MS-DOS Prompt",
@@ -166,10 +184,11 @@
     "name": "Windows for Workgroups 3.11",
     "needs": "a 386",
     "unfit": [
-      "XT"
+      "IBM XT (8088)",
+      "IBM AT (80286)"
     ],
     "types": {
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.43",
         "note": "With the internet through the modem. The network card has not been tested",
@@ -181,40 +200,41 @@
     "name": "Windows 95 OSR2",
     "needs": "a 386",
     "unfit": [
-      "XT"
+      "IBM XT (8088)",
+      "IBM AT (80286)"
     ],
     "types": {
-      "AT": {
+      "386 ISA": {
         "status": "works",
         "version": "0.0.47",
-        "note": "Installs and starts to the desktop on an 80386 with 16 MB and VGA",
+        "note": "Installs and starts to the desktop with 16 MB and VGA",
         "reports": []
       },
-      "486 with PCI": {
+      "486 PCI": {
         "status": "works",
         "version": "0.0.47",
         "note": "Installs and starts to the desktop, with SVGA",
         "reports": []
       },
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Installs and runs, with sound, modem and 3D card",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
-        "note": "A new installation works. One that is moved here from another type needs a [repair](../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)",
+        "note": "A new installation works. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)",
         "reports": []
       },
-      "Pentium with 440FX": {
+      "440FX (external BIOS)": {
         "status": "works",
         "version": "0.0.48",
-        "note": "With SeaBIOS. An installation from another type starts to the desktop and asks for the driver of the new disk controller. A new installation has not been tested",
+        "note": "With SeaBIOS. An installation from another motherboard starts to the desktop and asks for the driver of the new disk controller. A new installation has not been tested",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.43",
         "note": "Installs and runs, with sound, modem and 3D card",
@@ -226,11 +246,12 @@
     "name": "Windows 98 SE",
     "needs": "a 486",
     "unfit": [
-      "XT",
-      "AT"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA"
     ],
     "types": {
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "The CD starts, and an installed system runs with its own disk driver. Setup has not been tested",
@@ -242,9 +263,10 @@
     "name": "Windows 2000",
     "needs": "a Pentium",
     "unfit": [
-      "XT",
-      "AT",
-      "486 with PCI"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA",
+      "486 PCI"
     ],
     "types": {}
   },
@@ -252,9 +274,10 @@
     "name": "Windows XP",
     "needs": "a Pentium",
     "unfit": [
-      "XT",
-      "AT",
-      "486 with PCI"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA",
+      "486 PCI"
     ],
     "types": {}
   },
@@ -262,10 +285,11 @@
     "name": "Small Linux 0.8.1",
     "needs": "a 386",
     "unfit": [
-      "XT"
+      "IBM XT (8088)",
+      "IBM AT (80286)"
     ],
     "types": {
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
         "note": "Starts from floppies to a shell",
@@ -277,12 +301,13 @@
     "name": "Debian 8",
     "needs": "a Pentium",
     "unfit": [
-      "XT",
-      "AT",
-      "486 with PCI"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA",
+      "486 PCI"
     ],
     "types": {
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Installs from the CD, starts from the hard disk and turns the PC off",
@@ -294,38 +319,39 @@
     "name": "Tiny Core Linux 15",
     "needs": "a 486",
     "unfit": [
-      "XT",
-      "AT"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA"
     ],
     "types": {
-      "486 with PCI": {
+      "486 PCI": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the CD",
         "reports": []
       },
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Desktop from the CD, with network card. Turning the PC off needs the boot option `apm=power-off`",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the CD or the hard disk, with network card, and turns the PC off",
         "reports": []
       },
-      "Pentium with 440FX": {
+      "440FX (external BIOS)": {
         "status": "works",
         "version": "0.0.48",
         "note": "With the network card, also with SeaBIOS: desktop from the CD",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "partly",
         "version": "0.0.46",
-        "note": "Starts from the CD to a command prompt, with network card. The desktop needs one of the types with PCI",
+        "note": "Starts from the CD to a command prompt, with network card. The desktop needs a motherboard with PCI",
         "reports": []
       }
     }
@@ -334,29 +360,30 @@
     "name": "OpenBSD 7.8",
     "needs": "a 486",
     "unfit": [
-      "XT",
-      "AT"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA"
     ],
     "types": {
-      "486 with PCI": {
+      "486 PCI": {
         "status": "partly",
         "version": "0.0.46",
         "note": "The installer starts. An installation has not been tested",
         "reports": []
       },
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "The installer starts. An installation has not been tested",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "The installer starts. An installation has not been tested",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "The installer starts. An installation has not been tested",
@@ -368,28 +395,29 @@
     "name": "KolibriOS",
     "needs": "a 386",
     "unfit": [
-      "XT"
+      "IBM XT (8088)",
+      "IBM AT (80286)"
     ],
     "types": {
-      "486 with PCI": {
+      "486 PCI": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy or the CD",
         "reports": []
       },
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy or the CD",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy or the CD",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy or the CD",
@@ -401,27 +429,28 @@
     "name": "ReactOS 0.4.15",
     "needs": "a Pentium",
     "unfit": [
-      "XT",
-      "AT",
-      "486 with PCI"
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA",
+      "486 PCI"
     ],
     "types": {
-      "Pentium with PCI": {
+      "430VX (Pentium)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "Installs from the CD, but the installer can stop at 91 %, which is a fault in ReactOS",
         "reports": []
       },
-      "Pentium with ACPI": {
+      "430TX (Pentium, ACPI)": {
         "status": "partly",
         "version": "0.0.46",
         "note": "Installs from the CD, but the installer can stop at 91 %, which is a fault in ReactOS. An installed system starts, with SVGA",
         "reports": []
       },
-      "Unrestricted": {
+      "Generic (no limits)": {
         "status": "fails",
         "version": "0.0.46",
-        "note": "Needs disks with DMA. Use one of the types with PCI",
+        "note": "Needs disks with DMA. Use a motherboard with PCI",
         "reports": []
       }
     }
