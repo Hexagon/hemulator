@@ -63,6 +63,21 @@ The full CI takes about 15 minutes, most of it on Windows. **Always choose the C
 - The release workflow removes the words from the release notes.
 - Do not use GitHub's own `[skip ci]` in a pull request. It ends up in the commit on `main`, and stops the full run and the site there too.
 
+### Choosing the next issue
+
+Take open issues in this order, by their labels:
+
+1. `bug` with `priority: high`
+2. `bug` with `priority: medium`
+3. `enhancement` with `priority: high`
+4. `enhancement` with `priority: medium`
+5. `bug` with `priority: low`
+6. `enhancement` with `priority: low`
+
+Skip issues labelled `blocked`. If an issue depends on another open issue, take that one first.
+
+The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
+
 ### TODO Tracking
 
 The project maintains a **[TODO.md](TODO.md)** file to track incomplete work, stubs, and simplified implementations.
