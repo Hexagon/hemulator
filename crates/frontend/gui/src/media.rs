@@ -40,7 +40,7 @@ impl MediaFiles {
         runtime_state: &mut RuntimeState,
     ) -> Update {
         let mut update = Update::default();
-        sync_ps1_memory_card(sys, runtime_state, &mut update);
+        sync_shared_card(sys, runtime_state, &mut update);
         sync_save_ram(sys, rom_hash, runtime_state, &mut update);
         sync_n64_controller_paks(sys, rom_hash, runtime_state, &mut update);
         // After the files of a new game are attached
@@ -143,33 +143,52 @@ fn sync_n64_controller_paks(
     }
 }
 
-fn shared_card() -> PathBuf {
-    GameSaves::saves_dir().join("ps1").join("memcard1.mcr")
+/// Memory cards that all games of a system share: mount point and file
+const PS1_CARD: (&str, &str) = ("memcard1", "ps1/memcard1.mcr");
+const PC_ENGINE_CARD: (&str, &str) = ("memory_base", "pcengine/memory_base.mb128");
+
+fn shared_card((_, file): (&str, &str)) -> PathBuf {
+    // From its parts, for the separators of Windows
+    let path = GameSaves::saves_dir();
+    file.split('/').fold(path, |path, part| path.join(part))
 }
 
-/// Whether a file is the memory card that all games use
+/// Whether a file is a memory card that all games use
 pub fn is_shared_card(path: &Path) -> bool {
-    path == shared_card()
+    [PS1_CARD, PC_ENGINE_CARD]
+        .map(shared_card)
+        .contains(&path.to_path_buf())
 }
 
-/// Insert the PS1 memory card in slot 1 from `saves/ps1/memcard1.mcr`
-/// (created formatted on first use) unless the user mounted one, and save
-/// card writes every [`SAVE_INTERVAL`] while running. Like a real
-/// card it is shared by all games. Writes are also saved by
-/// [`flush_disk_images`] on exit and before the system is replaced.
-fn sync_ps1_memory_card(
+/// Insert the memory card that all games share, unless the user mounted one: slot 1 of the
+/// PS1, and the Memory Base 128 of the PC Engine when it is connected. The file is created
+/// formatted on first use. What games write is saved every [`SAVE_INTERVAL`] while
+/// running, and by [`flush_disk_images`] on exit and before the system is replaced.
+fn sync_shared_card(
     sys: &mut EmulatorSystem,
     runtime_state: &mut RuntimeState,
     update: &mut Update,
 ) {
-    const CARD: &str = "memcard1";
-    let EmulatorSystem::PS1(ps1) = sys else {
-        return;
+    let card = match sys {
+        EmulatorSystem::PS1(_) => PS1_CARD,
+        EmulatorSystem::PcEngine(_) => PC_ENGINE_CARD,
+        _ => return,
     };
-    if runtime_state.get_mount(CARD).is_none() && ps1.is_mounted(CARD) {
-        let path = shared_card();
-        let blank = emu_ps1::memcard::MemoryCard::formatted();
-        insert_card(sys, CARD, &path, blank.image(), runtime_state, update);
+    let (id, _) = card;
+    if runtime_state.get_mount(id).is_some() && !sys.is_mounted(id) {
+        // The user has taken it away in the settings. A project with its file would put it
+        // back.
+        update
+            .log
+            .extend(flush_disk_images(sys, runtime_state, Some(id)));
+        runtime_state.current_mounts.remove(id);
+    }
+    if runtime_state.get_mount(id).is_none() && sys.is_mounted(id) {
+        let blank = match sys {
+            EmulatorSystem::PS1(_) => emu_ps1::memcard::MemoryCard::formatted().image().to_vec(),
+            _ => emu_pcengine::memory_base::MemoryBase::formatted(),
+        };
+        insert_card(sys, id, &shared_card(card), &blank, runtime_state, update);
     }
 }
 
@@ -474,6 +493,48 @@ mod tests {
         // A folder cannot be read.
         assert!(read_card(&dir, blank.image()).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pc_engine_games_share_a_memory_base() {
+        let path = shared_card(PC_ENGINE_CARD);
+        let _ = fs::remove_file(&path);
+        assert!(is_shared_card(&path) && !is_shared_card(Path::new("memory_base.mb128")));
+        let (id, _) = PC_ENGINE_CARD;
+        let mut state = RuntimeState::new();
+        let mut sys = EmulatorSystem::PcEngine(Box::new(emu_pcengine::PcEngineSystem::new()));
+        let sync = |sys: &mut EmulatorSystem, state: &mut RuntimeState| {
+            let mut update = Update::default();
+            sync_shared_card(sys, state, &mut update);
+            assert!(update.errors.is_empty(), "{:?}", update.errors);
+        };
+        sync(&mut sys, &mut state);
+        assert!(state.get_mount(id).is_none() && !path.exists());
+
+        sys.set_machine_option(id, "on").unwrap();
+        sync(&mut sys, &mut state);
+        let mut image = fs::read(&path).unwrap();
+        assert_eq!(image, emu_pcengine::memory_base::MemoryBase::formatted());
+        assert!(state.get_mount(id).is_some());
+
+        // Another game finds what is in the file.
+        image[0x1000] = 0x55;
+        fs::write(&path, &image).unwrap();
+        let (mut sys, mut state) = (
+            EmulatorSystem::PcEngine(Box::new(emu_pcengine::PcEngineSystem::new())),
+            RuntimeState::new(),
+        );
+        sys.set_machine_option(id, "on").unwrap();
+        sync(&mut sys, &mut state);
+        let EmulatorSystem::PcEngine(system) = &sys else {
+            unreachable!()
+        };
+        assert_eq!(system.memory_base().data(), image);
+        // Without it, projects do not have it either.
+        sys.set_machine_option(id, "off").unwrap();
+        sync(&mut sys, &mut state);
+        assert!(state.get_mount(id).is_none());
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

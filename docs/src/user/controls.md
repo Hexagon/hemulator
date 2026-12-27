@@ -115,7 +115,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX with a mouse, and the Atari 800 with paddles; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, and the Atari 800 with paddles; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
@@ -314,7 +314,11 @@ Two joysticks are supported. Reset, Select and Pause are on the console and belo
 | III / IV | S / A | X (left) / Y (top) |
 | V / VI | Q / W | LB / RB |
 
-Buttons III to VI need the pads with six buttons, under **View → Machine**. Up to four pads are supported.
+Buttons III to VI need the pads with six buttons, under **View → Machine**. With 3 buttons, III is Select or Run.
+
+Up to five pads are supported. Players 3 to 5 have no keys by default; use gamepads, or bind keys in the Input Configuration dialog.
+
+With the **mouse** (**View → Machine → Mouse**), click the picture to move it with yours, and press Ctrl+F10 to release it. The left button is II, the right one I. Run and Select are those of the pad that it replaces.
 
 ### PC Joystick
 

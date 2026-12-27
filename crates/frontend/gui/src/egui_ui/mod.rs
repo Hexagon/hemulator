@@ -15,6 +15,7 @@ mod layout;
 pub mod menu_bar;
 pub mod new_pc_dialog;
 pub mod package_dialog;
+mod pcengine_tabs;
 mod pixel_canvas;
 pub mod property_pane;
 mod start_page;
@@ -23,6 +24,7 @@ mod tabs;
 
 pub use layout::EguiApp;
 pub use menu_bar::MenuAction;
+pub use pcengine_tabs::PcEngineTileData;
 pub use property_pane::{InputConfigSource, PropertyAction};
 pub use tabs::{
     Atari2600TileData, C64InspectorData, CartridgeData, Chip8TileData, ColecoVisionTileData,

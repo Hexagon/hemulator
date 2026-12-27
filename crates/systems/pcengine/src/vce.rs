@@ -4,8 +4,10 @@
 //! line and field to the video controller. [`Picture`] collects the dots of a field.
 
 use crate::vdc::Vdc;
+use emu_core::options::OptionValue;
 use emu_core::types::Frame;
 use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
 
 /// The clock that everything else is made of
 pub const MASTER_HZ: f64 = 236.25e6 / 11.0;
@@ -194,11 +196,51 @@ impl Vce {
     }
 }
 
+/// Which output of the console the television is connected to
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Colors {
+    /// What the chip gives as red, green and blue. No console has a socket for it.
+    #[default]
+    Rgb,
+    /// The video signal that the consoles were made for
+    Composite,
+}
+
+impl OptionValue for Colors {
+    fn choices() -> Vec<Self> {
+        vec![Self::Rgb, Self::Composite]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Rgb => "RGB",
+            Self::Composite => "Composite, as on a television",
+        }
+        .into()
+    }
+}
+
+impl Colors {
+    /// All colours of the chip as 0xAARRGGBB, with [`GRAY_COLOR`] too
+    fn table(self) -> &'static [u32; 0x400] {
+        static TABLES: [OnceLock<[u32; 0x400]>; 2] = [const { OnceLock::new() }; 2];
+        TABLES[self as usize].get_or_init(|| {
+            std::array::from_fn(|color| match self {
+                Self::Rgb => rgb(color as u16),
+                Self::Composite => composite(color as u16),
+            })
+        })
+    }
+}
+
+/// Green, red and blue of a colour, 0 to 7
+fn levels(color: u16) -> [i32; 3] {
+    [6, 3, 0].map(|shift| (color >> shift & 7) as i32)
+}
+
 /// A colour of the chip as 0xAARRGGBB
-// TODO: The composite output, which consoles were made for, has slightly other colours.
 fn rgb(color: u16) -> u32 {
-    let level = |shift: u16| (color >> shift & 7) as u32 * 255 / 7;
-    let (green, red, blue) = (level(6), level(3), level(0));
+    let [green, red, blue] = levels(color).map(|level| level as u32 * 255 / 7);
     if color & GRAY_COLOR != 0 {
         let gray = (red * 299 + green * 587 + blue * 114) / 1000;
         return 0xFF00_0000 | (gray * 0x01_0101);
@@ -206,9 +248,40 @@ fn rgb(color: u16) -> u32 {
     0xFF00_0000 | red << 16 | green << 8 | blue
 }
 
+/// A colour as it comes out of the composite output, as 0xAARRGGBB
+///
+/// The chip has a table with the brightness, 0 to 31, and two colour differences, -15 to
+/// 15, for each colour. The differences are not those of the television standard, and what
+/// comes out is turned a little. The table was read from a picture of the chip (Furrtek);
+/// the simple sums here give the same, but for one step of the brightness in two colours.
+/// The angle and the strength are those that Jamie Blanks found from measurements of a
+/// console (Artemio Urbina).
+fn composite(color: u16) -> u32 {
+    const ANGLE: f64 = -10.4;
+    const STRENGTH: f64 = 192.0 / 255.0;
+    let [green, red, blue] = levels(color);
+    let brightness = ((30 * red + 59 * green + 11 * blue) * 31 + 350) / 700;
+    let y = brightness as f64 / 31.0;
+    let (mut u, mut v) = (0.0, 0.0);
+    if color & GRAY_COLOR == 0 {
+        u = (2 * blue - red - green) as f64 / 15.0 * 0.436;
+        v = (2 * (red - green)) as f64 / 15.0 * 0.615 * 0.96;
+    }
+    let (sin, cos) = ANGLE.to_radians().sin_cos();
+    let (u, v) = (u * cos - v * sin, v * cos + u * sin);
+    // Back to red, green and blue, as a television does it
+    let [red, blue] = [v * 0.701 / 0.615, u * 0.886 / 0.436].map(|part| part * STRENGTH);
+    let green = -(red * 0.299 + blue * 0.114) / 0.587;
+    [red, green, blue].iter().fold(0xFF, |color, part| {
+        let level = ((y + part).clamp(0.0, 1.0) * 255.0).round() as u32;
+        color << 8 | level
+    })
+}
+
 /// All 512 colours as 0xAARRGGBB
-pub fn palette(colors: &[u16]) -> Vec<u32> {
-    colors.iter().map(|&color| rgb(color)).collect()
+pub fn palette(colors: &[u16], output: Colors) -> Vec<u32> {
+    let table = output.table();
+    colors.iter().map(|&n| table[n as usize & 0x3FF]).collect()
 }
 
 const MAX_LINES: usize = 263;
@@ -255,6 +328,7 @@ const NO_LINE: Line = Line {
 /// The dots of a field with the border around them
 #[derive(Debug, Clone)]
 pub struct Picture {
+    pub colors: Colors,
     dots: Vec<u16>,
     lines: Vec<Line>,
     current: usize,
@@ -263,6 +337,7 @@ pub struct Picture {
 impl Default for Picture {
     fn default() -> Self {
         Self {
+            colors: Colors::default(),
             dots: vec![0; MAX_LINES * MAX_DOTS],
             lines: vec![NO_LINE; MAX_LINES],
             current: 0,
@@ -325,13 +400,14 @@ impl Picture {
             top = top.min(n);
             bottom = bottom.max(n + 1);
         }
+        let colors = self.colors.table();
         let mut pixels = Vec::with_capacity((right - left) * (bottom - top));
         for n in top..bottom {
             let line = self.lines.get(n).unwrap_or(&NO_LINE);
             let dots = &self.dots[n.min(MAX_LINES - 1) * MAX_DOTS..][..line.dots];
             pixels.extend((left..right).map(|x| {
                 let dot = x * divider as usize / line.divider as usize;
-                rgb(dots.get(dot).copied().unwrap_or(0))
+                colors[dots.get(dot).copied().unwrap_or(0) as usize & 0x3FF]
             }));
         }
         Frame {
@@ -355,6 +431,28 @@ mod tests {
         assert_eq!(rgb(7), 0xFF00_00FF);
         assert_eq!(rgb(GRAY_COLOR | 0x1FF), 0xFFFF_FFFF);
         assert_eq!(rgb(GRAY_COLOR | 7), 0xFF1D_1D1D);
+    }
+
+    #[test]
+    fn composite_colors() {
+        let colors = Colors::Composite.table();
+        // From the palette of Jamie Blanks
+        for (color, expected) in [
+            (0x000, 0xFF00_0000),
+            (0x007, 0xFF09_03B5),
+            (0x038, 0xFFC9_1123),
+            (0x1C0, 0xFF25_E31F),
+            (0x1FF, 0xFFFF_FFFF),
+            (0x092, 0xFF4A_4A4A),
+            (0x155, 0xFF5E_ACA5),
+        ] {
+            assert_eq!(colors[color], expected, "{color:#x}");
+        }
+        // Without the colour burst there is only the brightness.
+        for color in &colors[0x200..] {
+            let [_, red, green, blue] = color.to_be_bytes();
+            assert!(red == green && green == blue);
+        }
     }
 
     #[test]

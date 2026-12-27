@@ -21,6 +21,7 @@ The Inspector provides several tabs with debugging information:
 
 **System-Specific Tabs** (automatically shown based on loaded ROM):
 - **NES**: Tiles, Palettes, Nametables
+- **PC Engine**: Tiles, Sprites, Palettes
 - **PC**: BDA/EBDA (BIOS Data Area)
 - Additional tabs appear for other systems as appropriate
 
@@ -76,6 +77,11 @@ This file stores your preferences. It is in the data folder, together with `save
       ...
     },
     "player4": {
+      "a": "",
+      "b": "",
+      ...
+    },
+    "player5": {
       "a": "",
       "b": "",
       ...
@@ -140,7 +146,7 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 ```
 
 - `all` holds overrides for all systems and `systems` overrides for one system (`"nes"`, `"snes"`, `"n64"`, `"megadrive"`, ...). Each is a list with one entry per player (index 0 = Player 1).
-- Bindings are layered, later wins per button: keyboard mapping (`player1`-`player4`) and the default gamepad layout → `all` → built-in system layout (e.g. N64) → `systems`.
+- Bindings are layered, later wins per button: keyboard mapping (`player1`-`player5`) and the default gamepad layout → `all` → built-in system layout (e.g. N64) → `systems`.
 - Button names: `Up`, `Down`, `Left`, `Right`, `A`, `B`, `X`, `Y`, `Select`, `Start`, `L`, `R`, `Z`, `CUp`, `CDown`, `CLeft`, `CRight`, `StickUp`, `StickDown`, `StickLeft`, `StickRight`, `Num0`-`Num9`, `NumStar`, `NumPound`.
 - `keys` lists key names (as in `player1`). `pad` lists gamepad inputs named after SDL's GameController layout: `{ "Button": "a" }` (`a`, `b`, `x`, `y`, `back`, `start`, `guide`, `leftshoulder`, `rightshoulder`, `leftstick`, `rightstick`, `dpup`, `dpdown`, `dpleft`, `dpright`) or `{ "Axis": { "axis": "leftx", "positive": true } }` (`leftx`, `lefty`, `rightx`, `righty`, `lefttrigger`, `righttrigger`; `lefty` negative = up).
 - An empty list unbinds a button.
@@ -191,7 +197,7 @@ The files can be anywhere when you export. They are together in the new folder a
 | Save file of the game | Yes |
 | BIOS and other ROMs of the machine | If you tick them. Otherwise Hemulator names the missing file when the project is opened |
 | The folder that is drive D: of a PC | If you tick it |
-| The PS1 memory card that all games share | If you tick it |
+| The PS1 memory card and the PC Engine Memory Base 128 that all games share | If you tick it |
 | [Save states](save-states.md) | No |
 | Disks that are not in a drive, such as disk 2 of a game | No |
 

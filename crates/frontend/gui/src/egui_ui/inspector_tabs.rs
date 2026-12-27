@@ -1,5 +1,6 @@
 //! System-specific Inspector tabs
 
+use super::pcengine_tabs;
 use super::tabs::{SystemTileData, TabManager};
 use crate::rom_detect::SystemType;
 use egui::Ui;
@@ -43,6 +44,11 @@ pub enum InspectorTab {
 
     MegaDriveTiles,
     MegaDrivePalettes,
+
+    // PC Engine
+    PcEngineTiles,
+    PcEngineSprites,
+    PcEnginePalettes,
 
     SnesTiles,
     SnesPalettes,
@@ -96,6 +102,9 @@ impl InspectorTab {
             InspectorTab::VdpPalettes => "🎨 Palettes",
             InspectorTab::MegaDriveTiles => "🎨 Tiles",
             InspectorTab::MegaDrivePalettes => "🎨 Palettes",
+            InspectorTab::PcEngineTiles => "🎨 Tiles",
+            InspectorTab::PcEngineSprites => "👾 Sprites",
+            InspectorTab::PcEnginePalettes => "🎨 Palettes",
             InspectorTab::SnesTiles => "🎨 Tiles",
             InspectorTab::SnesPalettes => "🎨 Palettes",
             InspectorTab::SnesLayers => "📐 Layers",
@@ -221,6 +230,14 @@ pub fn get_tabs_for_system(system_type: Option<&SystemType>) -> Vec<InspectorTab
                     InspectorTab::MegaDrivePalettes,
                 ]);
             }
+            SystemType::PcEngine => {
+                tabs.push(InspectorTab::Mounts); // HuCard, disc, system card and saves
+                tabs.extend_from_slice(&[
+                    InspectorTab::PcEngineTiles,
+                    InspectorTab::PcEngineSprites,
+                    InspectorTab::PcEnginePalettes,
+                ]);
+            }
             _ => {
                 // Fallback for cartridge-based systems not explicitly listed above
                 tabs.push(InspectorTab::Cartridge);
@@ -269,6 +286,19 @@ pub fn render_inspector_tab(tab: &InspectorTab, ui: &mut Ui, tab_manager: &mut T
         | InspectorTab::MegaDrivePalettes
         | InspectorTab::SnesPalettes => {
             render_palettes_tab(ui, tab_manager);
+        }
+        InspectorTab::PcEngineTiles
+        | InspectorTab::PcEngineSprites
+        | InspectorTab::PcEnginePalettes => {
+            let Some(SystemTileData::PcEngine(data)) = &tab_manager.system_tile_data else {
+                ui.label("Load a game to see its graphics");
+                return;
+            };
+            match tab {
+                InspectorTab::PcEngineTiles => pcengine_tabs::tiles(ui, data),
+                InspectorTab::PcEngineSprites => pcengine_tabs::sprites(ui, data),
+                _ => pcengine_tabs::palettes(ui, data),
+            }
         }
         InspectorTab::ColecoVisionVdp => {
             render_colecovision_vdp_tab(ui, tab_manager);

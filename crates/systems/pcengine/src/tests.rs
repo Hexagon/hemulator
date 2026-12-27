@@ -277,6 +277,10 @@ fn options() {
         ("multitap", "off"),
         ("backup", "off"),
         ("cd_memory", "CdRom"),
+        ("pads", "ThreeButtonsRun"),
+        ("mouse", "Second"),
+        ("memory_base", "on"),
+        ("colors", "Composite"),
     ] {
         system.set_machine_option(id, value).unwrap();
         let options = system.machine_options();
@@ -289,6 +293,103 @@ fn options() {
     assert_eq!(system.cpu.bus.peek(0x1F_F000) & 0xF0, 0xF0);
     system.set_region(Region::America);
     assert_eq!(system.cpu.bus.peek(0x1F_F000) & 0xF0, 0xB0);
+}
+
+/// Set the lines of the port like a program, and read it.
+fn set_lines(system: &mut PcEngineSystem, lines: u8) -> u8 {
+    system.cpu.bus.write(0x1F_F000, lines);
+    system.cpu.bus.read(0x1F_F000) & 0xF
+}
+
+#[test]
+fn mouse() {
+    let mut system = test_rom();
+    assert!(!system.uses_mouse());
+    system.set_mouse(MousePort::First);
+    system.move_mouse(-0x12, 0x34);
+    system.set_mouse_buttons(false, true);
+    run(&mut system, 1);
+    let mut state = system.save_state();
+    let read = |system: &mut PcEngineSystem| {
+        [0; 4].map(|_| {
+            set_lines(system, 1);
+            set_lines(system, 3);
+            [set_lines(system, 1), set_lines(system, 0)]
+        })
+    };
+    // The test ROM has read the first part, and it goes on from there after a while.
+    system.move_mouse(-0x12, 0x34);
+    run(&mut system, 1);
+    system.cpu.bus.clock += 100_000;
+    let _ = read(&mut system);
+    system.move_mouse(-0x12, 0x34);
+    system.cpu.bus.clock += 100_000;
+    let right_button = 0xE;
+    let parts = read(&mut system);
+    assert_eq!(parts, [1, 2, 0xC, 0xC].map(|part| [part, right_button]));
+    // A state from before there was a mouse
+    let port = &mut state["hardware"]["port"];
+    port.as_object_mut().unwrap().remove("mouse").unwrap();
+    let removed = port.as_object_mut().unwrap().remove("memory_base");
+    assert!(removed.is_some());
+    system.load_state(&state).unwrap();
+    assert!(system.uses_mouse());
+}
+
+#[test]
+fn memory_base() {
+    const ID: &str = "memory_base";
+    let mut system = test_rom();
+    assert!(!system.is_mounted(ID) && system.modified_media(ID).is_none());
+    assert!(system.mount(ID, &[0; 2048]).is_err());
+    system.set_machine_option(ID, "on").unwrap();
+    assert!(system.is_mounted(ID) && system.modified_media(ID).is_none());
+    let state = system.save_state();
+    let send = |system: &mut PcEngineSystem, val: u64, bits: u32| {
+        for n in 0..bits {
+            let bit = (val >> n & 1) as u8;
+            for lines in [bit, bit | 2, bit] {
+                set_lines(system, lines);
+            }
+        }
+    };
+    // Write 8 bits at $0480.
+    send(&mut system, 0xA8, 8);
+    send(&mut system, 0b10, 2);
+    send(&mut system, 8 << 11 | 9 << 1, 31);
+    send(&mut system, 0x5A, 8 + 5);
+    let image = system.modified_media(ID).unwrap().into_owned();
+    assert_eq!((image.len(), image[0x480]), (0x2_0000, 0x5A));
+    // Other games save there too, so neither a state nor a reset changes it.
+    system.load_state(&state).unwrap();
+    system.reset();
+    assert_eq!(system.modified_media(ID).unwrap(), image);
+    system.mark_media_saved(ID);
+    assert!(system.modified_media(ID).is_none());
+
+    let mut other = test_rom();
+    other.mount(ID, &image).unwrap();
+    assert!(other.is_mounted(ID) && other.modified_media(ID).is_none());
+    let options = other.machine_options();
+    let option = options.iter().find(|option| option.id == ID).unwrap();
+    assert_eq!(option.value, "on");
+    other.unmount(ID).unwrap();
+    assert!(!other.is_mounted(ID));
+}
+
+#[test]
+fn composite_picture() {
+    let mut system = test_rom();
+    let has = |frame: &Frame, color| frame.pixels.contains(&color);
+    let frame = run(&mut system, 6);
+    assert!(has(&frame, WHITE) && has(&frame, ORANGE) && system.colors().contains(&ORANGE));
+    system.set_colors(Colors::Composite);
+    let frame = run(&mut system, 1);
+    assert!(has(&frame, WHITE) && !has(&frame, ORANGE) && !system.colors().contains(&ORANGE));
+    system.set_model(Some(Model::SuperGrafx));
+    let options = system.machine_options();
+    let option = options.iter().find(|option| option.id == "colors").unwrap();
+    assert_eq!(option.value, "Composite");
 }
 
 #[test]
