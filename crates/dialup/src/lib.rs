@@ -18,7 +18,6 @@
 //! - IP fragments from the caller, and connections to the caller, such as those
 //!   of active FTP
 
-mod access;
 mod gateway;
 mod names;
 mod page;

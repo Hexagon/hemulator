@@ -1,9 +1,9 @@
 //! A computer that calls the provider and uses the internet
 
 use super::*;
-use crate::gateway::{udp_packet, Packets};
 use crate::names::tests::query;
 use crate::ppp::tests::Caller;
+use emu_nat::{udp_packet, Packets};
 use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
 use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
 use smoltcp::time::Instant;
@@ -36,7 +36,7 @@ struct Computer {
 
 impl Computer {
     fn call(settings: Settings) -> Self {
-        let mut packets = Packets::default();
+        let mut packets = Packets::new(1006, 1);
         let config = Config::new(HardwareAddress::Ip);
         let mut interface = Interface::new(config, &mut packets, Instant::ZERO);
         let own = IpCidr::new(IpAddress::Ipv4(ACCOUNT.caller), 24);

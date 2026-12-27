@@ -161,6 +161,7 @@ The ARM build produces both a standalone binary (`hemu`) and a Debian package (`
 hemulator/
 ├── crates/
 │   ├── dialup/            # Internet provider for the modem of an emulated computer
+│   ├── nat/               # Router with address translation between a guest and the host's internet
 │   ├── core/              # Shared CPU implementations, audio/graphics utilities, traits
 │   ├── systems/           # System implementations (NES, GB, SNES, N64, PC, etc.)
 │   │   ├── nes/           # Nintendo Entertainment System

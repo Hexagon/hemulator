@@ -954,6 +954,7 @@ name = "emu_dialup"
 version = "0.1.0"
 dependencies = [
  "emu_core",
+ "emu_nat",
  "image",
  "md-5",
  "rustls",
@@ -1068,6 +1069,13 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_nat"
+version = "0.1.0"
+dependencies = [
+ "smoltcp",
 ]
 
 [[package]]
