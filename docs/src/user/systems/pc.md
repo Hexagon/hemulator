@@ -224,7 +224,7 @@ What a router with NAT cannot carry:
 | Other IP protocols than TCP, UDP and ping, such as those of some VPNs, and IPv6 | Nothing yet |
 | `traceroute` | Nothing yet |
 
-- **Ping** of other computers works where your operating system lets ordinary programs send it: Linux (most distributions) and macOS. On Windows only the router answers
+- **Ping** of other computers works on Windows, macOS and most Linux distributions. On the others, only the router answers
 - **Names** are looked up by the DNS server that your computer uses, whatever a program asks for
 
 ### PCI Bus
