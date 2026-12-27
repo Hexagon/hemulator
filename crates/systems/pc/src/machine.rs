@@ -1,4 +1,4 @@
-//! The type of the machine, which is its motherboard.
+//! The motherboard of the machine.
 //!
 //! It decides which chips there are, which parts fit, and what the BIOS offers.
 //! Everything that differs between the types is in this file: the bus, the BIOS
@@ -9,9 +9,17 @@
 //! chipset or BIOS that an operating system can see is a new type, not a change
 //! of an old one.
 //!
+//! What a motherboard can have is what was made for it: the `fits` functions. A
+//! part that an earlier version offered stays in the machines that have it, which
+//! the `keeps` functions tell.
+//!
 //! # References
 //! - IBM Personal Computer XT Technical Reference (6936808), April 1983
 //! - IBM Personal Computer AT Technical Reference (6139362), September 1985
+//! - Chips and Technologies, CS8230 AT/386 CHIPSet data sheet: up to 16 MB
+//! - Intel 430VX (290553): up to 128 MB, and 430TX (290559): up to 256 MB, both for
+//!   the Pentium
+//! - Orchid Righteous 3D user's guide: a Voodoo card for Pentium systems with PCI
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
 use crate::network::NetworkCardType;
@@ -27,9 +35,14 @@ pub enum MachineType {
     Unrestricted,
     /// IBM PC/XT: 8-bit bus, one interrupt controller, no clock
     Xt,
-    /// IBM PC/AT and its successors with an ISA bus
+    /// IBM PC/AT
     At,
+    /// Successor of the AT with a 386. It has the same hardware as [`Self::At`],
+    /// which had this processor too before there was this type.
+    Isa386,
     /// 486 with PCI
+    // TODO: It has the chipset of the Pentium (430VX), with DMA for the disks. A
+    // real one, such as the Intel 420, has to be a type of its own.
     Pci486,
     /// Pentium with PCI
     PciPentium,
@@ -99,25 +112,27 @@ impl Hardware {
 }
 
 impl MachineType {
-    pub const ALL: [Self; 7] = [
-        Self::Unrestricted,
+    pub const ALL: [Self; 8] = [
         Self::Xt,
         Self::At,
+        Self::Isa386,
         Self::Pci486,
         Self::PciPentium,
         Self::AcpiPentium,
         Self::Pentium440Fx,
+        Self::Unrestricted,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Unrestricted => "Unrestricted",
-            Self::Xt => "XT",
-            Self::At => "AT",
-            Self::Pci486 => "486 with PCI",
-            Self::PciPentium => "Pentium with PCI",
-            Self::AcpiPentium => "Pentium with ACPI",
-            Self::Pentium440Fx => "Pentium with 440FX",
+            Self::Unrestricted => "Generic (no limits)",
+            Self::Xt => "IBM XT (8088)",
+            Self::At => "IBM AT (80286)",
+            Self::Isa386 => "386 ISA",
+            Self::Pci486 => "486 PCI",
+            Self::PciPentium => "430VX (Pentium)",
+            Self::AcpiPentium => "430TX (Pentium, ACPI)",
+            Self::Pentium440Fx => "440FX (external BIOS)",
         }
     }
 
@@ -159,7 +174,7 @@ impl MachineType {
                 acpi: false,
                 is_440fx: false,
             },
-            Self::At => Hardware {
+            Self::At | Self::Isa386 => Hardware {
                 port_92: false,
                 pci: false,
                 bios_extensions: false,
@@ -183,11 +198,24 @@ impl MachineType {
         let is_pentium = cpu.supports_pentium_instructions();
         match self {
             Self::Unrestricted => true,
-            Self::Xt => is_8086_class(cpu),
-            Self::At => matches!(cpu, CpuModel::Intel80286 | CpuModel::Intel80386),
+            Self::Xt => cpu == CpuModel::Intel8088,
+            Self::At => cpu == CpuModel::Intel80286,
+            Self::Isa386 => cpu == CpuModel::Intel80386,
             Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
+            // The 440FX was made for the Pentium Pro, which there is none of here.
             Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => is_pentium,
         }
+    }
+
+    /// Whether a machine that has the processor keeps it. Version 0.0.46 and
+    /// 0.0.47 offered more of them.
+    pub fn keeps_cpu(self, cpu: CpuModel) -> bool {
+        self.fits_cpu(cpu)
+            || match self {
+                Self::Xt => is_8086_class(cpu),
+                Self::At => cpu == CpuModel::Intel80386,
+                _ => false,
+            }
     }
 
     pub fn fits_memory(self, kb: u32) -> bool {
@@ -197,6 +225,7 @@ impl MachineType {
             Self::Xt => kb <= 640,
             // The 286 and the DMA controllers reach no more.
             Self::At => (512..=16 * MB).contains(&kb),
+            Self::Isa386 => (MB..=16 * MB).contains(&kb),
             Self::Pci486 => (MB..=64 * MB).contains(&kb),
             Self::PciPentium => (8 * MB..=128 * MB).contains(&kb),
             Self::AcpiPentium | Self::Pentium440Fx => (16 * MB..=256 * MB).contains(&kb),
@@ -208,7 +237,7 @@ impl MachineType {
         match self {
             Self::Unrestricted => true,
             // The SVGA adapter is a PCI card.
-            Self::Xt | Self::At => adapter != Svga,
+            Self::Xt | Self::At | Self::Isa386 => adapter != Svga,
             Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga),
             Self::PciPentium | Self::AcpiPentium => matches!(adapter, Vga | Svga),
             // Its BIOSes look for the adapter on the PCI bus.
@@ -217,13 +246,26 @@ impl MachineType {
     }
 
     pub fn fits_accelerator(self, card: AcceleratorType) -> bool {
-        // The cards are for PCI.
-        card == AcceleratorType::None || !matches!(self, Self::Xt | Self::At)
+        // The cards are for PCI, and for a Pentium.
+        card == AcceleratorType::None
+            || matches!(
+                self,
+                Self::Unrestricted | Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx
+            )
+    }
+
+    /// As [`Self::keeps_cpu`], for the 3D card
+    pub fn keeps_accelerator(self, card: AcceleratorType) -> bool {
+        self.fits_accelerator(card) || self == Self::Pci486
     }
 
     pub fn fits_mouse(self, mouse: MouseType) -> bool {
         // The BIOS functions for a PS/2 mouse need the extended data area.
-        mouse == MouseType::Serial || !matches!(self, Self::Unrestricted | Self::Xt | Self::At)
+        mouse == MouseType::Serial
+            || !matches!(
+                self,
+                Self::Unrestricted | Self::Xt | Self::At | Self::Isa386
+            )
     }
 
     pub fn fits_network_card(self, card: NetworkCardType) -> bool {
@@ -232,7 +274,7 @@ impl MachineType {
             // The card needs a slot with 16 bits and an interrupt of the
             // second controller.
             NetworkCardType::Ne2000 => self != Self::Xt,
-            NetworkCardType::Rtl8029 => !matches!(self, Self::Xt | Self::At),
+            NetworkCardType::Rtl8029 => !matches!(self, Self::Xt | Self::At | Self::Isa386),
         }
     }
 
@@ -292,11 +334,46 @@ mod tests {
             let sizes = crate::PcSystem::MEMORY_SIZES_KB;
             assert!(sizes.iter().any(|kb| machine.fits_memory(*kb)));
         }
-        // Every processor has a type of its own, and the Pentium three.
+        // The motherboards for each processor, besides the one without limits
         for cpu in CpuModel::ALL {
             let types = MachineType::ALL.iter().filter(|m| m.fits_cpu(cpu));
-            let expected = 2 + 2 * cpu.supports_pentium_instructions() as usize;
-            assert_eq!(types.count(), expected, "{cpu:?}");
+            let expected = match cpu {
+                CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
+                _ if cpu.supports_pentium_instructions() => 3,
+                _ => 1,
+            };
+            assert_eq!(types.count(), 1 + expected, "{cpu:?}");
         }
+    }
+
+    /// What the released versions offered must still open. A changed line breaks
+    /// projects. Types that came later are not here.
+    #[test]
+    fn released_machines_keep_their_parts() {
+        use MachineType::*;
+        for cpu in CpuModel::ALL {
+            let is_pentium = cpu.supports_pentium_instructions();
+            for (machine, offered) in [
+                (Unrestricted, true),
+                (Xt, is_8086_class(cpu)),
+                (
+                    At,
+                    matches!(cpu, CpuModel::Intel80286 | CpuModel::Intel80386),
+                ),
+                (Pci486, fits_pci_board(cpu) && !is_pentium),
+                (PciPentium, is_pentium),
+                (AcpiPentium, is_pentium),
+            ] {
+                assert_eq!(machine.keeps_cpu(cpu), offered, "{machine:?} {cpu:?}");
+            }
+        }
+        for card in [AcceleratorType::Voodoo, AcceleratorType::Voodoo2] {
+            for machine in [Unrestricted, Pci486, PciPentium, AcpiPentium] {
+                assert!(machine.keeps_accelerator(card), "{machine:?}");
+            }
+        }
+        // Moving from the old AT with a 386 changes nothing for the system in it.
+        let cpu = CpuModel::Intel80386;
+        assert_eq!(At.hardware(cpu), Isa386.hardware(cpu));
     }
 }

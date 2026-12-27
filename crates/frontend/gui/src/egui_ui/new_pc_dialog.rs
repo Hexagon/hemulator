@@ -102,6 +102,8 @@ impl NewPcDialog {
         }
         ui.add_space(3.0);
         let preset = self.request.preset;
+        let motherboard = format!("Motherboard: {}", preset.motherboard());
+        ui.label(RichText::new(motherboard).weak());
         ui.label(RichText::new(preset.hardware).weak());
         ui.label(RichText::new(format!("Screen filter: {}", preset.filter.name())).weak());
 

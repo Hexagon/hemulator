@@ -1221,7 +1221,7 @@ impl PcCpu {
             return; // No CMOS memory for the code
         }
         let code = self.cpu.memory.rtc.peek(0x0F);
-        if !matches!(code, 0x05 | 0x0A | 0x0B | 0x0C) {
+        if !matches!(code, 0x05 | 0x09 | 0x0A | 0x0B | 0x0C) {
             return; // Normal POST
         }
         self.cpu.memory.rtc.poke(0x0F, 0);
@@ -1234,6 +1234,11 @@ impl PcCpu {
                 self.cpu.memory.pic.io_write(0x20, 0x20);
                 self.cpu.cs = resume_seg;
                 self.cpu.ip = resume_ip as u32;
+            }
+            0x09 => {
+                self.finish_block_move(resume_seg, resume_ip);
+                self.cpu.cs = 0xF000;
+                self.cpu.ip = crate::bios::IRET_INSTRUCTION as u32;
             }
             0x0A => {
                 self.cpu.cs = resume_seg;
@@ -1252,6 +1257,28 @@ impl PcCpu {
             }
         }
         self.cpu.reset_segment_caches();
+    }
+
+    /// The end of INT 15h AH=87h as the BIOS of the AT does it, after the reset that
+    /// takes the 80286 out of protected mode. Windows 3.1 resumes this way too. The
+    /// stack has DS, ES, the registers of PUSHA and the frame of the interrupt.
+    fn finish_block_move(&mut self, ss: u16, sp: u16) {
+        self.cpu.memory.xms.set_a20_enabled(false);
+        let stack = |i: u16| ((ss as u32) << 4) + sp.wrapping_add(2 * i) as u32;
+        let saved: [u16; 10] = std::array::from_fn(|i| self.read_word_linear(stack(i as u16)));
+        let [ds, es, registers @ ..] = saved;
+        // The fourth is SP, which POPA leaves alone.
+        let [di, si, bp, _, bx, dx, cx, ax] = registers.map(u32::from);
+        let cpu = &mut self.cpu;
+        (cpu.ds, cpu.es, cpu.ss) = (ds, es, ss);
+        (cpu.di, cpu.si, cpu.bp, cpu.bx) = (di, si, bp, bx);
+        (cpu.dx, cpu.cx) = (dx, cx);
+        // AH = 0, CF = 0 and ZF = 1: no error
+        cpu.ax = ax & 0x00FF;
+        cpu.sp = sp.wrapping_add(20).into();
+        let flags = stack(12);
+        let low = self.mem_read(flags) & !0x01 | 0x40;
+        self.mem_write(flags, low);
     }
 
     /// Diskette motor timeout handling done by the BIOS timer interrupt

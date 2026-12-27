@@ -35,7 +35,7 @@ A state of the PC holds its memory, processor and cards, but not what is on its 
 - For this, what the PC writes over on the hard disk is kept in `saves/pc-<hash>/disk/` while there are states that need it. The folder grows with what has changed on the disk since the oldest state, and shrinks when a slot is saved over
 - A state cannot be loaded if the disk image was changed in another way since it was saved: by another program, by another version of Hemulator, or in a project without these states. The status bar says so, and nothing is changed
 - A folder of the host used as a drive is never taken back. A state is not loaded while files in the folder differ from the time of the state
-- The state is only for the same machine: machine type, processor, memory, cards and BIOS must be the same
+- The state is only for the same machine: motherboard, processor, memory, cards and BIOS must be the same
 - Another floppy disk or CD than at the time of the state stays in its drive. The PC sees it as a disk that was changed
 - A call of the modem is ended, as when the line is lost. The network card is connected again, but programs lose their open connections
 - The clock of the PC goes on from the time of the state. A system that reads the clock at start only, such as DOS, shows the old time until it is set

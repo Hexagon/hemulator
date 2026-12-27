@@ -39,13 +39,13 @@
 //!
 //! # Not implemented yet
 //! - Pentium virtual mode extensions (CR4.VME/PVI)
-//! - 80286 LOADALL
 //!
 //! # References
 //! - Intel 80286 Programmer's Reference Manual (1987), chapters 6-9
 //! - Intel 80386 Programmer's Reference Manual (1986), chapters 5-9 and
 //!   the instruction pages for CALL, JMP, RET, IRET, INT, LAR, LSL, VERR
 //! - OSDev Wiki: Global Descriptor Table, Interrupt Descriptor Table
+//! - [LOADALL](https://en.wikipedia.org/wiki/LOADALL): the table of the 80286
 
 use super::{debug, Cpu8086, Memory8086, FLAG_IF, FLAG_TF};
 use crate::cpu_8086::CpuModel;
@@ -1611,6 +1611,67 @@ impl<M: Memory8086> Cpu8086<M> {
         }
         self.protected_mode.load_ldtr(sel);
         self.ldt_cache = d.to_cache(sel);
+    }
+
+    /// LOADALL of the 80286, which Intel never documented: every register from a
+    /// table at 800h, the hidden parts of the segment registers included. DOS
+    /// drivers reach extended memory from real mode with it.
+    pub(crate) fn loadall_286(&mut self) {
+        const TABLE: u32 = 0x800;
+        let table: [u8; 0x66] = std::array::from_fn(|i| self.lin_read8(TABLE + i as u32));
+        let word = |at: usize| u16::from_le_bytes([table[at], table[at + 1]]);
+
+        // It cannot leave protected mode.
+        let was_protected = self.in_protected_mode();
+        self.protected_mode.set_msw(word(0x06));
+        if was_protected {
+            self.protected_mode.enable_protected_mode();
+        }
+        let real_mode = !self.in_protected_mode();
+
+        // A base of 24 bits, the access rights and a limit
+        let cache = |at: usize, selector: u16| SegmentCache {
+            selector,
+            base: u32::from_le_bytes([table[at], table[at + 1], table[at + 2], 0]),
+            limit: word(at + 4).into(),
+            access: table[at + 3],
+            flags: 0,
+            valid: table[at + 3] & 0x80 != 0,
+            real_mode,
+        };
+        for (segment, selector, at) in [
+            (SEG_ES, 0x24, 0x36),
+            (SEG_CS, 0x22, 0x3C),
+            (SEG_SS, 0x20, 0x42),
+            (SEG_DS, 0x1E, 0x48),
+        ] {
+            self.set_seg_value(segment, word(selector));
+            self.seg_cache[segment] = cache(at, word(selector));
+        }
+        let gdt = cache(0x4E, 0);
+        self.protected_mode.load_gdtr(gdt.base, gdt.limit as u16);
+        let idt = cache(0x5A, 0);
+        self.protected_mode.load_idtr(idt.base, idt.limit as u16);
+        self.protected_mode.load_ldtr(word(0x1C));
+        self.ldt_cache = cache(0x54, word(0x1C));
+        self.protected_mode.load_tr(word(0x16));
+        self.tr_cache = cache(0x60, word(0x16));
+
+        self.flags = u32::from(word(0x18)) & 0x7FD5 | 2;
+        self.ip = word(0x1A).into();
+        for (register, at) in [
+            (&mut self.di, 0x26),
+            (&mut self.si, 0x28),
+            (&mut self.bp, 0x2A),
+            (&mut self.sp, 0x2C),
+            (&mut self.bx, 0x2E),
+            (&mut self.dx, 0x30),
+            (&mut self.cx, 0x32),
+            (&mut self.ax, 0x34),
+        ] {
+            *register = word(at).into();
+        }
+        self.refresh_dirty();
     }
 
     /// LTR

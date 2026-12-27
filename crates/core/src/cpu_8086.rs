@@ -3513,7 +3513,6 @@ impl<M: Memory8086> Cpu8086<M> {
                     return 8;
                 }
                 let next_opcode = self.fetch_u8();
-                // TODO: 0F 05 = 80286 LOADALL (undocumented) is not implemented
                 match next_opcode {
                     // Group 7 instructions (0x0F 0x01) - 80286+
                     0x01 => {
@@ -3736,6 +3735,15 @@ impl<M: Memory8086> Cpu8086<M> {
 
                         self.cycles += 15;
                         15
+                    }
+                    // LOADALL, only on the 80286. Later models have an invalid opcode.
+                    0x05 if self.model == CpuModel::Intel80286 => {
+                        if !self.check_cpl0() {
+                            return 2;
+                        }
+                        self.loadall_286();
+                        self.cycles += 195;
+                        195
                     }
                     // CLTS - Clear Task Switched Flag (0x0F 0x06) - 80286+
                     0x06 => {

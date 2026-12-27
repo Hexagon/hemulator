@@ -144,6 +144,17 @@ impl MachineOption {
         self
     }
 
+    /// Offer what the machine has now, also if it is no longer offered for this
+    /// `machine`. Call it after [`limited`](Self::limited).
+    pub fn keep_current(&mut self, machine: &str) {
+        let current = self.choices.iter_mut().find(|c| c.value == self.value);
+        if let Some(machines) = current.and_then(|c| c.machines.as_mut()) {
+            if !machines.iter().any(|m| m == machine) {
+                machines.push(machine.into());
+            }
+        }
+    }
+
     /// `value` if the machine can have it, or else the nearest one in the list
     pub fn fitting<'a>(&'a self, value: &'a str, machine: Option<&str>) -> &'a str {
         let Some(wanted) = self.choices.iter().position(|c| c.value == value) else {
@@ -334,6 +345,15 @@ mod tests {
         assert_eq!(fitting("16", Some("Old")), "16");
         assert_eq!(fitting("16", Some("New")), "128");
         assert_eq!(fitting("500", None), "500");
+        assert!(!option.choices[0].fits(Some("New")));
+
+        // What a machine has stays, and is offered nowhere else.
+        let mut option = MachineOption::new("memory", "Memory", Memory(256)).limited(fits);
+        option.keep_current("Old");
+        assert_eq!(option.fitting("256", Some("Old")), "256");
+        assert_eq!(option.fitting("128", Some("Old")), "64");
+        option.value = "16".into();
+        option.keep_current("Old");
         assert!(!option.choices[0].fits(Some("New")));
     }
 

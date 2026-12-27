@@ -452,6 +452,36 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Projects from version 0.0.46 and 0.0.47, with parts that are not offered for
+    /// these motherboards any more
+    #[test]
+    fn a_pc_keeps_parts_that_are_not_offered_any_more() {
+        let dir = test_dir("project-old-parts");
+        let file = dir.join("p.hemu");
+        for (machine, id, kept) in [
+            ("Xt", "cpu_model", "Intel8086"),
+            ("Xt", "cpu_model", "Intel80186"),
+            ("Xt", "cpu_model", "Intel80188"),
+            ("At", "cpu_model", "Intel80386"),
+            ("Pci486", "accelerator", "Voodoo"),
+            ("Pci486", "accelerator", "Voodoo2"),
+        ] {
+            let project = format!(
+                r#"{{"version": 2, "system": "pc",
+                    "machine": {{"machine_type": "{machine}", "{id}": "{kept}"}}}}"#
+            );
+            fs::write(&file, project).unwrap();
+            let opened = open(&file, &Settings::default()).unwrap();
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            let state = RuntimeState::new();
+            for sys in [&opened.sys, &reopen(&opened.sys, &state, &dir).sys] {
+                assert_eq!(value(sys, "machine_type").as_deref(), Some(machine));
+                assert_eq!(value(sys, id).as_deref(), Some(kept), "{machine}");
+            }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn what_is_no_project_is_refused() {
         let dir = test_dir("project-bad");
