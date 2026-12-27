@@ -2,23 +2,28 @@
 
 use crate::bus::{Hardware, Model, Region};
 use crate::card::{CardError, CardState, HuCard};
+use crate::cd::CdMemory;
 use crate::pad::{PadKind, PADS};
 use crate::vce::{LINE_CLOCKS, MASTER_HZ};
 use emu_core::apu::TimingMode;
 use emu_core::cpu_huc6280::{CpuHuc6280, Registers};
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::optical::{Disc, DiscError};
 use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Mount points
 const CARD: &str = "Cartridge";
 const SAVE_RAM: &str = "SaveRam";
+const SYSTEM_CARD: &str = "bios";
+const DISC: &str = "disc";
 
 const STATE_SYSTEM: &str = "pcengine";
 const STATE_VERSION: u32 = 1;
@@ -30,6 +35,8 @@ pub enum PcEngineError {
     InvalidMountPoint(String),
     #[error(transparent)]
     Card(#[from] CardError),
+    #[error(transparent)]
+    Disc(#[from] DiscError),
 }
 
 /// What a save state consists of
@@ -49,6 +56,10 @@ pub struct PcEngineSystem {
     chosen_model: Option<Model>,
     /// Console that the card is for
     card_model: Model,
+    /// The game on a card. It takes the slot of the system card.
+    cartridge: Option<HuCard>,
+    system_card: Option<HuCard>,
+    cd_memory: CdMemory,
     /// The game has got its save file.
     has_save_file: bool,
 
@@ -68,6 +79,9 @@ impl PcEngineSystem {
             cpu: CpuHuc6280::new(Hardware::new(Model::default())),
             chosen_model: None,
             card_model: Model::default(),
+            cartridge: None,
+            system_card: None,
+            cd_memory: CdMemory::default(),
             has_save_file: false,
             instruction_tracer: emu_core::instruction_tracer::InstructionTracer::new(),
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
@@ -118,13 +132,56 @@ impl PcEngineSystem {
         log(LogCategory::Bus, LogLevel::Info, || {
             format!("PC Engine: HuCard of {} bytes for {model:?}", card.size())
         });
-        let hardware = self.hardware_mut();
-        hardware.card = Some(card);
-        hardware.backup.load(&[]);
-        self.has_save_file = false;
+        self.cartridge = Some(card);
         self.card_model = model;
-        self.power_on(self.wanted_model());
+        self.start_game();
         Ok(())
+    }
+
+    /// Insert a disc in the CD-ROM unit, and turn the console off and on.
+    // TODO: Change the disc while a game runs, for the games that have two.
+    pub fn insert_disc(&mut self, disc: Disc) {
+        log(LogCategory::Bus, LogLevel::Info, || {
+            format!("PC Engine: disc with {} tracks", disc.tracks().len())
+        });
+        self.hardware_mut().disc = Some(Arc::new(disc));
+        self.start_game();
+    }
+
+    fn insert_system_card(&mut self, data: &[u8]) -> Result<(), PcEngineError> {
+        self.system_card = Some(HuCard::new(data)?);
+        self.connect();
+        Ok(())
+    }
+
+    /// There is another game: it has its own save file.
+    fn start_game(&mut self) {
+        self.hardware_mut().backup.load(&[]);
+        self.has_save_file = false;
+        self.connect();
+    }
+
+    /// Connect what is there, and turn the console on. The CD-ROM unit comes with a
+    /// system card or a disc.
+    fn connect(&mut self) {
+        let is_system_card = self.cartridge.is_none() && self.system_card.is_some();
+        let card = self.cartridge.as_ref().or(self.system_card.as_ref());
+        let card = card.cloned();
+        let has_unit = self.system_card.is_some() || self.hardware().disc.is_some();
+        let cd_memory = has_unit.then_some(self.cd_memory);
+        let hardware = self.hardware_mut();
+        hardware.card = card;
+        hardware.is_system_card = is_system_card;
+        hardware.cd_memory = cd_memory;
+        self.power_on(self.wanted_model());
+    }
+
+    /// Choose the RAM of the CD-ROM unit. Turns the console off and on if it is another.
+    pub fn set_cd_memory(&mut self, memory: CdMemory) {
+        if memory != self.cd_memory {
+            self.cd_memory = memory;
+            self.connect();
+        }
     }
 
     pub fn region(&self) -> Region {
@@ -218,12 +275,17 @@ impl System for PcEngineSystem {
             Model::PcEngine => "HuC6270 + HuC6260",
             Model::SuperGrafx => "Two HuC6270 + HuC6202 + HuC6260",
         };
-        EmulationInfo::new(vec![
+        let mut parts = vec![
             C::processor("CPU", "Hudson HuC6280", Interpreter),
             C::lle("Video", video),
             C::lle("Audio", "HuC6280 PSG"),
             C::lle("I/O", "Pads and multitap"),
-        ])
+        ];
+        if self.hardware().cd.is_some() {
+            parts.push(C::hle("CD-ROM", "Drive with SCSI commands"));
+            parts.push(C::lle("CD-ROM audio", "MSM5205 and CD audio"));
+        }
+        EmulationInfo::new(parts)
     }
 
     fn reset(&mut self) {
@@ -299,6 +361,7 @@ impl System for PcEngineSystem {
                 hardware.port.has_multitap,
             ),
             MachineOption::new("backup", "Backup memory", hardware.has_backup).restarts(),
+            MachineOption::new("cd_memory", "CD-ROM² memory", self.cd_memory).restarts(),
         ]
     }
 
@@ -309,6 +372,7 @@ impl System for PcEngineSystem {
             "pads" => self.set_pad_kind(parse(id, value)?),
             "multitap" => self.set_multitap(parse(id, value)?),
             "backup" => self.set_backup(parse(id, value)?),
+            "cd_memory" => self.set_cd_memory(parse(id, value)?),
             _ => return Err(OptionError::unknown_option(id)),
         }
         Ok(())
@@ -316,13 +380,31 @@ impl System for PcEngineSystem {
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
         let extensions = |list: &[&str]| list.iter().map(|e| e.to_string()).collect();
+        // A game is on a card or on a disc, and a disc needs a card in the slot. A system
+        // card alone plays audio CDs.
+        let has_disc = self.hardware().disc.is_some();
+        let has_cartridge = self.cartridge.is_some();
         vec![
             MountPointInfo {
                 id: CARD.to_string(),
                 name: "HuCard".to_string(),
                 extensions: extensions(&["pce", "sgx", "bin"]),
-                required: true,
+                required: has_cartridge || !(has_disc || self.system_card.is_some()),
                 kind: MountKind::Game,
+            },
+            MountPointInfo {
+                id: DISC.to_string(),
+                name: "CD-ROM".to_string(),
+                extensions: extensions(&["cue", "iso", "bin", "img"]),
+                required: has_disc && !has_cartridge,
+                kind: MountKind::Disc,
+            },
+            MountPointInfo {
+                id: SYSTEM_CARD.to_string(),
+                name: "System Card".to_string(),
+                extensions: extensions(&["pce", "bin", "rom"]),
+                required: has_disc && !has_cartridge,
+                kind: MountKind::Firmware,
             },
             MountPointInfo {
                 id: SAVE_RAM.to_string(),
@@ -337,6 +419,9 @@ impl System for PcEngineSystem {
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
         match mount_point_id {
             CARD => self.insert_card(data, Model::PcEngine)?,
+            SYSTEM_CARD => self.insert_system_card(data)?,
+            // One file; a CUE sheet with its files is opened by the frontend
+            DISC => self.insert_disc(Disc::from_image(Box::new(data.to_vec()))?),
             SAVE_RAM => {
                 let hardware = self.hardware_mut();
                 match &mut hardware.card {
@@ -351,14 +436,21 @@ impl System for PcEngineSystem {
     }
 
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
-        self.has_save_file = false;
         match mount_point_id {
             CARD => {
-                self.hardware_mut().card = None;
+                self.cartridge = None;
                 self.card_model = Model::default();
-                self.power_on(self.wanted_model());
+                self.start_game();
             }
-            SAVE_RAM => {}
+            SYSTEM_CARD => {
+                self.system_card = None;
+                self.connect();
+            }
+            DISC => {
+                self.hardware_mut().disc = None;
+                self.start_game();
+            }
+            SAVE_RAM => self.has_save_file = false,
             other => return Err(PcEngineError::InvalidMountPoint(other.to_string())),
         }
         Ok(())
@@ -366,7 +458,9 @@ impl System for PcEngineSystem {
 
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
-            CARD => self.hardware().card.is_some(),
+            CARD => self.cartridge.is_some(),
+            SYSTEM_CARD => self.system_card.is_some(),
+            DISC => self.hardware().disc.is_some(),
             SAVE_RAM => self.has_save_file,
             _ => false,
         }

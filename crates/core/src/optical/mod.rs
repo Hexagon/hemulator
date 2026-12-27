@@ -4,6 +4,7 @@
 //! - [`sector`]: raw 2352-byte sector layout (Mode 1, Mode 2 Form 1/2, audio)
 //! - [`cue`]: CUE sheet parser
 //! - [`disc`]: a disc built from one or more track files with a TOC
+//! - `wav`: audio tracks in WAV files
 //! - [`iso9660`]: read files from an ISO 9660 file system on a disc
 //!
 //! A [`disc::Disc`] can be created from a CUE sheet plus its BIN files, a raw
@@ -21,6 +22,8 @@ pub mod disc;
 pub mod iso9660;
 pub mod msf;
 pub mod sector;
+mod wav;
 
 pub use disc::{Disc, DiscError, SectorSource, Track, TrackKind};
 pub use msf::Msf;
+pub use sector::AUDIO_FRAMES;

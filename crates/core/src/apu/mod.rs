@@ -23,6 +23,7 @@
 //! - **HuC6280 PSG**: six wavetable channels of the PC Engine
 //! - **YM2413 (OPLL)**: FM synthesizer of MSX-MUSIC
 //! - **IMA ADPCM**: Decoder of compressed samples (Nintendo DS)
+//! - **MSM5205**: OKI's ADPCM decoder (CD-ROM units of the PC Engine)
 //! - **AudioChip trait**: Common interface for pluggable audio chips
 //!
 //! ## Timing Support
@@ -50,6 +51,7 @@ pub mod huc6280_psg;
 pub mod ima_adpcm;
 pub mod length_counter;
 pub mod mos_6581;
+pub mod msm5205;
 pub mod noise;
 pub mod pokey;
 pub mod pulse;
@@ -78,6 +80,7 @@ pub use filters::{DcBlockFilter, LowPassFilter};
 pub use frame_counter::FrameCounter;
 pub use huc6280_psg::Huc6280Psg;
 pub use length_counter::{LengthCounter, LENGTH_TABLE};
+pub use msm5205::Msm5205;
 pub use noise::NoiseChannel;
 pub use pokey::Pokey;
 pub use pulse::PulseChannel;

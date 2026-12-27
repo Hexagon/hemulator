@@ -4,15 +4,13 @@
 //! References: SFF-8020i revision 2.6 (command set, mode pages); SCSI MMC
 //! (READ CD).
 
-use crate::optical::{Disc, Msf};
+use crate::optical::{Disc, Msf, AUDIO_FRAMES};
 use std::collections::VecDeque;
 
 /// Bytes in a command packet
 pub const PACKET_SIZE: usize = 12;
 
 const SAMPLE_RATE: u64 = 44_100;
-/// Frames of stereo audio in a sector
-const SECTOR_FRAMES: usize = 588;
 /// Audio that nobody fetched is dropped after this many frames
 const MAX_AUDIO: usize = SAMPLE_RATE as usize;
 
@@ -219,24 +217,9 @@ impl Cdrom {
     }
 
     fn read_audio(&self, lba: u32) -> Vec<[i16; 2]> {
-        let sector = self.disc.as_ref().and_then(|disc| {
-            let track = disc.track_at(lba)?;
-            (!track.kind.is_data()).then(|| disc.read_sector(lba).ok())?
-        });
-        match sector {
-            Some(raw) => raw
-                .0
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|b| {
-                    [
-                        i16::from_le_bytes([b[0], b[1]]),
-                        i16::from_le_bytes([b[2], b[3]]),
-                    ]
-                })
-                .collect(),
-            None => vec![[0; 2]; SECTOR_FRAMES],
+        match &self.disc {
+            Some(disc) => disc.read_audio(lba),
+            None => vec![[0; 2]; AUDIO_FRAMES],
         }
     }
 

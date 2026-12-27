@@ -11,7 +11,7 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](../compatibility/index.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
-*Status last reviewed: December 26, 2026.*
+*Status last reviewed: December 27, 2026.*
 
 ✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software.
 
@@ -51,7 +51,7 @@ Each system has its own page, with the files you can open, settings and known li
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
 | <a id="ps1-sony-playstation"></a>**[PlayStation](systems/playstation.md)** | ✅ Functional | **Yes** | Not every game runs yet; multitap, light guns, rumble |
-| <a id="pc-engine"></a>**[PC Engine / TurboGrafx-16](systems/pc-engine.md)** | 🚧 In Development | No | Few games tried yet; CD-ROM² |
+| <a id="pc-engine"></a>**[PC Engine / TurboGrafx-16](systems/pc-engine.md)** | 🚧 In Development | Only for CD games: system card | Few games tried yet, none on CD |
 | <a id="colecovision"></a>**[ColecoVision](systems/colecovision.md)** | ✅ Functional | **Yes** | Keypad of player 2, expansion modules |
 
 ## Computers

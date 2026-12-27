@@ -31,6 +31,16 @@ Verified with:
   pixel in 170 samples from two minutes, after matching frames up to 12 apart, except the
   last line of the picture, which Mednafen leaves black. The sound was about 1.2 dB
   quieter, much the same over the whole spectrum. Pad and save states work.
+- **The CD-ROM unit**: `test_roms/pcengine/cd` is our own disc and a stand-in for the
+  system card, both written from scratch. It starts from the disc, plays CD audio, and has
+  the drive load a sample that it plays. The unit tests go through all commands of the drive.
+- **scsitest and okitest** from the examples of HuC, by John Brandwood, whose comments say
+  what consoles do. All 16 tests of the drive run through, and the flags of the sampled
+  sound were as in Mednafen, except where Mednafen differs from the notes (17-bit length,
+  delay of the flag for playing).
+- **Our own test program** for addresses, flags, the Arcade Card and the fader, also run in
+  Mednafen. The volumes of CD and sampled sound are set after it.
+- **No system card and no commercial disc have been tried yet.**
 - **The latch test of pcengine_testroms**: scrolling and turning the background off take
   effect within the range of dots that its author measured on a console.
 
@@ -55,6 +65,10 @@ Differences to Mednafen that were left, since our sources say otherwise or nothi
 | HuC6202, priority controller (VPC) | `vpc.rs` | SuperGrafx: mixes the dots of two VDCs |
 | Cards | `card.rs` | ROM layouts, the banks of Street Fighter II', and the RAM of Populous |
 | Backup memory | `backup.rs` | 2 KB, as in the CD-ROM units and the Tennokoe 2 |
+| CD-ROM unit | `cd/mod.rs` | Registers, interrupts, fader, mixing and RAM |
+| Its drive | `cd/drive.rs` | Commands and phases of the SCSI bus, CD audio. Reads images with `emu_core::optical` |
+| Sampled sound | `cd/adpcm.rs` | 64 KB RAM around an `emu_core::apu::Msm5205` |
+| Arcade Card | `cd/arcade.rs` | 2 MB RAM behind four ports |
 | Pads | `pad.rs` | Two or six buttons, multitap |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
@@ -85,11 +99,14 @@ shown, depending on the dot clock, and more if the VDC draws more than that.
 ## Memory Map
 
 ```
-Pages $00-$7F: HuCard
+Pages $00-$7F: HuCard or system card
+      $40-$43: Ports of the Arcade Card, with a system card in the slot
+      $68-$7F: 192 KB RAM of the Super CD-ROM², with a system card in the slot
+Pages $80-$87: 64 KB RAM of the CD-ROM unit
 Page  $F7:     Backup memory, 2 KB
 Pages $F8-$FB: 8 KB RAM four times (SuperGrafx: 32 KB)
 Page  $FF:     $0000 VDC, $0400 VCE, $0800 PSG, $0C00 timer, $1000 pads,
-               $1400 interrupt controller, $1800 CD-ROM (lock of the backup memory)
+               $1400 interrupt controller, $1800 CD-ROM unit, $1A00 Arcade Card
 SuperGrafx:    $0000 first VDC, $0008 VPC, $0010 second VDC
 ```
 
@@ -108,6 +125,25 @@ SuperGrafx:    $0000 first VDC, $0008 VPC, $0010 second VDC
   is still in that order is recognized by its reset vector and turned around.
 - Populous is recognized by its name in the ROM, and gets 32 KB of RAM with a battery.
 
+## CD-ROM²
+
+The unit is connected when a system card or a disc is mounted. A HuCard takes the slot
+from the system card, and can use the unit.
+
+- **System card**: a dump is needed, as the mount point `bios`. All versions work the same
+  way, since they only hold a program. Version 3 is needed for Super CD-ROM² games.
+- **Discs**: CUE sheets with BIN, ISO or WAV files (16 bits, stereo, 44.1 kHz), or a single
+  image of the data track. A disc is recognized by the name of the console in the second
+  sector of its data track, or by a track with sound before the data.
+- **Time**: sectors come 75 times a second, and the drive reads four ahead. A sector close
+  ahead of the head comes when it has turned there. Everything else takes 0.2 to 0.8
+  seconds by distance, which is an estimate.
+- **Handshake**: the drive answers at once when the program acknowledges a byte.
+- **Interrupts** follow the state of the drive and of the sampled sound. Reading the flags
+  does not clear them.
+- **Fader**: 6 or 2.5 seconds to silence.
+- **Backup memory** is always there with the unit.
+
 ## Machine Options
 
 | Option | Values |
@@ -117,10 +153,13 @@ SuperGrafx:    $0000 first VDC, $0008 VPC, $0010 second VDC
 | Pads | 2 or 6 buttons, for all pads |
 | Multitap | On for games with more than one player. Off, all ports read the first pad |
 | Backup memory | Some games save there. It is new and formatted for each game |
+| CD-ROM² memory | Arcade Card (256 KB + 2 MB), Super CD-ROM² (256 KB) or CD-ROM² (64 KB) |
 
 ## Known Limitations
 
-- No CD-ROM², Super CD-ROM² or Arcade Card
+- CD-ROM²: no system card and no commercial disc tried, times of seeking are estimated, no
+  subchannels with text and pictures (CD+G), no change of the disc while a game runs, no
+  Games Express card
 - Four of the five pads can be used in the GUI
 - No mouse, Avenue Pad 3 or Memory Base 128
 - Colors are the plain RGB values, without the errors of the VCE's composite output
@@ -134,5 +173,9 @@ SuperGrafx:    $0000 first VDC, $0008 VPC, $0010 second VDC
   [HuC6202](https://github.com/mamedev/mame/blob/master/src/devices/video/huc6202.cpp) and the
   [cards](https://github.com/mamedev/mame/tree/master/src/devices/bus/pce) (phases, times of the interrupts, rules of the SuperGrafx, card layouts)
 - [pcengine_testroms](https://github.com/rgalland/pcengine_testroms) (when the scroll registers are read, measured on a console)
+- [HuC](https://github.com/pce-devel/huc), examples of John Brandwood ("elmer"): test
+  programs for the CD-ROM unit and notes on its sampled sound and the Arcade Card
+- MAME: [CD-ROM unit](https://github.com/mamedev/mame/blob/master/src/mame/nec/pce_cd.cpp) and
+  [Arcade Card](https://github.com/mamedev/mame/blob/master/src/devices/bus/pce/pce_acard.cpp) (commands of the drive, registers)
 - [SingleStepTests huc6280](https://github.com/SingleStepTests/huc6280)
 - [Mednafen](https://mednafen.github.io/) (run for comparison only)
