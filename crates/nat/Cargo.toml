@@ -22,7 +22,7 @@ socket2 = "0.6"
 # The name servers of the host
 ipconfig = { version = "0.3", default-features = false }
 # Ping
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_NetworkManagement_IpHelper",
 ] }
