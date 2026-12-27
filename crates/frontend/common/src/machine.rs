@@ -263,9 +263,12 @@ mod tests {
         assert_eq!(next["black_and_white"], "on");
         // This one belongs to the game.
         assert_eq!(next["controllers1"], AUTOMATIC);
-        let other = create_system(SystemType::Atari7800, &settings);
-        let new = create_system(SystemType::Atari7800, &Settings::default());
-        assert_eq!(other.machine_options(), new.machine_options());
+        // Another system stays as it was.
+        let other = |settings| {
+            let sys = create_system(SystemType::Atari7800, settings);
+            values(&sys, c64::InputConfig::default())
+        };
+        assert_eq!(other(&settings), other(&Settings::default()));
     }
 
     #[test]
