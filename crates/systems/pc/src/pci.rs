@@ -1,6 +1,6 @@
 //! PCI devices of the machine and the PCI BIOS (INT 1Ah AH=B1h)
 //!
-//! From the 486 the machine has the Intel 430VX chipset: a host bridge and the
+//! The machine types with PCI have the Intel 430VX chipset: a host bridge and the
 //! PIIX3 with an ISA bridge and the IDE channels. The SVGA adapter and the 3D
 //! card are on the bus too.
 //!
@@ -14,7 +14,6 @@
 
 use crate::bus::{PcBus, VideoAdapterType};
 use crate::cpu::PcCpu;
-use emu_core::cpu_8086::CpuModel;
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::vga::gd5446;
 
@@ -32,19 +31,6 @@ const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 
 const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
-
-/// Whether machines with that CPU have PCI
-pub fn has_pci(model: CpuModel) -> bool {
-    !matches!(
-        model,
-        CpuModel::Intel8086
-            | CpuModel::Intel8088
-            | CpuModel::Intel80186
-            | CpuModel::Intel80188
-            | CpuModel::Intel80286
-            | CpuModel::Intel80386
-    )
-}
 
 /// The devices as the BIOS leaves them
 pub fn devices(video: VideoAdapterType, accelerator: Option<Function>) -> PciBus {
@@ -166,7 +152,7 @@ impl PcCpu {
 mod tests {
     use super::*;
     use crate::bus::AcceleratorType;
-    use emu_core::cpu_8086::Memory8086;
+    use emu_core::cpu_8086::{CpuModel, Memory8086};
     use emu_core::pci::{CONFIG_ADDRESS, CONFIG_DATA};
 
     fn machine(model: CpuModel) -> PcCpu {

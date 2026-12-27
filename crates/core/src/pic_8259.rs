@@ -440,7 +440,19 @@ impl DualPic8259 {
         self.slave.write_data(slave_mask);
     }
 
+    /// Program the master alone the way the PC/XT BIOS does: that machine has no
+    /// slave, and IRQ 2 is a line of the slots.
+    pub fn init_pc_xt(&mut self, mask: u8) {
+        self.master.write_command(0x13);
+        self.master.write_data(0x08);
+        self.master.write_data(0x09);
+        self.master.write_data(mask);
+    }
+
     fn update_cascade(&mut self) {
+        if !self.master.is_cascade(CASCADE_IRQ) {
+            return;
+        }
         let level = self.slave.interrupt_pending();
         self.master.set_irq(CASCADE_IRQ, level);
     }

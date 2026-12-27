@@ -8,8 +8,8 @@ pub struct PcPreset {
     pub name: &'static str,
     /// The hardware in a few words, for the user
     pub hardware: &'static str,
-    /// Ids and values of [`emu_core::options`]. What is not here, such as the
-    /// boot order, stays as it is.
+    /// Ids and values of [`emu_core::options`], the type of the machine first. What
+    /// is not here, such as the boot order, stays as it is.
     pub machine: &'static [(&'static str, &'static str)],
     /// The screen that belongs to the machine
     pub filter: DisplayFilter,
@@ -26,6 +26,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "IBM XT",
         hardware: "8088, 640 KB, CGA, PC speaker",
         machine: &[
+            ("machine_type", "Xt"),
             ("cpu_model", "Intel8088"),
             ("memory_kb", "640"),
             ("video_mode", "CGA"),
@@ -42,6 +43,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "DOS gaming",
         hardware: "486DX2, 16 MB, VGA, Sound Blaster 16",
         machine: &[
+            ("machine_type", "Pci486"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
@@ -58,6 +60,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "Windows 3.1",
         hardware: "486DX2, 16 MB, VGA, Sound Blaster 16, modem",
         machine: &[
+            ("machine_type", "Pci486"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
@@ -74,6 +77,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "Windows 95",
         hardware: "486DX2, 32 MB, SVGA, Sound Blaster 16, modem",
         machine: &[
+            ("machine_type", "Pci486"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "32768"),
             ("video_mode", "SVGA"),
@@ -91,6 +95,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         hardware: "Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem. \
                    Needs a fast computer",
         machine: &[
+            ("machine_type", "PciPentium"),
             ("cpu_model", "IntelPentiumMMX"),
             ("memory_kb", "65536"),
             ("video_mode", "SVGA"),

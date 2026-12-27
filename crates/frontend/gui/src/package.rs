@@ -13,7 +13,10 @@
 use crate::egui_ui::package_dialog::PackageItem;
 use crate::hemu_project::{absolute, is_project, HemuProject, VERSION};
 use crate::rom_detect::SystemType;
-use crate::{archive, media, project, storage, EmulatorSystem, RuntimeState};
+use crate::settings::Settings;
+use crate::{
+    archive, create_system, machine, media, project, storage, EmulatorSystem, RuntimeState,
+};
 use emu_core::optical::cue::CueSheet;
 use emu_core::MountKind;
 use serde::{Deserialize, Serialize};
@@ -33,7 +36,9 @@ const FORMAT: u32 = 1;
 /// [`Manifest::requires`]. A name is added for something that an older version
 /// would misread or lose, and it is never removed. Only packages that use it
 /// name it, so that older versions can open all the others.
-const FEATURES: [&str; 0] = [];
+const FEATURES: [&str; 1] = [MACHINE_TYPE];
+/// The machine is of a type that older versions would replace by another one.
+const MACHINE_TYPE: &str = "machine-type";
 const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
@@ -315,6 +320,17 @@ fn rename_track(sheet: &[u8], from: &str, to: &str) -> Vec<u8> {
     lines.collect::<String>().into_bytes()
 }
 
+/// What older versions would get wrong, see [`FEATURES`]
+fn requirements(project: &HemuProject) -> Vec<String> {
+    let system = SystemType::from_name(&project.system);
+    let sys = system.map(|system| create_system(system, &Settings::default()));
+    let model = sys.map(|sys| machine::model_of_project(project, &sys));
+    match model {
+        Some(Ok(Some(_))) => vec![MACHINE_TYPE.into()],
+        _ => Vec::new(),
+    }
+}
+
 impl Package {
     /// Write the package. A file that is there is replaced when the new one is
     /// complete.
@@ -323,7 +339,7 @@ impl Package {
             let mut zip = ZipWriter::new(BufWriter::new(file));
             let manifest = Manifest {
                 format: FORMAT,
-                requires: Vec::new(),
+                requires: requirements(&self.project),
                 made_by: env!("CARGO_PKG_VERSION").to_string(),
                 project: self.project_name.clone(),
                 left_out: self.left_out,
@@ -440,9 +456,9 @@ impl PackageFile {
         if project.version > VERSION {
             return Err(NEWER.into());
         }
-        if SystemType::from_name(&project.system).is_none() {
-            return Err(format!("unknown system: {}", project.system));
-        }
+        let system = SystemType::from_name(&project.system)
+            .ok_or_else(|| format!("unknown system: {}", project.system))?;
+        machine::model_of_project(&project, &create_system(system, &Settings::default()))?;
 
         // This does not depend on which mount points there are: they can change
         // from one version to the next.
@@ -922,6 +938,11 @@ mod tests {
         );
         let newer = br#"{"version": 99, "system": "pc"}"#;
         refuse(&[(MANIFEST, manifest), ("a.hemu", newer)], "newer version");
+        let machine = br#"{"version": 2, "system": "pc", "machine": {"machine_type": "Uefi"}}"#;
+        refuse(
+            &[(MANIFEST, manifest), ("a.hemu", machine)],
+            "newer version",
+        );
         refuse(&[("a.hemu", empty.as_bytes())], "not a package");
         refuse(&[(MANIFEST, manifest)], "no project");
         let same = [
@@ -942,6 +963,28 @@ mod tests {
         let unpacked = unpack(&path, &target).unwrap();
         assert_eq!(files_in(unpacked.parent().unwrap()).len(), 1);
         assert_eq!(files_in(&target).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_versions_are_told_of_a_machine_type() {
+        let dir = test_dir("package-type");
+        for (value, requires) in [("Unrestricted", vec![]), ("Xt", vec![MACHINE_TYPE])] {
+            let mut sys = create_system(SystemType::PC, &Settings::default());
+            sys.set_machine_option("machine_type", value).unwrap();
+            let package = export(&sys, &RuntimeState::new(), &[], &dir, value).unwrap();
+            let mut zip = ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let manifest: Manifest =
+                serde_json::from_reader(zip.by_name(MANIFEST).unwrap()).unwrap();
+            assert_eq!(manifest.requires, requires);
+            let project = unpack(&package, &dir).unwrap();
+            let opened = project::open(&project, &Settings::default()).unwrap();
+            let options = opened.sys.machine_options();
+            assert_eq!(
+                emu_core::options::machine_model(&options).unwrap().value,
+                value
+            );
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

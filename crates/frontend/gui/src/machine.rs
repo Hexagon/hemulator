@@ -7,7 +7,7 @@
 use crate::hemu_project::HemuProject;
 use crate::settings::Settings;
 use crate::{c64, EmulatorSystem};
-use emu_core::options::{parse, MachineOption, OptionError, AUTOMATIC};
+use emu_core::options::{machine_model, parse, Choice, MachineOption, OptionError, AUTOMATIC};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -41,6 +41,49 @@ pub fn set(
         _ => return sys.set_machine_option(id, value),
     }
     Ok(())
+}
+
+/// Set several options, the model of the machine first: it decides what the
+/// others can be. Returns what could not be set.
+pub fn set_all(
+    sys: &mut EmulatorSystem,
+    c64_input: &mut c64::InputConfig,
+    values: Values,
+) -> Vec<OptionError> {
+    let options = sys.machine_options();
+    let model = machine_model(&options).map(|option| option.id);
+    let (first, rest): (Vec<_>, Vec<_>) = values
+        .into_iter()
+        .partition(|(id, _)| model == Some(id.as_str()));
+    let values = first.into_iter().chain(rest);
+    values
+        .filter_map(|(id, value)| set(sys, c64_input, &id, &value).err())
+        .collect()
+}
+
+/// The model of the machine in a project, if it has one and it is not that of a
+/// new machine. An error if this version does not know it: with another machine
+/// in its place, an installed system could be damaged.
+pub fn model_of_project(
+    project: &HemuProject,
+    sys: &EmulatorSystem,
+) -> Result<Option<String>, String> {
+    let options = sys.machine_options();
+    let Some(option) = machine_model(&options) else {
+        return Ok(None);
+    };
+    let Some(value) = of_project(project).remove(option.id) else {
+        return Ok(None);
+    };
+    let known = |choice: &&Choice| choice.value.eq_ignore_ascii_case(&value);
+    match option.choices.iter().find(known) {
+        Some(choice) if choice.value == option.value => Ok(None),
+        Some(choice) => Ok(Some(choice.value.clone())),
+        None => Err(format!(
+            "it was made by a newer version of Hemulator. Update to open it ({}: {value})",
+            option.label.to_lowercase()
+        )),
+    }
 }
 
 /// Everything a project stores
@@ -120,9 +163,10 @@ mod tests {
     #[test]
     fn every_choice_of_every_system_works() {
         for system in SystemType::ALL {
-            let mut sys = create_system(system, &Settings::default());
-            let mut input = c64::InputConfig::default();
-            for option in options(&sys, input) {
+            let start = || create_system(system, &Settings::default());
+            for option in options(&start(), c64::InputConfig::default()) {
+                let mut sys = start();
+                let mut input = c64::InputConfig::default();
                 let id = option.id;
                 assert!(option.choices.len() > 1, "{system:?} {id}");
                 assert!(option.choices.iter().any(|c| c.value == option.value));
@@ -131,7 +175,8 @@ mod tests {
                     assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
                 }
             }
-            assert!(set(&mut sys, &mut input, "nothing", "on").is_err());
+            let input = &mut c64::InputConfig::default();
+            assert!(set(&mut start(), input, "nothing", "on").is_err());
         }
     }
 

@@ -53,14 +53,11 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
         ..settings.clone()
     };
     let mut sys = create_system(system, &settings);
-    for (id, value) in machine::of_project(&project) {
-        let result = machine::set(&mut sys, &mut runtime_state.c64_input, &id, &value);
-        problems.extend(
-            result
-                .err()
-                .map(|e| format!("Machine setting not used: {e}")),
-        );
-    }
+    machine::model_of_project(&project, &sys)?;
+    let values = machine::of_project(&project);
+    let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, values);
+    let errors = errors.into_iter();
+    problems.extend(errors.map(|e| format!("Machine setting not used: {e}")));
 
     let rom_hash = mount_files(
         &project,
@@ -317,6 +314,15 @@ mod tests {
                 SystemType::PC,
                 &[("video_mode", "VGA"), ("memory_kb", "8192")],
             ),
+            // In the order of the ids, these come before the type.
+            (
+                SystemType::PC,
+                &[
+                    ("machine_type", "PciPentium"),
+                    ("accelerator", "Voodoo"),
+                    ("cpu_model", "IntelPentiumMMX"),
+                ],
+            ),
         ] {
             let mut sys = create_system(system, &settings);
             for (id, value) in choices {
@@ -351,6 +357,11 @@ mod tests {
         fs::write(&file, r#"{"version": 1, "system": "amiga"}"#).unwrap();
         let error = open(&file, &Settings::default()).err().unwrap();
         assert!(error.contains("amiga"));
+        // Another machine in its place could damage what is installed.
+        let project = r#"{"version": 2, "system": "pc", "machine": {"machine_type": "Uefi"}}"#;
+        fs::write(&file, project).unwrap();
+        let error = open(&file, &Settings::default()).err().unwrap();
+        assert!(error.contains("newer version"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

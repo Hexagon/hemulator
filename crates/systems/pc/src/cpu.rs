@@ -3,6 +3,7 @@
 //! This module wraps the core 8086 CPU with PC-specific initialization and state.
 
 use crate::bus::{PcBus, VideoAdapterType};
+use crate::machine::MachineType;
 use emu_core::cpu_8086::{Cpu8086, CpuModel, Memory8086};
 use emu_core::logging::{log, LogCategory, LogConfig, LogLevel};
 
@@ -144,9 +145,14 @@ impl PcCpu {
     }
 
     /// Create a new PC CPU with a specific CPU model
-    pub fn with_model(mut bus: PcBus, model: CpuModel) -> Self {
+    pub fn with_model(bus: PcBus, model: CpuModel) -> Self {
+        Self::with_machine(bus, model, MachineType::Unrestricted)
+    }
+
+    /// Put a processor and a bus on a motherboard
+    pub fn with_machine(mut bus: PcBus, model: CpuModel, machine: MachineType) -> Self {
         bus.set_address_lines(model.address_lines());
-        bus.set_pci(crate::pci::has_pci(model));
+        bus.set_machine(machine, model);
         let mut cpu = Cpu8086::with_model(bus, model);
 
         // IBM PC/XT boots at CS:IP = 0xFFFF:0x0000 (physical address 0xFFFF0)
@@ -181,7 +187,8 @@ impl PcCpu {
     pub fn set_model(&mut self, model: CpuModel) {
         self.cpu.set_model(model);
         self.cpu.memory.set_address_lines(model.address_lines());
-        self.cpu.memory.set_pci(crate::pci::has_pci(model));
+        let machine = self.cpu.memory.machine();
+        self.cpu.memory.set_machine(machine, model);
     }
 
     /// Set CS register
@@ -695,11 +702,14 @@ impl PcCpu {
         for v in 0x0A..=0x0F {
             self.set_interrupt_vector(v, BIOS_SEG, MASTER_EOI_HANDLER);
         }
-        self.set_interrupt_vector(0x70, BIOS_SEG, IRQ8_HANDLER);
-        for v in 0x71..=0x77 {
-            self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
+        let at_chips = self.cpu.memory.hardware().at_chips;
+        if at_chips {
+            self.set_interrupt_vector(0x70, BIOS_SEG, IRQ8_HANDLER);
+            for v in 0x71..=0x77 {
+                self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
+            }
+            self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
         }
-        self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
         // INT 79h stays zero: copy-protection schemes test it (SeaBIOS
@@ -713,7 +723,17 @@ impl PcCpu {
 
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
         // 6 enabled on the master, IRQ 8, 13 and 14 on the slave
-        self.cpu.memory.pic.init_pc_at(0xB8, 0x9E);
+        if at_chips {
+            self.cpu.memory.pic.init_pc_at(0xB8, 0x9E);
+        } else {
+            self.cpu.memory.pic.init_pc_xt(0xBC);
+            // The keyboard runs, and DMA channel 0 refreshes the memory: read,
+            // with automatic start over after 64 KB
+            for (port, value) in [(0x61, 0x48), (0x0B, 0x58), (0x01, 0xFF), (0x01, 0xFF)] {
+                self.cpu.memory.io_write(port, value);
+            }
+            self.cpu.memory.io_write(0x0A, 0x00);
+        }
 
         self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
@@ -723,10 +743,15 @@ impl PcCpu {
     }
 
     /// The parameter tables of the hard disks, which INT 41h and INT 46h point
-    /// at. They are in the extended BIOS data area, as on real machines.
+    /// at. They are in the extended BIOS data area, as on real machines. An XT has
+    /// none, and gets them in the vectors above BFh, which BASIC in ROM used.
     fn set_hard_disk_tables(&mut self) {
-        const EBDA: u16 = 0x9FC0;
-        for (drive, vector, offset) in [(0x80, 0x41, 0x3D), (0x81, 0x46, 0x4D)] {
+        let (segment, tables) = if self.cpu.memory.hardware().at_chips {
+            (0x9FC0, [(0x80, 0x41, 0x3D), (0x81, 0x46, 0x4D)])
+        } else {
+            (0x0030, [(0x80, 0x41, 0x00), (0x81, 0x46, 0x10)])
+        };
+        for (drive, vector, offset) in tables {
             let Some(image) = self.cpu.memory.disk_image(drive) else {
                 continue;
             };
@@ -737,11 +762,11 @@ impl PcCpu {
             let table = [
                 low, high, heads, 0, 0, 0xFF, 0xFF, 0, control, 0, 0, 0, low, high, sectors, 0,
             ];
-            let base = ((EBDA as u32) << 4) + offset as u32;
+            let base = ((segment as u32) << 4) + offset as u32;
             for (address, byte) in (base..).zip(table) {
                 self.mem_write(address, byte);
             }
-            self.set_interrupt_vector(vector, EBDA, offset);
+            self.set_interrupt_vector(vector, segment, offset);
         }
     }
 
@@ -794,7 +819,9 @@ impl PcCpu {
         // Points to segment where EBDA starts (typically 0x9FC0 for 1KB EBDA)
         // Critical for Windows, Linux, and some DOS programs
         // We'll place it at top of conventional memory minus 1KB
-        let ebda_segment = 0x9FC0u16; // Standard location: 639KB mark
+        // An XT has none; the word is the port of a fourth printer there.
+        let at_chips = self.cpu.memory.hardware().at_chips;
+        let ebda_segment = if at_chips { 0x9FC0u16 } else { 0 }; // Standard location: 639KB mark
         self.mem_write(0x40E, (ebda_segment & 0xFF) as u8);
         self.mem_write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
 
@@ -820,8 +847,10 @@ impl PcCpu {
         self.mem_write(0x417, 0x00); // No keys pressed
         self.mem_write(0x418, 0x00); // Extended keyboard flags
         self.mem_write(0x419, 0x00); // Alt+keypad character
-                                     // Keyboard status 3: 101/102-key enhanced keyboard installed
-        self.mem_write(0x496, crate::bios_keyboard::flags3::KBD_101);
+        if at_chips {
+            // Keyboard status 3: 101/102-key enhanced keyboard installed
+            self.mem_write(0x496, crate::bios_keyboard::flags3::KBD_101);
+        }
 
         // Keyboard buffer area at 0x0040:0x001E (32 bytes) is already zeroed
         // by RAM initialization (vec![0; ram_size] in bus.rs)
@@ -877,9 +906,13 @@ impl PcCpu {
         self.mem_write(0x466, 0x30); // Default palette
 
         // Timer tick count at 0x0040:0x006C (4 bytes, updated by INT 08h),
-        // seeded from the RTC time of day like an AT BIOS POST
+        // seeded from the RTC time of day like an AT BIOS POST. An XT starts at
+        // midnight.
         let t = self.cpu.memory.rtc.time();
-        let secs = t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64;
+        let secs = match at_chips {
+            true => t.hour as u64 * 3600 + t.minute as u64 * 60 + t.second as u64,
+            false => 0,
+        };
         let ticks = (secs * 1_193_180 / 65_536) as u32;
         for i in 0..4 {
             self.mem_write(0x46C + i, (ticks >> (8 * i)) as u8);
@@ -918,6 +951,10 @@ impl PcCpu {
         // Last keyboard LED/Shift key state at 0x0040:0x0097
         self.mem_write(0x497, 0x00); // No LEDs/shift keys active
 
+        if !at_chips {
+            return;
+        }
+
         // Initialize Extended BIOS Data Area (EBDA) at 0x9FC0:0x0000
         // This is critical for Windows and Linux boot
         let ebda_base = 0x9FC00u32; // Physical address (segment 0x9FC0)
@@ -935,6 +972,9 @@ impl PcCpu {
     /// Resume after a CPU reset according to the CMOS shutdown code
     /// (IBM AT BIOS convention used by 286 protected-mode software)
     fn bios_shutdown_check(&mut self) {
+        if !self.cpu.memory.hardware().at_chips {
+            return; // No CMOS memory for the code
+        }
         let code = self.cpu.memory.rtc.peek(0x0F);
         if !matches!(code, 0x05 | 0x0A | 0x0B | 0x0C) {
             return; // Normal POST
@@ -1214,6 +1254,9 @@ impl PcCpu {
         self.drain_host_keyboard_queue();
 
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
+        if ah > 0x02 && !self.cpu.memory.hardware().at_chips {
+            return 51; // The BIOS of the XT returns with nothing changed.
+        }
         match ah {
             0x00 => self.int16h_read_keystroke(false),
             0x10 => self.int16h_read_keystroke(true),
@@ -2265,7 +2308,9 @@ impl PcCpu {
 
         // Execute the appropriate INT 13h function
         // These functions will set AX (status in AH) and carry flag
+        let extensions = self.cpu.memory.hardware().bios_extensions;
         let cycles = match ah {
+            0x41..=0x4F if !extensions => self.int13h_unsupported(ah),
             0x00 => self.int13h_reset(),
             0x01 => self.int13h_get_status(),
             0x02 => self.int13h_read_sectors(),
@@ -2287,15 +2332,7 @@ impl PcCpu {
             0x48 => self.int13h_get_extended_params(),
             0x4B => self.int13h_cd_boot(),
             0x4E => self.int13h_get_media_status(), // CD-ROM: Get media status
-            _ => {
-                log(LogCategory::Stubs, LogLevel::Warn, || {
-                    format!("!!! UNSUPPORTED INT 13h function: AH=0x{:02X} !!!", ah)
-                });
-                // Unsupported function - set error in AH
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
-                self.set_carry_flag(true);
-                51 // Approximate INT instruction timing
-            }
+            _ => self.int13h_unsupported(ah),
         };
 
         if ah == 0x02 && self.cpu.flags & 1 == 0 {
@@ -2310,6 +2347,16 @@ impl PcCpu {
         self.simulate_iret();
 
         cycles
+    }
+
+    fn int13h_unsupported(&mut self, ah: u8) -> u32 {
+        log(LogCategory::Stubs, LogLevel::Warn, || {
+            format!("!!! UNSUPPORTED INT 13h function: AH=0x{:02X} !!!", ah)
+        });
+        // Unsupported function - set error in AH
+        self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
+        self.set_carry_flag(true);
+        51 // Approximate INT instruction timing
     }
 
     /// Write the address of the sector that was read to the ports of the hard
@@ -3489,6 +3536,11 @@ impl PcCpu {
         // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
 
+        let hardware = *self.cpu.memory.hardware();
+        if ah > 0x01 && !hardware.at_chips {
+            return 51; // The BIOS of the XT returns with nothing changed.
+        }
+
         match ah {
             0x00 => self.int1ah_read_system_clock(),
             0x01 => self.int1ah_set_system_clock(),
@@ -3732,6 +3784,13 @@ impl PcCpu {
 
         // Get function code from AH register
         let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
+
+        let hardware = *self.cpu.memory.hardware();
+        if !hardware.at_chips || ah == 0xE8 && !hardware.bios_extensions {
+            self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | 0x8600;
+            self.set_carry_flag(true);
+            return 51;
+        }
 
         match ah {
             0x24 => self.int15h_a20_gate_control(),
@@ -6278,7 +6337,7 @@ mod tests {
         let mut bus = PcBus::new();
 
         // Load BIOS so the configuration table exists at F000:E000
-        let bios = crate::bios::generate_minimal_bios(CpuModel::Intel8086);
+        let bios = crate::bios::bios_for(CpuModel::Intel8086);
         bus.load_bios(&bios);
 
         let mut cpu = PcCpu::new(bus);
@@ -7381,7 +7440,7 @@ mod tests {
         // The ROM IRQ 0 handler updates the tick count and chains to a
         // user INT 1Ch hook with a real INT instruction
         let mut bus = PcBus::new();
-        bus.load_bios(&crate::bios::generate_minimal_bios(CpuModel::Intel8086));
+        bus.load_bios(&crate::bios::bios_for(CpuModel::Intel8086));
         let mut cpu = PcCpu::new(bus);
 
         // Install custom handler for INT 1Ch: INC BX, IRET

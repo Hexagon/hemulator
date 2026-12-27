@@ -13,6 +13,7 @@ use crate::cpu::BDA_HARD_DRIVE_COUNT;
 use crate::disk::DiskController;
 use crate::dpmi::DpmiDriver;
 use crate::keyboard::Keyboard;
+use crate::machine::{Hardware, MachineType};
 use crate::mouse::Mouse;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
@@ -22,7 +23,7 @@ use crate::xms::XmsDriver;
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
-use emu_core::cpu_8086::Memory8086;
+use emu_core::cpu_8086::{CpuModel, Memory8086};
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
@@ -44,6 +45,9 @@ use std::collections::BTreeSet;
 
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
+
+/// Time from one memory refresh to the next: 18 cycles of the timer
+const REFRESH_NS: u64 = 15_085;
 
 /// Stands for the device control register of an IDE channel, which is not
 /// next to the others
@@ -302,10 +306,17 @@ pub struct PcBus {
     cd_floppy: Option<Vec<u8>>,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
+    machine: MachineType,
+    /// What is on the motherboard, for the processor that is in it
+    hardware: Hardware,
     /// Address bits that the CPU has lines for
     pub(crate) address_mask: u32,
     /// What was written to port 61h (bit 0 = speaker gate, bit 1 = speaker data)
     port61: u8,
+    /// Refresh cycles that DMA channel 0 of the XT has made, see [`Self::refresh`]
+    refreshed: u64,
+    /// When the XT began to hold the clock line of the keyboard low
+    keyboard_held_ns: Option<u64>,
     /// Microsoft Mouse Driver
     pub mouse: Mouse,
     /// XMS (Extended Memory Specification) driver
@@ -450,8 +461,12 @@ impl PcBus {
             cd_started: None,
             cd_floppy: None,
             pit,
+            machine: MachineType::default(),
+            hardware: MachineType::default().hardware(CpuModel::default()),
             address_mask: 0xF_FFFF,
             port61: 0,
+            refreshed: 0,
+            keyboard_held_ns: Some(0),
             mouse: Mouse::new(),
             xms,
             dpmi,
@@ -534,6 +549,22 @@ impl PcBus {
         self.vga = Self::initial_vga(adapter_type);
         self.cga = Self::initial_cga();
         self.set_pci(self.pci.is_some());
+    }
+
+    pub fn machine(&self) -> MachineType {
+        self.machine
+    }
+
+    pub fn hardware(&self) -> &Hardware {
+        &self.hardware
+    }
+
+    /// Build the machine on another motherboard, before it is turned on
+    pub fn set_machine(&mut self, machine: MachineType, cpu: CpuModel) {
+        self.machine = machine;
+        self.hardware = machine.hardware(cpu);
+        self.fdc.set_any_rate(!self.hardware.at_chips);
+        self.set_pci(self.hardware.pci);
     }
 
     /// Give the machine a PCI bus with its devices, or none
@@ -683,12 +714,17 @@ impl PcBus {
     /// Propagate device interrupt outputs to the PIC inputs
     pub fn update_irq_lines(&mut self) {
         self.pic.set_irq(1, self.kbc.irq1());
-        self.pic.set_irq(8, self.rtc.irq());
-        self.pic.set_irq(12, self.kbc.irq12());
+        self.pic.set_irq(6, self.fdc.irq());
         for port in &self.serial {
             self.pic.set_irq(port.irq, port.irq_line());
         }
-        self.pic.set_irq(6, self.fdc.irq());
+        if !self.hardware.at_chips {
+            // The other lines are not in the slots, and nothing else is there.
+            self.pic.set_irq(2, !self.cga_active() && self.vga.irq());
+            return;
+        }
+        self.pic.set_irq(8, self.rtc.irq());
+        self.pic.set_irq(12, self.kbc.irq12());
         for (channel, irq) in self.ata.iter().zip([14, 15]) {
             self.pic.set_irq(irq, channel.irq());
         }
@@ -997,6 +1033,7 @@ impl PcBus {
         self.set_sound_card(self.sound_card());
         self.pit.reset();
         self.port61 = 0;
+        self.keyboard_held_ns = Some(self.elapsed_ns);
         self.mouse = Mouse::new(); // Reset mouse state
                                    // XMS driver state is preserved across resets (like hardware)
         self.boot_sector_loaded = false;
@@ -1092,6 +1129,9 @@ impl PcBus {
 
     /// How the PC can start from the disc in the CD-ROM drive
     pub fn cd_boot(&self) -> Option<CdBoot> {
+        if !self.hardware.bios_extensions {
+            return None;
+        }
         CdBoot::find(self.cd_drive().disc()?)
     }
 
@@ -1601,6 +1641,69 @@ impl PcBus {
         }
     }
 
+    /// Bits 6 and 7 of port 61h on the XT: the clock line of the keyboard, which
+    /// resets it when it is held low, and the reset of the shift register
+    fn xt_keyboard_lines(&mut self, value: u8) {
+        const HOLD_NS: u64 = 10_000_000;
+        const CLOCK: u8 = 0x40;
+        const CLEAR: u8 = 0x80;
+        const SELF_TEST_PASSED: u8 = 0xAA;
+        if value & CLEAR != 0 {
+            self.kbc.clear_data();
+        }
+        let now = self.elapsed_ns;
+        if value & CLOCK == 0 {
+            self.keyboard_held_ns.get_or_insert(now);
+        } else if let Some(since) = self.keyboard_held_ns.take() {
+            if now - since >= HOLD_NS {
+                self.kbc.host_key(SELF_TEST_PASSED);
+            }
+        }
+        self.update_irq_lines();
+    }
+
+    /// Let DMA channel 0 of the XT catch up. It refreshes the memory, for which
+    /// timer channel 1 asks, and only its registers show it.
+    fn refresh(&mut self) {
+        if self.hardware.at_chips {
+            return;
+        }
+        let due = self.elapsed_ns / REFRESH_NS;
+        let cycles = due.saturating_sub(self.refreshed);
+        self.refreshed = due;
+        // Whole rounds of the counter change nothing but the terminal count.
+        const ROUND: u64 = 0x1_0000;
+        let cycles = if cycles > ROUND {
+            ROUND + cycles % ROUND
+        } else {
+            cycles
+        };
+        for _ in 0..cycles {
+            if self.dma[0].next_address(0).is_none() {
+                break;
+            }
+        }
+    }
+
+    /// Port C of the 8255 of the XT: half of the switches on the motherboard, and
+    /// the timer channel of the speaker
+    fn xt_port_62(&self) -> u8 {
+        // Bit 0: start as usual, bit 1: no coprocessor (the XT has none here),
+        // bits 2-3: all four banks of memory
+        const FIRST: u8 = 0b1101;
+        let video = if self.cga_active() { 0b10 } else { 0b00 };
+        // Two floppy drives, as in the equipment word
+        let second = 0b0100 | video;
+        let switches = if self.port61 & 0x08 == 0 {
+            FIRST
+        } else {
+            second
+        };
+        let timer = self.pit.speaker_output();
+        let speaker = timer && self.port61 & 0x02 != 0;
+        switches | (speaker as u8) << 4 | (timer as u8) << 5
+    }
+
     /// Read from an I/O port
     ///
     /// # I/O Port Map
@@ -1672,6 +1775,13 @@ impl PcBus {
             return v;
         }
         let value = match port {
+            _ if !self.hardware.has_port(port) => 0xFF,
+            0x00..=0x0F if !self.hardware.at_chips => {
+                self.refresh();
+                self.dma[0].read(port as u8)
+            }
+            0x61 if !self.hardware.at_chips => self.port61,
+            0x62 if !self.hardware.at_chips => self.xt_port_62(),
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
             0xC0..=0xDF => self.dma[1].read(((port - 0xC0) >> 1) as u8),
@@ -1701,7 +1811,7 @@ impl PcBus {
                 // channel 1 (mode 2, count 18) requests a refresh every
                 // 15.085 us and the bit flips on each one; BIOS and DOS
                 // delay loops (e.g. IO.SYS) count these flips.
-                if (self.elapsed_ns / 15_085) & 1 != 0 {
+                if (self.elapsed_ns / REFRESH_NS) & 1 != 0 {
                     value |= 0x10;
                 }
                 // Bit 5: PIT channel 2 output
@@ -1783,8 +1893,12 @@ impl PcBus {
             return;
         }
         match port {
+            _ if !self.hardware.has_port(port) => {}
             // DMA controllers and page registers
-            0x00..=0x0F => self.write_dma(0, port as u8, val),
+            0x00..=0x0F => {
+                self.refresh();
+                self.write_dma(0, port as u8, val);
+            }
             0x200..=0x207 => self.game_port.write(),
             0xC0..=0xDF => self.write_dma(1, ((port - 0xC0) >> 1) as u8, val),
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize] = val,
@@ -1818,10 +1932,15 @@ impl PcBus {
             }
             // Port B (speaker control, keyboard acknowledge, etc.)
             0x61 => {
+                if !self.hardware.at_chips {
+                    self.xt_keyboard_lines(val);
+                }
                 self.port61 = val;
                 self.pit.set_speaker_gate(val & 0x01 != 0);
                 self.pit.set_speaker_data(val & 0x02 != 0);
             }
+            // An input of the 8255
+            0x60 if !self.hardware.at_chips => {}
             // Port 0x60 - Keyboard controller data (keyboard command or
             // parameter of a controller command)
             0x60 => {

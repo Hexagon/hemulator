@@ -5390,6 +5390,11 @@ fn main() {
                 }
                 PropertyAction::SetMachineOptions { changes, filter } => {
                     let mut restarted = false;
+                    // The type of the machine decides what the others can be.
+                    let mut changes = changes;
+                    let options = sys.machine_options();
+                    let model = emu_core::options::machine_model(&options).map(|option| option.id);
+                    changes.sort_by_key(|(id, _)| model != Some(*id));
                     for (id, value) in changes {
                         let input = &mut runtime_state.c64_input;
                         if let Err(e) = machine::set(&mut sys, input, id, &value) {

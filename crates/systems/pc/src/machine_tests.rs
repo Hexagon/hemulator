@@ -1,0 +1,363 @@
+//! What each type of machine has and does not have. Something that is added for
+//! new machines must not show up in the old ones.
+
+use super::*;
+use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
+use emu_core::options::OptionError;
+
+/// Each type with a processor that belongs in it
+const MACHINES: [(MachineType, CpuModel, u32); 6] = [
+    (MachineType::Xt, CpuModel::Intel8088, 640),
+    (MachineType::At, CpuModel::Intel80286, 1024),
+    (MachineType::At, CpuModel::Intel80386, 8192),
+    (MachineType::Pci486, CpuModel::Intel80486DX2, 8192),
+    (MachineType::PciPentium, CpuModel::IntelPentiumMMX, 16384),
+    (MachineType::Unrestricted, CpuModel::Intel8088, 640),
+];
+
+fn machine((machine, cpu, memory_kb): (MachineType, CpuModel, u32)) -> PcSystem {
+    PcSystem::with_machine(machine, cpu, memory_kb, VideoAdapterType::Vga)
+}
+
+/// Run `INT n` with AX and BX. Returns AX and whether the carry flag was set,
+/// which it is before the call if `carry`.
+fn bios_call(sys: &mut PcSystem, n: u8, ax: u16, bx: u16, carry: bool) -> (u16, bool) {
+    sys.cpu.bios_post();
+    let [al, ah] = ax.to_le_bytes();
+    let [bl, bh] = bx.to_le_bytes();
+    let program = [
+        if carry { 0xF9 } else { 0xF8 }, // STC or CLC
+        0xB8,
+        al,
+        ah, // MOV AX,ax
+        0xBB,
+        bl,
+        bh, // MOV BX,bx
+        0xBA,
+        0x80,
+        0x00, // MOV DX,80h
+        0xCD,
+        n, // INT n
+        0x90,
+    ];
+    let end = 0x7C00 + program.len() as u32 - 1;
+    start(sys, &program);
+    for _ in 0..1000 {
+        if sys.debug_info().cs == 0 && sys.debug_info().ip == end {
+            let regs = sys.cpu.get_registers();
+            return (regs.ax as u16, regs.flags & 1 != 0);
+        }
+        sys.cpu.step();
+    }
+    panic!("INT {n:02X}h AX={ax:04X} does not return");
+}
+
+fn start(sys: &mut PcSystem, program: &[u8]) {
+    for (address, byte) in (0x7C00..).zip(program) {
+        sys.cpu.bus_mut().write(address, *byte);
+    }
+    let mut regs = sys.cpu.get_registers();
+    (regs.cs, regs.ip) = (0, 0x7C00);
+    (regs.ds, regs.es, regs.ss, regs.sp) = (0, 0, 0, 0x7000);
+    sys.cpu.set_registers(&regs);
+    sys.cpu.unhalt();
+}
+
+#[test]
+fn chips_answer_only_where_they_exist() {
+    for config in MACHINES {
+        let kind = config.0;
+        let mut sys = machine(config);
+        sys.cpu.bios_post();
+        let bus = sys.cpu.bus_mut();
+        let has_at_chips = kind != MachineType::Xt;
+
+        // CMOS memory, which keeps a byte
+        bus.io_write(0x70, 0x40);
+        bus.io_write(0x71, 0x5A);
+        bus.io_write(0x70, 0x40);
+        assert_eq!(bus.io_read(0x71) == 0x5A, has_at_chips, "{kind:?}: CMOS");
+        // Mask of the second interrupt controller
+        assert_eq!(bus.io_read(0xA1) == 0x9E, has_at_chips, "{kind:?}: PIC");
+        // Page and count registers of channel 5
+        bus.io_write(0xD8, 0);
+        bus.io_write(0xC6, 0x34);
+        bus.io_write(0xC6, 0x12);
+        bus.io_write(0xD8, 0);
+        assert_eq!(bus.io_read(0xC6) == 0x34, has_at_chips, "{kind:?}: DMA");
+        assert_eq!(bus.io_read(0x64) != 0xFF, has_at_chips, "{kind:?}: 8042");
+        // Port 92h came with the PS/2.
+        let has_port_92 = !matches!(kind, MachineType::Xt | MachineType::At);
+        assert_eq!(bus.io_read(0x92) != 0xFF, has_port_92, "{kind:?}: 92h");
+
+        bus.io_write_dword(0xCF8, 0x8000_0000);
+        let has_pci = matches!(kind, MachineType::Pci486 | MachineType::PciPentium);
+        let host_bridge = bus.io_read_dword(0xCFC);
+        assert_eq!(host_bridge == 0x7030_8086, has_pci, "{kind:?}: PCI");
+    }
+}
+
+#[test]
+fn the_xt_has_switches() {
+    let mut sys = machine(MACHINES[0]);
+    let bus = sys.cpu.bus_mut();
+    bus.io_write(0x61, 0x00);
+    assert_eq!(bus.io_read(0x62) & 0x0F, 0b1101);
+    // Two floppy drives, and an adapter with a BIOS of its own
+    bus.io_write(0x61, 0x08);
+    assert_eq!(bus.io_read(0x62) & 0x0F, 0b0100);
+    // All bits of port B are read back, without the refresh of the AT.
+    bus.io_write(0x61, 0xB0);
+    assert_eq!(bus.io_read(0x61), 0xB0);
+}
+
+/// What the self-test of a BIOS for the XT looks at
+#[test]
+fn the_xt_refreshes_memory_and_resets_the_keyboard() {
+    let mut sys = machine(MACHINES[0]);
+    let bus = sys.cpu.bus_mut();
+    for (port, value) in [(0x0B, 0x58), (0x01, 0xFF), (0x01, 0xFF), (0x0A, 0x00)] {
+        bus.io_write(port, value);
+    }
+    let count = |bus: &mut PcBus| {
+        bus.io_write(0x0C, 0);
+        u16::from_le_bytes([bus.io_read(0x01), bus.io_read(0x01)])
+    };
+    let before = count(bus);
+    let tick = |bus: &mut PcBus| bus.tick(47_727, 4_772_727);
+    tick(bus);
+    // 10 ms with 66 refreshes a millisecond
+    assert!((660..=666).contains(&before.wrapping_sub(count(bus))));
+
+    bus.io_write(0x61, 0xC8);
+    bus.io_write(0x61, 0x48);
+    assert_eq!(bus.io_read(0x60), 0);
+    bus.io_write(0x61, 0x08);
+    tick(bus);
+    tick(bus);
+    bus.io_write(0x61, 0x48);
+    tick(bus);
+    assert_eq!(bus.io_read(0x60), 0xAA);
+    bus.io_write(0x61, 0xC8);
+    assert_eq!(bus.io_read(0x60), 0);
+}
+
+#[test]
+fn the_bios_has_the_functions_of_the_machine() {
+    use MachineType::*;
+    /// Not supported, as the BIOS of the machine says it
+    const NONE: (u8, bool) = (0x86, true);
+    for config in MACHINES {
+        let kind = config.0;
+        let mut sys = machine(config);
+        let mut call = |n, ax, bx| {
+            let (ax, carry) = bios_call(&mut sys, n, ax, bx, false);
+            ((ax >> 8) as u8, carry)
+        };
+
+        // System configuration
+        let expected = if kind == Xt { NONE } else { (0, false) };
+        assert_eq!(call(0x15, 0xC000, 0), expected, "{kind:?}");
+        // Extended memory
+        let (_, carry) = call(0x15, 0x8800, 0);
+        assert_eq!(carry, kind == Xt, "{kind:?}");
+        let has_extensions = !matches!(kind, Xt | At);
+        let (ah, carry) = call(0x15, 0xE801, 0);
+        assert_eq!((ah, carry) != NONE, has_extensions, "{kind:?}: E801h");
+        let expected = if has_extensions {
+            (0x30, false)
+        } else {
+            (1, true)
+        };
+        assert_eq!(call(0x13, 0x4100, 0x55AA), expected, "{kind:?}");
+
+        // The clock: the XT leaves the registers and the flags alone.
+        for carry in [false, true] {
+            let result = bios_call(&mut sys, 0x1A, 0x0212, 0, carry);
+            if kind == Xt {
+                assert_eq!(result, (0x0212, carry));
+            } else {
+                assert!(!result.1, "{kind:?}");
+            }
+        }
+        // The PCI BIOS
+        let (_, carry) = bios_call(&mut sys, 0x1A, 0xB101, 0, true);
+        assert_eq!(!carry, matches!(kind, Pci486 | PciPentium), "{kind:?}");
+        // The number of functions for the 101-key keyboard
+        let (ax, _) = bios_call(&mut sys, 0x16, 0x0900, 0, false);
+        assert_eq!(ax == 0x0930, kind != Xt, "{kind:?}");
+        let keyboard = sys.cpu.bus().read(crate::bios_keyboard::BDA_FLAGS3);
+        assert_eq!(keyboard & 0x10 != 0, kind != Xt, "{kind:?}");
+
+        let model = sys.cpu.bus().read(0xFFFFE);
+        let expected = match kind {
+            Xt | Unrestricted => 0xFE,
+            _ => 0xFC,
+        };
+        assert_eq!(model, expected, "{kind:?}");
+        assert_eq!(sys.cpu.bus().read(0xFE002), expected, "{kind:?}");
+    }
+}
+
+/// Run by the processor of an XT, the ROM can only have instructions of the 8086.
+#[test]
+fn the_rom_runs_on_an_8088() {
+    let is_8086 = |opcode: u8| !matches!(opcode, 0x0F | 0x60..=0x6F | 0xC0 | 0xC1 | 0xC8 | 0xC9);
+    let run = |sys: &mut PcSystem, name: String| {
+        for _ in 0..2000 {
+            let regs = sys.debug_info();
+            if regs.cs < 0xF000 {
+                return;
+            }
+            let opcode = sys.cpu.bus().read(sys.cpu.linear_pc());
+            assert!(is_8086(opcode), "{name}: {opcode:02X} at {:04X}", regs.ip);
+            sys.cpu.step();
+        }
+        panic!("{name} does not return");
+    };
+    // Power on, until the boot sector of a disk
+    let mut sys = machine(MACHINES[0]);
+    let mut disk = vec![0; 1_474_560];
+    (disk[0], disk[510], disk[511]) = (0xFB, 0x55, 0xAA);
+    sys.mount("FloppyA", &disk).unwrap();
+    run(&mut sys, "power on".into());
+    assert_eq!(sys.debug_info().ip, 0x7C00);
+
+    // Interrupts of devices, and services with functions that return
+    let calls = [
+        (0x08, 0),
+        (0x09, 0),
+        (0x0E, 0),
+        (0x10, 0x0003),
+        (0x10, 0x0E41),
+        (0x11, 0),
+        (0x12, 0),
+        (0x13, 0x0100),
+        (0x14, 0x0300),
+        (0x15, 0x4F00),
+        (0x16, 0x0100),
+        (0x17, 0x0200),
+        (0x1A, 0),
+        (0x70, 0),
+    ];
+    for (n, ax) in calls {
+        let [al, ah] = u16::to_le_bytes(ax);
+        start(&mut sys, &[0xB8, al, ah, 0xCD, n]);
+        sys.cpu.step();
+        sys.cpu.step();
+        assert_eq!(sys.debug_info().cs, 0xF000, "INT {n:02X}h");
+        run(&mut sys, format!("INT {n:02X}h"));
+        assert_eq!(sys.debug_info().ip, 0x7C05, "INT {n:02X}h");
+    }
+}
+
+/// DOS uses the clock, the keyboard and the disks.
+#[test]
+fn dos_starts_on_every_type() {
+    std::thread::scope(|scope| {
+        for config in &MACHINES[..5] {
+            scope.spawn(move || {
+                let (mut sys, _) = boot_to_prompt_with(machine(*config)).unwrap();
+                type_text(&mut sys, "echo hi\r");
+                for _ in 0..60 {
+                    let _ = sys.step_frame();
+                }
+                let text = screen_text(&sys);
+                assert!(text.contains("\nhi"), "{config:?}:\n{text}");
+            });
+        }
+    });
+}
+
+#[test]
+fn a_cd_starts_only_where_the_bios_can() {
+    for config in MACHINES {
+        let mut sys = machine(config);
+        sys.mount("CDROM", &crate::cd_boot::test_cd(0, 8, &[0xFB]))
+            .unwrap();
+        sys.set_boot_priority(BootPriority::CdOnly);
+        let starts = sys.cpu.bus().boot_disk().is_some();
+        let old = matches!(config.0, MachineType::Xt | MachineType::At);
+        assert_eq!(starts, !old, "{config:?}");
+    }
+}
+
+fn values(sys: &PcSystem, ids: [&str; 6]) -> [String; 6] {
+    let options = sys.machine_options();
+    ids.map(|id| options.iter().find(|o| o.id == id).unwrap().value.clone())
+}
+
+#[test]
+fn parts_follow_the_type() {
+    const IDS: [&str; 6] = [
+        "machine_type",
+        "cpu_model",
+        "memory_kb",
+        "video_mode",
+        "accelerator",
+        "sound_card",
+    ];
+    let mut sys = PcSystem::new();
+    let options = [
+        "Unrestricted",
+        "IntelPentiumMMX",
+        "262144",
+        "SVGA",
+        "Voodoo2",
+        "SoundBlaster16",
+    ];
+    for (id, value) in IDS.into_iter().zip(options) {
+        sys.set_machine_option(id, value).unwrap();
+    }
+    let steps = [
+        (
+            "PciPentium",
+            [
+                "IntelPentiumMMX",
+                "131072",
+                "SVGA",
+                "Voodoo2",
+                "SoundBlaster16",
+            ],
+        ),
+        (
+            "Pci486",
+            [
+                "Intel80486DX4",
+                "65536",
+                "SVGA",
+                "Voodoo2",
+                "SoundBlaster16",
+            ],
+        ),
+        (
+            "At",
+            ["Intel80386", "16384", "VGA", "None", "SoundBlaster16"],
+        ),
+        ("Xt", ["Intel80188", "640", "VGA", "None", "None"]),
+        ("Pci486", ["Intel80486", "1024", "VGA", "None", "None"]),
+        // Nothing is changed that does not have to be.
+        (
+            "Unrestricted",
+            ["Intel80486", "1024", "VGA", "None", "None"],
+        ),
+    ];
+    for (machine, [cpu, memory, video, card, sound]) in steps {
+        sys.set_machine_option("machine_type", machine).unwrap();
+        let expected = [machine, cpu, memory, video, card, sound];
+        assert_eq!(values(&sys, IDS), expected);
+    }
+
+    sys.set_machine_option("machine_type", "Xt").unwrap();
+    let before = values(&sys, IDS);
+    let error = sys.set_machine_option("cpu_model", "IntelPentium");
+    assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+    assert!(sys.set_machine_option("machine_type", "Mac").is_err());
+    assert_eq!(values(&sys, IDS), before);
+    // The type stays when something else changes.
+    sys.set_machine_option("memory_kb", "512").unwrap();
+    sys.reset();
+    assert_eq!(sys.machine_type(), MachineType::Xt);
+    sys.unmount("BIOS").unwrap();
+    assert_eq!(sys.cpu.bus().read(0xFFFFE), 0xFE);
+}

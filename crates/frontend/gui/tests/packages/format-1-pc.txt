@@ -14,6 +14,7 @@ mount HardDrive2 files
 option accelerator None
 option boot_priority FloppyFirst
 option cpu_model Intel80486
+option machine_type Unrestricted
 option memory_kb 8192
 option modem None
 option sound_card None
