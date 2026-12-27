@@ -67,7 +67,7 @@ cd atari800 && ./build.sh
 cd atari7800 && ./build.sh
 
 # PC Engine
-cd pcengine && ./build.sh
+cd pcengine && ./build.sh && cd/build.sh
 
 # SMS (Sega Master System)
 cd sms && ./build.sh

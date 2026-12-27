@@ -128,7 +128,7 @@ Reusable audio building blocks:
   - `FrameCounter`: Timing controller
 
 - **Audio Chip Implementations**:
-  - `Sn76489Psg`, `Ay38910`, `Scc`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
+  - `Sn76489Psg`, `Ay38910`, `Scc`, `Msm5205`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
 
 - **AudioChip Trait**: Common interface for pluggable audio systems
 

@@ -16,6 +16,8 @@ use super::msf::Msf;
 
 /// Raw sector size.
 pub const RAW_SECTOR_SIZE: usize = 2352;
+/// Stereo frames in an audio sector.
+pub const AUDIO_FRAMES: usize = RAW_SECTOR_SIZE / 4;
 /// User data size of Mode 1 / Mode 2 Form 1 sectors.
 pub const DATA_SIZE: usize = 2048;
 /// User data size of Mode 2 Form 2 sectors.

@@ -2,7 +2,7 @@
 
 use crate::bus::{Model, Region};
 use crate::vdc::Phase;
-use crate::PcEngineSystem;
+use crate::{CdMemory, PcEngineSystem};
 use emu_core::cpu_huc6280::{flag, BusHuc6280};
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_huc6280::disassemble_huc6280;
@@ -77,11 +77,19 @@ impl Debugger for PcEngineSystem {
     }
 
     fn get_memory_regions(&self) -> Vec<MemoryRegion> {
+        let hardware = self.hardware();
+        let memory = hardware.cd_memory.filter(|_| hardware.is_system_card);
+        let has_arcade_card = memory == Some(CdMemory::ArcadeCard);
+        let has_super_ram = memory.is_some_and(|memory| memory != CdMemory::CdRom);
         (0..8)
             .map(|n| {
                 let page = self.cpu.regs.mpr[n as usize];
                 let (text, writable) = match page {
+                    0x40..=0x43 if has_arcade_card => ("Arcade Card", true),
+                    0x68..=0x7F if has_super_ram => ("Super CD-ROM² RAM", true),
+                    0..=0x7F if hardware.is_system_card => ("System Card", false),
                     0..=0x7F => ("HuCard", false),
+                    0x80..=0x87 if hardware.cd.is_some() => ("CD-ROM² RAM", true),
                     0xF7 => ("Backup memory", true),
                     0xF8..=0xFB => ("RAM", true),
                     0xFF => ("Chips", true),

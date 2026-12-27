@@ -6,7 +6,8 @@
 
 use super::cue::{CueSheet, CueTrackMode};
 use super::msf::Msf;
-use super::sector::{RawSector, RAW_SECTOR_SIZE, SYNC};
+use super::sector::{RawSector, AUDIO_FRAMES, RAW_SECTOR_SIZE, SYNC};
+use super::wav;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
@@ -188,6 +189,11 @@ impl Disc {
                 continue;
             }
             let src = open(&file.name).map_err(|e| DiscError::Io(format!("{}: {e}", file.name)))?;
+            let src = if file.file_type.eq_ignore_ascii_case("WAVE") {
+                wav::samples(src).map_err(|e| DiscError::Io(format!("{}: {e}", file.name)))?
+            } else {
+                src
+            };
             let sector_size = file.tracks[0].mode.sector_size() as u64;
             let file_sectors = src.len().div_ceil(sector_size) as u32;
             let source = sources.len();
@@ -425,6 +431,23 @@ impl Disc {
         Ok(d[..d.len().min(2048)].to_vec())
     }
 
+    /// Read the stereo frames of an audio sector. Data, and positions that are not on
+    /// the disc, are silent.
+    pub fn read_audio(&self, lba: u32) -> Vec<[i16; 2]> {
+        let is_audio = |track: &Track| !track.kind.is_data();
+        let sector = match self.track_at(lba).is_some_and(is_audio) {
+            true => self.read_sector(lba).ok(),
+            false => None,
+        };
+        let Some(sector) = sector else {
+            return vec![[0; 2]; AUDIO_FRAMES];
+        };
+        let frames = sector.0.as_chunks::<4>().0.iter();
+        frames
+            .map(|&[a, b, c, d]| [i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])])
+            .collect()
+    }
+
     /// Subchannel Q for a position.
     pub fn subq(&self, lba: u32) -> SubQ {
         let absolute = Msf::from_lba(lba);
@@ -550,6 +573,40 @@ mod tests {
         // Generated pregap sector is silent, file data starts at INDEX 01
         assert_eq!(disc.read_sector(5).unwrap().0[100], 0);
         assert_eq!(disc.read_sector(7).unwrap().0[100], 0x22);
+    }
+
+    #[test]
+    fn audio_in_wav_files() {
+        let data = raw_image(5, false);
+        // An unknown chunk with an odd size, and one after the samples
+        let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+        wav.extend(44_100u32.to_le_bytes());
+        wav.extend(176_400u32.to_le_bytes());
+        wav.extend([4, 0, 16, 0]);
+        wav.extend(b"junk\x03\0\0\0abc\0data");
+        wav.extend((2352u32 * 2).to_le_bytes());
+        wav.extend([1, 2, 3, 0xFF].repeat(588 * 2));
+        wav.extend(b"LIST\x04\0\0\0abcd");
+        let cue = "FILE a.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\nFILE b.wav WAVE\nTRACK 02 AUDIO\nINDEX 01 00:00:00\n";
+        let open = |wav: &[u8]| {
+            Disc::from_cue(cue, |name| {
+                let file = if name == "a.bin" { &data[..] } else { wav };
+                Ok(Box::new(file.to_vec()) as Box<dyn SectorSource>)
+            })
+        };
+        let disc = open(&wav).unwrap();
+        assert_eq!(disc.leadout(), 7);
+        assert_eq!(disc.read_audio(5), [[0x201, -253]; AUDIO_FRAMES]);
+        assert_eq!(disc.read_audio(6), [[0x201, -253]; AUDIO_FRAMES]);
+        // Data and what is outside are silent
+        assert_eq!(disc.read_audio(4), [[0; 2]; AUDIO_FRAMES]);
+        assert_eq!(disc.read_audio(7), [[0; 2]; AUDIO_FRAMES]);
+
+        // Raw samples with the wrong type are read as before.
+        assert_eq!(open(&[0; 2352]).unwrap().leadout(), 6);
+        // Not the format of a CD
+        wav[24..28].copy_from_slice(&22_050u32.to_le_bytes());
+        assert_eq!(open(&wav).unwrap().leadout(), 8);
     }
 
     #[test]

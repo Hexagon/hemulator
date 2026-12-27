@@ -257,6 +257,9 @@ pub fn detect_rom_type_with_extension(
     if is_saturn_disc(data) {
         return Ok(SystemType::Saturn);
     }
+    if is_pc_engine_disc(data) {
+        return Ok(SystemType::PcEngine);
+    }
     // Atari CART container: the type tells the machine
     if let Some(is_5200) = cart_header_is_5200(data) {
         return Ok(if is_5200 {
@@ -658,6 +661,21 @@ pub fn is_saturn_disc(data: &[u8]) -> bool {
     [0, 0x10]
         .iter()
         .any(|&start| data.get(start..).is_some_and(|d| d.starts_with(HARDWARE)))
+}
+
+/// Whether an image is the data track of a disc for the PC Engine, with sectors of
+/// 2048 or 2352 bytes
+pub fn is_pc_engine_disc(data: &[u8]) -> bool {
+    [2048, 2352 + 0x10]
+        .iter()
+        .any(|&start| data.get(start..).is_some_and(is_pc_engine_sector))
+}
+
+/// Whether a sector is the second one of the data track of a disc for the PC Engine:
+/// the program of the system card looks for the name of the console there.
+pub fn is_pc_engine_sector(data: &[u8]) -> bool {
+    data.get(0x20..)
+        .is_some_and(|d| d.starts_with(b"PC Engine CD-ROM SYSTEM"))
 }
 
 /// Check if data is a PS1 BIOS ROM.

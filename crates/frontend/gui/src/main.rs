@@ -326,6 +326,10 @@ impl EmulatorSystem {
             sys.insert_disc(archive::open_disc(path, data)?);
             return Ok(());
         }
+        if let (EmulatorSystem::PcEngine(sys), "disc") = (&mut *self, mount_point_id) {
+            sys.insert_disc(archive::open_disc(path, data)?);
+            return Ok(());
+        }
         if let (EmulatorSystem::PC(sys), "CDROM") = (&mut *self, mount_point_id) {
             sys.insert_disc(archive::open_disc(path, data)?);
             return Ok(());
@@ -2185,7 +2189,7 @@ impl CliArgs {
         eprintln!("  -S, --system <SYSTEM>    Start this system, with the file if there is one:");
         eprintln!("                           {}", system_ids());
         eprintln!(
-            "  --bios <file>            Load BIOS file (for PS1, Saturn, ColecoVision, SMS, PC)"
+            "  --bios <file>            Load BIOS file (for PS1, Saturn, PC Engine CD, ColecoVision, SMS, PC)"
         );
         eprintln!("  --slot1 <file>           Load file into slot 1 (BIOS for PC)");
         eprintln!("  --slot2 <file>           Load file into slot 2 (Floppy A for PC)");
@@ -4812,7 +4816,10 @@ fn main() {
                         )
                         .add_filter("Atari 7800 ROMs", &["a78", "bin", "rom"])
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
-                        .add_filter("PC Engine HuCards", &["pce", "sgx", "bin"])
+                        .add_filter(
+                            "PC Engine HuCards and discs",
+                            &["pce", "sgx", "cue", "iso", "bin"],
+                        )
                         .add_filter(
                             "C64 programs, disks, tapes and cartridges",
                             &["prg", "p00", "t64", "d64", "g64", "tap", "crt"],

@@ -276,6 +276,7 @@ fn options() {
         ("pads", "SixButtons"),
         ("multitap", "off"),
         ("backup", "off"),
+        ("cd_memory", "CdRom"),
     ] {
         system.set_machine_option(id, value).unwrap();
         let options = system.machine_options();
@@ -411,4 +412,147 @@ fn debugger() {
     system.set_instruction_tracing(true);
     run(&mut system, 1);
     assert!(!system.get_instruction_tracer().get_history().is_empty());
+}
+
+// --- CD-ROM² ---
+
+const CD_CARD: &[u8] = include_bytes!("../../../../test_roms/pcengine/cd/card.pce");
+const FULL_GREEN: u32 = 0xFF00_FF00;
+const FULL_BLUE: u32 = 0xFF00_00FF;
+const YELLOW: u32 = 0xFFFF_FF00;
+
+/// The program on the test disc has started.
+fn cd_system() -> PcEngineSystem {
+    let mut system = PcEngineSystem::new();
+    system.insert_disc(crate::cd::tests::disc());
+    system.mount("bios", CD_CARD).unwrap();
+    system
+}
+
+fn color(system: &mut PcEngineSystem, frames: usize) -> u32 {
+    let frame = run(system, frames);
+    let first = frame.pixels[0];
+    assert!(frame.pixels.iter().all(|&pixel| pixel == first));
+    first
+}
+
+/// The sound of a quarter of a second on both sides
+fn listen(system: &mut PcEngineSystem) -> [Vec<i16>; 2] {
+    system.get_audio_samples(10_000);
+    let mut samples = Vec::new();
+    for _ in 0..15 {
+        system.step_frame().unwrap();
+        samples.extend(system.get_audio_samples(735));
+    }
+    [0, 1].map(|side| samples.iter().skip(side).step_by(2).copied().collect())
+}
+
+#[test]
+fn starts_from_a_disc() {
+    use crate::cd::tests::{ADPCM_TONE, CD_TONE};
+    let mut system = cd_system();
+    assert_eq!(color(&mut system, 20), BLACK);
+    assert_eq!(color(&mut system, 100), FULL_GREEN);
+
+    // Sampled sound, and the interrupt at its end
+    system.set_buttons(0, buttons::II);
+    assert_eq!(color(&mut system, 3), YELLOW);
+    system.set_buttons(0, 0);
+    let [left, right] = listen(&mut system);
+    assert_eq!(left, right);
+    assert_tone(&left, 1, 44_100, ADPCM_TONE);
+    assert_eq!(color(&mut system, 20), FULL_GREEN);
+
+    // The CD
+    system.set_buttons(0, buttons::I);
+    run(&mut system, 20);
+    system.set_buttons(0, 0);
+    assert_eq!(color(&mut system, 10), FULL_BLUE);
+    let [left, right] = listen(&mut system);
+    assert_tone(&left, 1, 44_100, CD_TONE);
+    assert_tone(&right, 1, 44_100, CD_TONE * 2.0);
+    system.set_buttons(0, buttons::RUN);
+    assert_eq!(color(&mut system, 30), FULL_GREEN);
+    let [left, _] = listen(&mut system);
+    assert!(left.iter().all(|val| val.abs() < 10));
+}
+
+#[test]
+fn save_states_with_a_disc() {
+    // While the disc is read, and while the CD plays
+    for frames in [40, 160] {
+        let mut original = cd_system();
+        run(&mut original, 100.min(frames));
+        original.set_buttons(0, buttons::I);
+        if frames > 100 {
+            run(&mut original, frames - 100);
+        }
+        original.set_buttons(0, 0);
+        original.get_audio_samples(4410);
+        let mut other = cd_system();
+        run(&mut other, 7);
+        check_save_state(&mut original, &mut other, 8, play).unwrap();
+        // A console without the unit, or with less memory
+        let state = original.save_state();
+        assert!(test_rom().load_state(&state).is_err());
+        other.set_cd_memory(CdMemory::SuperCdRom);
+        assert!(other.load_state(&state).is_err());
+        assert!(other.load_state(&test_rom().save_state()).is_err());
+    }
+}
+
+#[test]
+fn reset_with_a_disc() {
+    check_reset(cd_system, 60, 4, play).unwrap();
+}
+
+#[test]
+fn save_files_of_discs() {
+    check_save_file(cd_system, |system, val| {
+        let bus = &mut system.cpu.bus;
+        bus.write(0x1F_F807, 0x80);
+        bus.write(0x1E_E010, val);
+        bus.read(0x1F_F803);
+    })
+    .unwrap();
+}
+
+#[test]
+fn what_is_in_the_slot() {
+    let required = |system: &PcEngineSystem| {
+        let mounts = system.mount_points();
+        let required = mounts.into_iter().filter(|mount| mount.required);
+        required.map(|mount| mount.id).collect::<Vec<_>>()
+    };
+    let mut system = PcEngineSystem::new();
+    let has_unit = |system: &PcEngineSystem| system.cpu.bus.peek(0x1F_F000) & 0x80 == 0;
+    assert_eq!(required(&system), ["Cartridge"]);
+    assert!(!has_unit(&system));
+    system.insert_disc(crate::cd::tests::disc());
+    assert_eq!(required(&system), ["disc", "bios"]);
+    assert!(has_unit(&system) && !system.is_mounted("bios"));
+    system.mount("bios", CD_CARD).unwrap();
+    let bus = &mut system.cpu.bus;
+    for page in [0x68, 0x7F, 0x80, 0x87] {
+        bus.write(page << 13, page as u8);
+        assert_eq!(bus.read(page << 13), page as u8);
+    }
+    assert_eq!(bus.read(0x1F_F8C1), 0xAA);
+    assert_eq!(system.debug_info().card_size, Some(0x2000));
+
+    // A game on a card goes before the system card, and has all pages for itself.
+    system.mount("Cartridge", TEST_ROM).unwrap();
+    assert_eq!(required(&system), ["Cartridge"]);
+    assert_eq!(system.cpu.bus.read(0x68 << 13), TEST_ROM[0]);
+    assert!(has_unit(&system));
+    system.unmount("Cartridge").unwrap();
+    assert!(system.is_mounted("bios") && !system.is_mounted("Cartridge"));
+    assert_eq!(system.cpu.bus.read(0), CD_CARD[0]);
+    system.unmount("disc").unwrap();
+    system.unmount("bios").unwrap();
+    assert!(!has_unit(&system) && !system.is_mounted("disc"));
+
+    // An image without a CUE sheet
+    system.mount("disc", &[0; 2048 * 20]).unwrap();
+    assert!(system.is_mounted("disc"));
 }
