@@ -397,6 +397,10 @@ impl Ps1System {
 impl System for Ps1System {
     type Error = Ps1Error;
 
+    fn frame_rate_hz(&self) -> f64 {
+        self.timing().frame_rate_hz()
+    }
+
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
         use emu_core::apu::TimingMode;
 
