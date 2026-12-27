@@ -147,7 +147,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## PC Engine
 
 ### High
-- [ ] **Check with games**: two HuCard games run without known faults, one of them with 2.5 MB, two players and six buttons. Try more, also on the SuperGrafx, with saves, more than two players, the card with RAM and those with 384 KB. — `crates/systems/pcengine/`
+- [ ] **Check with games**: two HuCard games run without known faults, one of them with 2.5 MB, two players and six buttons. Try more, also on the SuperGrafx, with saves, more than two players, the mouse, the Memory Base 128, the card with RAM and those with 384 KB. — `crates/systems/pcengine/`
 - [ ] **CD-ROM² with system cards and games**: tested only with free programs and a stand-in for the system card. Try versions 1 to 3, CD-ROM², Super CD-ROM² and Arcade Card games, saves, and scenes that follow the music. — `crates/systems/pcengine/src/cd/`
 
 ### Medium
@@ -157,12 +157,8 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Time of the raster interrupt**: it comes 14 dots before the end of the picture, and the one of the sprite table after 1024 dots. Other emulators are about 10 dots later; measure on a console. — `crates/systems/pcengine/src/vdc.rs`
 
 ### Low
-- [ ] **Fifth player**: the multitap has five pads, the frontend has bindings for four. — `crates/frontend/gui/src/main.rs`
 - [ ] **CD+G**: the subchannels with text and pictures (`$1807`). The images rarely have them. — `crates/systems/pcengine/src/cd/mod.rs`
 - [ ] **Games Express card**: the system card of unlicensed games has another layout. — `crates/systems/pcengine/src/card.rs`
-- [ ] **Mouse, Avenue Pad 3 and Memory Base 128**. — `crates/systems/pcengine/src/pad.rs`
-- [ ] **Colors of the composite output**: the VCE makes them with a table that is not exactly RGB. — `crates/systems/pcengine/src/vce.rs`
-- [ ] **Inspector tabs**: tiles, sprites and palettes, as for the other systems. `video_memory` and `colors` have the data. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
 
 ## SG-1000 / SC-3000
 

@@ -1,5 +1,8 @@
-//! Control pads, and the multitap for five of them
+//! The port for control pads, with the multitap for five of them, the mouse and the
+//! Memory Base 128
 
+use crate::memory_base::MemoryBase;
+use crate::mouse::Mouse;
 use emu_core::options::OptionValue;
 use serde::{Deserialize, Serialize};
 
@@ -24,11 +27,13 @@ pub mod buttons {
 pub const PADS: usize = 5;
 
 /// The kind of all pads
-// TODO: Mouse, Avenue Pad 3 (three buttons) and Memory Base 128
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum PadKind {
     #[default]
     TwoButtons,
+    /// Avenue Pad 3. A switch on the pad decides whether button III is Select or Run.
+    ThreeButtonsSelect,
+    ThreeButtonsRun,
     /// Avenue Pad 6. Only a few games know it, and others see buttons that are not
     /// pressed.
     SixButtons,
@@ -36,12 +41,19 @@ pub enum PadKind {
 
 impl OptionValue for PadKind {
     fn choices() -> Vec<Self> {
-        vec![Self::TwoButtons, Self::SixButtons]
+        vec![
+            Self::TwoButtons,
+            Self::ThreeButtonsSelect,
+            Self::ThreeButtonsRun,
+            Self::SixButtons,
+        ]
     }
 
     fn label(self) -> String {
         match self {
             Self::TwoButtons => "2 buttons",
+            Self::ThreeButtonsSelect => "3 buttons, III is Select",
+            Self::ThreeButtonsRun => "3 buttons, III is Run",
             Self::SixButtons => "6 buttons",
         }
         .into()
@@ -58,6 +70,11 @@ pub struct Port {
     pub kind: PadKind,
     pub has_multitap: bool,
     pub buttons: [u16; PADS],
+    #[serde(default)]
+    pub mouse: Mouse,
+    /// It is between the console and everything else.
+    #[serde(default)]
+    pub memory_base: MemoryBase,
     lines: u8,
     /// Pad that the multitap has chosen
     pad: u8,
@@ -71,6 +88,8 @@ impl Default for Port {
             kind: PadKind::default(),
             has_multitap: true,
             buttons: [0; PADS],
+            mouse: Mouse::default(),
+            memory_base: MemoryBase::default(),
             lines: 0,
             pad: 0,
             shows_more: false,
@@ -81,20 +100,26 @@ impl Default for Port {
 impl Port {
     /// Put the lines back, but keep what is connected.
     pub fn reset(&mut self) {
-        *self = Self {
-            kind: self.kind,
-            has_multitap: self.has_multitap,
-            buttons: self.buttons,
-            ..Self::default()
-        };
+        self.restore(Self::default());
     }
 
-    /// Set the lines to the pads.
-    pub fn write(&mut self, val: u8) {
+    /// Continue from a state, with what is connected now.
+    pub fn restore(&mut self, state: Self) {
+        self.mouse.restore(state.mouse);
+        self.memory_base.restore(state.memory_base);
+        self.lines = state.lines;
+        self.pad = state.pad;
+        self.shows_more = state.shows_more;
+    }
+
+    /// Set the lines to the pads, at a master clock.
+    pub fn write(&mut self, val: u8, clock: u64) {
         let rising = val & !self.lines;
         self.lines = val & (SELECT | CLEAR);
         if rising & CLEAR != 0 {
             self.shows_more = !self.shows_more;
+            self.mouse.clear(clock);
+            self.memory_base.clock(val & SELECT != 0);
         }
         if val & CLEAR != 0 {
             self.pad = 0;
@@ -105,22 +130,40 @@ impl Port {
 
     /// The lower four bits: 0 for a button that is pressed
     pub fn read(&self) -> u8 {
-        let pad = if self.has_multitap { self.pad } else { 0 };
-        let Some(pressed) = self.buttons.get(pad as usize) else {
+        if let Some(val) = self.memory_base.read() {
+            return val;
+        }
+        let pad = if self.has_multitap { self.pad } else { 0 } as usize;
+        let Some(&pressed) = self.buttons.get(pad) else {
             return 0;
         };
         if self.lines & CLEAR != 0 {
             return 0;
         }
         let has_directions = self.lines & SELECT != 0;
-        let pressed = match (
-            self.kind == PadKind::SixButtons && self.shows_more,
-            has_directions,
-        ) {
+        if self.mouse.port.index() == Some(pad) {
+            return if has_directions {
+                self.mouse.movement()
+            } else {
+                !((pressed | self.mouse.buttons()) >> 4) as u8 & 0xF
+            };
+        }
+        let third = match self.kind {
+            PadKind::ThreeButtonsSelect => buttons::SELECT,
+            PadKind::ThreeButtonsRun => buttons::RUN,
+            _ => 0,
+        };
+        let pressed = if pressed & buttons::III != 0 {
+            pressed | third
+        } else {
+            pressed
+        };
+        let shows_more = self.kind == PadKind::SixButtons && self.shows_more;
+        let pressed = match (shows_more, has_directions) {
             // All directions at once is what the pad is known by.
             (true, true) => 0xF,
             (true, false) => pressed >> 8,
-            (false, true) => Self::possible_directions(*pressed),
+            (false, true) => Self::possible_directions(pressed),
             (false, false) => pressed >> 4,
         };
         !pressed as u8 & 0xF
@@ -141,16 +184,17 @@ impl Port {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mouse::MousePort;
 
     /// Read all pads like games do: directions in the lower four bits.
     fn read_all(port: &mut Port, count: usize) -> Vec<u8> {
-        port.write(SELECT);
-        port.write(SELECT | CLEAR);
+        port.write(SELECT, 0);
+        port.write(SELECT | CLEAR, 0);
         let mut read = Vec::new();
         for _ in 0..count {
-            port.write(SELECT);
+            port.write(SELECT, 0);
             let directions = port.read();
-            port.write(0);
+            port.write(0, 0);
             read.push(!(directions | port.read() << 4));
         }
         read
@@ -168,7 +212,7 @@ mod tests {
         }
         port.has_multitap = false;
         assert_eq!(read_all(&mut port, 3), [1; 3]);
-        port.write(CLEAR);
+        port.write(CLEAR, 0);
         assert_eq!(port.read(), 0);
     }
 
@@ -189,5 +233,62 @@ mod tests {
         let mut port = Port::default();
         port.buttons[0] = buttons::UP | buttons::DOWN | buttons::LEFT;
         assert_eq!(read_all(&mut port, 1), [buttons::LEFT as u8]);
+    }
+
+    #[test]
+    fn three_buttons() {
+        for (kind, third) in [
+            (PadKind::TwoButtons, 0),
+            (PadKind::ThreeButtonsSelect, buttons::SELECT),
+            (PadKind::ThreeButtonsRun, buttons::RUN),
+        ] {
+            let mut port = Port {
+                kind,
+                buttons: [buttons::I | buttons::III, 0, buttons::II, 0, 0],
+                ..Port::default()
+            };
+            let first = (buttons::I | third) as u8;
+            assert_eq!(read_all(&mut port, 3), [first, 0, buttons::II as u8]);
+        }
+    }
+
+    #[test]
+    fn mouse_and_pads() {
+        let mut port = Port {
+            buttons: [buttons::RIGHT | buttons::RUN, buttons::DOWN, 0, 0, 0],
+            ..Port::default()
+        };
+        port.mouse.port = MousePort::First;
+        port.mouse.set_buttons(true, false);
+        // The movement is not inverted, unlike the buttons. The pad in its place only has
+        // the buttons that the mouse lacks here.
+        let mouse = 0x0F | (buttons::RUN | buttons::II) as u8;
+        assert_eq!(read_all(&mut port, 2), [mouse, buttons::DOWN as u8]);
+        port.mouse.port = MousePort::Second;
+        let pad = (buttons::RIGHT | buttons::RUN) as u8;
+        assert_eq!(read_all(&mut port, 2), [pad, 0x0F | buttons::II as u8]);
+    }
+
+    #[test]
+    fn the_memory_base_hides_the_pads() {
+        let mut port = Port::default();
+        port.buttons[0] = buttons::LEFT | buttons::I;
+        port.memory_base.connect(true);
+        let mut send = |bit| {
+            for lines in [bit, bit | CLEAR, bit] {
+                port.write(lines, 0);
+            }
+            port.read()
+        };
+        (0..8).for_each(|n| {
+            send(0xA8 >> n & 1);
+        });
+        assert_eq!([send(0), send(1)], [0, 4]);
+        // A request without data and the end of it
+        (0..31 + 5).for_each(|_| {
+            send(0);
+        });
+        let pad = (buttons::LEFT | buttons::I) as u8;
+        assert_eq!(read_all(&mut port, 1), [pad]);
     }
 }

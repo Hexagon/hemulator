@@ -104,26 +104,8 @@ impl KeyMapping {
         }
     }
 
-    /// Default mapping for Player 3 (unmapped by default, but structure available)
-    pub fn player3_default() -> Self {
-        Self {
-            a: String::new(),
-            b: String::new(),
-            x: String::new(),
-            y: String::new(),
-            l: String::new(),
-            r: String::new(),
-            select: String::new(),
-            start: String::new(),
-            up: String::new(),
-            down: String::new(),
-            left: String::new(),
-            right: String::new(),
-        }
-    }
-
-    /// Default mapping for Player 4 (unmapped by default, but structure available)
-    pub fn player4_default() -> Self {
+    /// No keys, as for players 3 to 5 until the user chooses some
+    pub fn unmapped() -> Self {
         Self {
             a: String::new(),
             b: String::new(),
@@ -141,6 +123,9 @@ impl KeyMapping {
     }
 }
 
+/// Players that can have keys and gamepads: a multitap of the PC Engine has five.
+pub const PLAYERS: usize = 5;
+
 /// Input configuration for all players
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InputConfig {
@@ -152,6 +137,9 @@ pub struct InputConfig {
     pub player3: KeyMapping,
     #[serde(default)]
     pub player4: KeyMapping,
+    /// Files from before there were five players do not have it.
+    #[serde(default = "KeyMapping::unmapped")]
+    pub player5: KeyMapping,
     /// Host modifier key for switching to host mode (function keys) in PC emulation
     /// Default: RightCtrl
     #[serde(default = "default_host_modifier")]
@@ -188,8 +176,9 @@ impl Default for InputConfig {
         Self {
             player1: KeyMapping::default(),
             player2: KeyMapping::player2_default(),
-            player3: KeyMapping::player3_default(),
-            player4: KeyMapping::player4_default(),
+            player3: KeyMapping::unmapped(),
+            player4: KeyMapping::unmapped(),
+            player5: KeyMapping::unmapped(),
             host_modifier: default_host_modifier(),
             bindings: InputBindings::default(),
             mouse_sensitivity: default_mouse_sensitivity(),
@@ -270,28 +259,29 @@ impl InputBindings {
 }
 
 impl InputConfig {
-    /// Keyboard mapping of a player (0-3)
+    /// Keyboard mapping of a player (0-4)
     pub fn key_mapping(&self, player: usize) -> &KeyMapping {
         match player {
             0 => &self.player1,
             1 => &self.player2,
             2 => &self.player3,
-            _ => &self.player4,
+            3 => &self.player4,
+            _ => &self.player5,
         }
     }
 
     /// Whether a player has bound `key` in `system`
     pub fn uses_key(&self, system: Option<&str>, key: Key) -> bool {
         let key = key_to_string(key);
-        (0..4).any(|player| {
+        (0..PLAYERS).any(|player| {
             let bindings = self.resolve(system, player);
             bindings.keys.values().flatten().any(|bound| *bound == key)
         })
     }
 
-    /// Effective bindings of `player` (0-3) for `system`. Layers, later wins
+    /// Effective bindings of `player` (0-4) for `system`. Layers, later wins
     /// per virtual button and device kind:
-    /// 1. keyboard mapping (`player1`..`player4`) + default gamepad layout
+    /// 1. keyboard mapping (`player1`..`player5`) + default gamepad layout
     /// 2. user overrides for all systems (`bindings.all`)
     /// 3. built-in defaults for the system (e.g. N64 layout)
     /// 4. user overrides for the system (`bindings.systems`)
@@ -720,6 +710,18 @@ mod tests {
         // Players 3 and 4 are unmapped by default
         assert!(settings.input.player3.a.is_empty());
         assert!(settings.input.player4.a.is_empty());
+        assert!(settings.input.player5.a.is_empty());
+    }
+
+    #[test]
+    fn player_5_has_no_keys_in_older_files() {
+        let mut json = serde_json::to_value(InputConfig::default()).unwrap();
+        json.as_object_mut().unwrap().remove("player5").unwrap();
+        let mut input: InputConfig = serde_json::from_value(json).unwrap();
+        assert!(input.resolve(Some("pcengine"), 4).keys.is_empty());
+        assert!(!input.resolve(Some("pcengine"), 4).pad.is_empty());
+        input.player5.a = "F9".into();
+        assert!(input.uses_key(Some("pcengine"), Key::F9));
     }
 }
 

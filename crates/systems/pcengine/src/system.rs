@@ -3,8 +3,10 @@
 use crate::bus::{Hardware, Model, Region};
 use crate::card::{CardError, CardState, HuCard};
 use crate::cd::CdMemory;
+use crate::memory_base::{self, MemoryBase};
+use crate::mouse::MousePort;
 use crate::pad::{PadKind, PADS};
-use crate::vce::{LINE_CLOCKS, MASTER_HZ};
+use crate::vce::{Colors, LINE_CLOCKS, MASTER_HZ};
 use emu_core::apu::TimingMode;
 use emu_core::cpu_huc6280::{CpuHuc6280, Registers};
 use emu_core::debug::Debugger;
@@ -24,6 +26,7 @@ const CARD: &str = "Cartridge";
 const SAVE_RAM: &str = "SaveRam";
 const SYSTEM_CARD: &str = "bios";
 const DISC: &str = "disc";
+const MEMORY_BASE: &str = "memory_base";
 
 const STATE_SYSTEM: &str = "pcengine";
 const STATE_VERSION: u32 = 1;
@@ -37,6 +40,8 @@ pub enum PcEngineError {
     Card(#[from] CardError),
     #[error(transparent)]
     Disc(#[from] DiscError),
+    #[error("A Memory Base 128 has {} bytes, not {0}", memory_base::SIZE)]
+    MemoryBase(usize),
 }
 
 /// What a save state consists of
@@ -222,7 +227,43 @@ impl PcEngineSystem {
         }
     }
 
+    /// Connect the mouse in the place of a pad, or take it away.
+    pub fn set_mouse(&mut self, port: MousePort) {
+        self.hardware_mut().port.mouse.port = port;
+    }
+
+    pub fn uses_mouse(&self) -> bool {
+        self.hardware().port.mouse.port != MousePort::None
+    }
+
+    /// The mouse has moved, to the right and down.
+    pub fn move_mouse(&mut self, x: i32, y: i32) {
+        self.hardware_mut().port.mouse.move_by(x, y);
+    }
+
+    /// Set the buttons of the mouse. Run and Select are those of the pad that it is in the
+    /// place of.
+    pub fn set_mouse_buttons(&mut self, left: bool, right: bool) {
+        self.hardware_mut().port.mouse.set_buttons(left, right);
+    }
+
+    pub fn memory_base(&self) -> &MemoryBase {
+        &self.hardware().port.memory_base
+    }
+
+    /// Connect the Memory Base 128. It keeps its contents.
+    pub fn set_memory_base(&mut self, is_connected: bool) {
+        if is_connected != self.memory_base().is_connected() {
+            self.hardware_mut().port.memory_base.connect(is_connected);
+        }
+    }
+
     // --- Output ---
+
+    /// Choose the output for the picture.
+    pub fn set_colors(&mut self, colors: Colors) {
+        self.hardware_mut().picture.colors = colors;
+    }
 
     /// Take the audio for `count` samples at 44.1 kHz, left and right in turns.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
@@ -239,7 +280,8 @@ impl PcEngineSystem {
 
     /// The 512 colours as 0xAARRGGBB
     pub fn colors(&self) -> Vec<u32> {
-        crate::vce::palette(self.hardware().vce.colors())
+        let hardware = self.hardware();
+        crate::vce::palette(hardware.vce.colors(), hardware.picture.colors)
     }
 
     emu_core::impl_instruction_tracer_methods!();
@@ -279,7 +321,7 @@ impl System for PcEngineSystem {
             C::processor("CPU", "Hudson HuC6280", Interpreter),
             C::lle("Video", video),
             C::lle("Audio", "HuC6280 PSG"),
-            C::lle("I/O", "Pads and multitap"),
+            C::lle("I/O", "Pads, multitap, mouse and Memory Base 128"),
         ];
         if self.hardware().cd.is_some() {
             parts.push(C::hle("CD-ROM", "Drive with SCSI commands"));
@@ -360,8 +402,16 @@ impl System for PcEngineSystem {
                 "Multitap (5 players)",
                 hardware.port.has_multitap,
             ),
+            // A game that does not know the mouse sees all directions pressed.
+            MachineOption::new("mouse", "Mouse", hardware.port.mouse.port).per_game(),
+            MachineOption::new(
+                "memory_base",
+                "Memory Base 128",
+                hardware.port.memory_base.is_connected(),
+            ),
             MachineOption::new("backup", "Backup memory", hardware.has_backup).restarts(),
             MachineOption::new("cd_memory", "CD-ROM² memory", self.cd_memory).restarts(),
+            MachineOption::new("colors", "Colors", hardware.picture.colors),
         ]
     }
 
@@ -371,8 +421,11 @@ impl System for PcEngineSystem {
             "region" => self.set_region(parse(id, value)?),
             "pads" => self.set_pad_kind(parse(id, value)?),
             "multitap" => self.set_multitap(parse(id, value)?),
+            "mouse" => self.set_mouse(parse(id, value)?),
+            "memory_base" => self.set_memory_base(parse(id, value)?),
             "backup" => self.set_backup(parse(id, value)?),
             "cd_memory" => self.set_cd_memory(parse(id, value)?),
+            "colors" => self.set_colors(parse(id, value)?),
             _ => return Err(OptionError::unknown_option(id)),
         }
         Ok(())
@@ -413,6 +466,13 @@ impl System for PcEngineSystem {
                 required: false,
                 kind: MountKind::Save,
             },
+            MountPointInfo {
+                id: MEMORY_BASE.to_string(),
+                name: "Memory Base 128".to_string(),
+                extensions: extensions(&["mb128", "sav", "bin"]),
+                required: false,
+                kind: MountKind::Save,
+            },
         ]
     }
 
@@ -429,6 +489,11 @@ impl System for PcEngineSystem {
                     _ => hardware.backup.load(data),
                 }
                 self.has_save_file = true;
+            }
+            MEMORY_BASE => {
+                let memory = &mut self.hardware_mut().port.memory_base;
+                let loaded = memory.load(data);
+                loaded.ok_or(PcEngineError::MemoryBase(data.len()))?;
             }
             other => return Err(PcEngineError::InvalidMountPoint(other.to_string())),
         }
@@ -451,6 +516,7 @@ impl System for PcEngineSystem {
                 self.start_game();
             }
             SAVE_RAM => self.has_save_file = false,
+            MEMORY_BASE => self.hardware_mut().port.memory_base = MemoryBase::default(),
             other => return Err(PcEngineError::InvalidMountPoint(other.to_string())),
         }
         Ok(())
@@ -462,6 +528,7 @@ impl System for PcEngineSystem {
             SYSTEM_CARD => self.system_card.is_some(),
             DISC => self.hardware().disc.is_some(),
             SAVE_RAM => self.has_save_file,
+            MEMORY_BASE => self.memory_base().is_connected(),
             _ => false,
         }
     }
@@ -473,6 +540,10 @@ impl System for PcEngineSystem {
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
+        if mount_point_id == MEMORY_BASE {
+            let memory = self.memory_base();
+            return memory.is_modified().then(|| memory.data().into());
+        }
         if mount_point_id != SAVE_RAM {
             return None;
         }
@@ -488,7 +559,9 @@ impl System for PcEngineSystem {
     }
 
     fn mark_media_saved(&mut self, mount_point_id: &str) {
-        if mount_point_id == SAVE_RAM {
+        if mount_point_id == MEMORY_BASE {
+            self.hardware_mut().port.memory_base.mark_saved();
+        } else if mount_point_id == SAVE_RAM {
             let hardware = self.hardware_mut();
             hardware.backup.mark_saved();
             if let Some(card) = &mut hardware.card {

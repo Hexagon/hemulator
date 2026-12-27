@@ -183,6 +183,7 @@ impl Hardware {
             .map(|memory| Box::new(CdUnit::new(memory, disc.clone(), 0)));
         self.backup = old.backup;
         self.has_backup = old.has_backup;
+        self.picture.colors = old.picture.colors;
         self.port = old.port;
         self.port.reset();
         self.backup.reset();
@@ -213,10 +214,8 @@ impl Hardware {
         let mut picture = std::mem::take(&mut self.picture);
         picture.resume(&state.vce);
         // The user's settings stay as they are.
-        let mut port = state.port;
-        port.kind = self.port.kind;
-        port.has_multitap = self.port.has_multitap;
-        port.buttons = self.port.buttons;
+        let mut port = std::mem::take(&mut self.port);
+        port.restore(state.port);
         *self = Self {
             card: self.card.take(),
             is_system_card: self.is_system_card,
@@ -415,7 +414,7 @@ impl Hardware {
                 self.psg.write(address as u8, val);
             }
             3 => self.timer.write(address as u8, val),
-            4 => self.port.write(val),
+            4 => self.port.write(val, self.clock),
             5 => self.interrupts.write(address as u8, val),
             6 => {
                 self.backup.write_register(address, val);

@@ -29,6 +29,7 @@ pub enum SystemTileData {
     ColecoVision(ColecoVisionTileData),
     Vdp(VdpTileData),
     MegaDrive(MegaDriveTileData),
+    PcEngine(super::PcEngineTileData),
     SNES(SnesTileData),
     Atari2600(Atari2600TileData),
     Chip8(Chip8TileData),
@@ -2033,6 +2034,8 @@ impl TabManager {
                                 }
                             });
                         }
+                        // Has its own tab
+                        SystemTileData::PcEngine(_) => {}
                         SystemTileData::C64(_) => {
                             // C64 uses dedicated VIC-II / SID inspector tabs
                             ui.vertical_centered(|ui| {

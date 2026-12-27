@@ -791,8 +791,7 @@ impl EmulatorSystem {
     fn controller_ports(&self) -> usize {
         match self {
             EmulatorSystem::N64(_) | EmulatorSystem::Atari5200(_) => 4,
-            // TODO: The multitap has five, but there are bindings for four players
-            EmulatorSystem::PcEngine(_) => 4,
+            EmulatorSystem::PcEngine(_) => emu_pcengine::PADS,
             EmulatorSystem::NES(_)
             | EmulatorSystem::SNES(_)
             | EmulatorSystem::SMS(_)
@@ -4603,6 +4602,15 @@ fn main() {
                         });
                     egui_app.tab_manager.update_system_tile_data(tile_data);
                 }
+                EmulatorSystem::PcEngine(s) => {
+                    let chips = (0..).map_while(|n| s.video_memory(n));
+                    let chips = chips.map(|(vram, sprites)| (vram.to_vec(), sprites.to_vec()));
+                    let tile_data = egui_ui::SystemTileData::PcEngine(egui_ui::PcEngineTileData {
+                        chips: chips.collect(),
+                        colors: s.colors(),
+                    });
+                    egui_app.tab_manager.update_system_tile_data(tile_data);
+                }
                 EmulatorSystem::C64(s) => {
                     let info = s.debug_info();
                     let tile_data = egui_ui::SystemTileData::C64(egui_ui::C64InspectorData {
@@ -6029,7 +6037,8 @@ fn main() {
             was_emulation_active = false;
         }
 
-        // Mouse capture for the emulated mouse of the PC, C64 and MSX and for paddles and balls:
+        // Mouse capture for the emulated mouse of the PC, C64, MSX and PC Engine and for paddles
+        // and balls:
         // click the display to capture, Ctrl+F10 to release
         let has_mouse = match &sys {
             EmulatorSystem::PC(_) => true,
@@ -6037,6 +6046,7 @@ fn main() {
             EmulatorSystem::C64(s) => c64::uses_mouse(s),
             EmulatorSystem::MSX(s) => s.uses_mouse(),
             EmulatorSystem::Atari800(s) => s.uses_mouse(),
+            EmulatorSystem::PcEngine(s) => s.uses_mouse(),
             _ => false,
         };
         let mouse_allowed = egui_app.property_pane.mouse_enabled
@@ -6086,6 +6096,13 @@ fn main() {
                 msx_sys.move_mouse(x, y);
                 let [left, right, _] = egui_backend.mouse_buttons();
                 msx_sys.set_mouse_buttons(left, right);
+            } else if let EmulatorSystem::PcEngine(pce_sys) = &mut sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
+                pce_sys.move_mouse(x, y);
+                let [left, right, _] = egui_backend.mouse_buttons();
+                pce_sys.set_mouse_buttons(left, right);
             } else if let EmulatorSystem::Atari800(atari_sys) = &mut sys {
                 // Both paddles of a pair: one for each axis
                 let (dx, dy) = egui_backend.take_mouse_motion();
@@ -6111,6 +6128,8 @@ fn main() {
                 let [left, right, _] = egui_backend.mouse_buttons();
                 c64::apply_mouse(c64_sys, motion, [left, right], runtime_state.c64_input);
             }
+        } else if let EmulatorSystem::PcEngine(pce_sys) = &mut sys {
+            pce_sys.set_mouse_buttons(false, false);
         }
 
         // A light gun and the DS's pen point at the pointer, so the mouse stays free
