@@ -7,6 +7,7 @@
 pub mod archive;
 pub mod atari2600_input;
 pub mod c64;
+pub mod claims;
 pub mod display_filter;
 pub mod frame_pacing;
 pub mod hemu_project;

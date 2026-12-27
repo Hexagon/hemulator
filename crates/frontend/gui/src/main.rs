@@ -12,8 +12,8 @@ pub mod window_backend;
 use egui_ui::{EguiApp, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
-    archive, atari2600_input, c64, display_filter, frame_pacing, hemu_project, input, loader,
-    machine, media, new_pc, package, pc_presets, project, rom_detect,
+    archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
+    loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
     screenshot::save_screenshot,
     session::{Mounted, Stop},
     settings,
@@ -585,6 +585,11 @@ fn create_disk_image(
     else {
         return;
     };
+    if claims::Claim::new(&path).is_none() {
+        let message = format!("A machine uses {}", path.display());
+        egui_app.status_bar.set_error(message);
+        return;
+    }
     if let Err(e) = write_disk(&path, &image) {
         egui_app.status_bar.set_message(format!(
             "Error writing {}: {}",
@@ -1875,6 +1880,7 @@ fn main() {
                 egui_app.property_pane.mount_points = mount_points_info
                     .iter()
                     .map(|mp| MountPoint {
+                        built_in: (is_pc_system && mp.id == "BIOS").then_some("HemuBIOS"),
                         id: mp.id.clone(),
                         name: mp.name.clone(),
                         mounted_file: session.runtime.get_mount(&mp.id).map(|s| {

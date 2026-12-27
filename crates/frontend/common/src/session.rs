@@ -260,7 +260,7 @@ impl Session {
     /// itself before the machine or a medium is replaced. [`Self::update_files`] tells
     /// how it went.
     pub fn save_media(&mut self) {
-        let log = flush_disk_images(&mut self.sys, &self.runtime, None);
+        let log = flush_disk_images(&mut self.sys, &mut self.runtime, None);
         self.log.extend(log);
     }
 

@@ -1,9 +1,10 @@
 //! What the running machine was started from: its project, media and settings.
 
+use crate::claims::Claim;
 use crate::system::EmulatorSystem;
 use crate::{c64, display_filter, machine, project, settings, settings::Settings};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Runtime state for tracking currently loaded project and mounts
 pub struct RuntimeState {
@@ -27,6 +28,9 @@ pub struct RuntimeState {
     pub missing_mounts: BTreeMap<String, String>,
     /// Files that could not be saved while running
     pub failed_saves: HashSet<String>,
+    /// Files in `current_mounts` by mount point, with the right to write to them or None
+    /// if another machine has it
+    claims: HashMap<String, (String, Option<Claim>)>,
     /// The system reported an error, and the user has done nothing about it yet
     pub stopped: bool,
 }
@@ -42,6 +46,7 @@ impl RuntimeState {
             display_filter: None,
             missing_mounts: BTreeMap::new(),
             failed_saves: HashSet::new(),
+            claims: HashMap::new(),
             stopped: false,
         }
     }
@@ -51,7 +56,37 @@ impl RuntimeState {
         if !project::is_own_save(&path) {
             self.missing_mounts.remove(&mount_id);
         }
+        // The file has been read again, so it can be claimed again.
+        if !self.may_write(&mount_id) {
+            self.claims.remove(&mount_id);
+        }
         self.current_mounts.insert(mount_id, path);
+    }
+
+    /// Claim the files that have been mounted since the last call. Returns the mount
+    /// points whose file belongs to another machine.
+    pub fn claim_files(&mut self) -> Vec<String> {
+        let mounts = &self.current_mounts;
+        self.claims
+            .retain(|id, (path, _)| mounts.get(id) == Some(path));
+        let mut taken = Vec::new();
+        for (id, path) in mounts {
+            if !self.claims.contains_key(id) {
+                let claim = Claim::new(Path::new(path));
+                if claim.is_none() {
+                    taken.push(id.clone());
+                }
+                self.claims.insert(id.clone(), (path.clone(), claim));
+            }
+        }
+        taken
+    }
+
+    /// Whether what the machine writes to a mounted file is saved, after
+    /// [`Self::claim_files`]
+    pub fn may_write(&self, mount_id: &str) -> bool {
+        let claim = self.claims.get(mount_id);
+        claim.is_some_and(|(_, claim)| claim.is_some())
     }
 
     /// Forget the files of media that are no longer in the system.

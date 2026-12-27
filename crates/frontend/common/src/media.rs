@@ -5,7 +5,7 @@ use crate::save_state::{self, GameSaves};
 use crate::{archive, storage, EmulatorSystem, RuntimeState};
 use emu_core::disk_storage::DiskFile;
 use emu_core::printer::Document;
-use emu_core::System;
+use emu_core::{MountKind, System};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -52,6 +52,7 @@ impl MediaFiles {
         sync_save_ram(sys, rom_hash, runtime_state, &mut update);
         sync_n64_controller_paks(sys, rom_hash, runtime_state, &mut update);
         // After the files of a new game are attached
+        update.errors.extend(claim_files(sys, runtime_state));
         if self.last_save.elapsed() >= SAVE_INTERVAL {
             self.last_save = Instant::now();
             update.errors.extend(autosave_media(sys, runtime_state));
@@ -345,7 +346,7 @@ fn save_folder(
     now: bool,
 ) -> emu_pc::SyncReport {
     match sys {
-        EmulatorSystem::PC(pc) if runtime_state.get_mount(emu_pc::FOLDER_MOUNT).is_some() => {
+        EmulatorSystem::PC(pc) if runtime_state.may_write(emu_pc::FOLDER_MOUNT) => {
             pc.save_folder(now)
         }
         _ => Default::default(),
@@ -356,13 +357,13 @@ fn save_folder(
 /// the media are replaced and before the emulator exits.
 pub fn flush_disk_images(
     sys: &mut EmulatorSystem,
-    runtime_state: &RuntimeState,
+    runtime_state: &mut RuntimeState,
     only: Option<&str>,
 ) -> Vec<String> {
-    let mut log = Vec::new();
+    let mut log = claim_files(sys, runtime_state);
     log.extend(store_disk_pieces(sys, runtime_state).err());
     for mp in sys.mount_points() {
-        if only.is_some_and(|o| o != mp.id) {
+        if only.is_some_and(|o| o != mp.id) || !runtime_state.may_write(&mp.id) {
             continue;
         }
         if let Some(path) = runtime_state.get_mount(&mp.id) {
@@ -416,6 +417,30 @@ fn write_printout(folder: &Path, document: &Document) -> std::io::Result<PathBuf
             Err(e) => return Err(e),
         }
     }
+}
+
+/// Claim the files of new media. Returns what to tell about those that belong to another
+/// machine.
+fn claim_files(sys: &EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
+    let taken = runtime_state.claim_files();
+    if taken.is_empty() {
+        return Vec::new();
+    }
+    // Nothing writes to the others.
+    let points = sys.mount_points().into_iter();
+    let points = points.filter(|p| matches!(p.kind, MountKind::Disk | MountKind::Save));
+    points
+        .filter(|point| taken.contains(&point.id))
+        .map(|point| {
+            let path = runtime_state.get_mount(&point.id).map(Path::new);
+            let file = path.and_then(Path::file_name).unwrap_or_default();
+            format!(
+                "Changes to {} are not saved: another machine uses {}",
+                point.name,
+                file.to_string_lossy()
+            )
+        })
+        .collect()
 }
 
 /// Write one medium to its file if the guest has changed it. One from an archive
@@ -472,13 +497,13 @@ const SAVE_INTERVAL: Duration = Duration::from_secs(2);
 /// errors. A file that could not be written is tried again by
 /// [`flush_disk_images`] only.
 fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<String> {
-    let mut errors = Vec::new();
+    let mut errors = claim_files(sys, runtime_state);
     errors.extend(store_disk_pieces(sys, runtime_state).err());
     for mp in sys.mount_points() {
         let Some(path) = runtime_state.get_mount(&mp.id).cloned() else {
             continue;
         };
-        if runtime_state.failed_saves.contains(&path) {
+        if runtime_state.failed_saves.contains(&path) || !runtime_state.may_write(&mp.id) {
             continue;
         }
         if let Some(Err(e)) = save_medium(sys, &mp, Path::new(&path)) {
@@ -705,7 +730,7 @@ mod tests {
 
         // Mounting is not a guest write: nothing is flushed, the file is untouched
         sys.mount("FloppyA", &[0u8; 1_474_560]).unwrap();
-        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert!(flush_disk_images(&mut sys, &mut state, None).is_empty());
         assert_eq!(fs::read(&path).unwrap(), original);
 
         fs::remove_dir_all(&dir).unwrap();
@@ -748,11 +773,12 @@ mod tests {
         }
         let text = || fs::read_to_string(folder.join("a.txt")).unwrap();
         // It could write more
+        assert!(state.claim_files().is_empty());
         assert!(save_folder(&mut sys, &state, false).messages.is_empty());
         assert_eq!(text(), "empty");
         assert_eq!(save_folder(&mut sys, &state, false).messages.len(), 1);
         assert_eq!(text(), "SAVED");
-        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert!(flush_disk_images(&mut sys, &mut state, None).is_empty());
         assert!(sys.modified_media(id).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
@@ -856,7 +882,7 @@ mod tests {
         }));
         assert!(autosave_media(&mut sys, &mut state).is_empty());
         assert!(!has_unsaved_file(&sys, id));
-        assert!(flush_disk_images(&mut sys, &state, None).is_empty());
+        assert!(flush_disk_images(&mut sys, &mut state, None).is_empty());
         let mut end = [0; 5];
         let saved = DiskFile::open(&path).unwrap();
         assert!(emu_core::disk_storage::DiskStorage::read_at(
@@ -894,5 +920,40 @@ mod tests {
         assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
         assert!(sys.modified_media("FloppyA").is_none());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_one_machine_writes_to_a_disk() {
+        let dir = storage::test_dir("two-machines");
+        let path = dir.join("a.img");
+        fs::write(&path, vec![0; 368_640]).unwrap();
+        let start = || {
+            let mut sys = EmulatorSystem::PC(Box::default());
+            let mut state = RuntimeState::new();
+            insert(&mut sys, "FloppyA", &path).unwrap();
+            state.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+            let update = MediaFiles::new().update(&mut sys, None, &mut state);
+            (sys, state, update.errors)
+        };
+        let (_sys, first, errors) = start();
+        assert!(
+            first.may_write("FloppyA") && errors.is_empty(),
+            "{errors:?}"
+        );
+        let (mut sys, mut second, errors) = start();
+        assert!(!second.may_write("FloppyA"));
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("a.img"), "{errors:?}");
+        // Told once
+        let update = MediaFiles::new().update(&mut sys, None, &mut second);
+        assert!(update.errors.is_empty(), "{:?}", update.errors);
+        // Its contents are old when the first is gone, so it must be mounted again.
+        drop(first);
+        second.claim_files();
+        assert!(!second.may_write("FloppyA"));
+        second.set_mount("FloppyA".into(), path.to_string_lossy().into_owned());
+        second.claim_files();
+        assert!(second.may_write("FloppyA"));
+        fs::remove_dir_all(dir).unwrap();
     }
 }
