@@ -4,7 +4,7 @@ use super::theme::{self, icons};
 use crate::commands::Command;
 use crate::settings::SidePanel;
 use egui::{vec2, Align2, Button, FontId, Layout, Rect, Response, RichText, ScrollArea, Sense};
-use egui::{Role, Stroke, StrokeKind, Ui, WidgetInfo};
+use egui::{Role, Stroke, Ui, WidgetInfo};
 
 pub const WIDTH: f32 = 46.0;
 
@@ -27,17 +27,7 @@ fn view_button(ui: &mut Ui, icon: &str, name: &str, open: bool) -> Response {
         let line = Rect::from_min_size(rect.min, vec2(2.0, rect.height()));
         painter.rect_filled(line, 0.0, theme::ACCENT);
     }
-    focus_ring(ui, &response);
     response.on_hover_text(name)
-}
-
-/// Show which control the keys go to.
-fn focus_ring(ui: &Ui, response: &Response) {
-    if response.has_focus() {
-        let stroke = Stroke::new(1.0, theme::STRONG);
-        let kind = StrokeKind::Inside;
-        ui.painter().rect_stroke(response.rect, 0.0, stroke, kind);
-    }
 }
 
 /// Returns what the user picked.
@@ -114,7 +104,6 @@ pub fn section(ui: &mut Ui, open: &mut bool, name: &str, contents: impl FnOnce(&
         FontId::proportional(11.5),
         theme::STRONG,
     );
-    focus_ring(ui, &response);
     if *open {
         let margin = egui::Margin {
             left: 14,

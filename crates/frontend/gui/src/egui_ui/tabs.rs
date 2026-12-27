@@ -4064,7 +4064,7 @@ impl TabManager {
                                 let color = if i < data.sp as usize {
                                     egui::Color32::WHITE
                                 } else {
-                                    egui::Color32::DARK_GRAY // Dim unused stack entries
+                                    theme::DIM // Dim unused stack entries
                                 };
                                 ui.label(
                                     egui::RichText::new(format!("${:04X}", value))
@@ -4111,7 +4111,7 @@ impl TabManager {
                                     let color = if pressed {
                                         theme::GREEN // Green when pressed
                                     } else {
-                                        egui::Color32::from_rgb(60, 60, 60) // Gray when not pressed
+                                        theme::DIM // Gray when not pressed
                                     };
                                     ui.label(
                                         egui::RichText::new(text)
