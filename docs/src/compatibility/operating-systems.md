@@ -19,24 +19,24 @@ What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is
 
 <div class="os-overview">
 
-| Operating system | XT | AT | 486 with PCI | Pentium with PCI | Pentium with ACPI | Unrestricted |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|
-| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows for Workgroups 3.11** | – | ? | ? | ? | ? | ✅ |
-| **Windows 95 OSR2** | – | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 98 SE** | – | – | ? | ? | ? | 🟡 |
-| **Windows 2000** | – | – | – | ? | ? | ? |
-| **Windows XP** | – | – | – | ? | ? | ? |
-| **Small Linux 0.8.1** | – | ? | ? | ? | ? | ✅ |
-| **Debian 8** | – | – | – | ? | ✅ | ? |
-| **Tiny Core Linux 15** | – | – | ✅ | ✅ | ✅ | 🟡 |
-| **OpenBSD 7.8** | – | – | 🟡 | 🟡 | 🟡 | 🟡 |
-| **KolibriOS** | – | ? | ✅ | ✅ | ✅ | ✅ |
-| **ReactOS 0.4.15** | – | – | – | 🟡 | 🟡 | ❌ |
+| Operating system | XT | AT | 486 with PCI | Pentium with PCI | Pentium with ACPI | Pentium with 440FX | Unrestricted |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
+| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows for Workgroups 3.11** | – | ? | ? | ? | ? | ? | ✅ |
+| **Windows 95 OSR2** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 98 SE** | – | – | ? | ? | ? | ? | 🟡 |
+| **Windows 2000** | – | – | – | ? | ? | ? | ? |
+| **Windows XP** | – | – | – | ? | ? | ? | ? |
+| **Small Linux 0.8.1** | – | ? | ? | ? | ? | ? | ✅ |
+| **Debian 8** | – | – | – | ? | ✅ | ? | ? |
+| **Tiny Core Linux 15** | – | – | ✅ | ✅ | ✅ | ✅ | 🟡 |
+| **OpenBSD 7.8** | – | – | 🟡 | 🟡 | 🟡 | ? | 🟡 |
+| **KolibriOS** | – | ? | ✅ | ✅ | ✅ | ? | ✅ |
+| **ReactOS 0.4.15** | – | – | – | 🟡 | 🟡 | ? | ❌ |
 
 </div>
 
@@ -144,6 +144,23 @@ Pentium or Pentium MMX and up to 256 MB of memory. The type for the newest syste
 </div>
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1.
+
+## Pentium with 440FX
+
+Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The type for SeaBIOS instead of the built-in BIOS.
+
+<div class="os-list">
+
+| Operating system | Result | Version | Notes |
+|---|---|---|---|
+| FreeDOS 1.4 | ✅ Works | 0.0.48 | Starts from a floppy, also with SeaBIOS |
+| Windows 3.1 | ✅ Works | 0.0.48 | With SeaBIOS. An installation from another type starts to the Program Manager |
+| Windows 95 OSR2 | ✅ Works | 0.0.48 | With SeaBIOS. An installation from another type starts to the desktop and asks for the driver of the new disk controller. A new installation has not been tested |
+| Tiny Core Linux 15 | ✅ Works | 0.0.48 | With the network card, also with SeaBIOS: desktop from the CD |
+
+</div>
+
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
 
 ## Unrestricted
 

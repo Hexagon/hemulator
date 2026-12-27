@@ -151,8 +151,8 @@ impl PcBus {
         self.network_port = match (self.network_card.is_some(), self.network.card) {
             (true, NetworkCardType::Ne2000) => Some(PORTS.start),
             (true, NetworkCardType::Rtl8029) => {
-                let function =
-                    |pci: &emu_core::pci::PciBus| pci.function(crate::pci::NETWORK)?.bar(0);
+                let place = self.places().network;
+                let function = |pci: &emu_core::pci::PciBus| pci.function(place)?.bar(0);
                 self.pci.as_ref().and_then(function).map(|port| port as u16)
             }
             _ => None,
@@ -165,7 +165,10 @@ impl PcBus {
         match self.network.card {
             NetworkCardType::None => None,
             NetworkCardType::Ne2000 => Some(IRQ),
-            NetworkCardType::Rtl8029 => crate::pci::irq_of(self.pci.as_ref()?, crate::pci::NETWORK),
+            NetworkCardType::Rtl8029 => {
+                let places = self.places();
+                crate::pci::irq_of(self.pci.as_ref()?, places, places.network)
+            }
         }
     }
 
@@ -396,7 +399,7 @@ mod tests {
     /// Read and write the configuration space of the card for PCI
     fn config(sys: &mut PcSystem, register: u8) -> u8 {
         let bus = sys.cpu.bus_mut();
-        let function = u32::from(crate::pci::NETWORK) << 8;
+        let function = u32::from(crate::pci::COMMON_PLACES.network) << 8;
         bus.io_write_dword(0xCF8, 0x8000_0000 | function | u32::from(register & 0xFC));
         bus.io_read(0xCFC + u16::from(register & 3))
     }
@@ -475,23 +478,23 @@ mod tests {
         assert_eq!(requests(&mut sys), 0);
 
         // The system moves the ports
-        set_config(&mut sys, crate::pci::NETWORK, 0x11, 0xD0);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.network, 0x11, 0xD0);
         let bus = sys.cpu.bus_mut();
         assert_eq!(bus.io_read(0xC00A), 0xFF);
         assert_eq!(bus.io_read(0xD00A), 0x50);
         // Or turns them off
-        set_config(&mut sys, crate::pci::NETWORK, 0x04, 0x00);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.network, 0x04, 0x00);
         assert_eq!(sys.cpu.bus_mut().io_read(0xD00A), 0xFF);
-        set_config(&mut sys, crate::pci::NETWORK, 0x04, 0x01);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.network, 0x04, 0x01);
 
         // And connects the interrupt line of the slot to another interrupt
         send(&mut sys, 0xD000);
         assert_eq!(requests(&mut sys), 1 << 11);
-        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 5);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.isa_bridge, 0x62, 5);
         assert_eq!(requests(&mut sys), 1 << 5);
-        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 0x80);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.isa_bridge, 0x62, 0x80);
         assert_eq!(requests(&mut sys), 0);
-        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 10);
+        set_config(&mut sys, crate::pci::COMMON_PLACES.isa_bridge, 0x62, 10);
         assert_eq!(requests(&mut sys), 1 << 10);
 
         // After a reset it is as the BIOS left it
@@ -530,7 +533,11 @@ mod tests {
             assert_eq!(config(&mut sys, 0x00), 0xFF, "{card}");
             let bus = sys.cpu.bus_mut();
             assert_eq!([bus.io_read(0x4D0), bus.io_read(0x4D1)], [0, 0]);
-            let isa = bus.pci.as_ref().unwrap().function(crate::pci::ISA_BRIDGE);
+            let isa = bus
+                .pci
+                .as_ref()
+                .unwrap()
+                .function(crate::pci::COMMON_PLACES.isa_bridge);
             let lines: Vec<u8> = (0x60..0x64).map(|r| isa.unwrap().read(r)).collect();
             assert_eq!(lines, [0x80; 4], "{card}");
         }

@@ -16,6 +16,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. `Cpu8086::run` uses the host's own floating point for common instructions when the result and the exceptions are the same (`x87/host.rs`). MMX on the Pentium MMX shares its registers
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
+- ✅ **Another BIOS** - A file in the slot `BIOS` replaces the built-in one, see [External BIOS](#external-bios)
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
 - ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
 - ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
@@ -29,7 +30,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file every 2 seconds, on eject, when another image is mounted, when switching system/project and on exit
 - ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-127 GB with MBR and an active FAT16 (up to 2 GB) or FAT32 partition, FAT12 floppies
 - ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
-- ✅ **Machine types** (`machine.rs`) - XT, AT, 486 with PCI, Pentium with PCI and Pentium with ACPI decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). `Unrestricted` is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
+- ✅ **Machine types** (`machine.rs`) - XT, AT, 486 with PCI, Pentium with PCI, Pentium with ACPI and Pentium with 440FX decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). `Unrestricted` is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
 - ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
@@ -145,6 +146,7 @@ correctly. `VideoAdapterType` selects the adapter.
 - `acpi.rs`: the ACPI 1.0 tables of the type Pentium with ACPI, at the end of the
   memory, and the registers of its PIIX4 (`emu_core::piix4_power`). The motherboard
   is described in `acpi_dsdt.asl`; compile it to `acpi_dsdt.aml` after a change.
+- `external_bios.rs`, `shadow.rs`: see [External BIOS](#external-bios).
 - `apm.rs`: Advanced Power Management 1.2. A PC that is turned off stays off until
   it is reset.
 - CPU writes are also mirrored into the flat buffer so text-reading tools
@@ -443,6 +445,31 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 - More complete DOS compatibility
 - Sound devices for the parallel port (Covox, Disney Sound Source)
 
+## External BIOS
+
+The built-in BIOS is a ROM of stubs whose trap opcodes (`F1 nn`) run services in
+Rust. It only works in this emulator. A file in the slot `BIOS` is x86 code that
+does everything through the hardware, so with one (`PcBus::external_bios`):
+
+- No interrupt is answered by the emulator, and trap opcodes only work in the video
+  ROM. The start screen and the early loading of the boot sector are left out.
+- The file (up to 256 KB) ends at 1 MB, and is also at the end of the 4 GB.
+- The shadow memory registers of the host bridge work (`shadow.rs`). With the
+  built-in BIOS they are only stored, as before.
+- EGA, VGA and SVGA have an option ROM at C0000h whose stubs lead to the services
+  of `vga_int10.rs`. On the PCI bus it is also in the expansion ROM register of the
+  adapter, for a BIOS that copies it to shadow memory. A file that has an option ROM
+  of its own at C0000h keeps it.
+- The clock memory has the memory size and the boot order that a setup program would
+  have stored.
+
+SeaBIOS only unlocks the shadow memory of chipsets it knows, by host bridge. The type
+Pentium with 440FX has that host bridge (8086h:1237h), the PIIX3 as device 1 and the
+interrupt routing of the reference board. The other types keep their identities.
+
+Known not to work: the BIOS of Bochs. It starts the floppy drive without a seek, which
+only its own controller allows.
+
 ## Contributing
 
 When adding PC features:
@@ -458,6 +485,9 @@ When adding PC features:
 - **Sound Blaster Series Hardware Programming Guide**, second edition (Creative Labs, 1996), and the [disassembled firmware of DSP 2.02](https://github.com/schlae/sb-firmware) for ADPCM
 - **SoundFont Technical Specification** 2.04 and **General MIDI System Level 1**, for the synthesizer
 - **[GLaBIOS](https://github.com/640-KB/GLaBIOS)**: the source of an open BIOS for the XT, for the 8255, the reset of the keyboard and the memory refresh
+- **Intel 440FX PCIset** data sheet (82441FX PMC, 290549): the registers 59h-5Fh of the shadow memory, `shadow.rs`
+- **PCI Local Bus Specification** 2.1, 6.3 (expansion ROMs), and **Plug and Play BIOS Specification** 1.0A: `external_bios.rs`
+- **[SeaBIOS](https://www.seabios.org/)** 1.16.3: the BIOS that the type Pentium with 440FX is tested with
 - **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`
 - **PCI IRQ Routing Table Specification** 1.0 (Microsoft), **Standard BIOS 32-bit Service Directory Proposal** 0.4 (Phoenix) and **System Management BIOS Reference Specification** 2.1 (DMTF): `bios_tables.rs`
 - **BIOS Enhanced Disk Drive Specification** 1.1 and 3.0 (Phoenix): INT 13h from 41h

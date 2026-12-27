@@ -22,7 +22,7 @@
 
 use crate::cpu::PcCpu;
 use crate::machine::Hardware;
-use crate::pci::{IRQ_SLOTS, ISA_BRIDGE};
+use crate::pci::{places, Places};
 use emu_core::cpu_8086::CpuModel;
 
 const ROM: u32 = 0xF_0000;
@@ -81,7 +81,7 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
         debug_assert!(place.iter().all(|byte| *byte == 0));
         place.copy_from_slice(table);
     };
-    put(ROUTING_TABLE, &routing_table(pci_irqs));
+    put(ROUTING_TABLE, &routing_table(pci_irqs, places(hardware)));
 
     let mut directory = b"_32_".to_vec();
     directory.extend((ROM + DIRECTORY_ENTRY as u32).to_le_bytes());
@@ -110,29 +110,33 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
 }
 
 /// The slots and the interrupts that the PIIX can give them, a set of bits
-pub fn routing_entries(pci_irqs: u16) -> Vec<u8> {
-    let entries = IRQ_SLOTS.iter().enumerate().flat_map(|(slot, device)| {
-        let mut entry = vec![0, device << 3];
-        for pin in 0..4 {
-            // The pins are shifted by one from slot to slot, so that cards
-            // which all use pin A get different interrupts.
-            entry.push(0x60 + (pin + slot as u8) % 4);
-            entry.extend(pci_irqs.to_le_bytes());
-        }
-        // The first is on the motherboard
-        entry.extend([slot as u8, 0]);
-        entry
-    });
+pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
+    let entries = places
+        .irq_slots
+        .iter()
+        .enumerate()
+        .flat_map(|(slot, device)| {
+            let mut entry = vec![0, device << 3];
+            for pin in 0..4 {
+                // The pins are shifted by one from slot to slot, so that cards
+                // which all use pin A get different interrupts.
+                entry.push(places.irq_register(slot, pin));
+                entry.extend(pci_irqs.to_le_bytes());
+            }
+            // The first is on the motherboard
+            entry.extend([slot as u8, 0]);
+            entry
+        });
     entries.collect()
 }
 
-fn routing_table(pci_irqs: u16) -> Vec<u8> {
-    let entries = routing_entries(pci_irqs);
+fn routing_table(pci_irqs: u16, places: &Places) -> Vec<u8> {
+    let entries = routing_entries(pci_irqs, places);
     let mut table = b"$PIR\x00\x01".to_vec();
     table.extend((32 + entries.len() as u16).to_le_bytes());
     // Bus and function of the interrupt router, no interrupts for PCI alone, and
     // the chip that it is compatible with
-    table.extend([0, ISA_BRIDGE, 0, 0, 0x86, 0x80, 0x00, 0x70]);
+    table.extend([0, places.isa_bridge, 0, 0, 0x86, 0x80, 0x00, 0x70]);
     table.resize(32, 0);
     table.extend(entries);
     set_checksum(&mut table, 31);

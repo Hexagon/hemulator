@@ -20,6 +20,7 @@ mod debugger; // PC debugger implementation
 mod disk;
 mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
+mod external_bios; // A BIOS from a file, and the ROM of the video adapter for it
 mod font; // Fonts of the video adapters
 mod keyboard;
 mod machine; // Types of machines: what is on the motherboard and in the BIOS
@@ -31,6 +32,7 @@ mod network; // The network card and its router
 mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
+mod shadow; // RAM behind the ROMs
 mod shared_folder; // A folder of the host as a hard disk
 #[cfg(test)]
 mod smoke_tests;
@@ -344,7 +346,7 @@ impl PcSystem {
         next.set_network(self.cpu.bus().network().clone());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
-            next.cpu.bus_mut().load_bios(&bios);
+            next.cpu.bus_mut().load_external_bios(&bios);
             next.custom_bios = Some(bios);
         }
         let hard_drives = next.cpu.bus().hard_drive_count();
@@ -1087,6 +1089,14 @@ impl System for PcSystem {
         let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / FRAME_RATE_HZ) as u32;
         let cpu_hz = (cpu_speed_mhz * 1_000_000.0) as u64;
 
+        // A BIOS from a file has a start of its own.
+        if !self.boot_started && self.custom_bios.is_some() {
+            self.boot_started = true;
+            self.boot_delay_frames = 0;
+            let has_fpu = self.cpu.cpu.has_fpu();
+            self.cpu.bus_mut().prepare_for_external_bios(has_fpu);
+        }
+
         // Boot delay: Wait at POST screen for 5 seconds before loading boot sector
         if !self.boot_started && self.boot_delay_frames > 0 {
             // Check for ESC key to abort boot
@@ -1574,7 +1584,7 @@ impl System for PcSystem {
                 if data.is_empty() {
                     return Err(PcError::InvalidExecutable);
                 }
-                self.cpu.bus_mut().load_bios(data);
+                self.cpu.bus_mut().load_external_bios(data);
                 self.custom_bios = Some(data.to_vec());
                 Ok(())
             }
@@ -1635,7 +1645,7 @@ impl System for PcSystem {
                 let hardware = self.cpu.bus().hardware();
                 let irqs = self.cpu.bus().pci_irqs();
                 let bios = Self::built_in_bios(hardware, self.cpu_model(), self.memory_kb(), irqs);
-                self.cpu.bus_mut().load_bios(&bios);
+                self.cpu.bus_mut().load_built_in_bios(&bios);
                 self.custom_bios = None;
                 Ok(())
             }

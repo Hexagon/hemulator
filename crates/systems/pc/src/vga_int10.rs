@@ -52,9 +52,40 @@ impl PcCpu {
     /// Record a port access for a possible CPU replay (see
     /// [`crate::bios_io`]); a no-op unless a V86 call is being recorded
     pub(crate) fn vga_log(&mut self, op: IoOp) {
+        let op = op.with_rom_at(|offset| self.video_rom_place(offset));
         if let Some(log) = &mut self.vga_port_log {
             log.push(op);
         }
+    }
+
+    /// Segment and offset of something in the ROM that the functions for the
+    /// video adapter use. `offset` is its place in the built-in BIOS.
+    fn video_rom_place(&self, offset: u16) -> (u16, u16) {
+        if self.cpu.memory.external_bios.is_some() {
+            crate::external_bios::video_rom_place(offset)
+        } else {
+            (vga_bios::ROM_SEGMENT, offset)
+        }
+    }
+
+    /// The same as a far pointer
+    pub(crate) fn video_rom_pointer(&self, offset: u16) -> u32 {
+        let (segment, offset) = self.video_rom_place(offset);
+        (segment as u32) << 16 | offset as u32
+    }
+
+    /// Set up the video adapter when a BIOS from a file calls its ROM
+    pub(crate) fn start_video_rom(&mut self) {
+        use crate::external_bios::{VIDEO_ENTRY, VIDEO_ROM_SEGMENT};
+        // The INT 10h of the BIOS stays there for others, as with real adapters
+        for at in 0..4 {
+            let byte = self.mem_read(0x10 * 4 + at);
+            self.mem_write(0x42 * 4 + at, byte);
+        }
+        self.set_interrupt_vector(0x10, VIDEO_ROM_SEGMENT, VIDEO_ENTRY);
+        let (segment, font) = self.video_rom_place(FONT_8X8_OFFSET);
+        self.set_interrupt_vector(0x1F, segment, font + 0x400);
+        self.vga_set_mode(0x03);
     }
 
     /// Write CRTC register `i` (index/data word at 3x4h)
@@ -445,8 +476,8 @@ impl PcCpu {
             16 => FONT_8X16_OFFSET,
             _ => FONT_8X8_OFFSET,
         };
-        self.set_bda_word(0x43 * 4, font);
-        self.set_bda_word(0x43 * 4 + 2, 0xF000);
+        let (segment, font) = self.video_rom_place(font);
+        self.set_interrupt_vector(0x43, segment, font);
         if info.text {
             self.vga_set_crtc(0x0A, start);
             self.vga_set_crtc(0x0B, end);
@@ -1020,9 +1051,9 @@ impl PcCpu {
             0x21..=0x24 => {
                 // Graphics font for INT 43h
                 let (seg, off) = match al {
-                    0x22 => (0xF000, FONT_8X14_OFFSET),
-                    0x23 => (0xF000, FONT_8X8_OFFSET),
-                    0x24 => (0xF000, FONT_8X16_OFFSET),
+                    0x22 => self.video_rom_place(FONT_8X14_OFFSET),
+                    0x23 => self.video_rom_place(FONT_8X8_OFFSET),
+                    0x24 => self.video_rom_place(FONT_8X16_OFFSET),
                     _ => (self.cpu.es, self.cpu.bp as u16),
                 };
                 self.set_bda_word(0x43 * 4, off);
@@ -1040,10 +1071,10 @@ impl PcCpu {
                 let (seg, off) = match self.bh() {
                     0 => (self.bda_word(0x1F * 4 + 2), self.bda_word(0x1F * 4)),
                     1 => (self.bda_word(0x43 * 4 + 2), self.bda_word(0x43 * 4)),
-                    2 | 5 => (0xF000, FONT_8X14_OFFSET),
-                    3 => (0xF000, FONT_8X8_OFFSET),
-                    4 => (0xF000, FONT_8X8_OFFSET + 0x400),
-                    _ => (0xF000, FONT_8X16_OFFSET),
+                    2 | 5 => self.video_rom_place(FONT_8X14_OFFSET),
+                    3 => self.video_rom_place(FONT_8X8_OFFSET),
+                    4 => self.video_rom_place(FONT_8X8_OFFSET + 0x400),
+                    _ => self.video_rom_place(FONT_8X16_OFFSET),
                 };
                 self.cpu.es = seg;
                 self.cpu.bp = off as u32;

@@ -103,6 +103,12 @@
         "note": "Starts from a floppy",
         "reports": []
       },
+      "Pentium with 440FX": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "Starts from a floppy, also with SeaBIOS",
+        "reports": []
+      },
       "Unrestricted": {
         "status": "works",
         "version": "0.0.39",
@@ -140,6 +146,12 @@
         "status": "works",
         "version": "0.0.46",
         "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "Pentium with 440FX": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "With SeaBIOS. An installation from another type starts to the Program Manager",
         "reports": []
       },
       "Unrestricted": {
@@ -194,6 +206,12 @@
         "status": "works",
         "version": "0.0.46",
         "note": "A new installation works. One that is moved here from another type needs a [repair](../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)",
+        "reports": []
+      },
+      "Pentium with 440FX": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "With SeaBIOS. An installation from another type starts to the desktop and asks for the driver of the new disk controller. A new installation has not been tested",
         "reports": []
       },
       "Unrestricted": {
@@ -296,6 +314,12 @@
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the CD or the hard disk, with network card, and turns the PC off",
+        "reports": []
+      },
+      "Pentium with 440FX": {
+        "status": "works",
+        "version": "0.0.48",
+        "note": "With the network card, also with SeaBIOS: desktop from the CD",
         "reports": []
       },
       "Unrestricted": {

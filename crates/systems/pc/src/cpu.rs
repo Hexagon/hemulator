@@ -370,7 +370,8 @@ impl PcCpu {
             // such as EMM386 or Windows reflecting INT nn into the IVT)
             // reach the same ROM traps; no INT interception here, the
             // monitor owns INT n
-            if self.cpu.in_v86_mode() && self.cpu.cs == 0xF000 && !self.cpu.is_halted() {
+            if self.cpu.in_v86_mode() && self.cpu.cs == self.trap_segment() && !self.cpu.is_halted()
+            {
                 let lin = self.cpu.code_linear_address();
                 if self.mem_read(lin) == crate::bios::HLE_TRAP_OPCODE {
                     let trap = self.mem_read(lin.wrapping_add(1));
@@ -392,7 +393,10 @@ impl PcCpu {
         let opcode = self.mem_read(physical_addr);
 
         // BIOS HLE trap (F1 nn) inside the ROM
-        if cs == 0xF000 && opcode == crate::bios::HLE_TRAP_OPCODE && !self.cpu.is_halted() {
+        if cs == self.trap_segment()
+            && opcode == crate::bios::HLE_TRAP_OPCODE
+            && !self.cpu.is_halted()
+        {
             let trap = self.mem_read(physical_addr + 1);
             return self.hle_trap(trap, ip as u16);
         }
@@ -425,7 +429,8 @@ impl PcCpu {
         // Handle INT instructions
         // We intercept INTs and handle them in Rust, but we must properly simulate
         // the CPU's INT behavior: push FLAGS/CS/IP, clear IF/TF
-        if opcode == 0xCD {
+        // A BIOS from a file does all of it by itself.
+        if opcode == 0xCD && self.cpu.memory.external_bios.is_none() {
             // This is an INT instruction, check the interrupt number
             let int_num = self.mem_read(physical_addr + 1);
 
@@ -482,6 +487,16 @@ impl PcCpu {
 
         // Execute normally
         self.cpu.step()
+    }
+
+    /// The segment of the ROM that calls into the emulator: the built-in BIOS,
+    /// or the ROM of the video adapter when the BIOS is from a file
+    fn trap_segment(&self) -> u16 {
+        if self.cpu.memory.external_bios.is_some() {
+            crate::external_bios::VIDEO_ROM_SEGMENT
+        } else {
+            0xF000
+        }
     }
 
     /// Run the Rust implementation of interrupt service `int_num`.
@@ -638,7 +653,17 @@ impl PcCpu {
     fn hle_trap(&mut self, trap: u8, ip: u16) -> u32 {
         use crate::bios::*;
         self.used_bios = true;
+        let has_external_bios = self.cpu.memory.external_bios.is_some();
         match trap {
+            crate::external_bios::TRAP_VIDEO_START if has_external_bios => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                self.start_video_rom();
+                100
+            }
+            // An INT1 in an adapter ROM of a file
+            _ if has_external_bios && (trap, ip) != (0x10, crate::external_bios::VIDEO_ENTRY) => {
+                self.cpu.step()
+            }
             TRAP_POST => {
                 self.cpu.ip = ip.wrapping_add(2) as u32;
                 self.bios_post();
@@ -681,7 +706,10 @@ impl PcCpu {
                 self.cpu.memory.update_irq_lines();
                 20
             }
-            n if ip == service_stub(n) || (n == 0x13 && ip == MOTOR_ON_STUB) => {
+            n if has_external_bios
+                || ip == service_stub(n)
+                || (n == 0x13 && ip == MOTOR_ON_STUB) =>
+            {
                 self.hle_from_stub = true;
                 let cycles = self.firmware_call(|bios| {
                     if bios.stack_is_missing() {
@@ -691,7 +719,9 @@ impl PcCpu {
                         bios.cpu.ip = ip.wrapping_add(2) as u32;
                         2
                     });
-                    if bios.cpu.cs == 0xF000 && bios.cpu.ip == ip.wrapping_add(2) as u32 {
+                    if bios.cpu.cs == bios.trap_segment()
+                        && bios.cpu.ip == ip.wrapping_add(2) as u32
+                    {
                         // Return the service's status flags through the caller's
                         // FLAGS image; the stub's IRET restores IF/TF/DF.
                         const STATUS: u16 = 0x08D5; // OF SF ZF AF PF CF

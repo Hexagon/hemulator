@@ -194,6 +194,22 @@ pub enum IoOp {
 }
 
 impl IoOp {
+    /// The same access with what it reads from the ROM of the built-in BIOS
+    /// somewhere else: `place` turns an offset into a segment and an offset.
+    pub fn with_rom_at(mut self, place: impl Fn(u16) -> (u16, u16)) -> Self {
+        match &mut self {
+            Self::OutBytes { seg, off, .. }
+            | Self::OutWords { seg, off, .. }
+            | Self::Copy {
+                src_seg: seg,
+                src_off: off,
+                ..
+            } if *seg == crate::vga_bios::ROM_SEGMENT => (*seg, *off) = place(*off),
+            _ => {}
+        }
+        self
+    }
+
     /// Port and access size of the port accesses this operation performs
     /// (blocks repeat one port); `None` for memory operations
     pub fn port_access(&self) -> Option<(u16, u32)> {
