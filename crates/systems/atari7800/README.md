@@ -62,7 +62,10 @@ The numbers are measured on the [MiSTer core](https://github.com/MiSTer-devel/At
 whose MARIA is made from the chip's schematics, simulated with Verilator:
 
 - **DMA**: the time is the same in 2,904 lines with random display lists, holes and
-  all. The pictures differ in one case, see Known Limitations.
+  all.
+- **Overlong lines**: with random display lists that mostly take more than a line,
+  all 136,800 lines are equal. The byte that MARIA reads when the time is up is drawn
+  in the next line.
 - **CPU**: in random programs with DMA, WSYNC, interrupts, slow cycles and the RIOT
   timer, every cycle comes at the same clock.
 - **Programs**: 34 [7800basic](https://github.com/7800-devtools/7800basic) samples and
@@ -120,7 +123,6 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 - The High Score Cart is only tested with a program made for it, not with the original ROM
 - Only joysticks; no light gun, paddles, trackball, keypad or driving controller
 - No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
-- When MARIA runs out of time, the byte it reads at that moment lands in the line buffer after the right one. Here it is lost
 - The value of a RIOT register is read after DMA if DMA delays the read. The MiSTer core returns the last byte on the bus; which one is right is not known
 - The border at the sides of the picture, and its color (CTRL bit 3), are not shown
 

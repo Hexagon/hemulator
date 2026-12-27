@@ -48,8 +48,11 @@ const FIRST_DMA_START: u16 = 48;
 /// read by the first of these clocks, and the CPU gets the bus back at the
 /// second. Both are counted from the start of the line in which DMA began, and
 /// lie in the next one.
-const DRAW_LIMIT: u16 = 466;
+const DRAW_LIMIT: u16 = 467;
 const DMA_LIMIT: u16 = 463;
+/// The byte that MARIA is reading at the cut-off is still drawn, but in the line
+/// buffer after the right one. It has been read by this clock.
+const LATE_LIMIT: u16 = DRAW_LIMIT + GRAPHICS_READ;
 
 /// Clocks that DMA takes
 const STARTUP: u16 = 16;
@@ -132,6 +135,14 @@ impl Standard {
 /// color 0 is the background.
 type LineBuffer = Vec<u8>;
 
+/// A byte of graphics that came too late for its line
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+struct LateByte {
+    data: u8,
+    x: u8,
+    palette: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Maria {
     standard: Standard,
@@ -170,6 +181,10 @@ pub struct Maria {
     shown: LineBuffer,
     #[serde(with = "blob")]
     filled: LineBuffer,
+    /// MARIA was reading this byte when the line buffers changed places. It goes
+    /// into the next line.
+    #[serde(default)]
+    late_byte: Option<LateByte>,
     /// Pixels of the current line that have been made
     pixels_done: u16,
     /// Color numbers of the picture
@@ -200,6 +215,7 @@ impl Maria {
             nmi_clock: 0,
             shown: vec![0; CELLS],
             filled: vec![0; CELLS],
+            late_byte: None,
             pixels_done: 0,
             frame: vec![0; LINE_WIDTH * standard.height()],
         }
@@ -328,6 +344,14 @@ impl Maria {
         self.nmi_clock = self.nmi_clock.saturating_sub(LINE_CLOCKS);
         std::mem::swap(&mut self.shown, &mut self.filled);
         self.filled.fill(0);
+        if let Some(LateByte {
+            data,
+            mut x,
+            palette,
+        }) = self.late_byte.take()
+        {
+            self.draw_byte(data, &mut x, palette);
+        }
         self.line += 1;
         if self.line == self.standard.lines() {
             self.line = 0;
@@ -423,10 +447,14 @@ impl Maria {
                 graphics = graphics.wrapping_add(line_offset);
                 for byte in 0..bytes {
                     clock += GRAPHICS_READ;
+                    let addr = graphics.wrapping_add(byte);
                     if clock > DRAW_LIMIT {
+                        if clock <= LATE_LIMIT && !self.in_hole(addr) {
+                            let data = read(addr);
+                            self.late_byte = Some(LateByte { data, x, palette });
+                        }
                         break 'object;
                     }
-                    let addr = graphics.wrapping_add(byte);
                     if !self.in_hole(addr) {
                         self.draw_byte(read(addr), &mut x, palette);
                     } else if byte == bytes - 1 {
@@ -744,6 +772,30 @@ mod tests {
         assert!(b.maria.stops_cpu(false));
         b.run_to(51, 16);
         assert!(!b.maria.stops_cpu(false));
+    }
+
+    #[test]
+    fn the_byte_at_the_cut_off_lands_in_the_next_line() {
+        let mut b = Bench::new(0x40, 0);
+        // Four objects of 31 transparent bytes take until clock 34 + 16 + 4 x (8 + 31 x 3)
+        // = 454. The bytes of the fifth are read by 465, 468 and 471.
+        for i in 0..4 {
+            b.ram[LIST as usize + 4 * i..][..4].copy_from_slice(&[0, 1, 0x40, 0]);
+        }
+        b.ram[LIST as usize + 16..][..4].copy_from_slice(&[0, 1, 0x50, 10]);
+        b.ram[0x5000..0x5020].fill(0x55);
+        // Only this line has the long list
+        b.ram[0x1A00..0x1A02].fill(0);
+        for zone in 0..80 {
+            b.ram[0x1801 + zone * 3] = if zone == 20 { 0x19 } else { 0x1A };
+        }
+        // Zone n is built in line 17 + n and shown in the next. One byte is in time.
+        let colors =
+            |row: Vec<u8>| -> Vec<usize> { (0..row.len()).filter(|&x| row[x] == 0x41).collect() };
+        assert_eq!(colors(b.pixels(38, 60)), (20..28).collect::<Vec<_>>());
+        // The next one is a line late, at its own place.
+        assert_eq!(colors(b.pixels(39, 60)), (28..36).collect::<Vec<_>>());
+        assert!(colors(b.pixels(40, 60)).is_empty());
     }
 
     #[test]
