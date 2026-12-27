@@ -69,7 +69,7 @@ If a game still has problems after this, please send a [game report](https://git
 
 ### Emulation stops or the program closes
 - **Emulation stopped: ...** in the status bar means that the emulated system could not go on. It is tried again after a reset, a loaded state or another game
-- If the program itself fails, a message says so and the details are added to `crash.log` in the data folder (**Help → Open Data Folder**). Please attach it when you report the problem
+- If a fault in Hemulator stops a machine, the status bar says so, and you can start the machine again. If the whole program fails, a message window says so. In both cases the details are added to `crash.log` in the data folder (**Help → Open Data Folder**). Please attach it when you report the problem
 
 ### Performance issues
 - Turn off the display filter (View → Filters → None)

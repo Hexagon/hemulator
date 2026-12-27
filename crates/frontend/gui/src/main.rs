@@ -18,7 +18,7 @@ use emu_frontend::{
     session::{Mounted, Stop},
     settings,
     slots::*,
-    storage, EmulatorSystem, Session,
+    storage, EmulatorSystem, Runner, Session,
 };
 use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
@@ -1652,18 +1652,26 @@ fn main() {
     }
 
     let audio = audio_out::AudioQueue::new();
+    let audio_queue = audio.clone();
     audio.set_volume(if settings.muted { 0 } else { settings.volume });
     let _stream = open_audio(&audio);
     crash::show_messages();
+
+    session.benchmark = cli_args.benchmark;
+    let runner = Runner::start(session, move |system, samples, frames| {
+        audio_queue.push_frame_samples(samples, frames, audio_out::system_gain(system));
+    });
+    let runner = runner.unwrap_or_else(|e| {
+        eprintln!("Failed to start a thread for the machine: {e}");
+        std::process::exit(1);
+    });
 
     let mut last_frame = Instant::now();
     let mut idle = frame_pacing::Idle::default();
     idle.wake();
 
     // FPS tracking. The FPS shown is emulated frames per second (60 = full
-    // speed for NTSC systems). When the host is slower than real time the
-    // loop runs several emulated frames per presented frame, so the
-    // presented rate would understate the emulation speed.
+    // speed for NTSC systems), which is not how often the window is drawn.
     let mut current_fps = 0.0; // Emulated FPS, 0 while nothing runs
     let mut fps_window_start = Instant::now();
     let mut fps_window_emulated: usize = 0;
@@ -1696,8 +1704,52 @@ fn main() {
     let mut file_job: Option<FileJob> = None;
     let mut imported_project = None;
 
+    let mut stopped = false; // By an error
+
     // Main event loop with egui
     loop {
+        // The machine stands still until the window is drawn.
+        let mut borrowed = runner.lock();
+        let session = &mut *borrowed;
+
+        let news = runner.news();
+        if let Some((picture, pixel_aspect)) = news.picture {
+            egui_app.screen.show(picture, pixel_aspect);
+        }
+        fps_window_emulated += news.frames;
+        for line in news.log {
+            if cli_args.no_gui {
+                println!("{line}");
+            }
+            egui_app.tab_manager.add_log(line);
+        }
+        for error in news.errors {
+            egui_app.tab_manager.add_log(error.clone());
+            egui_app.status_bar.set_error(error);
+        }
+        match news.stop {
+            Some(Stop::Breakpoint(stop)) => {
+                settings.emulation_speed = 0.0;
+                egui_app.property_pane.emulation_speed_percent = 0;
+                egui_app.status_bar.set_message(format!("Paused at {stop}"));
+            }
+            Some(Stop::Error(message)) => show_stop(message, &mut egui_app),
+            None if news.frames > 0 && session.sys.is_off() => {
+                let message = "The PC is off. Reset starts it";
+                egui_app.status_bar.set_message(message.to_string());
+            }
+            None => {}
+        }
+        if let Some(crash) = news.crash {
+            let log = storage::data_dir().join(crash::LOG);
+            egui_app
+                .tab_manager
+                .add_log(format!("Details are in {}", log.display()));
+            egui_app.screen.clear();
+            show_stop(crash, &mut egui_app);
+            stopped = true;
+        }
+
         if let Some(job) = file_job.take() {
             let (result, closed) = job.wait(&mut egui_backend, &mut egui_app, &settings);
             match result {
@@ -1723,19 +1775,7 @@ fn main() {
             session.rest();
         }
 
-        // Save files of the game, and what it has written
-        let update = session.update_files();
-        for line in update.log {
-            if cli_args.no_gui {
-                println!("{line}");
-            }
-            egui_app.tab_manager.add_log(line);
-        }
-        for error in update.errors {
-            egui_app.tab_manager.add_log(error.clone());
-            egui_app.status_bar.set_error(error);
-        }
-        if update.saved {
+        if news.saved {
             // The window comes back in the size the user gave it. That of an open
             // project belongs to the project.
             let window_size = egui_backend.get_size();
@@ -1923,7 +1963,7 @@ fn main() {
 
         if refresh_inspector {
             let address = egui_app.tab_manager.memory_view_address;
-            let snapshot = Snapshot::of(&session, address);
+            let snapshot = Snapshot::of(session, address);
             egui_app.tab_manager.show_snapshot(snapshot);
         }
 
@@ -2025,7 +2065,7 @@ fn main() {
                                 }
                                 _ => format!("Created new {} system", system.name()),
                             };
-                            show_new_machine(&mut egui_app, &session, message);
+                            show_new_machine(&mut egui_app, session, message);
                         }
                         None => egui_app
                             .status_bar
@@ -2127,7 +2167,7 @@ fn main() {
                 Command::Step => {
                     // Step one frame when paused
                     if session.loaded && settings.emulation_speed == 0.0 {
-                        step_one_frame(&mut session, &mut egui_app);
+                        step_one_frame(session, &mut egui_app);
                     }
                 }
                 Command::SaveState(slot) => {
@@ -2198,7 +2238,7 @@ fn main() {
                                 .status_bar
                                 .set_message("Cartridge ejected".to_string());
                             egui_app.tab_manager.add_log(format!("Ejected {}", mp.name));
-                            update_tab_mount_info(&mut egui_app, &session);
+                            update_tab_mount_info(&mut egui_app, session);
                         }
                     }
                 }
@@ -2397,7 +2437,7 @@ fn main() {
                 }
                 Command::SaveProject => {
                     let window = project_window(&egui_backend, &settings);
-                    let saved = choose_project_file(&session).map(|path| {
+                    let saved = choose_project_file(session).map(|path| {
                         session.save_project(path.clone(), &mut settings, window)?;
                         Ok::<_, String>(path)
                     });
@@ -2517,7 +2557,7 @@ fn main() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
                     egui_app.update_recent_files(settings.get_recent_files().to_vec());
-                    show_new_machine(&mut egui_app, &session, message);
+                    show_new_machine(&mut egui_app, session, message);
                 }
                 Err(e) => egui_app.status_bar.set_error(e),
             }
@@ -2526,7 +2566,7 @@ fn main() {
         if let Some(path) = project_to_open {
             match session.open_project(&path, &settings) {
                 Ok(opened) => {
-                    show_new_machine(&mut egui_app, &session, String::new());
+                    show_new_machine(&mut egui_app, session, String::new());
                     let display = opened.display.as_ref();
                     if let Some(display) = display.filter(|_| !egui_backend.is_window_enlarged()) {
                         egui_backend.set_size(display.window_width, display.window_height);
@@ -2573,7 +2613,7 @@ fn main() {
                                     egui_app.tab_manager.add_log(line);
                                 }
                                 egui_app.status_bar.set_message(message);
-                                update_tab_mount_info(&mut egui_app, &session);
+                                update_tab_mount_info(&mut egui_app, session);
                             }
                             Err(e) => egui_app.status_bar.set_error(e),
                         }
@@ -2590,11 +2630,11 @@ fn main() {
                             .tab_manager
                             .add_log(format!("Ejected {}", mount_id));
                         // Update mount_info so welcome screen shows ready state
-                        update_tab_mount_info(&mut egui_app, &session);
+                        update_tab_mount_info(&mut egui_app, session);
                     }
                 }
                 PropertyAction::CreateDisk(request) => {
-                    create_disk_image(&mut egui_app, &mut session, &request);
+                    create_disk_image(&mut egui_app, session, &request);
                 }
                 PropertyAction::SetMachineOptions { changes, filter } => {
                     let changed = session.set_options(changes, &mut settings);
@@ -2619,7 +2659,7 @@ fn main() {
                         egui_app
                             .status_bar
                             .set_message("Restarted with the new settings".to_string());
-                        update_tab_mount_info(&mut egui_app, &session);
+                        update_tab_mount_info(&mut egui_app, session);
                     }
                 }
                 PropertyAction::PressFreeze => {
@@ -2766,7 +2806,7 @@ fn main() {
                         egui_app
                             .tab_manager
                             .add_log(format!("Mounted {name} to {mount_id}"));
-                        update_tab_mount_info(&mut egui_app, &session);
+                        update_tab_mount_info(&mut egui_app, session);
                     }
                     Err(e) => egui_app.status_bar.set_error(e),
                 },
@@ -2918,37 +2958,15 @@ fn main() {
             .screen
             .set_filter(session.runtime.display_filter(&settings));
 
-        // When the next frame of the system is due, if it runs
-        let mut next_frame_due = None;
-
-        let emulation_speed = if fast_forward && settings.emulation_speed > 0.0 {
+        stopped |= session.runtime.stopped;
+        session.speed = if fast_forward && settings.emulation_speed > 0.0 {
             let fast = egui_ui::menu_bar::FAST_FORWARD_SPEED as f64 / 100.0;
             settings.emulation_speed.max(fast)
         } else {
             settings.emulation_speed
         };
-        let gain = audio_out::system_gain(session.sys.system_type());
-        let ran = session.run(emulation_speed, cli_args.benchmark, |played| {
-            egui_app.screen.show(played.picture, played.pixel_aspect);
-            audio.push_frame_samples(played.samples, played.sound_frames, gain);
-        });
-        if let Some(ran) = ran {
-            next_frame_due = Some(ran.next);
-            fps_window_emulated += ran.frames;
-            match ran.stop {
-                Some(Stop::Breakpoint(stop)) => {
-                    settings.emulation_speed = 0.0;
-                    egui_app.property_pane.emulation_speed_percent = 0;
-                    egui_app.status_bar.set_message(format!("Paused at {stop}"));
-                }
-                Some(Stop::Error(message)) => show_stop(message, &mut egui_app),
-                None if ran.frames > 0 && session.sys.is_off() => {
-                    let message = "The PC is off. Reset starts it";
-                    egui_app.status_bar.set_message(message.to_string());
-                }
-                None => {}
-            }
-
+        let running = session.is_running();
+        if running {
             // Handle keyboard input for emulator
             // We check if egui wants input (e.g., text field focused) and only skip controller updates then.
             // This allows controller input to work even when docked panels are visible.
@@ -3130,6 +3148,7 @@ fn main() {
         }
 
         // End egui frame and render
+        drop(borrowed);
         egui_backend.end_frame();
         if let Some(problem) = egui_app.screen.take_problem() {
             egui_app.tab_manager.add_log(problem.clone());
@@ -3137,7 +3156,7 @@ fn main() {
         }
 
         if cli_args.no_gui {
-            if session.runtime.stopped {
+            if stopped {
                 break; // The error has been printed
             }
             if egui_app.status_bar.message != printed_message {
@@ -3165,14 +3184,17 @@ fn main() {
             fps_window_presented = 0;
         }
 
-        system_ran = next_frame_due.is_some();
+        system_ran = running;
 
-        // Frame timing - skip sleep in benchmark mode
-        if !cli_args.benchmark {
-            if let Some(due) = next_frame_due {
+        if cli_args.benchmark {
+            // The machine has the computer to itself between the pictures.
+            std::thread::sleep(frame_pacing::BENCHMARK_INTERVAL);
+        } else {
+            if running {
                 idle.wake();
-                let due_in = due.saturating_duration_since(Instant::now());
-                std::thread::sleep(frame_pacing::sleep_while_running(frame_dt, due_in));
+                let (soonest, latest) = frame_pacing::wait_while_running(frame_dt);
+                std::thread::sleep(soonest);
+                runner.wait_for_picture(latest);
             } else {
                 let repaint_after = egui_backend.repaint_after();
                 if egui_backend.wait_for_event(idle.wait(frame_dt, repaint_after)) {
@@ -3184,8 +3206,7 @@ fn main() {
     }
 
     // Persist guest writes to mounted disk images before exiting.
-    let stopped = session.runtime.stopped;
-    for line in session.close() {
+    for line in runner.close() {
         println!("{}", line);
     }
     if cli_args.no_gui && stopped {

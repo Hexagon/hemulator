@@ -434,6 +434,8 @@ The frontend has two crates. `crates/frontend/common` (`emu_frontend`) is the ma
 - Never add egui, SDL2, file dialogs or another window library to `emu_frontend`. It gives back results and messages, and the window shows them
 - New code that does not draw or ask the user something belongs in `emu_frontend`. The test `without_a_window.rs` plays and saves a game with it
 - A machine and all that belongs to it (media, saves, project, pace) is a `Session` in `session.rs`. Open, mount, eject and save through it: it saves what the guest has written before something is replaced
+- A machine runs in a thread of its own, a `Runner` in `runner.rs`, so every system must be `Send`. The window borrows its session with `Runner::lock`, and the machine stands still meanwhile: do not hold it while the window is drawn or while waiting. Pictures and messages come with `Runner::news`
+- A panic in that thread ends the machine, not the program. In any other thread it ends the program (`crash.rs`)
 - What the frontend can do with any system is in the trait `Machine` in `crates/frontend/common/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
 - The release only sets the version of the GUI crate. `emu_frontend` gets the version as an argument
 

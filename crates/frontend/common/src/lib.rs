@@ -20,6 +20,7 @@ pub mod package;
 pub mod pc_presets;
 pub mod project;
 pub mod rom_detect;
+pub mod runner;
 pub mod runtime_state;
 pub mod save_state;
 pub mod screenshot;
@@ -32,6 +33,7 @@ pub mod system;
 #[cfg(test)]
 mod compatibility;
 
+pub use runner::Runner;
 pub use runtime_state::RuntimeState;
 pub use session::Session;
 pub use system::{create_system, EmulatorSystem};

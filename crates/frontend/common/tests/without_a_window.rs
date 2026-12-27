@@ -20,6 +20,7 @@ fn a_game_is_opened_played_and_saved() {
     session.open_game(&game, None, None, &settings).unwrap();
     assert_eq!(session.sys.system_type(), SystemType::NES);
 
+    session.benchmark = true;
     let mut pad = PadState::default();
     pad.feed(VirtualButton::Start, 1.0);
     let mut picture = None;
@@ -28,7 +29,7 @@ fn a_game_is_opened_played_and_saved() {
         let update = session.update_files();
         assert!(update.errors.is_empty(), "{:?}", update.errors);
         session.sys.set_pad(0, &pad, true);
-        let ran = session.run(1.0, true, |played| {
+        let ran = session.run(|played| {
             sound += played.samples.len();
             picture = Some(played.picture);
         });
