@@ -103,6 +103,13 @@ impl Ne2000 {
         }
     }
 
+    /// The same card around a chip that names itself, see
+    /// [`Dp8390::with_identity`]
+    pub fn with_chip_identity(mut self, id: [u8; 2], chip: [u8; 2]) -> Self {
+        self.chip = self.chip.with_identity(id, chip);
+        self
+    }
+
     /// The address in the ROM of the card
     pub fn address(&self) -> MacAddress {
         self.address
@@ -130,7 +137,15 @@ impl Ne2000 {
     pub fn read(&mut self, port: u8) -> u8 {
         match port & 0x1F {
             port @ 0x00..=0x0F => self.chip.read(port),
-            0x10..=0x17 => self.chip.remote_read(&mut self.memory),
+            0x10..=0x17 => {
+                let low = self.chip.remote_read(&mut self.memory);
+                // The chip moves a word when it is set up for that, also when
+                // the system only takes half of it
+                if self.chip.word_transfer() {
+                    self.chip.remote_read(&mut self.memory);
+                }
+                low
+            }
             _ => {
                 self.chip.reset();
                 0
@@ -146,7 +161,12 @@ impl Ne2000 {
                     self.link.send(&frame);
                 }
             }
-            0x10..=0x17 => self.chip.remote_write(value, &mut self.memory),
+            0x10..=0x17 => {
+                self.chip.remote_write(value, &mut self.memory);
+                if self.chip.word_transfer() {
+                    self.chip.remote_write(0, &mut self.memory);
+                }
+            }
             // Only reading resets
             _ => {}
         }
@@ -154,20 +174,27 @@ impl Ne2000 {
 
     /// Read two bytes at once. Only the data port is that wide.
     pub fn read_word(&mut self, port: u8) -> u16 {
-        let low = self.read(port);
-        let high = match port & 0x1F {
-            0x10..=0x17 => self.read(port),
-            _ => self.read(port.wrapping_add(1)),
-        };
-        u16::from_le_bytes([low, high])
+        match port & 0x1F {
+            0x10..=0x17 => {
+                let low = self.chip.remote_read(&mut self.memory);
+                let high = self.chip.remote_read(&mut self.memory);
+                u16::from_le_bytes([low, high])
+            }
+            _ => u16::from_le_bytes([self.read(port), self.read(port.wrapping_add(1))]),
+        }
     }
 
     pub fn write_word(&mut self, port: u8, value: u16) {
         let [low, high] = value.to_le_bytes();
-        self.write(port, low);
         match port & 0x1F {
-            0x10..=0x17 => self.write(port, high),
-            _ => self.write(port.wrapping_add(1), high),
+            0x10..=0x17 => {
+                self.chip.remote_write(low, &mut self.memory);
+                self.chip.remote_write(high, &mut self.memory);
+            }
+            _ => {
+                self.write(port, low);
+                self.write(port.wrapping_add(1), high);
+            }
         }
     }
 
@@ -292,7 +319,8 @@ mod tests {
         remote(&mut card, 0x4700, 104, 0x0A);
         let header = [card.read_word(0x10), card.read_word(0x10)];
         assert_eq!(header, [0x4801, 104]);
-        let read: Vec<u8> = (0..100).map(|_| card.read(0x10)).collect();
+        let words = (0..50).map(|_| card.read_word(0x10));
+        let read: Vec<u8> = words.flat_map(u16::to_le_bytes).collect();
         assert_eq!(read, back);
         // The second frame comes when the first has passed on the wire
         card.write(0x00, 0x62);

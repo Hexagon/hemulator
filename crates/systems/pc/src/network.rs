@@ -1,9 +1,11 @@
 //! The network card of the PC and what its cable is plugged into
 //!
 //! An NE2000 compatible card on the ISA bus at ports 300h-31Fh with IRQ 10,
-//! which is what its drivers try first or can be told. The card is an option:
-//! a machine without it has nothing at these ports and nothing on the
-//! interrupt line, as before the card existed.
+//! which is what its drivers try first or can be told, or a Realtek RTL8029AS
+//! on the PCI bus, which has the same chip behind a PCI function: the BIOS
+//! gives it ports and an interrupt, and the system can move both. The card is
+//! an option: a machine without it has nothing at these ports and nothing on
+//! the interrupt lines, as before the card existed.
 //!
 //! The cable goes to a router with address translation inside this program
 //! (`emu_nat::Router`), or nowhere. The router needs no rights or drivers on
@@ -27,17 +29,20 @@ pub enum NetworkCardType {
     None,
     /// NE2000 compatible, ISA
     Ne2000,
+    /// Realtek RTL8029AS, PCI
+    Rtl8029,
 }
 
 impl OptionValue for NetworkCardType {
     fn choices() -> Vec<Self> {
-        vec![Self::None, Self::Ne2000]
+        vec![Self::None, Self::Ne2000, Self::Rtl8029]
     }
 
     fn label(self) -> String {
         match self {
             Self::None => "None",
-            Self::Ne2000 => "NE2000 compatible (port 300h, IRQ 10)",
+            Self::Ne2000 => "NE2000 compatible (ISA, port 300h, IRQ 10)",
+            Self::Rtl8029 => "Realtek RTL8029AS (PCI)",
         }
         .into()
     }
@@ -99,7 +104,7 @@ impl PcBus {
     /// and 11, less the one that a network card on the ISA bus has taken
     pub fn pci_irqs(&self) -> u16 {
         match self.network.card {
-            NetworkCardType::None => crate::pci::PCI_IRQS,
+            NetworkCardType::None | NetworkCardType::Rtl8029 => crate::pci::PCI_IRQS,
             NetworkCardType::Ne2000 => crate::pci::PCI_IRQS & !(1 << IRQ),
         }
     }
@@ -108,18 +113,60 @@ impl PcBus {
     /// without the second interrupt controller has no line for the card.
     pub fn set_network(&mut self, settings: NetworkSettings) {
         self.network = settings;
+        // A card for PCI is one of the devices on the bus
+        self.set_pci(self.pci.is_some());
         self.build_network_card();
+    }
+
+    /// The PCI function of the network card, if it is one for PCI
+    pub(crate) fn network_function(&self) -> Option<emu_core::pci::Function> {
+        (self.network.card == NetworkCardType::Rtl8029).then(emu_core::rtl8029::pci_function)
     }
 
     /// A new card, as when the machine is switched on
     pub(crate) fn build_network_card(&mut self) {
         self.network_card = None;
-        if self.network.card == NetworkCardType::None || !self.hardware().at_chips {
+        self.network_port = None;
+        let fits = match self.network.card {
+            NetworkCardType::None => false,
+            NetworkCardType::Ne2000 => self.hardware().at_chips,
+            NetworkCardType::Rtl8029 => self.pci.is_some(),
+        };
+        if !fits {
             return;
         }
         let address = *self.network.address.get_or_insert_with(new_address);
-        self.network_card = Some(Box::new(Ne2000::new(address)));
+        let card = match self.network.card {
+            NetworkCardType::Rtl8029 => emu_core::rtl8029::card(address),
+            _ => Ne2000::new(address),
+        };
+        self.network_card = Some(Box::new(card));
+        self.place_network_card();
         self.connect_network(self.network.connection);
+    }
+
+    /// Find the ports of the card: fixed on the ISA bus, and where the
+    /// configuration space says on the PCI bus, if it has them turned on
+    pub(crate) fn place_network_card(&mut self) {
+        self.network_port = match (self.network_card.is_some(), self.network.card) {
+            (true, NetworkCardType::Ne2000) => Some(PORTS.start),
+            (true, NetworkCardType::Rtl8029) => {
+                let function =
+                    |pci: &emu_core::pci::PciBus| pci.function(crate::pci::NETWORK)?.bar(0);
+                self.pci.as_ref().and_then(function).map(|port| port as u16)
+            }
+            _ => None,
+        };
+    }
+
+    /// The interrupt line that the card raises now, if it is connected to one
+    pub(crate) fn network_irq(&self) -> Option<u8> {
+        self.network_card.as_ref()?;
+        match self.network.card {
+            NetworkCardType::None => None,
+            NetworkCardType::Ne2000 => Some(IRQ),
+            NetworkCardType::Rtl8029 => crate::pci::irq_of(self.pci.as_ref()?, crate::pci::NETWORK),
+        }
     }
 
     /// Plug the cable into something else. The machine keeps running.
@@ -143,17 +190,17 @@ impl PcBus {
     }
 
     pub(crate) fn read_network(&mut self, port: u16) -> Option<u8> {
+        let at = port.checked_sub(self.network_port?)?;
         let card = self.network_card.as_mut()?;
-        PORTS
-            .contains(&port)
-            .then(|| card.read((port - PORTS.start) as u8))
+        (at < 32).then(|| card.read(at as u8))
     }
 
     /// Whether the port is one of the card
     pub(crate) fn write_network(&mut self, port: u16, value: u8) -> bool {
-        match &mut self.network_card {
-            Some(card) if PORTS.contains(&port) => {
-                card.write((port - PORTS.start) as u8, value);
+        let at = self.network_port.and_then(|first| port.checked_sub(first));
+        match (&mut self.network_card, at) {
+            (Some(card), Some(at)) if at < 32 => {
+                card.write(at as u8, value);
                 true
             }
             _ => false,
@@ -163,10 +210,9 @@ impl PcBus {
     /// The card, if two bytes can be moved at once through the port: only its
     /// data port is that wide
     pub(crate) fn network_data_port(&mut self, port: u16) -> Option<&mut Ne2000> {
+        let at = port.checked_sub(self.network_port?)?;
         let card = self.network_card.as_deref_mut()?;
-        (PORTS.start + 0x10..PORTS.start + 0x18)
-            .contains(&port)
-            .then_some(card)
+        (0x10..0x18).contains(&at).then_some(card)
     }
 }
 
@@ -329,7 +375,8 @@ mod tests {
         ] {
             bus.io_write(port, value);
         }
-        let read: Vec<u8> = (0..80).map(|_| bus.io_read(0x310)).collect();
+        let words = (0..40).map(|_| bus.io_read_word(0x310));
+        let read: Vec<u8> = words.flat_map(u16::to_le_bytes).collect();
         assert_eq!(read[0], 0x21, "received, and it was for all");
         // From the router, with the address for the machine
         assert_eq!(read[4 + 26..4 + 30], [10, 56, 1, 1]);
@@ -344,6 +391,160 @@ mod tests {
         bus.io_write(0x300, 0x26);
         bus.tick(100_000, 4_770_000);
         assert_eq!(bus.io_read(0x307), 0x02);
+    }
+
+    /// Read and write the configuration space of the card for PCI
+    fn config(sys: &mut PcSystem, register: u8) -> u8 {
+        let bus = sys.cpu.bus_mut();
+        let function = u32::from(crate::pci::NETWORK) << 8;
+        bus.io_write_dword(0xCF8, 0x8000_0000 | function | u32::from(register & 0xFC));
+        bus.io_read(0xCFC + u16::from(register & 3))
+    }
+
+    fn set_config(sys: &mut PcSystem, function: u8, register: u8, value: u8) {
+        let bus = sys.cpu.bus_mut();
+        let function = u32::from(function) << 8;
+        bus.io_write_dword(0xCF8, 0x8000_0000 | function | u32::from(register & 0xFC));
+        bus.io_write(0xCFC + u16::from(register & 3), value);
+    }
+
+    /// The requests of both interrupt controllers, as a set of bits
+    fn requests(sys: &mut PcSystem) -> u16 {
+        let bus = sys.cpu.bus_mut();
+        bus.update_irq_lines();
+        bus.io_write(0x20, 0x0A);
+        bus.io_write(0xA0, 0x0A);
+        // The line between the two is not one of a device
+        u16::from_le_bytes([bus.io_read(0x20) & !0x04, bus.io_read(0xA0)])
+    }
+
+    /// Send a frame from the card at `port`, with the interrupt for that on
+    fn send(sys: &mut PcSystem, port: u16) {
+        let bus = sys.cpu.bus_mut();
+        for (register, value) in [
+            (0x00, 0x21),
+            (0x0E, 0x49),
+            (0x0D, 0x00),
+            (0x0F, 0x02),
+            (0x04, 0x40),
+            (0x05, 64),
+            (0x06, 0),
+            (0x00, 0x26),
+        ] {
+            bus.io_write(port + register, value);
+        }
+    }
+
+    fn pci_machine(card: &str) -> PcSystem {
+        let mut sys = PcSystem::new();
+        sys.set_machine_option("machine_type", "PciPentium")
+            .unwrap();
+        sys.set_machine_option("network_card", card).unwrap();
+        sys
+    }
+
+    #[test]
+    fn the_card_for_pci_is_where_the_bios_put_it() {
+        let mut sys = pci_machine("Rtl8029");
+        let id: Vec<u8> = (0..4).map(|register| config(&mut sys, register)).collect();
+        assert_eq!(id, [0xEC, 0x10, 0x29, 0x80]);
+        assert_eq!(config(&mut sys, 0x04) & 1, 1, "the ports are on");
+        assert_eq!(
+            [config(&mut sys, 0x10), config(&mut sys, 0x11)],
+            [0x01, 0xC0]
+        );
+        assert_eq!([config(&mut sys, 0x3C), config(&mut sys, 0x3D)], [11, 1]);
+        // The slots keep all their interrupts, and the BIOS its tables
+        assert_eq!(sys.cpu.bus().pci_irqs(), crate::pci::PCI_IRQS);
+        let plain = pci_machine("None");
+        assert_eq!(sys.cpu.bus().rom(), plain.cpu.bus().rom());
+
+        let bus = sys.cpu.bus_mut();
+        // Nothing at the ports of the card for ISA
+        assert_eq!(bus.io_read(0x300), 0xFF);
+        bus.io_read(0xC01F);
+        assert_eq!(bus.io_read(0xC007) & 0x80, 0x80);
+        assert_eq!([bus.io_read(0xC00A), bus.io_read(0xC00B)], [0x50, 0x43]);
+        // Interrupt 11 is marked as one that PCI devices share
+        assert_eq!([bus.io_read(0x4D0), bus.io_read(0x4D1)], [0x00, 0x08]);
+
+        assert_eq!(requests(&mut sys), 0);
+        send(&mut sys, 0xC000);
+        assert_eq!(requests(&mut sys), 1 << 11);
+        sys.cpu.bus_mut().io_write(0xC007, 0xFF);
+        assert_eq!(requests(&mut sys), 0);
+
+        // The system moves the ports
+        set_config(&mut sys, crate::pci::NETWORK, 0x11, 0xD0);
+        let bus = sys.cpu.bus_mut();
+        assert_eq!(bus.io_read(0xC00A), 0xFF);
+        assert_eq!(bus.io_read(0xD00A), 0x50);
+        // Or turns them off
+        set_config(&mut sys, crate::pci::NETWORK, 0x04, 0x00);
+        assert_eq!(sys.cpu.bus_mut().io_read(0xD00A), 0xFF);
+        set_config(&mut sys, crate::pci::NETWORK, 0x04, 0x01);
+
+        // And connects the interrupt line of the slot to another interrupt
+        send(&mut sys, 0xD000);
+        assert_eq!(requests(&mut sys), 1 << 11);
+        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 5);
+        assert_eq!(requests(&mut sys), 1 << 5);
+        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 0x80);
+        assert_eq!(requests(&mut sys), 0);
+        set_config(&mut sys, crate::pci::ISA_BRIDGE, 0x62, 10);
+        assert_eq!(requests(&mut sys), 1 << 10);
+
+        // After a reset it is as the BIOS left it
+        sys.reset();
+        assert_eq!(sys.cpu.bus_mut().io_read(0xC00A), 0x50);
+    }
+
+    #[test]
+    fn an_interrupt_that_pci_devices_share_stays_until_the_card_lets_go() {
+        let mut sys = pci_machine("Rtl8029");
+        send(&mut sys, 0xC000);
+        let bus = sys.cpu.bus_mut();
+        // Both controllers as the BIOS starts them, with nothing masked
+        for (port, value) in [(0x20, 0x11), (0x21, 0x08), (0x21, 0x04), (0x21, 0x01)] {
+            bus.io_write(port, value);
+            bus.io_write(port + 0x80, if value == 0x04 { 0x02 } else { value | 0x60 });
+        }
+        bus.io_write(0x21, 0x00);
+        bus.io_write(0xA1, 0x00);
+        assert_eq!(requests(&mut sys), 1 << 11);
+        let bus = sys.cpu.bus_mut();
+        assert!(bus.pic.interrupt_pending());
+        assert_eq!(bus.pic.acknowledge(), 0x68 + 3);
+        // The handler ends, and the card still asks
+        bus.io_write(0xA0, 0x20);
+        bus.io_write(0x20, 0x20);
+        assert_eq!(requests(&mut sys), 1 << 11);
+        sys.cpu.bus_mut().io_write(0xC007, 0xFF);
+        assert_eq!(requests(&mut sys), 0);
+    }
+
+    #[test]
+    fn a_machine_without_the_card_for_pci_has_its_lines_unconnected() {
+        for card in ["None", "Ne2000"] {
+            let mut sys = pci_machine(card);
+            assert_eq!(config(&mut sys, 0x00), 0xFF, "{card}");
+            let bus = sys.cpu.bus_mut();
+            assert_eq!([bus.io_read(0x4D0), bus.io_read(0x4D1)], [0, 0]);
+            let isa = bus.pci.as_ref().unwrap().function(crate::pci::ISA_BRIDGE);
+            let lines: Vec<u8> = (0x60..0x64).map(|r| isa.unwrap().read(r)).collect();
+            assert_eq!(lines, [0x80; 4], "{card}");
+        }
+        // The card needs the bus
+        for machine in ["Xt", "At"] {
+            let mut sys = PcSystem::new();
+            sys.set_machine_option("machine_type", machine).unwrap();
+            assert!(sys.set_machine_option("network_card", "Rtl8029").is_err());
+        }
+        // In a machine that has none for its processor, the card is not there
+        let mut sys = PcSystem::new();
+        sys.set_machine_option("cpu_model", "Intel80386").unwrap();
+        sys.set_machine_option("network_card", "Rtl8029").unwrap();
+        assert!(sys.cpu.bus().network_card.is_none());
     }
 
     #[test]

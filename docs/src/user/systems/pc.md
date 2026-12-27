@@ -170,12 +170,18 @@ The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulat
 
 ### Network Card
 
-Choose **NE2000 compatible** under **View → Machine → Network card**. It is an Ethernet card for the ISA bus, which DOS, Windows 3.11, Windows 95 and later, OS/2 and Linux have drivers for. The XT has no slot for it.
+Choose a card under **View → Machine → Network card**:
+
+- **NE2000 compatible** is an Ethernet card for the ISA bus, which DOS, Windows 3.11, Windows 95 and later, OS/2 and Linux have drivers for. You tell the driver its ports and interrupt. The XT has no slot for it
+- **Realtek RTL8029AS** is the same kind of card for the PCI bus, for the machine types with PCI. Systems with Plug and Play, such as Windows 95 and later and Linux, find it and set it up themselves
+
+| | NE2000 compatible | Realtek RTL8029AS |
+|---|---|---|
+| Ports | 300h to 31Fh | C000h to C01Fh, unless the system moves them |
+| Interrupt | IRQ 10 | IRQ 11, unless the system chooses another |
 
 | | |
 |---|---|
-| Ports | 300h to 31Fh |
-| Interrupt | IRQ 10 |
 | Speed | 10 Mbit/s |
 | Address of the PC | `10.56.1.2`, assigned by DHCP |
 | Router and DNS server | `10.56.1.1`, assigned by DHCP |
@@ -190,14 +196,22 @@ The cable goes to a router inside Hemulator, which shares the internet connectio
 - The settings of the modem (**Internet …**) do not apply to the card, also in a PC that has both
 - An old browser gets web pages as they are, so sites that demand modern encryption do not open in it. The modem's provider helps with that; the card is a plain network connection
 
-In the PC, the driver needs the ports and the interrupt above. The rest comes from DHCP.
+In the PC, the driver of the NE2000 compatible card needs the ports and the interrupt above. The rest comes from DHCP.
 
-| System | Driver | Tested |
+| System | Driver for the NE2000 compatible card | Tested |
 |---|---|---|
 | DOS | A packet driver, such as the one of Crynwr: `NE2000 0x60 10 0x300`. Programs for it, such as mTCP, do the rest: `DHCP`, `PING`, `FTP`, `TELNET`, `HTGET` | FreeDOS with mTCP |
 | Linux | `modprobe ne io=0x300 irq=10`, then a DHCP client such as `udhcpc -i eth0` | Tiny Core 15 |
 | Windows 95 and later | **Control Panel → Add New Hardware**, choose the hardware yourself: **Network adapters → Novell/Anthem → NE2000 Compatible**, with interrupt 10 and I/O range 300 to 31F. Add the protocol **TCP/IP** under **Control Panel → Network** if it is not there | Not yet |
 | Windows for Workgroups 3.11 | **Network Setup → Drivers → Add Adapter → NE2000 Compatible**, interrupt 10 and base I/O port 300h. TCP/IP is a separate download from Microsoft (TCP/IP-32) | Not yet |
+
+The Realtek RTL8029AS:
+
+| System | Driver | Tested |
+|---|---|---|
+| Linux | `ne2k-pci`, which loads by itself. Then a DHCP client such as `udhcpc -i eth0`, if the system does not start one | Tiny Core 15, with and without ACPI |
+| Windows 95 and later | Found at the first start as a **PCI Ethernet Controller**. Windows 98 and later come with a driver for the Realtek RTL8029(AS); where Windows has none, use the one from Realtek | Not yet |
+| DOS | The packet, NDIS or ODI driver of Realtek for the card | Not yet |
 
 What a router with NAT cannot carry:
 
@@ -266,7 +280,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
-| `network_card` | `None` | `None`, `Ne2000` |
+| `network_card` | `None` | `None`, `Ne2000`, `Rtl8029` (machine types with PCI) |
 | `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
@@ -284,7 +298,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The card is for the ISA bus; there is none for PCI yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
+- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no parallel port or light pen
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them

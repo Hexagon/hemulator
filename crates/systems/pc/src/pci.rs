@@ -5,8 +5,10 @@
 //! card are on the bus too. Those with ACPI have the 430TX and the PIIX4, which
 //! adds power management.
 //!
-//! The registers for shadow memory and interrupt routing keep their values
-//! but have no effect: no device uses a PCI interrupt.
+//! The registers for shadow memory keep their values but have no effect. The
+//! registers for interrupt routing connect the interrupt of the network card
+//! for PCI, the only device that raises one; without that card the BIOS
+//! leaves the lines unconnected.
 //!
 //! # References
 //! - PCI BIOS Specification, revision 2.1
@@ -26,12 +28,18 @@ const IDE: u8 = function_number(7, 1);
 const POWER: u8 = function_number(7, 3);
 pub const DISPLAY: u8 = function_number(8, 0);
 pub const ACCELERATOR: u8 = function_number(9, 0);
+pub const NETWORK: u8 = function_number(10, 0);
 
 /// Where the BIOS maps the display memory
 const DISPLAY_ADDRESS: u32 = 0xE000_0000;
 
 /// Same for the 3D card
 const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
+
+/// Where the BIOS puts the ports of a network card
+const NETWORK_PORT: u16 = 0xC000;
+/// The interrupt that the BIOS gives it
+pub const NETWORK_IRQ: u8 = 11;
 
 /// Where the BIOS puts the DMA registers of the IDE channels
 const IDE_DMA_PORT: u16 = 0xF000;
@@ -48,6 +56,7 @@ const CIRRUS: u16 = 0x1013;
 pub fn devices(
     video: VideoAdapterType,
     accelerator: Option<Function>,
+    network: Option<Function>,
     hardware: &Hardware,
 ) -> PciBus {
     let identity = |vendor, device, class| Identity {
@@ -119,7 +128,34 @@ pub fn devices(
         card.set(0x10, &(ACCELERATOR_ADDRESS | 8).to_le_bytes());
         functions.push((ACCELERATOR, card));
     }
+    if let Some(mut card) = network {
+        card.set(0x04, &[0x01]);
+        card.set(0x10, &(NETWORK_PORT as u32 | 1).to_le_bytes());
+        card.set(0x3C, &[NETWORK_IRQ]);
+        functions.push((NETWORK, card));
+        // The BIOS connects the interrupt line of the slot. Without a card
+        // that uses one, the lines stay as they always were: unconnected.
+        let (_, isa) = &mut functions[1];
+        isa.set(usize::from(irq_link(NETWORK, 0)), &[NETWORK_IRQ]);
+    }
     PciBus::new(functions)
+}
+
+/// The register of the ISA bridge that chooses the interrupt of pin `pin`
+/// (0 is A) of the device with function `function`: the slots share four
+/// lines, each slot starting one further, as the routing table of the BIOS and
+/// the ACPI tables say
+pub fn irq_link(function: u8, pin: u8) -> u8 {
+    let device = function >> 3;
+    let slot = IRQ_SLOTS.iter().position(|slot| *slot == device);
+    0x60 + (pin + slot.unwrap_or(0) as u8) % 4
+}
+
+/// The interrupt that pin A of the device with function `function` raises:
+/// what the ISA bridge has for its line, if that is connected
+pub fn irq_of(pci: &PciBus, function: u8) -> Option<u8> {
+    let route = pci.function(ISA_BRIDGE)?.read(irq_link(function, 0));
+    (route & 0x80 == 0).then_some(route & 0x0F)
 }
 
 /// Results of the PCI BIOS, in AH

@@ -80,6 +80,7 @@ pub mod ps2_mouse;
 pub mod renderer;
 pub mod rtc_mc146818;
 pub mod rtc_rp5c01;
+pub mod rtl8029;
 pub mod serde_state;
 pub mod serial_mouse;
 pub mod sound_blaster;
