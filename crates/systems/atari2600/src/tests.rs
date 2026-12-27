@@ -478,3 +478,88 @@ fn sound_goes_on_after_loading_a_state() {
     assert!(audio.remove("samples").is_some() && audio.remove("last_sample").is_some());
     b.load_state(&state).unwrap();
 }
+
+/// FA2 cartridge with 28 KB that loads its scores, adds one to the first and
+/// stores them. $80 counts the waits for the flash memory, and $81 is 1 at
+/// the end.
+fn score_program() -> Vec<u8> {
+    let start = [
+        0xA9, 0x01, // LDA #1 (load)
+        0x20, 0x20, 0xF2, // JSR flash
+        0xAE, 0x00, 0xF1, // LDX $F100
+        0xE8, // INX
+        0x8E, 0x00, 0xF0, // STX $F000
+        0xA9, 0x02, // LDA #2 (store)
+        0x20, 0x20, 0xF2, // JSR flash
+        0xE6, 0x81, // INC $81
+        0x4C, 0x13, 0xF2, // JMP *
+    ];
+    let flash = [
+        0x8D, 0xFF, 0xF0, // STA $F0FF
+        0xAD, 0xF4, 0xFF, // LDA $FFF4 (start)
+        0xE6, 0x80, // wait: INC $80
+        0x2C, 0xF4, 0xFF, // BIT $FFF4
+        0x70, 0xF9, // BVS wait
+        0x60, // RTS
+    ];
+    // Behind the RAM, which is at $F000-$F1FF
+    let mut rom = program(&[]);
+    rom[0x200..][..start.len()].copy_from_slice(&start);
+    rom[0x220..][..flash.len()].copy_from_slice(&flash);
+    rom[0xFFC..].copy_from_slice(&[0, 0xF2, 0, 0xF2]);
+    rom.repeat(7)
+}
+
+#[test]
+fn scores_in_flash_memory_are_saved() {
+    let mut s = system(&score_program());
+    assert_eq!(s.save_ram_mount(), Some(SAVE_RAM));
+    assert!(!s.is_mounted(SAVE_RAM));
+    s.mount(SAVE_RAM, &[]).unwrap();
+    assert!(s.is_mounted(SAVE_RAM) && s.modified_media(SAVE_RAM).is_none());
+    let early = s.save_state();
+    run(&mut s, 10);
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[..2], [1, 0]);
+    let saved = s.modified_media(SAVE_RAM).unwrap().into_owned();
+    s.mark_media_saved(SAVE_RAM);
+    assert!(s.modified_media(SAVE_RAM).is_none());
+
+    // The next start goes on from the file
+    let mut s = system(&score_program());
+    s.mount(SAVE_RAM, &saved).unwrap();
+    run(&mut s, 10);
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[0], 2);
+    // So does turning the power off and on
+    s.reset();
+    run(&mut s, 10);
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[0], 3);
+    // An older save state does not take the scores away
+    s.load_state(&early).unwrap();
+    assert!(s.is_mounted(SAVE_RAM));
+    assert_eq!(s.modified_media(SAVE_RAM).unwrap()[0], 3);
+}
+
+#[test]
+fn flash_memory_takes_its_time() {
+    let mut s = system(&score_program());
+    // Storing takes 101 ms
+    run(&mut s, 2);
+    let mut resumed = system(&score_program());
+    resumed.load_state(&s.save_state()).unwrap();
+    for s in [&mut s, &mut resumed] {
+        let [_, done] = ram(s);
+        assert_eq!(done, 0);
+        run(s, 8);
+        let [_, done] = ram(s);
+        assert_eq!(done, 1);
+    }
+}
+
+#[test]
+fn only_fa2_with_28_kb_has_flash_memory() {
+    for size in [0x1000, 0x6000, 0x8000] {
+        let mut s = system(&vec![0xEA; size]);
+        assert!(s.save_ram_mount().is_none());
+        assert!(s.mount(SAVE_RAM, &[]).is_err());
+    }
+}

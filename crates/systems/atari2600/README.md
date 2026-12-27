@@ -60,7 +60,7 @@ list of games is used.
 | ROM | up to 4 KB | Also with 128 bytes of RAM |
 | CommaVid | 2-4 KB | 1 KB of RAM |
 | F8, F6, F4 | 8, 16, 32 KB | Atari, also with 128 bytes of RAM (Superchip) |
-| FA, FA2 | 12, 24-28 KB | 256 bytes of RAM |
+| FA, FA2 | 12, 24-28 KB | 256 bytes of RAM. FA2 with 28 KB can keep them in flash memory (`score_flash.rs`) |
 | FE | 8 KB | Activision |
 | E0, E7 | 8, 8-16 KB | Parker Bros., M Network |
 | F0 | 64 KB | Megaboy |
@@ -146,7 +146,6 @@ rare and not known to matter in a game:
   with 128 KB have two banks and are slightly faster.
 - The light gun also sees black parts of the picture.
 - No CompuMate, SaveKey, AtariVox, QuadTari, MindLink or KidVid.
-- The flash memory of FA2 cartridges is not saved.
 
 See `TODO.md`.
 

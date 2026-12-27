@@ -38,7 +38,7 @@ What a game saves by itself is kept without save states, as on the real machine:
 
 | System | Kept in |
 |--------|---------|
-| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn, PC Engine, Nintendo DS, cartridges for MSX and C64 | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
+| NES, SNES, GBA, SMS/Game Gear, Game Boy, Mega Drive, N64, Saturn, PC Engine, Nintendo DS, cartridges for MSX and C64, Atari 2600 cartridges with flash memory for scores (FA2, 28 KB) | `saves/<rom_hash>/saveram.srm`, for games that can save. Another file (`.sav`, `.srm`) can be mounted as **Save RAM** |
 | N64 Controller Paks | `saves/<rom_hash>/controller_pak1.mpk` to `controller_pak4.mpk` |
 | PS1 memory card | `saves/ps1/memcard1.mcr`, shared by all games |
 | Disks for PC, C64, Atari 800 and MSX, tapes for C64, SC-3000 and MSX | The mounted file itself |

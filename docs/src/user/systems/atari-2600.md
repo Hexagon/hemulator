@@ -24,6 +24,7 @@ Raw binary (.a26, .bin). The cartridge type is found by looking at the contents.
 - Joystick, paddles, keypad, driving controller, Booster Grip, Genesis pad, light gun, trackball, Atari ST and Amiga mouse
 - NTSC and PAL, chosen by the number of lines the game draws
 - Save states (**State** menu)
+- High scores that FA2 cartridges with 28 KB keep in flash memory
 
 ## Settings
 

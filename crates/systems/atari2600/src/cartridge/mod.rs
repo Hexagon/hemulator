@@ -25,17 +25,20 @@ mod dpc;
 mod dpc_plus;
 mod flash;
 mod harmony;
+mod score_flash;
 mod supercharger;
 
 use crate::controller::ControllerKind;
 use cdf::Cdf;
 use dpc::Dpc;
 use dpc_plus::DpcPlus;
+use score_flash::BUSY;
 use serde::{Deserialize, Serialize};
 use supercharger::Supercharger;
 use thiserror::Error;
 
 pub use cdf::Version as CdfVersion;
+pub use score_flash::ScoreFlash;
 
 /// Largest supported image: 512 KB
 const MAX_SIZE: usize = 0x80000;
@@ -70,7 +73,8 @@ pub enum Scheme {
     F4Ram,
     /// CBS RAM Plus: 12 KB at $1FF8-$1FFA, 256 bytes of RAM
     Fa,
-    /// Harmony/Melody 24-28 KB at $1FF5-$1FFB, 256 bytes of RAM
+    /// Harmony/Melody 24-28 KB at $1FF5-$1FFB, 256 bytes of RAM. With 28 KB,
+    /// $1FF4 copies the RAM to and from [flash memory](score_flash).
     Fa2,
     /// Activision 8 KB, switched by JSR and RTS
     Fe,
@@ -231,6 +235,16 @@ pub struct Cartridge {
     supercharger: Option<Supercharger>,
     dpc_plus: Option<DpcPlus>,
     cdf: Option<Cdf>,
+    /// FA2 with 28 KB. Like a disk, it is not part of save states: an old one
+    /// must not take away later scores.
+    #[serde(skip)]
+    score_flash: Option<ScoreFlash>,
+    /// Cycles until the flash memory is ready
+    #[serde(default)]
+    flash_wait: u32,
+    /// The game has not been told yet that the flash memory is ready
+    #[serde(default)]
+    flash_started: bool,
 }
 
 /// Whether an image says that it is for a cartridge of this console
@@ -266,6 +280,7 @@ impl Cartridge {
             Scheme::DpcPlus => dpc_plus::pad(&mut rom),
             _ => pad(&mut rom),
         }
+        let has_score_flash = scheme == Scheme::Fa2 && rom.len() == 0x7000;
         let mut cartridge = Self {
             scheme,
             rom,
@@ -279,6 +294,9 @@ impl Cartridge {
             supercharger: None,
             dpc_plus: None,
             cdf: None,
+            score_flash: has_score_flash.then(ScoreFlash::default),
+            flash_wait: 0,
+            flash_started: false,
         };
         cartridge.power_on();
         cartridge
@@ -311,10 +329,19 @@ impl Cartridge {
         }
     }
 
-    /// Take the ROM from the cartridge that is inserted, after loading a
-    /// saved state.
+    pub fn score_flash(&self) -> Option<&ScoreFlash> {
+        self.score_flash.as_ref()
+    }
+
+    pub fn score_flash_mut(&mut self) -> Option<&mut ScoreFlash> {
+        self.score_flash.as_mut()
+    }
+
+    /// Take the ROM and flash memory from the cartridge that is inserted,
+    /// after loading a saved state.
     pub fn restore_rom(&mut self, inserted: &mut Cartridge) {
         self.rom = std::mem::take(&mut inserted.rom);
+        self.score_flash = inserted.score_flash.take();
     }
 
     /// Whether a saved state belongs to a cartridge like this one
@@ -334,6 +361,8 @@ impl Cartridge {
         self.ram.fill(0);
         self.fe_armed = false;
         self.delay = 0;
+        self.flash_wait = 0;
+        self.flash_started = false;
         match self.scheme {
             Scheme::Dpc => self.dpc = Some(Dpc::new()),
             Scheme::Supercharger => self.supercharger = Some(Supercharger::new()),
@@ -536,7 +565,27 @@ impl Cartridge {
         if let Page::RamWrite(start) = self.pages[offset / PAGE_SIZE] {
             self.ram[start as usize + offset % PAGE_SIZE] = bus;
         }
-        self.peek(addr)
+        let value = self.peek(addr);
+        if offset == 0xFF4 && self.score_flash.is_some() {
+            let busy = self.access_score_flash();
+            return value.map(|v| if busy { v | BUSY } else { v & !BUSY });
+        }
+        value
+    }
+
+    /// An access to $1FF4: start an operation of the flash memory, or ask for
+    /// the one that runs. Returns whether it is busy.
+    fn access_score_flash(&mut self) -> bool {
+        if !self.flash_started {
+            if let Some(flash) = &mut self.score_flash {
+                self.flash_wait = flash.start(&mut self.ram);
+                self.flash_started = self.flash_wait > 0;
+            }
+        } else if self.flash_wait == 0 {
+            self.flash_started = false;
+            ScoreFlash::finish(&mut self.ram);
+        }
+        self.flash_started
     }
 
     /// Let the time of a CPU cycle pass, also while the CPU is stopped, for
@@ -551,6 +600,10 @@ impl Cartridge {
             }
             Scheme::DpcPlus => self.dpc_plus.as_mut()?.tick(cpu_clock),
             Scheme::Cdf { .. } => self.cdf.as_mut()?.tick(cpu_clock, &self.rom),
+            Scheme::Fa2 => {
+                self.flash_wait = self.flash_wait.saturating_sub(1);
+                None
+            }
             _ => None,
         }
     }
