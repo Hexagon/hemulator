@@ -76,6 +76,8 @@ Take open issues in this order, by their labels:
 
 Skip issues labelled `blocked`. If an issue depends on another open issue, take that one first.
 
+The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
+
 ### TODO Tracking
 
 The project maintains a **[TODO.md](TODO.md)** file to track incomplete work, stubs, and simplified implementations.
