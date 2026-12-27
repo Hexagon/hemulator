@@ -50,7 +50,7 @@ fn context() -> Context {
 #[test]
 fn the_start_page_offers_a_game() {
     let texts = draw(&context(), &mut EguiApp::new());
-    for text in ["File", "Open Game...", "New PC..."] {
+    for text in ["File", "Open Game...", "New Machine..."] {
         assert!(texts.contains(text), "{text} is not in:\n{texts}");
     }
 }
@@ -138,8 +138,33 @@ fn each_machine_has_a_tab() {
     assert!(!app.show_empty_tab());
 
     app.close_machine();
-    assert_eq!(app.take_closed(), [1]);
+    assert_eq!(app.take_closed()[0].id, 1);
     assert_eq!(app.chosen_machine(), Some(0));
+}
+
+#[test]
+fn the_library_shows_the_games_of_its_folders() {
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("Some game.gg"), [0; 0x8000]).unwrap();
+    let ctx = context();
+    let mut app = EguiApp::new();
+    let missing = folder.path().join("missing");
+    let folders = [folder.path(), &missing].map(|path| path.to_string_lossy().into_owned());
+    app.library_tab.set_folders(&folders);
+    app.tab_manager.show_tab(Tab::Library);
+    let start = std::time::Instant::now();
+    loop {
+        let texts = draw(&ctx, &mut app);
+        let expected = ["Some game", "Game Gear", "cannot be read"];
+        if expected.iter().all(|text| texts.contains(text)) {
+            break;
+        }
+        assert!(start.elapsed().as_secs() < 20, "{texts}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    app.new_machine_dialog.open();
+    let texts = draw(&ctx, &mut app);
+    assert!(texts.contains("Handhelds"), "{texts}");
 }
 
 #[test]

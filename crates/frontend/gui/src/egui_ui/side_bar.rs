@@ -44,6 +44,9 @@ fn focus_ring(ui: &Ui, response: &Response) {
 pub fn icon_bar(ui: &mut Ui, open: SidePanel, bottom_panel: bool) -> Option<Command> {
     let mut command = None;
     ui.spacing_mut().item_spacing.y = 0.0;
+    if view_button(ui, icons::BOOKS, "Library", false).clicked() {
+        command = Some(Command::Library);
+    }
     for (panel, icon, name) in [
         (SidePanel::Machine, icons::STACK, "Machine"),
         (

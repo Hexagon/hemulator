@@ -14,7 +14,7 @@ use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
     archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
-    loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
+    library, loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
     screenshot::save_screenshot,
     session::{Mounted, Stop},
     settings,
@@ -855,7 +855,11 @@ fn update_tab_mount_info(egui_app: &mut EguiApp, session: &Session) {
 /// Show a machine that has just been started in the active tab.
 fn show_new_machine(egui_app: &mut EguiApp, session: &Session) {
     // The last picture of the previous system
-    egui_app.machine().screen.clear();
+    let view = egui_app.machine();
+    view.screen.clear();
+    // It can have been opened from another tab, such as the library.
+    let tab = Tab::Machine(view.id);
+    egui_app.dock_layout.show_tab(tab);
     show_machine(egui_app, session);
 }
 
@@ -1664,6 +1668,7 @@ fn main() {
     }
     // Initialize recent files menu
     egui_app.update_recent_files(settings.get_recent_files().to_vec());
+    egui_app.library_tab.set_folders(&settings.library_folders);
     if let Some(problem) = config_problem {
         egui_app.tab_manager.add_log(problem.clone());
         egui_app.status_bar.set_warning(problem);
@@ -1744,10 +1749,12 @@ fn main() {
 
     // Main event loop with egui
     loop {
-        for id in egui_app.take_closed() {
+        for view in egui_app.take_closed() {
             tabs_changed = true;
-            if let Some(place) = machines.iter().position(|machine| machine.id == id) {
-                for line in machines.remove(place).runner.close() {
+            if let Some(place) = machines.iter().position(|machine| machine.id == view.id) {
+                let machine = machines.remove(place);
+                machines::save_picture(&mut egui_app, &machine.runner.lock(), &view.screen);
+                for line in machine.runner.close() {
                     egui_app.tab_manager.add_log(line);
                 }
             }
@@ -1780,6 +1787,12 @@ fn main() {
                 old.resume_speed = resume_speed;
                 old.save_slots_of = egui_app.menu_bar.save_slots_of.take();
                 old.deactivate();
+                let screen = egui_app.machine_of(old.id).map(|view| view.screen.clone());
+                machines::save_picture(
+                    &mut egui_app,
+                    &old.runner.lock(),
+                    &screen.unwrap_or_default(),
+                );
             }
             egui_app.put_inspector_away();
             egui_app.tab_manager.active_machine = chosen;
@@ -2254,7 +2267,34 @@ fn main() {
                         file => game_to_open = file,
                     }
                 }
+                Command::NewMachine => egui_app.new_machine_dialog.open(),
                 Command::NewPc => egui_app.new_pc_dialog.open(),
+                Command::Library => {
+                    let screen = egui_app.machine().screen.clone();
+                    machines::save_picture(&mut egui_app, session, &screen);
+                    egui_app.tab_manager.show_tab(Tab::Library);
+                }
+                Command::AddLibraryFolder | Command::RemoveLibraryFolder(_) => {
+                    let folders = &mut settings.library_folders;
+                    if let Command::RemoveLibraryFolder(folder) = action {
+                        folders.retain(|other| *other != folder);
+                    } else if let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Folder with games")
+                        .pick_folder()
+                    {
+                        let folder = folder.to_string_lossy().into_owned();
+                        if !folders.contains(&folder) {
+                            folders.push(folder);
+                        }
+                        egui_app.tab_manager.show_tab(Tab::Library);
+                    }
+                    egui_app.library_tab.set_folders(folders);
+                    if let Err(e) = settings.save() {
+                        egui_app
+                            .status_bar
+                            .set_error(format!("The library was not saved: {e}"));
+                    }
+                }
                 Command::OpenRecentFile(file) => {
                     let file = PathBuf::from(file);
                     if hemu_project::is_project(&file) {
@@ -2268,6 +2308,10 @@ fn main() {
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
+                    if let Err(e) = library::delete_pictures() {
+                        eprintln!("Warning: The pictures were not deleted: {e}");
+                    }
+                    egui_app.library_tab.forget_picture(None);
                     egui_app.update_recent_files(Vec::new());
                     egui_app
                         .status_bar
@@ -3461,6 +3505,14 @@ fn main() {
         }
     }
     for machine in machines {
+        let screen = egui_app
+            .machine_of(machine.id)
+            .map(|view| view.screen.clone());
+        machines::save_picture(
+            &mut egui_app,
+            &machine.runner.lock(),
+            &screen.unwrap_or_default(),
+        );
         for line in machine.runner.close() {
             println!("{}", line);
         }

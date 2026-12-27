@@ -14,7 +14,14 @@ pub enum Command {
     NewSystem(String),
     /// Choose a game. Its system is found from the file.
     OpenGame,
+    /// Choose a system, and see what it needs
+    NewMachine,
     NewPc,
+    /// The tab with the user's games
+    Library,
+    /// Choose a folder to look for games in
+    AddLibraryFolder,
+    RemoveLibraryFolder(String),
     OpenRecentFile(String),
     ClearRecentFiles,
     OpenProject,
@@ -108,12 +115,30 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 34] = [
+pub static COMMANDS: [Entry; 37] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
         "Open Game...",
         "Load a ROM and automatically detect the system type",
+    ),
+    entry(
+        Command::Library,
+        Needs::Nothing,
+        "Library",
+        "Your games and projects, with pictures",
+    ),
+    entry(
+        Command::AddLibraryFolder,
+        Needs::Nothing,
+        "Add Folder to Library...",
+        "Show the games in a folder. They stay where they are.",
+    ),
+    entry(
+        Command::NewMachine,
+        Needs::Nothing,
+        "New Machine...",
+        "Choose a system, and see what it needs",
     ),
     entry(
         Command::NewPc,
@@ -125,7 +150,7 @@ pub static COMMANDS: [Entry; 34] = [
         Command::ClearRecentFiles,
         Needs::Nothing,
         "Clear Recent Files",
-        "Remove all recent files from the list",
+        "Remove all recent files from the list, and the pictures of the games",
     ),
     entry(
         Command::OpenProject,

@@ -39,6 +39,25 @@ pub enum SystemType {
     NDS,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Console,
+    Handheld,
+    Computer,
+}
+
+impl Kind {
+    pub const ALL: [Self; 3] = [Self::Console, Self::Handheld, Self::Computer];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Console => "Consoles",
+            Self::Handheld => "Handhelds",
+            Self::Computer => "Computers",
+        }
+    }
+}
+
 impl SystemType {
     pub const ALL: [Self; 25] = [
         Self::NES,
@@ -96,6 +115,53 @@ impl SystemType {
             Self::Chip8 => "CHIP-8",
             Self::GameAndWatch => "Game & Watch",
             Self::NDS => "Nintendo DS",
+        }
+    }
+
+    /// Full name
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::NES => "Nintendo Entertainment System",
+            Self::GameBoy => "Game Boy / Game Boy Color",
+            Self::GBA => "Game Boy Advance",
+            Self::Atari2600 => "Atari 2600",
+            Self::Atari5200 => "Atari 5200 SuperSystem",
+            Self::Atari7800 => "Atari 7800 ProSystem",
+            Self::Atari800 => "Atari 400/800, XL and XE home computers",
+            Self::SMS => "Sega Master System",
+            Self::GameGear => "Sega Game Gear",
+            Self::MegaDrive => "Sega Mega Drive / Genesis",
+            Self::PcEngine => "PC Engine / TurboGrafx-16 and SuperGrafx",
+            Self::Saturn => "Sega Saturn",
+            Self::C64 => "Commodore 64",
+            Self::ColecoVision => "ColecoVision",
+            Self::SG1000 => "Sega SG-1000",
+            Self::SC3000 => "Sega SC-3000 home computer",
+            Self::MSX => "MSX home computer",
+            Self::MSX2 => "MSX2 home computer",
+            Self::Chip8 => "CHIP-8 / Super-CHIP / XO-CHIP",
+            Self::GameAndWatch => "Nintendo Game & Watch and other LCD handhelds (Sharp SM5xx)",
+            Self::SNES => "Super Nintendo Entertainment System",
+            Self::N64 => "Nintendo 64",
+            Self::PS1 => "Sony PlayStation",
+            Self::PC => "IBM PC/XT Compatible",
+            Self::NDS => "Nintendo DS",
+        }
+    }
+
+    pub fn kind(self) -> Kind {
+        match self {
+            Self::GameBoy | Self::GBA | Self::NDS | Self::GameGear | Self::GameAndWatch => {
+                Kind::Handheld
+            }
+            Self::PC
+            | Self::C64
+            | Self::Atari800
+            | Self::SC3000
+            | Self::MSX
+            | Self::MSX2
+            | Self::Chip8 => Kind::Computer,
+            _ => Kind::Console,
         }
     }
 

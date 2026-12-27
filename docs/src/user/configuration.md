@@ -10,13 +10,25 @@ nav_order: 3
 
 ## The Window
 
-- **Icons at the left edge**: open the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
+- **Icons at the left edge**: open the [library](#library), the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
 - **Side panel**: the media and the hardware of the machine, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width
 - **Tabs**: one for each [machine](#several-machines), and one for the settings when they are open. Drag a tab to put it beside another one
 - **Search** in the menu bar (Ctrl+Shift+P): finds commands, systems, filters and recent games
 - **Settings** (Ctrl+,): display, sound, input and window, with a search
 
 In fullscreen without menus only the picture is shown.
+
+### Library
+
+**File → Library** (Ctrl+L) shows the games and projects that you used last, and those in the folders that you add to it. Click one to open it.
+
+- **Add Folder...** looks for games in a folder and the folders in it. The system is found from the contents of each file, also for games in zip archives. Programs for DOS are left out, except when they are in a project
+- **Pictures** are from the last time you played a game here. Hemulator does not download any
+- The files stay where they are, and nothing is written to them. The **X** beside the name of a folder removes it from the library only
+- **File → Recent Files → Clear Recent Files** also deletes the pictures
+- The folders are in `config.json`, and what was found in them in `library.json`. The pictures are in `library/`
+
+**New Machine...** lists all systems, and tells what the chosen one needs before it can start.
 
 ### Several Machines
 

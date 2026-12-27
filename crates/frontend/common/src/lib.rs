@@ -13,6 +13,7 @@ pub mod frame_pacing;
 pub mod hemu_project;
 pub mod input;
 pub mod keys;
+pub mod library;
 pub mod loader;
 pub mod machine;
 pub mod media;
