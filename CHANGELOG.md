@@ -2,6 +2,32 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.48-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.48-1) - 2026-12-27
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.48-1 -->
+
+### What's Changed
+#### New features
+* PC: faster REP MOVS to display memory and x87 at full precision by @Hexagon in https://github.com/Hexagon/hemulator/pull/1210
+* PC: recompiler for hot loops on registers on the 386 and later by @Hexagon in https://github.com/Hexagon/hemulator/pull/1221
+* New logo with clean edges and clearer colors by @Hexagon in https://github.com/Hexagon/hemulator/pull/1224
+* PC: the recompiler handles memory operands, the stack and 16-bit code faster by @Hexagon in https://github.com/Hexagon/hemulator/pull/1225
+* New window with side panel, tabs, command palette and settings by @Hexagon in https://github.com/Hexagon/hemulator/pull/1227
+* PC: the recompiler follows jumps and calls between blocks in native code by @Hexagon in https://github.com/Hexagon/hemulator/pull/1229
+* PC: native code finds the block after a RET by itself by @Hexagon in https://github.com/Hexagon/hemulator/pull/1233
+* PC: support for other BIOSes, such as SeaBIOS by @Hexagon in https://github.com/Hexagon/hemulator/pull/1235
+* Light guns, trackballs, rumble, cartridge clocks, more saves and 80 more handhelds: something new for almost every system by @Oliodh in https://github.com/Hexagon/hemulator/pull/1236
+* Several machines at once, each in a tab of its own by @Hexagon in https://github.com/Hexagon/hemulator/pull/1234
+* PC: real motherboards, with only the parts that were made for them by @Hexagon in https://github.com/Hexagon/hemulator/pull/1240
+#### Documentation
+* Docs: review of the documentation, site and agent instructions by @Hexagon in https://github.com/Hexagon/hemulator/pull/1213
+* Site: list the operating systems that run on each PC type by @Hexagon in https://github.com/Hexagon/hemulator/pull/1211
+#### Dependency updates
+* chore(deps): update rust crate lz4_flex to v1.0.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1223
+* chore(deps): update rust crate flate2 to v1.2.0 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1232
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.47...v0.0.48-1
+
 ## [v0.0.47](https://github.com/Hexagon/hemulator/releases/tag/v0.0.47) - 2026-12-27
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.47 -->
