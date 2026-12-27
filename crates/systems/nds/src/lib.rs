@@ -11,11 +11,14 @@
 //! and ARM7 programs named by the header are copied to their RAM addresses
 //! and run from their entry points. Not there yet: 3D, the clock and
 //! save states.
+//!
+//! [`debugger`] has the breakpoints and the view of one CPU at a time.
 
 pub mod arm7;
 pub mod arm9;
 pub mod backup;
 pub mod card;
+pub mod debugger;
 pub mod gpu;
 pub mod io;
 pub mod sound;
@@ -23,7 +26,9 @@ pub mod spi;
 
 use arm7::Arm7Bus;
 use arm9::Arm9Bus;
+use debugger::CpuDebug;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7, ProcessorMode};
+use emu_core::debug::Debugger;
 use emu_core::emulation::{Component, EmulationInfo, Execution};
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
@@ -116,6 +121,30 @@ fn header_word(rom: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(rom[offset..offset + 4].try_into().unwrap())
 }
 
+/// How far a frame has come that a breakpoint has stopped
+#[derive(Debug, Clone, Copy)]
+struct Stop {
+    line: u16,
+    /// ARM7 cycles left of the line, with the whole slice that was stopped
+    left: u64,
+    /// The CPU that had its turn, [`io::ARM9`] or [`io::ARM7`]
+    cpu: usize,
+    /// Where its turn ends, in its own cycles
+    end: u64,
+}
+
+/// Run a CPU to `end` in its cycles.
+///
+/// This is the only place where it runs without a look at its accesses to data.
+/// With more of them, the compiler does not put the CPU core into the loop, and
+/// the emulation gets up to 15 % slower.
+#[inline(never)]
+fn run_cpu<M: MemoryArm7>(cpu: &mut Arm7Tdmi<M>, end: u64) {
+    while cpu.get_state().cycles < end {
+        cpu.step();
+    }
+}
+
 /// The DS, as far as it goes
 #[derive(Debug)]
 pub struct NdsSystem {
@@ -124,6 +153,12 @@ pub struct NdsSystem {
     arm7: Arm7Tdmi<Arm7Bus>,
     /// The upper and the lower screen's pictures
     screens: [Vec<u32>; 2],
+    /// Only while a breakpoint has stopped the machine inside a frame
+    stop: Option<Stop>,
+    /// Breakpoints and history of the ARM9 and the ARM7
+    debug: [CpuDebug; 2],
+    /// The CPU that the debugger shows
+    shown_cpu: usize,
 }
 
 impl Default for NdsSystem {
@@ -142,6 +177,9 @@ impl NdsSystem {
                 vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT],
                 vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT],
             ],
+            stop: None,
+            debug: Default::default(),
+            shown_cpu: io::ARM9,
         }
     }
 
@@ -190,15 +228,18 @@ impl NdsSystem {
 
     /// Run one ARM9 instruction, for debugging; returns its cycles
     pub fn step_arm9(&mut self) -> u32 {
-        self.arm9.step()
+        let start = self.arm9.get_state().cycles;
+        run_cpu(&mut self.arm9, start + 1);
+        (self.arm9.get_state().cycles - start) as u32
     }
 
     /// Run one ARM7 instruction, for debugging; returns its cycles
     pub fn step_arm7(&mut self) -> u32 {
         self.swap_shared();
-        let cycles = self.arm7.step();
+        let start = self.arm7.get_state().cycles;
+        run_cpu(&mut self.arm7, start + 1);
         self.swap_shared();
-        cycles
+        (self.arm7.get_state().cycles - start) as u32
     }
 
     /// Main RAM, from $02000000
@@ -221,15 +262,30 @@ impl NdsSystem {
         std::mem::swap(&mut self.arm9.memory.shared, &mut self.arm7.memory.shared);
     }
 
-    /// Run the ARM7 with main RAM lent to it
-    fn run_arm7(&mut self, cycles: u64) {
-        self.swap_shared();
-        let end = self.arm7.get_state().cycles + cycles;
-        while self.arm7.get_state().cycles < end {
-            self.arm7.step();
+    /// Run the ARM9 to `end` in its cycles. Returns false at a breakpoint.
+    fn run_arm9(&mut self, end: u64) -> bool {
+        if self.debug[io::ARM9].is_active() {
+            return self.run_arm9_debugged(end);
         }
-        self.arm7.memory.run_sound(cycles);
+        run_cpu(&mut self.arm9, end);
+        true
+    }
+
+    /// Run the ARM7 to `end` in its cycles, with main RAM lent to it. Then the
+    /// sound follows for the `cycles` of its turn. Returns false at a breakpoint.
+    fn run_arm7(&mut self, end: u64, cycles: u64) -> bool {
         self.swap_shared();
+        let finished = if self.debug[io::ARM7].is_active() {
+            self.run_arm7_debugged(end)
+        } else {
+            run_cpu(&mut self.arm7, end);
+            true
+        };
+        if finished {
+            self.arm7.memory.run_sound(cycles);
+        }
+        self.swap_shared();
+        finished
     }
 
     /// Hand the interrupts that the IPC registers raised to the CPUs
@@ -267,6 +323,10 @@ impl NdsSystem {
 
     /// Power on: clear the RAM, and start the cartridge as the BIOS would
     fn power_on(&mut self) -> Result<(), NdsError> {
+        self.stop = None;
+        for debug in &mut self.debug {
+            debug.breakpoints.forget_stop();
+        }
         let blank = || vec![SCREEN_OFF; gpu::WIDTH * gpu::HEIGHT];
         self.screens = [blank(), blank()];
         // The save chip stays, as on a cartridge
@@ -365,38 +425,75 @@ impl NdsSystem {
         Ok((address, program))
     }
 
-    /// Run one frame, a line at a time
+    /// Run one frame, a line at a time, or the rest of one. A breakpoint stops
+    /// it on the way.
     fn run_frame(&mut self) {
         let per_line = ARM7_CYCLES_PER_FRAME / u64::from(LINES);
-        for line in 0..LINES {
-            self.arm9.memory.shared.vcount = line;
-            if line == io::VISIBLE_LINES {
-                self.render();
-                self.arm9.memory.dma_event(io::timing::VBLANK);
-                self.swap_shared();
-                self.arm7.memory.dma_event(io::timing::VBLANK);
-                self.swap_shared();
-            }
-            self.arm9.memory.io.line_irqs(line);
-            self.arm7.memory.io.line_irqs(line);
-            // Both CPUs' timers count at the ARM7's clock
-            self.arm9.memory.io.run_timers(per_line);
-            self.arm7.memory.io.run_timers(per_line);
-            self.deliver_ipc_irqs();
-
-            let mut left = per_line;
+        let mut stop = self.stop.take();
+        for line in stop.map_or(0, |stop| stop.line)..LINES {
+            let mut left = match stop {
+                Some(stop) => stop.left,
+                None => {
+                    self.start_line(line, per_line);
+                    per_line
+                }
+            };
             while left > 0 {
                 let slice = left.min(SLICE);
-                left -= slice;
-                let end = self.arm9.get_state().cycles + slice * ARM9_CLOCK_RATIO;
-                while self.arm9.get_state().cycles < end {
-                    self.arm9.step();
+                if let Err((cpu, end)) = self.run_slice(slice, stop.take()) {
+                    self.shown_cpu = cpu;
+                    self.stop = Some(Stop {
+                        line,
+                        left,
+                        cpu,
+                        end,
+                    });
+                    return;
                 }
-                self.deliver_ipc_irqs();
-                self.run_arm7(slice);
-                self.deliver_ipc_irqs();
+                left -= slice;
             }
         }
+    }
+
+    /// What happens at the start of a line: the picture, DMA, interrupts and
+    /// timers
+    fn start_line(&mut self, line: u16, per_line: u64) {
+        self.arm9.memory.shared.vcount = line;
+        if line == io::VISIBLE_LINES {
+            self.render();
+            self.arm9.memory.dma_event(io::timing::VBLANK);
+            self.swap_shared();
+            self.arm7.memory.dma_event(io::timing::VBLANK);
+            self.swap_shared();
+        }
+        self.arm9.memory.io.line_irqs(line);
+        self.arm7.memory.io.line_irqs(line);
+        // Both CPUs' timers count at the ARM7's clock
+        self.arm9.memory.io.run_timers(per_line);
+        self.arm7.memory.io.run_timers(per_line);
+        self.deliver_ipc_irqs();
+    }
+
+    /// Give both CPUs a turn of `slice` ARM7 cycles, or the rest of one that a
+    /// breakpoint stopped. If one stops it now, the error has the CPU and where
+    /// its turn ends.
+    fn run_slice(&mut self, slice: u64, stop: Option<Stop>) -> Result<(), (usize, u64)> {
+        let arm7_end = stop.filter(|stop| stop.cpu == io::ARM7);
+        if arm7_end.is_none() {
+            let start = self.arm9.get_state().cycles;
+            let end = stop.map_or(start + slice * ARM9_CLOCK_RATIO, |stop| stop.end);
+            if !self.run_arm9(end) {
+                return Err((io::ARM9, end));
+            }
+            self.deliver_ipc_irqs();
+        }
+        let start = self.arm7.get_state().cycles;
+        let end = arm7_end.map_or(start + slice, |stop| stop.end);
+        if !self.run_arm7(end, slice) {
+            return Err((io::ARM7, end));
+        }
+        self.deliver_ipc_irqs();
+        Ok(())
     }
 
     fn draw(&self) -> Frame {
@@ -501,6 +598,10 @@ impl System for NdsSystem {
     fn reset(&mut self) {
         // The cartridge was checked when it was mounted
         let _ = self.power_on();
+    }
+
+    fn debugger(&self) -> Option<&dyn Debugger> {
+        Some(self)
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
@@ -757,6 +858,171 @@ mod tests {
         // Eight steps of $1000 ticks at half the ARM7's clock
         let hz = ARM7_CLOCK_HZ / 2.0 / 4096.0 / 8.0;
         emu_core::sound_check::assert_tone(&samples, 2, 44_100, hz);
+    }
+
+    /// Both CPUs count in main RAM, and tell each other through IPCSYNC. The
+    /// ARM7 also halts until the next VBlank for each round.
+    fn counting() -> NdsSystem {
+        let arm9 = [
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE592_1000, // loop: ldr r1, [r2]
+            0xE281_1001, // add r1, r1, #1
+            0xE582_1000, // str r1, [r2]
+            0xE590_3180, // ldr r3, [r0, #0x180]
+            0xE582_3008, // str r3, [r2, #8]
+            0xEAFF_FFF9, // b loop
+        ];
+        let arm7 = [
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1008, // mov r1, #8
+            0xE1C0_10B4, // strh r1, [r0, #4]: DISPSTAT, VBlank interrupt
+            0xE3A0_1001, // mov r1, #1
+            0xE580_1210, // str r1, [r0, #0x210]: IE
+            0xE580_1214, // loop: str r1, [r0, #0x214]: IF
+            0xE3A0_4080, // mov r4, #0x80
+            0xE5C0_4301, // strb r4, [r0, #0x301]: HALTCNT
+            0xE592_3004, // ldr r3, [r2, #4]
+            0xE283_3001, // add r3, r3, #1
+            0xE582_3004, // str r3, [r2, #4]
+            0xE1A0_5403, // mov r5, r3, lsl #8
+            0xE580_5180, // str r5, [r0, #0x180]: IPCSYNC
+            0xEAFF_FFF6, // b loop
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &arm7)).unwrap();
+        sys
+    }
+
+    #[test]
+    fn stops_at_breakpoints() {
+        use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+        use emu_core::breakpoints::{Breakpoint, BreakpointManager};
+
+        fn arm9(sys: &mut NdsSystem) -> &mut BreakpointManager {
+            sys.breakpoint_manager_mut(io::ARM9)
+        }
+        fn arm7(sys: &mut NdsSystem) -> &mut BreakpointManager {
+            sys.breakpoint_manager_mut(io::ARM7)
+        }
+        check_breakpoint(counting, arm9, 0x0200_4010, 3).unwrap();
+        check_data_breakpoint(counting, arm9, Breakpoint::new_read(0x0200_0001), 3).unwrap();
+        check_data_breakpoint(counting, arm9, Breakpoint::new_write(0x0200_0008), 3).unwrap();
+        check_breakpoint(counting, arm7, 0x0238_0024, 3).unwrap();
+        check_data_breakpoint(counting, arm7, Breakpoint::new_read(0x0200_0004), 3).unwrap();
+        check_data_breakpoint(counting, arm7, Breakpoint::new_write(0x0400_0301), 3).unwrap();
+    }
+
+    #[test]
+    fn breakpoints_belong_to_one_cpu() {
+        let mut sys = counting();
+        // The ARM7 never gets to the program of the ARM9, or uses its counter
+        let breakpoints = sys.breakpoint_manager_mut(io::ARM7);
+        breakpoints.add_execute(0x0200_4010);
+        breakpoints.add_write(0x0200_0000);
+        sys.step_frame().unwrap();
+        assert!(sys.stop.is_none());
+        assert_eq!(sys.processor(), io::ARM9);
+        assert_eq!(sys.get_cpu_state().pc >> 16, 0x0200);
+
+        sys.breakpoint_manager_mut(io::ARM7)
+            .add_execute(0x0238_002C);
+        sys.step_frame().unwrap();
+        let stopped_at = |cpu| sys.get_breakpoint_manager(cpu).stopped_at();
+        assert_eq!(stopped_at(io::ARM7), Some(0x0238_002C));
+        assert_eq!(stopped_at(io::ARM9), None);
+        // The debugger turns to the ARM7
+        assert_eq!(sys.processors()[sys.processor()], "ARM7");
+        assert_eq!(sys.get_cpu_state().pc, 0x0238_002C);
+        let next = sys.disassemble_instruction(0x0238_002C).unwrap();
+        assert_eq!(next.mnemonic, "STR R3, [R2, #4]");
+        // Until someone chooses
+        sys.select_processor(io::ARM9);
+        assert_eq!(sys.get_cpu_state().pc, sys.arm9().pc());
+        // A reset starts from the beginning of a frame
+        sys.reset();
+        assert!(sys.stop.is_none());
+        assert_eq!(
+            sys.get_breakpoint_manager(io::ARM7).stopped_at(),
+            None,
+            "after a reset"
+        );
+    }
+
+    #[test]
+    fn stops_change_nothing() {
+        let state = |sys: &NdsSystem| {
+            (
+                format!("{:?}", (sys.arm9().get_state(), sys.arm7().get_state())),
+                sys.main_ram()[..16].to_vec(),
+            )
+        };
+        let (mut plain, mut stopping) = (counting(), counting());
+        stopping
+            .breakpoint_manager_mut(io::ARM9)
+            .add_execute(0x0200_401C);
+        stopping
+            .breakpoint_manager_mut(io::ARM7)
+            .add_write(0x0400_0180);
+        for tracer in stopping.instruction_tracers_mut() {
+            tracer.set_enabled(true);
+        }
+        let mut stops = [0, 0];
+        for _ in 0..3 {
+            // Without the picture, which takes longer than the way to a stop
+            plain.run_frame();
+            stopping.run_frame();
+            while let Some(stop) = stopping.stop {
+                stops[stop.cpu] += 1;
+                stopping.run_frame();
+            }
+            assert_eq!(state(&stopping), state(&plain));
+        }
+        assert!(stops[io::ARM9] > 1000, "{stops:?}");
+        assert_eq!(stops[io::ARM7], 3, "one for each VBlank");
+        for (cpu, code) in [(io::ARM9, 0x0200_4000), (io::ARM7, 0x0238_0000)] {
+            stopping.select_processor(cpu);
+            let history = stopping.get_execution_history();
+            assert!(history.iter().all(|entry| entry.cpu_state.pc & !63 == code));
+        }
+    }
+
+    #[test]
+    fn debugger_reads_without_side_effects() {
+        // The ARM9 sends a word to the ARM7, which does not take it
+        let arm9 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1902, // mov r1, #0x8000
+            0xE580_1184, // str r1, [r0, #0x184]: IPCFIFOCNT, on
+            0xE3A0_1042, // mov r1, #0x42
+            0xE580_1188, // str r1, [r0, #0x188]: IPCFIFOSEND
+            0xEAFF_FFFE, // b .
+        ];
+        let arm7 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE3A0_1902, // mov r1, #0x8000
+            0xE580_1184, // str r1, [r0, #0x184]
+            0xEAFF_FFFE, // b .
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &arm7)).unwrap();
+        sys.step_frame().unwrap();
+        sys.select_processor(io::ARM7);
+        for _ in 0..2 {
+            let word = sys.read_memory(0x0410_0000, 4).unwrap();
+            assert_eq!(word, [0x42, 0, 0, 0]);
+        }
+        // Main RAM is the ARM9's between the turns, and still there
+        let program = sys.read_memory(0x0238_0000, 4).unwrap();
+        assert_eq!(program, 0xE3A0_0301u32.to_le_bytes());
+        for cpu in [io::ARM9, io::ARM7] {
+            sys.select_processor(cpu);
+            for region in sys.get_memory_regions() {
+                let size = region.size() as usize;
+                assert_eq!(sys.read_memory(region.start, size).unwrap().len(), size);
+            }
+        }
     }
 
     #[test]

@@ -415,6 +415,17 @@ pub struct ExecutionTrace {
 
 /// Debugger interface for system introspection
 pub trait Debugger {
+    /// Names of the processors that the debugger can show, on systems where it has
+    /// more than one. Each of them has breakpoints of its own.
+    fn processors(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The one of [`Self::processors`] that all the other methods are about
+    fn processor(&self) -> usize {
+        0
+    }
+
     /// Disassemble a single instruction at the given address
     /// Returns None if the address is invalid or cannot be disassembled
     fn disassemble_instruction(&self, address: u32) -> Option<DisassembledInstruction>;

@@ -50,6 +50,19 @@ There is no BIOS, so the cartridge starts as the BIOS leaves it:
 The CPUs take turns every 64 ARM7 cycles (263 lines a frame), close enough for
 their handshakes through IPCSYNC; the ARM9 gets twice the cycles of the ARM7.
 
+## Debugger
+
+`debugger.rs` has breakpoints, history and the Debug tab for both CPUs. All of
+it is about one CPU at a time: the chosen one, or the one that a breakpoint
+stopped. Between the ARM7's turns the ARM9 has main RAM and the shared
+registers, so the debugger reads the ARM7's memory from there. Its reads take
+nothing from the IPC FIFO or the cartridge.
+
+A stop leaves a turn half done, and the next frame goes on from there. Without
+breakpoints and traces each CPU runs in `run_cpu`, the only place that calls the
+CPU core without a look at its accesses: with more callers the compiler does
+not put the core into the loop, and the emulation gets up to 15 % slower.
+
 ## Touch Screen
 
 The GUI holds the pen where the mouse button is down on the lower screen

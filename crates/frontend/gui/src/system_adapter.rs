@@ -19,8 +19,12 @@ pub struct EnhancedDebugState {
     pub disassembly: Vec<DisassembledInstruction>,
     /// Current PC for highlighting
     pub current_pc: u32,
-    /// Active breakpoints
-    pub breakpoints: Vec<emu_core::breakpoints::Breakpoint>,
+    /// Active breakpoints, with the processors they belong to
+    pub breakpoints: Vec<(usize, emu_core::breakpoints::Breakpoint)>,
+    /// Names of the processors, if there are several to choose from
+    pub processors: &'static [&'static str],
+    /// The one that the state is of
+    pub processor: usize,
 }
 
 impl EnhancedDebugState {
@@ -32,6 +36,8 @@ impl EnhancedDebugState {
             disassembly: Vec::new(),
             current_pc: 0,
             breakpoints: Vec::new(),
+            processors: &[],
+            processor: 0,
         }
     }
 }

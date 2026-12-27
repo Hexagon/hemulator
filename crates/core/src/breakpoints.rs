@@ -55,6 +55,18 @@ impl Breakpoint {
     }
 }
 
+/// Such as "execution breakpoint at $8000"
+impl std::fmt::Display for Breakpoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.breakpoint_type {
+            BreakpointType::Execute => "execution",
+            BreakpointType::Read => "read",
+            BreakpointType::Write => "write",
+        };
+        write!(f, "{kind} breakpoint at ${:04X}", self.address)
+    }
+}
+
 /// Breakpoint manager
 #[derive(Debug, Clone)]
 pub struct BreakpointManager {

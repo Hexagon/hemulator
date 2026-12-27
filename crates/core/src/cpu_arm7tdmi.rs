@@ -1531,7 +1531,9 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
     }
 
-    fn is_software_interrupt_next(&self) -> bool {
+    /// Whether the next instruction is one that [`Self::watched`] cannot run, see
+    /// [`Self::step_watched`]
+    pub fn is_software_interrupt_next(&self) -> bool {
         let pc = self.gpr[15];
         let next = (!self.pipeline_flushed).then_some(self.pipeline[0]);
         if self.is_thumb() {

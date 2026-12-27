@@ -59,7 +59,7 @@
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
 - [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
 - [ ] **RTC**: the clock on the ARM7 (Pokémon). — `crates/systems/nds/src/arm7.rs`
-- [ ] **Save states and debugger**. — `crates/systems/nds/src/lib.rs`
+- [ ] **Save states**. — `crates/systems/nds/src/lib.rs`
 
 ### Low
 - [ ] **Save chip kind**: without a save file it is guessed from the game's first write. — `crates/systems/nds/src/backup.rs`
@@ -295,7 +295,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Read and write breakpoints on the N64**: they can be set, but nothing looks at them. The other systems use `watched_call!`. — `crates/core/src/data_watch.rs`, `crates/core/src/cpu_vr4300/`
-- [ ] **Nintendo DS**: no breakpoints and no Debug tab. — `crates/systems/nds/`
 - [ ] **Recompiler and breakpoints**: the N64 and the PC run one instruction at a time while any breakpoint is set. Blocks without a breakpoint could still run at full speed. — `crates/systems/n64/src/lib.rs`, `crates/systems/pc/src/lib.rs`
 
 ## Reusable crates

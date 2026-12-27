@@ -468,13 +468,17 @@ pub enum TabAction {
 /// Debug actions that can be triggered from the debug tab
 #[derive(Debug, Clone, PartialEq)]
 pub enum DebugAction {
-    Step,                                                         // Step one instruction
-    Pause,                                                        // Pause emulation
-    Resume,                                                       // Resume emulation
+    Step,               // Step one instruction
+    Pause,              // Pause emulation
+    Resume,             // Resume emulation
     StartTrace(String), // Start instruction tracing with specified filename
     StopTrace,          // Stop instruction tracing and dump to file
-    AddBreakpoint(u32, emu_core::breakpoints::BreakpointType), // Add breakpoint (address, type)
-    RemoveBreakpoint(u32, emu_core::breakpoints::BreakpointType), // Remove breakpoint
+    /// Show another processor of the system
+    SelectProcessor(usize),
+    /// Add a breakpoint to a processor
+    AddBreakpoint(usize, emu_core::breakpoints::Breakpoint),
+    /// Remove a breakpoint from a processor
+    RemoveBreakpoint(usize, emu_core::breakpoints::Breakpoint),
     SetGbAudioChannels([bool; 4]), // Pulse1, Pulse2, Wave, Noise
     /// Update the NES PPU sprite 0 hit configuration.
     SetNesPpuConfig(emu_nes::Sprite0Config),
@@ -625,6 +629,15 @@ impl TabManager {
     }
 
     pub fn update_enhanced_debug_state(&mut self, state: EnhancedDebugState) {
+        if let Some(old) = &self.enhanced_debug_state {
+            if old.processor != state.processor {
+                // Another processor has other regions. Stay in the one with this name.
+                let name = old.memory_regions.get(self.selected_memory_region_index);
+                let is_same = |region: &MemoryRegion| name.is_some_and(|r| r.name == region.name);
+                self.selected_memory_region_index =
+                    state.memory_regions.iter().position(is_same).unwrap_or(0);
+            }
+        }
         self.enhanced_debug_state = Some(state);
     }
 
@@ -798,7 +811,10 @@ impl TabManager {
             }
 
             ui.vertical(|ui| {
-                ui.heading("💾 Memory Inspector");
+                ui.heading(match state.processors.get(state.processor) {
+                    Some(name) => format!("💾 Memory Inspector: {name}"),
+                    None => "💾 Memory Inspector".to_string(),
+                });
                 ui.separator();
                 ui.add_space(5.0);
 
@@ -838,6 +854,10 @@ impl TabManager {
 
                 // Show selected region info and hex viewer
                 if let Some(region) = state.memory_regions.get(self.selected_memory_region_index) {
+                    // The first region of a system does not have to begin at 0
+                    if !region.contains(self.memory_view_address) {
+                        self.memory_view_address = region.start;
+                    }
                     // Region info
                     ui.horizontal(|ui| {
                         ui.label("Range:");
@@ -1151,6 +1171,17 @@ impl TabManager {
 
             // Debugger toolbar
             ui.horizontal(|ui| {
+                if !state.processors.is_empty() {
+                    ui.label(egui::RichText::new("Processor:").strong());
+                    for (i, name) in state.processors.iter().enumerate() {
+                        let is_shown = i == state.processor;
+                        if ui.selectable_label(is_shown, *name).clicked() && !is_shown {
+                            self.pending_debug_action = Some(DebugAction::SelectProcessor(i));
+                        }
+                    }
+                    ui.separator();
+                }
+
                 ui.label(egui::RichText::new("Controls:").strong());
 
                 if ui.button("⏸ Pause").clicked() {
@@ -1226,7 +1257,12 @@ impl TabManager {
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label("Address:");
+                        // It goes to the processor that is shown
+                        let label = match state.processors.get(state.processor) {
+                            Some(name) => format!("Address on the {name}:"),
+                            None => "Address:".to_string(),
+                        };
+                        ui.label(label);
                         ui.text_edit_singleline(&mut self.breakpoint_address_input);
 
                         ui.label("Type:");
@@ -1263,8 +1299,13 @@ impl TabManager {
                                     2 => emu_core::breakpoints::BreakpointType::Write,
                                     _ => emu_core::breakpoints::BreakpointType::Execute,
                                 };
-                                self.pending_debug_action =
-                                    Some(DebugAction::AddBreakpoint(address, bp_type));
+                                self.pending_debug_action = Some(DebugAction::AddBreakpoint(
+                                    state.processor,
+                                    emu_core::breakpoints::Breakpoint {
+                                        address,
+                                        breakpoint_type: bp_type,
+                                    },
+                                ));
                                 self.breakpoint_address_input.clear();
                             }
                         }
@@ -1281,16 +1322,19 @@ impl TabManager {
                                 .striped(true)
                                 .spacing([10.0, 4.0])
                                 .show(ui, |ui| {
+                                    if !state.processors.is_empty() {
+                                        ui.label(egui::RichText::new("Processor").strong());
+                                    }
                                     ui.label(egui::RichText::new("Address").strong());
                                     ui.label(egui::RichText::new("Type").strong());
                                     ui.label(""); // For remove button
                                     ui.end_row();
 
-                                    let mut to_remove: Option<(
-                                        u32,
-                                        emu_core::breakpoints::BreakpointType,
-                                    )> = None;
-                                    for bp in &debug_state.breakpoints {
+                                    let mut to_remove = None;
+                                    for (processor, bp) in &debug_state.breakpoints {
+                                        if let Some(name) = state.processors.get(*processor) {
+                                            ui.label(*name);
+                                        }
                                         ui.label(format!("${:04X}", bp.address));
                                         let type_str = match bp.breakpoint_type {
                                             emu_core::breakpoints::BreakpointType::Execute => {
@@ -1301,14 +1345,15 @@ impl TabManager {
                                         };
                                         ui.label(type_str);
                                         if ui.button("❌").clicked() {
-                                            to_remove = Some((bp.address, bp.breakpoint_type));
+                                            to_remove = Some((*processor, bp.clone()));
                                         }
                                         ui.end_row();
                                     }
 
-                                    if let Some((addr, bp_type)) = to_remove {
-                                        self.pending_debug_action =
-                                            Some(DebugAction::RemoveBreakpoint(addr, bp_type));
+                                    if let Some((processor, breakpoint)) = to_remove {
+                                        self.pending_debug_action = Some(
+                                            DebugAction::RemoveBreakpoint(processor, breakpoint),
+                                        );
                                     }
                                 });
                         } else {

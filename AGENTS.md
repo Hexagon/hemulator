@@ -715,6 +715,7 @@ hemu --trace-instructions --debug-dump-cycles 100000 --log-cpu trace game.sfc
 - **Circular Buffer**: Keeps last N executed instructions in memory (oldest discarded when full)
 - **Full CPU State**: Each trace entry includes all registers, flags, and the disassembled instruction
 - **Breakpoints**: Stop before the instruction at an address (`--breakpoint`), or after one that reads or writes it (`--read-breakpoint`, `--write-breakpoint`; not on the N64). A CPU core reports accesses to data with `on_access`, and the system runs it with `emu_core::watched_call!`: see `crates/core/src/data_watch.rs`
+- **Several processors**: A `Debugger` that can show more than one names them in `processors()`, and all its other methods are about `processor()`. Each has its own `BreakpointManager` and tracer, and a stop makes the debugger show the processor that stopped. On the command line the name goes before the address: `--breakpoint arm7:0x03800000`. See `crates/systems/nds/src/debugger.rs`
 - **Automatic Dump**: Dumps trace when breakpoint is hit
 - **Minimal Overhead**: Tracing is disabled by default for performance
 - **Cross-System**: Fully functional for NES, Game Boy, Atari 2600, SMS, SNES, CHIP-8, and N64
