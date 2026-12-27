@@ -311,7 +311,7 @@ fn former_european_nes_hash(data: &[u8]) -> Option<String> {
 
 /// Whether a file name has a European region tag: "(E)", "(Europe)", "(PAL)".
 /// Few images say so themselves; those that do state their region decide.
-pub(crate) fn is_european(path: &Path) -> bool {
+pub fn is_european(path: &Path) -> bool {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     ["(E)", "(Europe", "(PAL)", "(EU)"]
         .iter()

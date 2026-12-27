@@ -1,0 +1,45 @@
+[package]
+name = "emu_frontend"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+# No GUI library, window or file dialogs here: see src/lib.rs
+[dependencies]
+emu_core = { path = "../../core" }
+emu_nes = { path = "../../systems/nes" }
+emu_gb = { path = "../../systems/gb" }
+hemu_gba = { path = "../../systems/gba" }
+emu_atari2600 = { path = "../../systems/atari2600" }
+emu_atari5200 = { path = "../../systems/atari5200" }
+emu_atari800 = { path = "../../systems/atari800" }
+emu_atari7800 = { path = "../../systems/atari7800" }
+emu_pcengine = { path = "../../systems/pcengine" }
+emu_pc = { path = "../../systems/pc" }
+emu_snes = { path = "../../systems/snes" }
+emu_sms = { path = "../../systems/sms" }
+emu_n64 = { path = "../../systems/n64" }
+emu_chip8 = { path = "../../systems/chip8" }
+emu_colecovision = { path = "../../systems/colecovision" }
+emu_sg1000 = { path = "../../systems/sg1000" }
+emu_msx = { path = "../../systems/msx" }
+emu_ps1 = { path = "../../systems/ps1" }
+emu_saturn = { path = "../../systems/saturn" }
+emu_gameandwatch = { path = "../../systems/gameandwatch" }
+emu_nds = { path = "../../systems/nds" }
+emu_megadrive = { path = "../../systems/megadrive" }
+emu_c64 = { path = "../../systems/c64" }
+base64 = "0.23"
+chrono = "0.4"
+png = "0.18"
+rand = "0.10"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+tempfile = "3"
+thiserror = "1.0"
+zip = { version = "9", default-features = false, features = ["deflate"] }
+
+[lints]
+workspace = true

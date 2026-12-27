@@ -8,7 +8,7 @@ nav_order: 4
 
 # Package Format (.hemupack)
 
-A package is one file with a project and all files it needs. This page defines the format. How to use packages is in the [user manual](../user/configuration.md#packages-hemupack), and the code is in [`package.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/frontend/gui/src/package.rs).
+A package is one file with a project and all files it needs. This page defines the format. How to use packages is in the [user manual](../user/configuration.md#packages-hemupack), and the code is in [`package.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/frontend/common/src/package.rs).
 
 A package is only a container. Hemulator never runs one or writes to it: it is unpacked to a folder with an ordinary project, and exported again as a new file.
 

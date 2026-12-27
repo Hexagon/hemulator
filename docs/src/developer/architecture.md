@@ -16,7 +16,12 @@ Hemulator emulates 23 systems that often contain the same chips. Each chip is th
 ┌──────────────────────────────────────────────────────────────┐
 │ Frontend: crates/frontend/gui (the program hemu)             │
 │ Window and input (SDL2), interface (egui), sound (rodio),    │
-│ display filters (OpenGL), projects, saved games, inspector   │
+│ display filters (OpenGL), inspector                          │
+└──────────────────────────────┬───────────────────────────────┘
+                               │ Machine trait
+┌──────────────────────────────┴───────────────────────────────┐
+│ Without a window: crates/frontend/common (emu_frontend)      │
+│ Opening games, media, projects, saved games, settings        │
 └──────────────────────────────┬───────────────────────────────┘
                                │ System trait
 ┌──────────────────────────────┴───────────────────────────────┐

@@ -1,140 +1,33 @@
-mod archive;
-mod atari2600_input;
 mod audio_out;
-mod c64;
-#[cfg(test)]
-mod compatibility;
 mod crash;
-pub mod display_filter;
 pub mod egui_ui;
-mod frame_pacing;
-mod hemu_project;
-pub mod input;
 pub mod input_mapper;
-mod loader;
-mod machine;
-mod media;
-mod new_pc;
-mod package;
-mod pc_presets;
-mod project;
-pub mod rom_detect; // Made public so egui_ui can use rom_detect::SystemType (ROM type metadata for the UI)
-mod save_state;
 pub mod screen;
-mod settings;
 pub mod shortcuts;
-mod storage;
-mod system;
 mod system_adapter;
 pub mod window_backend;
 
 use egui_ui::EguiApp;
 use emu_core::{types::Frame, System};
+use emu_frontend::{
+    archive, atari2600_input, c64, create_system, display_filter, frame_pacing, hemu_project,
+    input, loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
+    screenshot::save_screenshot, settings, slots::*, storage, EmulatorSystem, RuntimeState,
+};
 use media::{flush_disk_images, MediaFiles};
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
-use save_state::GameSaves;
 use settings::Settings;
-use std::collections::{BTreeMap, HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use system::{create_system, EmulatorSystem};
 use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
 
-/// Runtime state for tracking currently loaded project and mounts
-struct RuntimeState {
-    /// Currently loaded .hemu project file path (if any)
-    current_project_path: Option<PathBuf>,
-    /// What the project had for the options that were turned off when it was
-    /// opened, because the user has not let it reach the local network
-    closed_local_network: machine::Values,
-    /// Current mount points (mount_id -> file_path)
-    /// This is runtime-only and not persisted to config.json
-    current_mounts: HashMap<String, String>,
-    /// Project-specific input override (when using per-project config)
-    /// None means using global config.json settings
-    input_override: Option<settings::InputConfig>,
-    /// How keyboard and controllers are connected to a C64
-    c64_input: c64::InputConfig,
-    /// Filter of the open project, instead of the one in config.json
-    display_filter: Option<display_filter::DisplayFilter>,
-    /// Files of the open project that could not be mounted. They are kept when
-    /// it is saved.
-    missing_mounts: BTreeMap<String, String>,
-    /// Files that could not be saved while running
-    failed_saves: HashSet<String>,
-    /// The system reported an error, and the user has done nothing about it yet
-    stopped: bool,
-}
-
-impl RuntimeState {
-    #[allow(dead_code)]
-    fn new() -> Self {
-        Self {
-            current_project_path: None,
-            closed_local_network: machine::Values::new(),
-            current_mounts: HashMap::new(),
-            input_override: None,
-            c64_input: c64::InputConfig::default(),
-            display_filter: None,
-            missing_mounts: BTreeMap::new(),
-            failed_saves: HashSet::new(),
-            stopped: false,
-        }
-    }
-
-    #[allow(dead_code)]
-    fn set_mount(&mut self, mount_id: String, path: String) {
-        self.failed_saves.remove(&path);
-        if !project::is_own_save(&path) {
-            self.missing_mounts.remove(&mount_id);
-        }
-        self.current_mounts.insert(mount_id, path);
-    }
-
-    /// Forget the files of media that are no longer in the system.
-    fn drop_unmounted(&mut self, sys: &EmulatorSystem) {
-        self.current_mounts.retain(|id, _| sys.is_mounted(id));
-    }
-
-    #[allow(dead_code)]
-    fn get_mount(&self, mount_id: &str) -> Option<&String> {
-        self.current_mounts.get(mount_id)
-    }
-
-    /// Forget the media and the project of the last system.
-    fn clear_mounts(&mut self) {
-        self.current_mounts.clear();
-        self.leave_project();
-    }
-
-    /// What runs from now on does not belong to the open project.
-    fn leave_project(&mut self) {
-        self.current_project_path = None;
-        self.closed_local_network.clear();
-        self.input_override = None;
-        self.display_filter = None;
-        self.missing_mounts.clear();
-    }
-
-    /// Input settings in use
-    fn input<'a>(&'a self, settings: &'a Settings) -> &'a settings::InputConfig {
-        self.input_override.as_ref().unwrap_or(&settings.input)
-    }
-
-    /// Display filter in use
-    fn display_filter(&self, settings: &Settings) -> display_filter::DisplayFilter {
-        self.display_filter.unwrap_or(settings.display_filter)
-    }
-}
-
-// System wrapper enum to support multiple emulated systems
 /// Read all players' input (keyboard + gamepads) and feed it to the
 /// emulated controllers. Every system goes through the same generic
 /// bindings (`settings::InputConfig::resolve`); only the conversion to the
-/// system's controller format differs ([`system::Machine::set_pad`]).
+/// system's controller format differs ([`emu_frontend::system::Machine::set_pad`]).
 fn apply_controller_input(
     sys: &mut EmulatorSystem,
     window: &dyn WindowBackend,
@@ -256,50 +149,6 @@ fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String
     egui_app
         .status_bar
         .set_warning(format!("{name}: {}", problems.join(". ")));
-}
-
-/// Save a screenshot to the screenshots directory
-/// Format: screenshots/<system-name>/YYYYMMDDHHMMSSRRR.png
-/// where RRR is a random number between 000 and 999
-fn save_screenshot(frame: &Frame, system_name: &str) -> Result<String, Box<dyn std::error::Error>> {
-    use chrono::Local;
-    use png::Encoder;
-    // Get current local time
-    let now = Local::now();
-
-    // Generate random number 000-999
-    let random = rand::random_range(0u32..1000);
-
-    // Create filename: YYYYMMDDHHMMSSRRR.png
-    let filename = format!("{}{:03}.png", now.format("%Y%m%d%H%M%S"), random);
-
-    // Create screenshots directory structure
-    let screenshots_dir = storage::data_dir().join("screenshots").join(system_name);
-    fs::create_dir_all(&screenshots_dir)?;
-
-    let filepath = screenshots_dir.join(&filename);
-
-    // Convert RGBA buffer to RGB
-    let mut rgb_data = Vec::with_capacity(frame.pixels.len() * 3);
-    for pixel in &frame.pixels {
-        let r = ((pixel >> 16) & 0xFF) as u8;
-        let g = ((pixel >> 8) & 0xFF) as u8;
-        let b = (pixel & 0xFF) as u8;
-        rgb_data.push(r);
-        rgb_data.push(g);
-        rgb_data.push(b);
-    }
-
-    // Write PNG file
-    let file = fs::File::create(&filepath)?;
-    let mut encoder = Encoder::new(file, frame.width, frame.height);
-    encoder.set_color(png::ColorType::Rgb);
-    encoder.set_depth(png::BitDepth::Eight);
-
-    let mut writer = encoder.write_header()?;
-    writer.write_image_data(&rgb_data)?;
-
-    Ok(filepath.to_string_lossy().to_string())
 }
 
 /// Create a file dialog with individual filters for each file type plus an "All Files" option
@@ -927,7 +776,7 @@ impl FileJob {
 fn export_package(
     sys: &EmulatorSystem,
     project: hemu_project::HemuProject,
-    items: &[egui_ui::package_dialog::PackageItem],
+    items: &[package::PackageItem],
     current_project: Option<&Path>,
 ) -> Option<Result<FileJob, String>> {
     let stem = current_project.and_then(Path::file_stem);
@@ -946,7 +795,11 @@ fn export_package(
         Ok(FileJob {
             title: format!("Exporting {name}..."),
             work: std::thread::spawn(move || {
-                FileJobResult::Exported(package.write(&path).map(|()| path))
+                FileJobResult::Exported(
+                    package
+                        .write(&path, env!("CARGO_PKG_VERSION"))
+                        .map(|()| path),
+                )
             }),
         })
     }))
@@ -1010,143 +863,6 @@ fn create_disk_from_cli(format: &str) -> Result<(emu_pc::NewHardDisk, String), S
     let mb = if mb == 2048 { emu_pc::MAX_FAT16_MB } else { mb };
     let disk = emu_pc::new_hard_disk(mb, filesystem, 0x4845_4D55).map_err(|e| e.to_string())?;
     Ok((disk, format!("{} {} MB hard disk", kind, mb)))
-}
-
-fn save_state_to_slot(
-    sys: &mut EmulatorSystem,
-    rom_hash: Option<&str>,
-    runtime_state: &RuntimeState,
-    slot: u8,
-) -> Result<String, String> {
-    let owner = state_owner(sys, rom_hash, runtime_state)?;
-    let state = serde_json::to_vec(&sys.save_state()).map_err(|e| e.to_string())?;
-    GameSaves::of(&owner)
-        .save(slot, &state)
-        .map_err(|e| format!("Error saving state: {e}"))?;
-    if let EmulatorSystem::PC(pc) = sys {
-        keep_pc_disk_pieces(pc, &owner);
-    }
-    Ok(format!("Saved to slot {slot}"))
-}
-
-fn load_state_from_slot(
-    sys: &mut EmulatorSystem,
-    rom_hash: Option<&str>,
-    runtime_state: &RuntimeState,
-    slot: u8,
-) -> Result<String, String> {
-    let owner = state_owner(sys, rom_hash, runtime_state)?;
-    let error = |e: &dyn std::fmt::Display| format!("Error loading state: {e}");
-    let saves = GameSaves::of(&owner);
-    let data = saves.load(slot).map_err(|e| error(&e))?;
-    let state = serde_json::from_slice(&data).map_err(|e| error(&e))?;
-    let mut disk_back = false;
-    if let EmulatorSystem::PC(pc) = sys {
-        // What the hard disk held when the state was saved
-        let pieces = pc.missing_disk_pieces(&state);
-        disk_back = pc.hard_disks_differ(&state);
-        for piece in pieces {
-            if let Some(data) = saves.piece(&piece.file_name()) {
-                pc.give_disk_piece(piece, data);
-            }
-        }
-    }
-    sys.load_state(&state).map_err(|e| error(&e))?;
-    Ok(match disk_back {
-        true => format!("Loaded from slot {slot}, hard disk too"),
-        false => format!("Loaded from slot {slot}"),
-    })
-}
-
-/// Tell the PC which pieces of its hard disks its save states consist of, so
-/// that it keeps them when it writes over them, and remove the stored pieces
-/// that no state needs any more.
-fn keep_pc_disk_pieces(pc: &mut emu_pc::PcSystem, owner: &str) {
-    let saves = GameSaves::of(owner);
-    let states = saves.states();
-    let pieces = states.iter();
-    let pieces: Vec<_> = pieces
-        .flat_map(|state| emu_pc::PcSystem::disk_pieces_of_state(state))
-        .collect();
-    saves.keep_only_pieces(&pieces.iter().map(|piece| piece.file_name()).collect());
-    pc.keep_disk_pieces(pieces);
-}
-
-/// Store the pieces of the hard disks that the PC has kept for its save
-/// states. To be done before the changed disk is written to its file.
-pub(crate) fn store_pc_disk_pieces(
-    sys: &mut EmulatorSystem,
-    owner: Option<&str>,
-) -> Result<(), String> {
-    let EmulatorSystem::PC(pc) = sys else {
-        return Ok(());
-    };
-    let pieces = pc.new_disk_pieces();
-    if pieces.is_empty() {
-        return Ok(());
-    }
-    // Without a place for them they stay in memory
-    let Some(owner) = owner else {
-        return Ok(());
-    };
-    let saves = GameSaves::of(owner);
-    for (piece, data) in pieces {
-        let stored = saves.store_piece(&piece.file_name(), data);
-        stored.map_err(|e| format!("Failed to keep the hard disk for the save states: {e}"))?;
-    }
-    pc.disk_pieces_stored();
-    Ok(())
-}
-
-/// Times of the save states of `owner` for the menu
-fn slot_times(owner: &str) -> Vec<Option<String>> {
-    let text = |time| {
-        let time = chrono::DateTime::<chrono::Local>::from(time);
-        time.format("%Y-%m-%d %H:%M").to_string()
-    };
-    let times = GameSaves::of(owner).times();
-    times.map(|time| time.map(text)).into()
-}
-
-/// Name of the folder with the save states that can be used now: the hash of
-/// the game, or a name for the PC
-fn state_owner(
-    sys: &EmulatorSystem,
-    rom_hash: Option<&str>,
-    runtime_state: &RuntimeState,
-) -> Result<String, String> {
-    if let EmulatorSystem::PC(pc) = sys {
-        if !pc.supports_save_states() {
-            let large = "Save states cannot be used with a hard disk of 2 GB or more";
-            return Err(large.to_string());
-        }
-        let owner = pc_state_owner(runtime_state);
-        return owner.ok_or_else(|| "Insert a disk to use save states".to_string());
-    }
-    if !sys.supports_save_states() {
-        return Err("Save states are not supported for this system".to_string());
-    }
-    let hash = rom_hash.ok_or_else(|| "Load a game to use save states".to_string())?;
-    Ok(hash.to_string())
-}
-
-/// A PC has no game that stays the same: its disks change. Its save states
-/// belong to its project, or without one to its first disk, by the place of
-/// that file.
-pub(crate) fn pc_state_owner(runtime_state: &RuntimeState) -> Option<String> {
-    let project = runtime_state.current_project_path.clone();
-    let disks = [
-        "HardDrive",
-        emu_pc::FOLDER_MOUNT,
-        "FloppyA",
-        "FloppyB",
-        "CDROM",
-    ];
-    let mut disks = disks.iter().filter_map(|id| runtime_state.get_mount(id));
-    let path = project.or_else(|| disks.next().map(PathBuf::from))?;
-    let path = std::path::absolute(&path).unwrap_or(path);
-    let place = path.to_string_lossy();
-    Some(format!("pc-{}", GameSaves::rom_hash(place.as_bytes())))
 }
 
 fn update_tab_mount_info(

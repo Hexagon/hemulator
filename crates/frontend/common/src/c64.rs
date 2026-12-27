@@ -6,9 +6,9 @@
 
 use crate::archive;
 use crate::input::{PadState, PlayerBindings, VirtualButton as V};
+use crate::keys::{string_to_key, Key};
 use crate::rom_detect::SystemType;
 use crate::settings::Settings;
-use crate::window_backend::{string_to_key, Key};
 use emu_c64::controller::{ControllerKind, DOWN, FIRE, LEFT, RIGHT, UP};
 use emu_c64::keyboard::SPACE_BUTTON;
 use emu_c64::{media, C64System};

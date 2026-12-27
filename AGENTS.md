@@ -173,7 +173,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 
-- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/gui`, and `crates/nat` and `crates/dialup` for the network of emulated computers.
+- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat` and `crates/dialup` for the network of emulated computers.
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
   - **One frontend**: there is no separate CLI. `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
@@ -421,10 +421,12 @@ All shortcuts are in one table, `crates/frontend/gui/src/shortcuts.rs`. The main
 
 ### Machine and Window
 
-The frontend has two parts: the machine (systems, media, saves, projects) and the window. The machine part must work without the window, so that other frontends can use it, such as one with only the picture or one without any window (issue #1215):
+The frontend has two crates. `crates/frontend/common` (`emu_frontend`) is the machine: systems, opening games, media, saves, projects, packages and settings. `crates/frontend/gui` is the window. The first must work without the second, so that other frontends can use it, such as one with only the picture or one without any window (issue #1215):
 
-- Never use egui, SDL2 or file dialogs in it. It gives back results and messages, and the window shows them
-- What the frontend can do with any system is in the trait `Machine` in `crates/frontend/gui/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
+- Never add egui, SDL2, file dialogs or another window library to `emu_frontend`. It gives back results and messages, and the window shows them
+- New code that does not draw or ask the user something belongs in `emu_frontend`. The test `without_a_window.rs` plays and saves a game with it
+- What the frontend can do with any system is in the trait `Machine` in `crates/frontend/common/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
+- The release only sets the version of the GUI crate. `emu_frontend` gets the version as an argument
 
 ### ROM Loading
 
@@ -436,7 +438,7 @@ ROMs are auto-detected based on their format:
 - **The others**: mostly by file extension, and by content where several systems share one, such as `.bin`, `.rom`, `.cue` and `.iso`. See `rom_detect.rs`
 - Unsupported formats show clear error messages
 
-All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/gui/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `system/mod.rs`, with a file for it in the `system` folder; the loader finds the mount point for the game by its id.
+All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/common/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `system/mod.rs`, with a file for it in the `system` folder; the loader finds the mount point for the game by its id.
 
 ROM loading workflow:
 1. User opens ROM via the start page, Ctrl+O, the File menu or a command-line argument
@@ -490,7 +492,7 @@ Save states are stored in `saves/<rom_hash>/state<slot>.json` in the data folder
 
 ### Project and Package Format
 
-A `.hemupack` file is a project with all its files. The format is defined in `docs/src/developer/package-format.md`, and the code is `crates/frontend/gui/src/package.rs`.
+A `.hemupack` file is a project with all its files. The format is defined in `docs/src/developer/package-format.md`, and the code is `crates/frontend/common/src/package.rs`.
 
 **Hard rule: every project and package from a released version opens in all later versions, with the same machine and the same files.** People keep them for years and share them. No feature, clean-up or new default is worth breaking that. Think ahead too: the format has to carry consoles with hard disks, PCs with UEFI and kinds of devices that do not exist here yet, so never build anything about one system into the container.
 

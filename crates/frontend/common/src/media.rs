@@ -27,6 +27,12 @@ pub struct Update {
     pub saved: bool,
 }
 
+impl Default for MediaFiles {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl MediaFiles {
     pub fn new() -> Self {
         Self {
@@ -454,8 +460,8 @@ fn store_disk_pieces(sys: &mut EmulatorSystem, runtime_state: &RuntimeState) -> 
     if !matches!(sys, EmulatorSystem::PC(_)) {
         return Ok(());
     }
-    let owner = crate::pc_state_owner(runtime_state);
-    crate::store_pc_disk_pieces(sys, owner.as_deref())
+    let owner = crate::slots::pc_state_owner(runtime_state);
+    crate::slots::store_pc_disk_pieces(sys, owner.as_deref())
 }
 
 /// How often changed media are saved while a system runs
@@ -788,7 +794,7 @@ mod tests {
         archive::write_zip(&path, &[("READ.TXT", b"text"), ("Disk 1.img", &image)]);
         let archive_before = fs::read(&path).unwrap();
         let hash = |file: &Inserted| {
-            crate::loader::game_hash(crate::SystemType::PC, &file.data, &file.path)
+            crate::loader::game_hash(crate::rom_detect::SystemType::PC, &file.data, &file.path)
         };
 
         let mut sys = EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new()));

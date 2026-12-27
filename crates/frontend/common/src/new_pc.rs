@@ -1,11 +1,22 @@
 //! Making the PC of the New PC guide: a project file with a new hard disk.
 
-use crate::egui_ui::new_pc_dialog::NewPcRequest;
 use crate::hemu_project::{relative_path, DisplaySettings, HemuProject};
+use crate::pc_presets::PcPreset;
 use crate::storage;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+
+/// The PC that the user asked for
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewPcRequest {
+    pub preset: &'static PcPreset,
+    /// Size of the new hard disk
+    pub hard_disk_mb: Option<u32>,
+    /// Files and folders by mount point
+    pub media: BTreeMap<&'static str, PathBuf>,
+}
 
 /// Save the PC as the project `path`, with its hard disk in the same folder.
 /// `window` is the size of the window.

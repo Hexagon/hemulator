@@ -963,6 +963,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu_frontend"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "emu_atari2600",
+ "emu_atari5200",
+ "emu_atari7800",
+ "emu_atari800",
+ "emu_c64",
+ "emu_chip8",
+ "emu_colecovision",
+ "emu_core",
+ "emu_gameandwatch",
+ "emu_gb",
+ "emu_megadrive",
+ "emu_msx",
+ "emu_n64",
+ "emu_nds",
+ "emu_nes",
+ "emu_pc",
+ "emu_pcengine",
+ "emu_ps1",
+ "emu_saturn",
+ "emu_sg1000",
+ "emu_sms",
+ "emu_snes",
+ "hemu_gba",
+ "png",
+ "rand 0.10.5",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 1.0.69",
+ "zip",
+]
+
+[[package]]
 name = "emu_gameandwatch"
 version = "0.1.0"
 dependencies = [
@@ -992,7 +1031,6 @@ dependencies = [
 name = "emu_gui"
 version = "0.1.0"
 dependencies = [
- "base64",
  "bytemuck",
  "chrono",
  "egui",
@@ -1007,6 +1045,7 @@ dependencies = [
  "emu_chip8",
  "emu_colecovision",
  "emu_core",
+ "emu_frontend",
  "emu_gameandwatch",
  "emu_gb",
  "emu_megadrive",
@@ -1023,20 +1062,11 @@ dependencies = [
  "emu_snes",
  "hemu_gba",
  "image",
- "log",
  "open",
- "png",
- "rand 0.10.5",
  "rfd",
  "rodio",
  "sdl2",
- "serde",
- "serde_json",
- "sha2",
- "tempfile",
- "thiserror 1.0.69",
  "winres",
- "zip",
 ]
 
 [[package]]

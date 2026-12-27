@@ -186,6 +186,7 @@ hemulator/
 │   │   ├── n64/           # Nintendo 64
 │   │   ├── ps1/           # Sony PlayStation 1
 │   │   └── pc/            # PC, from the XT to the Pentium MMX
+│   ├── frontend/common/   # Games, media, projects and saves, without a window
 │   └── frontend/gui/      # GUI frontend (SDL2 + egui) - builds as 'hemu'
 ├── docs/                  # Documentation site source (ombryt)
 ├── ARCHITECTURE.md        # Architecture documentation

@@ -97,21 +97,6 @@ impl DisplayFilter {
             _ => None,
         }
     }
-
-    /// GLSL source of the `effect` function
-    pub fn shader(self) -> &'static str {
-        match self {
-            DisplayFilter::None | DisplayFilter::PhosphorPersistence => {
-                include_str!("screen/shaders/none.glsl")
-            }
-            DisplayFilter::SonyTrinitron => include_str!("screen/shaders/sony_trinitron.glsl"),
-            DisplayFilter::Ibm5151 => include_str!("screen/shaders/ibm5151.glsl"),
-            DisplayFilter::Commodore1702 => include_str!("screen/shaders/commodore1702.glsl"),
-            DisplayFilter::VgaMonitor => include_str!("screen/shaders/vga_monitor.glsl"),
-            DisplayFilter::SharpLcd => include_str!("screen/shaders/sharp_lcd.glsl"),
-            DisplayFilter::RcaVictor => include_str!("screen/shaders/rca_victor.glsl"),
-        }
-    }
 }
 
 #[cfg(test)]

@@ -3,18 +3,9 @@
 use super::property_pane::{size_label, FAT32_NOTE, HARD_DISK_SIZES_MB};
 use crate::pc_presets::{PcPreset, PC_PRESETS};
 use egui::{Button, RichText, Ui};
+use emu_frontend::new_pc::NewPcRequest;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-
-/// The PC that the user asked for
-#[derive(Debug, Clone, PartialEq)]
-pub struct NewPcRequest {
-    pub preset: &'static PcPreset,
-    /// Size of the new hard disk
-    pub hard_disk_mb: Option<u32>,
-    /// Files and folders by mount point
-    pub media: BTreeMap<&'static str, PathBuf>,
-}
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum NewPcAction {

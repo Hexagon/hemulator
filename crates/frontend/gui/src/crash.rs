@@ -67,7 +67,8 @@ mod tests {
 
     #[test]
     fn reports_are_collected() {
-        let dir = storage::test_dir("crash");
+        let dir = std::env::temp_dir().join(format!("hemu-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
         write_log(&dir, "first\n").unwrap();
         let path = write_log(&dir, "second\n").unwrap();
         assert_eq!(std::fs::read_to_string(path).unwrap(), "first\nsecond\n");
