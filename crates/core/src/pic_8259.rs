@@ -294,7 +294,11 @@ impl Pic8259 {
 
     /// Highest priority request that may be presented to the CPU
     fn highest_pending(&self) -> Option<u8> {
-        let requests = self.irr & !self.imr;
+        let mut requests = self.irr & !self.imr;
+        if self.special_mask {
+            // Only levels that are in service themselves are inhibited
+            requests &= !self.isr;
+        }
         if requests == 0 {
             return None;
         }
@@ -302,7 +306,6 @@ impl Pic8259 {
             .filter(|&i| requests & (1 << i) != 0)
             .min_by_key(|&i| self.rank(i))?;
         if self.special_mask {
-            // Only levels that are in service themselves are inhibited
             return Some(candidate);
         }
         match self.highest_in_service() {
@@ -484,6 +487,9 @@ impl DualPic8259 {
         let irq = self.master.acknowledge_line();
         let vector = if irq == CASCADE_IRQ && self.master.is_cascade(CASCADE_IRQ) {
             let slave_irq = self.slave.acknowledge_line();
+            // The slave drops INT when it is acknowledged. If it has another
+            // request, the master needs the new edge to see it.
+            self.master.set_irq(CASCADE_IRQ, false);
             self.slave.vector_for(slave_irq)
         } else {
             self.master.vector_for(irq)
@@ -696,6 +702,29 @@ mod tests {
         assert_eq!(pics.slave.isr(), 0);
         pics.pulse_irq(14);
         assert_eq!(pics.acknowledge(), 0x76);
+    }
+
+    /// Windows 95 uses the special mask mode, and asks for the hard disk (IRQ 14)
+    /// and the CD-ROM drive (IRQ 15) at the same time
+    #[test]
+    fn second_slave_request_is_not_lost() {
+        for special_mask in [false, true] {
+            let mut pics = DualPic8259::new();
+            pics.init_pc_at(0, 0);
+            if special_mask {
+                pics.io_write(0x20, 0x68);
+                pics.io_write(0xA0, 0x68);
+            }
+            pics.set_irq(14, true);
+            pics.set_irq(15, true);
+            assert_eq!(pics.acknowledge(), 0x76);
+            assert!(!pics.interrupt_pending());
+            pics.set_irq(14, false);
+            pics.io_write(0xA0, 0x66); // Specific EOI for IRQ 14
+            pics.io_write(0x20, 0x62); // and for the cascade
+            assert!(pics.interrupt_pending(), "special mask {special_mask}");
+            assert_eq!(pics.acknowledge(), 0x77);
+        }
     }
 
     #[test]
