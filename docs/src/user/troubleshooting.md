@@ -27,6 +27,7 @@ If a game still has problems after this, please send a [game report](https://git
   - C64: disks (.d64, .g64), tapes (.t64, .tap), programs (.prg, .p00) and cartridges (.crt) - needs the KERNAL, BASIC and character ROMs
   - ColecoVision: Cartridge format (.col files)
   - GBA: .gba files
+  - Nintendo DS: .nds files - no BIOS or firmware needed
   - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
   - Saturn: .cue with its .bin files, or .iso - no BIOS needed
   - SG-1000: Cartridge format (.sg, .sc files)

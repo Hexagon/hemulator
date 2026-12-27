@@ -25,7 +25,7 @@ nav_order: 1
    - `.a52`/`.car` for Atari 5200
    - `.xex`, `.atr`, `.cas` and `.car` for Atari 400/800, XL and XE
    - `.a78` for Atari 7800
-   - `.gb`/`.gbc` for Game Boy and `.gba` for Game Boy Advance
+   - `.gb`/`.gbc` for Game Boy, `.gba` for Game Boy Advance and `.nds` for Nintendo DS
    - `.cue`/`.iso` for PlayStation (needs a BIOS)
    - `.cue`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP

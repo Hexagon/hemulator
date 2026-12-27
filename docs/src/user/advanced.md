@@ -61,7 +61,7 @@ hemu --write-breakpoint 0x0200 --trace-instructions --trace-dump-file trace.txt 
 - `--read-breakpoint` and `--write-breakpoint` stop the machine after the instruction that read or wrote the address. They follow the main CPU (on the Nintendo DS either one), with the addresses that the program uses, but not DMA or other processors. On Game & Watch the addresses are those of the memory tab. On the PC the addresses are linear. The N64 accepts them, but does not stop yet
 - The Nintendo DS has two processors. An address is one of the ARM9, or of the ARM7 with its name in front, such as `--write-breakpoint arm7:0x04000180`. The dump and the trace are of the processor that stopped. In the Debug tab, choose the processor above the disassembly: registers, memory and new breakpoints belong to it
 - Minimal performance overhead when enabled
-- Cross-system support (NES, GB, SMS, SNES, N64, Atari 2600, CHIP-8)
+- Works on all systems except Game & Watch
 
 #### Debug Logging
 
