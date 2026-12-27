@@ -415,8 +415,8 @@ impl<R: Rules> Nat<R> {
 
     fn move_udp(&mut self) {
         self.udp.retain(|udp| udp.idle_ns < UDP_LIFETIME_NS);
-        // What fits in one packet
-        let mut buffer = vec![0; self.params.mtu - 28];
+        // What fits in a packet of Ethernet. Longer ones are cut off.
+        let mut buffer = [0; 1472];
         for index in 0..self.udp.len() {
             let udp = &mut self.udp[index];
             udp.idle_ns += INTERVAL_NS;
