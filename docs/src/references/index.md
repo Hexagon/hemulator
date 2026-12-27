@@ -37,6 +37,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
 | [HuC6280 PSG](huc6280.md#sound-generator) | PC Engine | Complete, both revisions |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
+| [MSM5205](msm5205.md) | PC Engine CD-ROM units | Complete for values of 4 bits |
 | [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. Filters of the audio output as an option |
 | [POKEY](pokey.md) | Atari 5200, 7800 and 400/800 | Complete, except the clock on the serial connector |
 | [S-DSP](s-dsp.md) | SNES | Complete, exact to the bit |

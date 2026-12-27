@@ -128,7 +128,7 @@ Reusable audio building blocks:
   - `FrameCounter`: Timing controller
 
 - **Audio Chip Implementations**:
-  - `Sn76489Psg`, `Ay38910`, `Scc`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
+  - `Sn76489Psg`, `Ay38910`, `Scc`, `Msm5205`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
 
 - **AudioChip Trait**: Common interface for pluggable audio systems
 
@@ -336,7 +336,11 @@ For implementation examples, see:
 
 ## Internet Provider (`crates/dialup/`)
 
-`emu_dialup::Provider` is a `PhoneLine` for `emu_core::modem::Modem`: it answers the call, speaks PPP and passes the traffic of the emulated computer on through ordinary sockets. It is a crate of its own because it needs TCP and TLS libraries that no other system should have to build. Any system with a serial port can use it.
+`emu_dialup::Provider` is a `PhoneLine` for `emu_core::modem::Modem`: it answers the call, speaks PPP and passes the traffic of the emulated computer on through the router of `emu_nat`. It is a crate of its own because it needs TCP and TLS libraries that no other system should have to build. Any system with a serial port can use it.
+
+## Router with Address Translation (`crates/nat/`)
+
+`emu_nat::Nat` takes and gives IP packets of an emulated machine. Its TCP connections end here (`smoltcp`) and go on through ordinary sockets, as does UDP, so no special rights are needed on the host. It knows nothing of PPP, Ethernet or web pages. The `Rules` trait decides which connections pass, and can answer one itself: the provider of the modem uses that for its web proxy, safe mode and name server. `Params` holds what differs between a slow line and a fast card.
 
 ## System Implementations (`crates/systems/`)
 

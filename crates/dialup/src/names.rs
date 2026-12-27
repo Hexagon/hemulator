@@ -3,8 +3,8 @@
 //! # References
 //! - RFC 1035 (domain names)
 
-use crate::access::Access;
 use crate::settings::SharedSettings;
+use emu_nat::Access;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, ToSocketAddrs};
 use std::sync::mpsc::{channel, Receiver, Sender};

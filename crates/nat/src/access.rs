@@ -1,4 +1,4 @@
-//! Which computers the emulated one can reach
+//! Which computers the guest can reach
 //!
 //! Old systems have known security holes, and whatever runs in them must not
 //! become a way into the network of the user. Every connection is checked here
@@ -6,9 +6,9 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 
-/// How far the emulated computer gets
+/// How far the guest gets
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Access {
+pub enum Access {
     /// Only addresses of the public internet
     #[default]
     Internet,
@@ -31,13 +31,6 @@ impl Access {
             return false;
         }
         self == Access::LocalNetwork || is_public(address) && !is_own(address)
-    }
-
-    /// Whether programs may connect to the port. Providers close those that
-    /// worms and senders of spam use: mail between servers, and the shared
-    /// folders of Windows.
-    pub fn allows_port(self, port: u16) -> bool {
-        self == Access::LocalNetwork || !matches!(port, 25 | 135 | 137..=139 | 445)
     }
 }
 
@@ -100,7 +93,6 @@ mod tests {
             assert!(!allows(Access::Internet, address), "{address}");
         }
         assert!(!allows(Access::LocalNetwork, "224.0.0.1"));
-        assert!(!Access::Internet.allows_port(445) && Access::Internet.allows_port(23));
         assert!(is_own(Ipv4Addr::LOCALHOST));
     }
 }

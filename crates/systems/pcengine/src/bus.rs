@@ -4,7 +4,10 @@
 //!
 //! | Pages | |
 //! | --- | --- |
-//! | `$00`-`$7F` | HuCard |
+//! | `$00`-`$7F` | HuCard, or system card |
+//! | `$40`-`$43` | Ports of the Arcade Card, with a system card |
+//! | `$68`-`$7F` | RAM of the Super CD-ROM², with a system card |
+//! | `$80`-`$87` | RAM of the CD-ROM² unit |
 //! | `$F7` | Backup memory |
 //! | `$F8`-`$FB` | RAM: 8 KB four times, or 32 KB in the SuperGrafx |
 //! | `$FF` | Chips |
@@ -14,6 +17,7 @@
 
 use crate::backup::Backup;
 use crate::card::HuCard;
+use crate::cd::{self, CdMemory, CdUnit};
 use crate::pad::Port;
 use crate::vce::{Picture, Vce, MASTER_HZ};
 use crate::vdc::Vdc;
@@ -21,8 +25,10 @@ use crate::vpc::Vpc;
 use emu_core::apu::huc6280_psg::Revision;
 use emu_core::apu::Huc6280Psg;
 use emu_core::cpu_huc6280::{interrupt, BusHuc6280, Interrupts, Timer};
+use emu_core::optical::Disc;
 use emu_core::options::OptionValue;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 /// Master clocks for a cycle of the processor, fast and slow
 const FAST_CLOCKS: u32 = 3;
@@ -32,8 +38,10 @@ const PSG_CLOCKS: u64 = 6;
 
 const RAM_SIZE: usize = 0x2000;
 
-/// Bits that the pad port always has: no CD-ROM unit, and two that are not connected
-const PORT_BITS: u8 = 0xB0;
+/// Bits that the pad port always has, since they are not connected
+const PORT_BITS: u8 = 0x30;
+/// And one that is there without a CD-ROM unit
+const PORT_NO_CD: u8 = 0x80;
 /// And one that only the consoles from Japan have
 const PORT_JAPAN: u8 = 0x40;
 
@@ -90,6 +98,19 @@ pub struct Hardware {
     pub region: Region,
     #[serde(skip)]
     pub card: Option<HuCard>,
+    /// The card is a system card, which leaves some of its pages to the CD-ROM unit.
+    #[serde(skip)]
+    pub is_system_card: bool,
+    /// RAM of the CD-ROM unit, if one is connected
+    #[serde(skip)]
+    pub cd_memory: Option<CdMemory>,
+    #[serde(skip)]
+    pub disc: Option<Arc<Disc>>,
+    #[serde(default)]
+    pub cd: Option<Box<CdUnit>>,
+    /// When the CD-ROM unit has to run
+    #[serde(skip)]
+    cd_clock: u64,
     #[serde(with = "emu_core::serde_state::blob")]
     pub ram: Vec<u8>,
     pub backup: Backup,
@@ -124,6 +145,11 @@ impl Hardware {
             model,
             region: Region::default(),
             card: None,
+            is_system_card: false,
+            cd_memory: None,
+            disc: None,
+            cd: None,
+            cd_clock: 0,
             ram: vec![0; ram_size],
             backup: Backup::default(),
             has_backup: true,
@@ -148,6 +174,13 @@ impl Hardware {
         let old = std::mem::replace(self, Self::new(model));
         self.region = old.region;
         self.card = old.card;
+        self.is_system_card = old.is_system_card;
+        self.cd_memory = old.cd_memory;
+        self.disc = old.disc;
+        let disc = &self.disc;
+        self.cd = self
+            .cd_memory
+            .map(|memory| Box::new(CdUnit::new(memory, disc.clone(), 0)));
         self.backup = old.backup;
         self.has_backup = old.has_backup;
         self.port = old.port;
@@ -168,6 +201,15 @@ impl Hardware {
         if !backup.set_state(state.backup) {
             return false;
         }
+        // The unit is checked last, since it takes over the state at once.
+        let is_valid = match (&mut self.cd, state.cd) {
+            (Some(cd), Some(state)) => cd.restore(*state),
+            (None, None) => true,
+            _ => false,
+        };
+        if !is_valid {
+            return false;
+        }
         let mut picture = std::mem::take(&mut self.picture);
         picture.resume(&state.vce);
         // The user's settings stay as they are.
@@ -177,6 +219,11 @@ impl Hardware {
         port.buttons = self.port.buttons;
         *self = Self {
             card: self.card.take(),
+            is_system_card: self.is_system_card,
+            cd_memory: self.cd_memory,
+            disc: self.disc.take(),
+            cd: self.cd.take(),
+            cd_clock: 0,
             region: self.region,
             has_backup: self.has_backup,
             backup,
@@ -187,10 +234,11 @@ impl Hardware {
         true
     }
 
-    /// Whether the backup memory is there. A card with its own takes its place, since
-    /// there is one save file.
+    /// Whether the backup memory is there, as it always is in the CD-ROM unit. A card with
+    /// its own takes its place, since there is one save file.
     pub fn uses_backup(&self) -> bool {
-        self.has_backup && !self.card.as_ref().is_some_and(HuCard::has_ram)
+        let has_backup = self.has_backup || self.cd.is_some();
+        has_backup && !self.card.as_ref().is_some_and(HuCard::has_ram)
     }
 
     // --- Time ---
@@ -206,6 +254,21 @@ impl Hardware {
         if self.timer.run(clocks / FAST_CLOCKS) {
             self.interrupts.set(interrupt::TIMER, true);
         }
+        if self.clock >= self.cd_clock {
+            self.run_cd();
+        }
+    }
+
+    /// Let the CD-ROM unit catch up.
+    fn run_cd(&mut self) {
+        self.cd_clock = match &mut self.cd {
+            Some(cd) => {
+                let next = cd.run(self.clock);
+                self.interrupts.set(interrupt::IRQ2, cd.irq());
+                next
+            }
+            None => u64::MAX,
+        };
     }
 
     #[inline]
@@ -222,7 +285,12 @@ impl Hardware {
 
     pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
         self.run_psg();
-        self.psg.take_samples(count)
+        let mut samples = self.psg.take_samples(count);
+        self.run_cd();
+        if let Some(cd) = &mut self.cd {
+            cd.mix_into(&mut samples);
+        }
+        samples
     }
 
     // --- Chips ---
@@ -261,7 +329,8 @@ impl Hardware {
             Region::America => 0,
             Region::Japan => PORT_JAPAN,
         };
-        PORT_BITS | region | self.port.read()
+        let unit = if self.cd.is_some() { 0 } else { PORT_NO_CD };
+        PORT_BITS | unit | region | self.port.read()
     }
 
     /// What a chip of the processor gives, without the video chips
@@ -274,6 +343,10 @@ impl Hardware {
                 let val = self.interrupts.read(address as u8);
                 val.map_or(buffer, |val| val | buffer & 0xF8)
             }
+            6 => match &self.cd {
+                Some(cd) => cd.peek(address, self.clock),
+                None => 0xFF,
+            },
             2 => buffer,
             _ => 0xFF,
         }
@@ -305,9 +378,14 @@ impl Hardware {
                 self.io_buffer
             }
             6 => {
-                // TODO: The CD-ROM² units
                 self.backup.read_register(address);
-                0xFF
+                self.run_cd();
+                let Some(cd) = &mut self.cd else {
+                    return 0xFF;
+                };
+                let val = cd.read(address, self.clock);
+                self.run_cd();
+                val
             }
             _ => 0xFF,
         }
@@ -339,7 +417,14 @@ impl Hardware {
             3 => self.timer.write(address as u8, val),
             4 => self.port.write(val),
             5 => self.interrupts.write(address as u8, val),
-            6 => self.backup.write_register(address, val),
+            6 => {
+                self.backup.write_register(address, val);
+                self.run_cd();
+                if let Some(cd) = &mut self.cd {
+                    cd.write(address, val, self.clock);
+                    self.run_cd();
+                }
+            }
             _ => {}
         }
     }
@@ -348,10 +433,25 @@ impl Hardware {
         address as usize & (self.ram.len() - 1)
     }
 
+    /// The CD-ROM unit, if it has something in these pages of the card
+    fn cd_in_card(&mut self, page: u32) -> Option<&mut CdUnit> {
+        let is_there = self.is_system_card
+            && (cd::SUPER_RAM_PAGES.contains(&page) || cd::ARCADE_PAGES.contains(&page));
+        self.cd.as_deref_mut().filter(|_| is_there)
+    }
+
     /// Read all but the chips.
     fn read_memory(&self, address: u32) -> u8 {
         match address >> 13 {
-            0..=0x7F => self.card.as_ref().map_or(0xFF, |card| card.read(address)),
+            0..=0x7F => {
+                let cd = self.cd.as_ref().filter(|_| self.is_system_card);
+                let card = || self.card.as_ref().map(|card| card.read(address));
+                let val = cd.and_then(|cd| cd.peek_card(address)).or_else(card);
+                val.unwrap_or(0xFF)
+            }
+            page if cd::RAM_PAGES.contains(&page) => {
+                self.cd.as_ref().map_or(0xFF, |cd| cd.read_ram(address))
+            }
             0xF7 if self.uses_backup() => self.backup.read(address),
             0xF8..=0xFB => self.ram[self.ram_at(address)],
             _ => 0xFF,
@@ -365,6 +465,10 @@ impl BusHuc6280 for Hardware {
         self.cycle();
         match address >> 13 {
             0xFF => self.read_io(address),
+            page if cd::ARCADE_PAGES.contains(&page) => {
+                let val = self.cd_in_card(page).and_then(|cd| cd.read_card(address));
+                val.unwrap_or_else(|| self.read_memory(address))
+            }
             _ => self.read_memory(address),
         }
     }
@@ -373,9 +477,16 @@ impl BusHuc6280 for Hardware {
     fn write(&mut self, address: u32, val: u8) {
         self.cycle();
         match address >> 13 {
-            0..=0x7F => {
-                if let Some(card) = &mut self.card {
+            page @ 0..=0x7F => {
+                if let Some(cd) = self.cd_in_card(page) {
+                    cd.write_card(address, val);
+                } else if let Some(card) = &mut self.card {
                     card.write(address, val);
+                }
+            }
+            page if cd::RAM_PAGES.contains(&page) => {
+                if let Some(cd) = &mut self.cd {
+                    cd.write_ram(address, val);
                 }
             }
             0xF7 if self.uses_backup() => self.backup.write(address, val),

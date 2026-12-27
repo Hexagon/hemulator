@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 emu_core = { path = "../core" }
+emu_nat = { path = "../nat" }
 image = { version = "0.25", default-features = false, features = [
     "bmp",
     "gif",

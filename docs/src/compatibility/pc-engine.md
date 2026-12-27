@@ -20,5 +20,6 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
 | Air Zonk | Full speed | 0.0.45 | [#1120](https://github.com/Hexagon/hemulator/issues/1120) |
+| Street Fighter II': Champion Edition | Full speed | 0.0.45 | [#1161](https://github.com/Hexagon/hemulator/issues/1161) |
 
 </div>
