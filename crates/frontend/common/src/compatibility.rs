@@ -16,7 +16,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 fn folder() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/packages")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../gui/tests/packages")
 }
 
 fn lines(file: &Path) -> BTreeSet<String> {
@@ -245,7 +245,7 @@ fn make_samples() {
         let sample = folder().join(format!("{name}-{id}.{}", package::EXTENSION));
         assert!(!sample.exists(), "samples are never changed");
         let package = package::prepare(&sys, project, &items, id).unwrap();
-        package.write(&sample).unwrap();
+        package.write(&sample, env!("CARGO_PKG_VERSION")).unwrap();
         let text: String = describe(&sample, &dir)
             .iter()
             .map(|l| format!("{l}\n"))

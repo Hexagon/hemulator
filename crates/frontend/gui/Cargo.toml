@@ -10,6 +10,7 @@ name = "hemu"
 path = "src/main.rs"
 
 [dependencies]
+emu_frontend = { path = "../common" }
 emu_core = { path = "../../core" }
 emu_nes = { path = "../../systems/nes" }
 emu_gb = { path = "../../systems/gb" }
@@ -34,19 +35,9 @@ emu_nds = { path = "../../systems/nds" }
 emu_megadrive = { path = "../../systems/megadrive" }
 emu_c64 = { path = "../../systems/c64" }
 rodio = { version = "0.23", default-features = false, features = ["playback"] }
-log = "0.4"
-serde = { version = "1.0", features = ["derive"] }
-thiserror = "1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }
-png = "0.18"
-tempfile = "3"
-zip = { version = "9", default-features = false, features = ["deflate"] }
-serde_json = "1.0"
-sha2 = "0.11"
-base64 = "0.23"
 open = "5.0"
 rfd = "0.18"
-rand = "0.10"
 chrono = "0.4"
 
 # Window and rendering support

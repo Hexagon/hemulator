@@ -10,7 +10,6 @@
 //! mount point with the path of a folder would give a stranger's PC that folder
 //! as drive D:. So everything is checked before anything is written.
 
-use crate::egui_ui::package_dialog::PackageItem;
 use crate::hemu_project::{absolute, is_project, HemuProject, VERSION};
 use crate::rom_detect::SystemType;
 use crate::settings::Settings;
@@ -26,6 +25,22 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{ZipArchive, ZipWriter};
+
+/// A file of the running system that can go in a package
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageItem {
+    pub mount_id: String,
+    /// Name of the mount point
+    pub mount: String,
+    pub kind: MountKind,
+    /// The file, or the folder that is a drive of the PC
+    pub path: PathBuf,
+    /// `None` if the file is missing
+    pub size: Option<u64>,
+    pub included: bool,
+    /// Why it is not included unless the user wants it
+    pub note: Option<&'static str>,
+}
 
 /// Extension of the files
 pub const EXTENSION: &str = "hemupack";
@@ -353,14 +368,14 @@ fn requirements(project: &HemuProject) -> Vec<String> {
 
 impl Package {
     /// Write the package. A file that is there is replaced when the new one is
-    /// complete.
-    pub fn write(self, path: &Path) -> Result<(), String> {
+    /// complete. `made_by` is the version of the program.
+    pub fn write(self, path: &Path, made_by: &str) -> Result<(), String> {
         storage::replace(path, |file| {
             let mut zip = ZipWriter::new(BufWriter::new(file));
             let manifest = Manifest {
                 format: FORMAT,
                 requires: requirements(&self.project),
-                made_by: env!("CARGO_PKG_VERSION").to_string(),
+                made_by: made_by.to_string(),
                 project: self.project_name.clone(),
                 left_out: self.left_out,
             };
@@ -663,7 +678,7 @@ mod tests {
     ) -> Result<PathBuf, String> {
         let project = project::capture(sys, state, &Settings::default(), (800, 600), dir);
         let path = dir.join(format!("{name}.{EXTENSION}"));
-        prepare(sys, project, items, name)?.write(&path)?;
+        prepare(sys, project, items, name)?.write(&path, "0.0.0")?;
         Ok(path)
     }
 

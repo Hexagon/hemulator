@@ -1,7 +1,7 @@
 use crate::display_filter::DisplayFilter;
 use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
+use crate::keys::{key_to_string, Key};
 use crate::storage;
-use crate::window_backend::{key_to_string, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;

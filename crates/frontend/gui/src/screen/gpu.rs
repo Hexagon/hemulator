@@ -232,7 +232,7 @@ impl Renderer {
 }
 
 fn filter_source(filter: DisplayFilter) -> String {
-    [include_str!("shaders/common.glsl"), filter.shader()].concat()
+    [include_str!("shaders/common.glsl"), shader(filter)].concat()
 }
 
 unsafe fn link(gl: &glow::Context, fragment_source: &str) -> Result<glow::Program, String> {
@@ -319,6 +319,21 @@ unsafe fn allocate(gl: &glow::Context, size: [i32; 2], pixels: Option<&[u8]>) {
         glow::UNSIGNED_INT_8_8_8_8_REV,
         glow::PixelUnpackData::Slice(pixels),
     );
+}
+
+/// GLSL source of the `effect` function
+fn shader(filter: DisplayFilter) -> &'static str {
+    match filter {
+        DisplayFilter::None | DisplayFilter::PhosphorPersistence => {
+            include_str!("shaders/none.glsl")
+        }
+        DisplayFilter::SonyTrinitron => include_str!("shaders/sony_trinitron.glsl"),
+        DisplayFilter::Ibm5151 => include_str!("shaders/ibm5151.glsl"),
+        DisplayFilter::Commodore1702 => include_str!("shaders/commodore1702.glsl"),
+        DisplayFilter::VgaMonitor => include_str!("shaders/vga_monitor.glsl"),
+        DisplayFilter::SharpLcd => include_str!("shaders/sharp_lcd.glsl"),
+        DisplayFilter::RcaVictor => include_str!("shaders/rca_victor.glsl"),
+    }
 }
 
 #[cfg(test)]

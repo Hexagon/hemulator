@@ -21,7 +21,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 - ✅ **Controller Input** (`pif.rs`) - 4 controller ports via the PIF joybus
   - Command list latched on SI write (command bit 0) and run on every 64-byte SI read, like the real PIF / ares `joyParse`/`joyRun`; libultra polls with SI reads only after one setup write
   - Empty ports answer "no device" (`set_controller_connected`); port 1 is connected by default
-  - All 14 buttons and the analog stick; the GUI feeds keyboard and gamepads through the generic input mapping (`crates/frontend/gui/src/input.rs`) with a proportional, octagon-gated stick
+  - All 14 buttons and the analog stick; the GUI feeds keyboard and gamepads through the generic input mapping (`crates/frontend/common/src/input.rs`) with a proportional, octagon-gated stick
 - ✅ **RSP Low-Level Emulation** (`rsp/`) - game microcode (graphics, audio) runs on the emulated RSP (recompiled to native code on x86-64/AArch64)
   - Scalar unit with delay slots; vector unit with all computational ops, divide unit and every LWC2/SWC2 form
   - Pipeline timing: load-use and vector stalls, branch penalty, SU/VU dual issue

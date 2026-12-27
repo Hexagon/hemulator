@@ -1,24 +1,7 @@
 //! Exporting a package: what goes in it.
 
 use egui::{Button, Color32, RichText, Ui};
-use emu_core::MountKind;
-use std::path::PathBuf;
-
-/// A file of the running system that can go in a package
-#[derive(Debug, Clone, PartialEq)]
-pub struct PackageItem {
-    pub mount_id: String,
-    /// Name of the mount point
-    pub mount: String,
-    pub kind: MountKind,
-    /// The file, or the folder that is a drive of the PC
-    pub path: PathBuf,
-    /// `None` if the file is missing
-    pub size: Option<u64>,
-    pub included: bool,
-    /// Why it is not included unless the user wants it
-    pub note: Option<&'static str>,
-}
+use emu_frontend::package::PackageItem;
 
 /// Dialog state (lives in `EguiApp`)
 #[derive(Default)]
@@ -133,6 +116,7 @@ pub fn size_text(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emu_core::MountKind;
 
     #[test]
     fn missing_files_have_to_be_unticked() {

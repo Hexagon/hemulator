@@ -402,7 +402,9 @@ NesSystem
           └── Mapper (cartridge banking)
 ```
 
-## Frontend (`crates/frontend/gui`)
+## Frontend (`crates/frontend/common` and `crates/frontend/gui`)
+
+`emu_frontend` in `crates/frontend/common` is the part without a window: the trait `Machine` for all systems, opening games, media, projects, packages, save states and settings. It has no GUI library, so another program can use it. The test `tests/without_a_window.rs` is a small example.
 
 The GUI frontend provides a unified interface to all systems.
 
@@ -623,10 +625,10 @@ The GUI frontend (`crates/frontend/gui/`) provides a modern cross-platform inter
   - Help tab (keyboard controls)
   - About tab (version info)
 
-- **Projects** (`src/project.rs`, `src/hemu_project.rs`): `hemu_project` is the format of a `.hemu` file, `project` turns it into a running system (`open`) and back (`capture`). The menu, recent files and the command line all use `open`. A system with hardware settings adds them to `machine()` and `apply_machine()`
-- **Packages** (`src/package.rs`, `src/egui_ui/package_dialog.rs`): a project and its files in one `.hemupack` file. `contents` lists the files, `prepare` and `write` make a package, and `unpack` checks one and makes a folder of it. The main loop stops while a thread does the work (`FileJob`). `MountPointInfo::kind` says what is packed. The [format](docs/src/developer/package-format.md) has a page of its own
+- **Projects** (`common/src/project.rs`, `common/src/hemu_project.rs`): `hemu_project` is the format of a `.hemu` file, `project` turns it into a running system (`open`) and back (`capture`). The menu, recent files and the command line all use `open`. A system with hardware settings adds them to `machine()` and `apply_machine()`
+- **Packages** (`common/src/package.rs`, `src/egui_ui/package_dialog.rs`): a project and its files in one `.hemupack` file. `contents` lists the files, `prepare` and `write` make a package, and `unpack` checks one and makes a folder of it. The main loop stops while a thread does the work (`FileJob`). `MountPointInfo::kind` says what is packed. The [format](docs/src/developer/package-format.md) has a page of its own
 
-- **Files** (`src/storage.rs`): atomic writes, writes of changed parts, and setting a damaged file aside
+- **Files** (`common/src/storage.rs`): atomic writes, writes of changed parts, and setting a damaged file aside
 
 - **Window Backend** (`src/window_backend/`): SDL2 + egui abstraction
   - Event handling (keyboard, mouse, gamepad)
