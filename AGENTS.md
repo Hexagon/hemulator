@@ -13,30 +13,11 @@
 **Documentation Site Structure**:
 - **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started/), [Controls](https://hemulator.56k.guru/user/controls/), [Configuration](https://hemulator.56k.guru/user/configuration/), [Save States](https://hemulator.56k.guru/user/save-states/), [Supported Systems](https://hemulator.56k.guru/user/systems/), [Advanced Features](https://hemulator.56k.guru/user/advanced/), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting/)
 - **Game Compatibility** (`docs/src/compatibility/`): [Overview](https://hemulator.56k.guru/compatibility/), with a page for each system that has reports, and [Operating Systems](https://hemulator.56k.guru/compatibility/operating-systems/) for the PC
-- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/)
-- **CPU/Hardware References** (`docs/src/references/`): [6502](https://hemulator.56k.guru/references/6502/), [65C816](https://hemulator.56k.guru/references/65c816/), [8080](https://hemulator.56k.guru/references/8080/), [8086](https://hemulator.56k.guru/references/8086/), [LR35902](https://hemulator.56k.guru/references/lr35902/), [Z80](https://hemulator.56k.guru/references/z80/), [MIPS R4300i](https://hemulator.56k.guru/references/mips-r4300i/), [68000](https://hemulator.56k.guru/references/68000/), [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/), [R3000A](https://hemulator.56k.guru/references/r3000a/), [SH-2](https://hemulator.56k.guru/references/sh2/), [HuC6280](https://hemulator.56k.guru/references/huc6280/), [SPC700](https://hemulator.56k.guru/references/spc700/), [SPC700 IPL Protocol](https://hemulator.56k.guru/references/spc700-ipl-protocol/), [TIA](https://hemulator.56k.guru/references/tia/), [TMS9918A](https://hemulator.56k.guru/references/tms9918a/), [V9938](https://hemulator.56k.guru/references/v9938/), [MDA, Hercules, CGA, EGA and VGA](https://hemulator.56k.guru/references/vga/), [3dfx Voodoo](https://hemulator.56k.guru/references/voodoo/), [SN76489](https://hemulator.56k.guru/references/sn76489/), [AY-3-8910](https://hemulator.56k.guru/references/ay-3-8910/), [Konami SCC](https://hemulator.56k.guru/references/konami-scc/), [MSM5205](https://hemulator.56k.guru/references/msm5205/), [YM2413](https://hemulator.56k.guru/references/ym2413/), [YM2612](https://hemulator.56k.guru/references/ym2612/), [SCSP](https://hemulator.56k.guru/references/scsp/), [SID](https://hemulator.56k.guru/references/sid/), [POKEY](https://hemulator.56k.guru/references/pokey/), [ANTIC and GTIA](https://hemulator.56k.guru/references/antic-gtia/), [NES APU](https://hemulator.56k.guru/references/nes-apu/), [S-DSP](https://hemulator.56k.guru/references/s-dsp/), [MOS I/O chips](https://hemulator.56k.guru/references/mos-io-chips/), [PC chipset](https://hemulator.56k.guru/references/pc-chipset/), [WD2793 and 93C EEPROM](https://hemulator.56k.guru/references/storage-chips/), [PC Interrupts](https://hemulator.56k.guru/references/pc-interrupts/)
+- **Guides** (`docs/src/guides/`): [Overview](https://hemulator.56k.guru/guides/), one page for each task that people search for
+- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/), [Package Format](https://hemulator.56k.guru/developer/package-format/)
+- **CPU/Hardware References** (`docs/src/references/`): one page for each CPU and chip, listed in the [index](https://hemulator.56k.guru/references/)
 
-**System-Specific Implementation Details**:
-- **[NES](crates/systems/nes/README.md)**: Nintendo Entertainment System
-- **[Game Boy](crates/systems/gb/README.md)**: Game Boy / Game Boy Color
-- **[Atari 2600](crates/systems/atari2600/README.md)**: Atari 2600
-- **[Atari 5200](crates/systems/atari5200/README.md)**: Atari 5200
-- **[Atari 800](crates/systems/atari800/README.md)**: Atari 400/800, XL and XE
-- **[Atari 7800](crates/systems/atari7800/README.md)**: Atari 7800
-- **[C64](crates/systems/c64/README.md)**: Commodore 64
-- **[CHIP-8](crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP / Mega-CHIP
-- **[SMS](crates/systems/sms/README.md)**: Sega Master System
-- **[ColecoVision](crates/systems/colecovision/README.md)**: ColecoVision
-- **[SG-1000](crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000
-- **[MSX](crates/systems/msx/README.md)**: MSX and MSX2
-- **[Game & Watch](crates/systems/gameandwatch/README.md)**: Game & Watch and similar LCD handhelds (Sharp SM5xx)
-- **[Mega Drive](crates/systems/megadrive/README.md)**: Sega Mega Drive / Genesis
-- **[Saturn](crates/systems/saturn/README.md)**: Sega Saturn
-- **[SNES](crates/systems/snes/README.md)**: Super Nintendo Entertainment System
-- **[N64](crates/systems/n64/README.md)**: Nintendo 64
-- **[PS1](crates/systems/ps1/README.md)**: Sony PlayStation 1
-- **[PC Engine](crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx
-- **[PC](crates/systems/pc/README.md)**: IBM PC/XT
+**Systems**: each one has a `README.md` in its folder in `crates/systems/`. They are listed under [Architecture Quick Reference](#architecture-quick-reference).
 
 ---
 
@@ -77,7 +58,7 @@ Take open issues in this order, by their labels:
 
 Skip issues labelled `blocked`, and issues assigned to someone else. If an issue depends on another open issue, take that one first.
 
-**Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else.
+**Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else. Look at the open pull requests first: one may already solve it, or change the same code.
 
 The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
 
@@ -125,9 +106,10 @@ Organize TODOs by priority level in TODO.md:
 ```
 
 **Best Practices**:
+- Also mark the place in the code: `// TODO: Implement Gaussian interpolation for hardware accuracy`. Use `FIXME` only for bugs, and not `XXX`, `HACK` or `WIP`
 - Be specific: Include context about what's missing and why it matters
 - Link to relevant files or functions when possible
-- Update TODO.md when completing tasks by checking off items or removing them
+- When a task is done, remove it from both the code and TODO.md, and update the documentation
 - Review existing TODOs before adding duplicates
 
 ### Documentation Structure
@@ -155,7 +137,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 **Page metadata**: every page needs `title` (short, shown in the menu), `seo_title` (the whole `<title>`, also used in link previews, at most about 60 characters; nothing is added to it, so include "Hemulator" on pages about the program itself) and a unique `description` (at most 155 characters). Link to other pages with relative `.md` links, and to files elsewhere in the repository with full GitHub URLs. ombryt writes `robots.txt`, `sitemap.xml`, `llms.txt`, `humans.txt`, markdown versions of the pages, canonical links, meta tags and breadcrumb JSON-LD itself; do not add your own. It also takes the "Last updated" date of each page from git, so do not set `updated` in the frontmatter. The links to `llms.txt`, `humans.txt` and "Edit this page" are in `docs/src/_includes/footer.html`. Set `url` in the frontmatter when a file name has a dot in it, since dots become hyphens in addresses.
 
 **Documentation Workflow**:
-- Site automatically deploys via GitHub Actions on push to master/main
+- Site automatically deploys via GitHub Actions on push to `main`
 - Test locally: `ombryt -C docs serve` (install a [release](https://github.com/Hexagon/ombryt/releases) of the version in `.github/workflows/pages.yml`)
 - Build locally: `ombryt -C docs build --strict` (fails on broken internal links and `#fragments`; runs on pull requests that change `docs/`). Heading ids have single hyphens: `## Game & Watch` is `#game-watch`, not `#game--watch` as on GitHub
 - View output in `docs/_site/` (excluded from git)
@@ -165,7 +147,6 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   2. `docs/src/user/systems/<system>.md` – `**Status**`, **What Works** and **Known Limitations**, and its files, BIOS and settings when they change. Then the system's row in the overview `docs/src/user/systems.md` (status, BIOS, main gaps) plus the "Status last reviewed" date, and **What Runs Today** in `docs/src/index.md` when the status level changes
   3. `crates/systems/<system>/README.md` – the **Current Status** section
   4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
-
   5. For PC BIOS, DOS and mouse services (`crates/systems/pc/src/cpu.rs`, `vga_int10.rs`, `bios_keyboard.rs`): the **Hemulator** lines in `docs/src/references/pc-interrupts.md`. Check them against the code: a function that only returns success or "not supported" is not supported
   6. For the CPUs and chips that have a page in `docs/src/references/`: its **Status in Hemulator** section, and the overview in `docs/src/references/index.md`. The page is both documentation of the chip and a record of what is implemented, so a fixed or newly found deviation changes its table in the same PR. State only what was checked, and how: run the chip's SingleStepTests suite where there is one (see [Testing](https://hemulator.56k.guru/developer/contributing/#testing)). A trait or constructor that changes also changes the Rust example on the page. The pages are not specifications but the documentation of Hemulator and its degree of implementation: keep the notice **Not a specification** at the top of each, and give a new CPU or chip in `emu_core` a page of the same form
   7. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems/emulation-methods.md`. The GUI status bar shows `emulation_info()` for the running system.
@@ -192,29 +173,23 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 
-- **Project structure**: workspace with `crates/core`, `crates/systems/*`, and `crates/frontend/gui`.
+- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/gui`, and `crates/nat` and `crates/dialup` for the network of emulated computers.
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
-  - **CLI removed**: There is no CLI frontend, only the GUI
+  - **One frontend**: there is no separate CLI. `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
   - **Keep crates and chips generic**: Make them as reusable as possible without costing performance, especially when you are already changing the code. Reach the system through traits or callbacks (static dispatch in hot paths), keep system- and game-specific behaviour in the system crate, and avoid new dependencies on `emu_core` internals such as `logging`. Benchmark changes to hot paths. The plan for publishing chips as separate crates is in `TODO.md`.
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
 
 - **GUI Inspector System**:
   - **Inspector Dock** (`crates/frontend/gui/src/egui_ui/inspector_tabs.rs`): Bottom dockable panel with debugging tools
-    - **Generic tabs** (always available): Log, Debug, Memory
-    - **System-specific tabs** (dynamic): Tiles, Palettes, Nametables (NES), BDA/EBDA (PC), etc.
+    - **Generic tabs** (always available): Log, Debug, Memory, and Cartridge or Mounts with the files of the system
+    - **System-specific tabs** (dynamic): Tiles, Palettes, Nametables (NES), BDA/EBDA (PC), etc. `get_tabs_for_system` has the list
     - Tabs automatically update based on loaded ROM/system
     - All tabs non-closeable and always visible when Inspector is open
     - Toggle with View → Inspector menu item
   - **Log tab**: Live message capture from `emu_core::logging` with level controls
   - **Debug tab**: CPU state, memory viewer, disassembly (comprehensive 3-panel view)
   - **System-specific tabs**: Each system gets appropriate debugging tools based on its architecture
-
-- **Agent tasks**:
-  - Run `cargo fmt` and `cargo clippy --workspace --all-targets -- -D warnings` on PRs.
-  - Build the workspace (`cargo build --profile release-quick`).
-  - Run unit/integration tests (`cargo test --workspace`).
-  - Optionally run benchmarks in a separate job.
 
 - **Fast single-system builds (for development/debugging)**:
   Each system crate compiles independently in ~12s vs ~2.5min for the full workspace binary. Use these commands when working on a specific system:
@@ -246,38 +221,6 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   - **Especially important** when other not-yet-implemented systems will use the features
   - Example: Implement complete APU with all channels (pulse, triangle, noise, DMC) even if only pulse is currently used, because future systems will need the other channels
   - Incomplete implementations create technical debt and require refactoring later
-
-- **TODO Management**:
-  - **ALWAYS add a TODO** when leaving a stub, incomplete implementation, or simplified implementation
-  - TODOs must be added in **TWO places**:
-    1. **In the code** - Add a comment at the exact location: `// TODO: Description of what's needed`
-    2. **In TODO.md** - Add an entry in the appropriate priority section with file reference
-  - **Categorize by priority**:
-    - **Critical**: Blocking issues, security vulnerabilities, or crashes
-    - **High**: Major functionality gaps affecting compatibility or user experience
-    - **Medium**: Important features or optimizations
-    - **Low**: Nice-to-have features, minor improvements, or polish
-  - **TODO format in code**:
-    ```rust
-    // TODO: Implement Gaussian interpolation for hardware accuracy
-    let sample = linear_interpolate(prev, next, fraction);
-    ```
-  - **TODO format in TODO.md**:
-    ```markdown
-    ### High
-    - [ ] **Gaussian Interpolation**: Replace linear with Gaussian filter - `crates/core/src/apu/dsp.rs`
-      - Current: Linear interpolation
-      - Needed: Hardware-accurate Gaussian filter
-      - Impact: Audio quality improvement
-    ```
-  - **When completing TODOs**:
-    - Remove from both the code AND TODO.md
-    - Update any related documentation (README, system docs, user manual)
-  - **Keywords to track**: TODO, FIXME, XXX, HACK, STUB, INCOMPLETE, WIP
-    - Prefer `TODO` for consistency
-    - Use `FIXME` only for bugs in existing implementations
-    - Avoid `XXX`, `HACK`, `WIP` - use `TODO` instead
-  - Full implementations with comprehensive tests ensure robustness and reusability
 
 - **Permissions & safety**:
   - Agents must not add or distribute ROMs or other copyrighted game data.
@@ -368,13 +311,13 @@ For system-specific implementation details, see each system's README:
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards, CD-ROM² units
-- **[PC](crates/systems/pc/README.md)** - Video adapters, BIOS
+- **[PC](crates/systems/pc/README.md)** - 8086 to Pentium MMX, machine types, BIOS, video and 3D cards, sound, network, disks
 
 **Core Components** (`crates/core/`):
-- CPUs: 6502, 65C816, HuC6280, LR35902, Z80, 8080, 68000, SH-2, MIPS R4300i, 8086/80186/80286/80386
-- Audio: APU channels, envelopes, mixers
-- Graphics: ZBuffer, ColorOps, palette/tile utilities
-- Traits: System, Cpu, Renderer, AudioChip
+- CPUs: listed with the systems that use them in [ARCHITECTURE.md](ARCHITECTURE.md#cpu-implementations)
+- Sound, video, I/O, network and storage chips: listed on the [reference pages](https://hemulator.56k.guru/references/). Look there before you write a new one
+- Disks, tapes, CD images and file systems, shared by the systems
+- Traits: System, Cpu, Renderer, AudioChip, Debugger
 
 For current system status and coverage, see the **[System Status table in README.md](README.md#system-status)**.
 
@@ -384,7 +327,7 @@ When implementing new features for systems, follow these patterns:
 
 ### Audio Implementation
 
-For detailed audio implementation patterns, see **[ARCHITECTURE.md](ARCHITECTURE.md#audio-components)**.
+For detailed audio implementation patterns, see **[ARCHITECTURE.md](ARCHITECTURE.md#audio-components-cratescoresrcapu)**.
 
 **Quick Pattern**:
 1. Identify the audio hardware and select reusable components from `crates/core/src/apu/`:
@@ -483,6 +426,7 @@ ROMs are auto-detected based on their format:
 - **Atari 2600**: Raw binary format (`.a26`; `.bin` by size, see `emu_atari2600::cartridge::is_common_size`)
 - **Game Boy**: GB/GBC format (Nintendo logo at offset 0x104)
 - **PC/DOS**: MZ header for EXE files, or small binary files (16-65280 bytes) for COM files
+- **The others**: mostly by file extension, and by content where several systems share one, such as `.bin`, `.rom`, `.cue` and `.iso`. See `rom_detect.rs`
 - Unsupported formats show clear error messages
 
 All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/gui/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `main.rs`; the loader finds the mount point for the game by its id.
@@ -498,10 +442,10 @@ ROM loading workflow:
 ### BIOS Support
 
 Some systems support or require a separate BIOS file:
-- **ColecoVision**: BIOS required (8KB ROM)
-- **SMS**: BIOS optional (for compatibility)
-- **PC Engine**: System card required for CD-ROM² games only
-- **PC**: BIOS optional (has default BIOS, custom BIOS can be loaded)
+- **Required**: ColecoVision, PS1, C64 (KERNAL, BASIC and character ROMs), PC Engine for CD-ROM² games only (a system card)
+- **Optional**, since something is built in: PC, SMS and Game Gear, Game Boy, Atari 5200, Atari 400/800, Atari 7800, MSX (but BASIC on the MSX2 needs a real one), Saturn
+
+The page of each system in `docs/src/user/systems/` says which files fit. Never add a BIOS of a real console or computer to the repository.
 
 **Command-line BIOS loading:**
 ```bash
@@ -516,10 +460,10 @@ hemu --bios custom.bin --slot2 boot.img
 ```
 
 **Auto-detection fallback:**
-If `--bios` is not specified, or the file has the wrong size for the system, the emulator searches for BIOS files in the same directory as the ROM, however the game is opened (`bios_files` in `loader.rs`):
-- ColecoVision: `coleco.rom`, `coleco.bin`, `bios.rom`, `bios.bin`
-- SMS: `bios.sms`, `sms.rom`, `sms.bin`, `bios.rom`, `bios.bin`
-- PC Engine CD: `syscard3.pce`, `syscard2.pce`, `syscard1.pce`, `bios.pce`, `bios.bin` and others
+If `--bios` is not specified, or the file has the wrong size for the system, the emulator searches for BIOS files in the same directory as the ROM, however the game is opened (`bios_files` in `loader.rs`, which has the names for each system):
+- ColecoVision: `coleco.rom`, `bios.bin` and others
+- PS1: `scph1001.bin`, `bios.bin` and others
+- Also Atari 5200, Atari 400/800, SMS, Saturn and PC Engine CD
 
 **PC system BIOS:**
 For PC systems, `--bios` is an alternative to `--slot1`. Both work identically:
@@ -530,7 +474,7 @@ hemu --slot1 custom.bin --slot2 boot.img # Using --slot1 (equivalent)
 
 ### Save States
 
-Save states are stored in `/saves/<rom_hash>/state<slot>.json` relative to the executable:
+Save states are stored in `saves/<rom_hash>/state<slot>.json` in the data folder (`storage::data_dir`). All systems have them except the Nintendo DS:
 - **5 slots per game**: Ctrl+1-5 to save, Ctrl+Shift+1-5 to load
 - **ROM hash-based organization**: Each ROM's states are in a separate directory. A PC has `pc-<hash of the project path>`, or of its first disk without a project
 - **One file per slot**: JSON, written with `storage::write_atomic`
@@ -582,6 +526,7 @@ For comprehensive logging documentation, see the **[Contributing Guide](https://
 - Example: `cargo run --release -- --log-cpu debug game.nes`
 
 **For agents**: When adding logging to new code, use appropriate categories and levels. See the [Contributing Guide](https://hemulator.56k.guru/developer/contributing/) for implementation details.
+
 ## PC/DOS Testing Workbench
 
 For rapid iteration when developing or debugging PC system code, use the workbench environment:
@@ -719,7 +664,7 @@ hemu --trace-instructions --debug-dump-cycles 100000 --log-cpu trace game.sfc
 - **Several processors**: A `Debugger` that can show more than one names them in `processors()`, and all its other methods are about `processor()`. Each has its own `BreakpointManager` and tracer, and a stop makes the debugger show the processor that stopped. On the command line the name goes before the address: `--breakpoint arm7:0x03800000`. See `crates/systems/nds/src/debugger.rs`
 - **Automatic Dump**: Dumps trace when breakpoint is hit
 - **Minimal Overhead**: Tracing is disabled by default for performance
-- **Cross-System**: Fully functional for NES, Game Boy, Atari 2600, SMS, SNES, CHIP-8, and N64
+- **Cross-System**: Works on all systems except Game & Watch
 
 **Agent tip**: When debugging why code "isn't working", enable tracing first. The trace shows exactly what executed, making it easy to spot where execution diverged from expectations.
 
@@ -800,10 +745,7 @@ Access: R/W
 
 ### Supported Systems
 
-Command-line debug dump works with all systems that implement the `Debugger` trait:
-- ✅ **NES** - Full support with complete memory map
-- ✅ **GBA** - Full support with ARM/Thumb disassembly and complete memory map
-- ⏳ **Other systems** - Can be added by implementing the `Debugger` trait (see `crates/systems/nes/src/debugger.rs` for reference)
+All systems implement the `Debugger` trait, so the debug dump works with all of them. A new system needs it too: see `crates/systems/nes/src/debugger.rs` for reference.
 
 ### Performance
 
@@ -831,7 +773,7 @@ diff reference.txt current.txt
 ### Troubleshooting
 
 - **No dump generated**: Ensure the trigger condition is reached. For PC-based dumps, verify the code actually executes that address.
-- **"Debug interface not available"**: The system hasn't implemented the `Debugger` trait yet. Currently NES and GBA are fully supported.
+- **"Debug interface not available"**: The system does not implement the `Debugger` trait.
 - **Incomplete dump**: For very early PC values or cycle counts, the emulator may not have reached the trigger point yet.
 
 See `workbench/README.md` for detailed instructions and examples.

@@ -2,6 +2,47 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.47](https://github.com/Hexagon/hemulator/releases/tag/v0.0.47) - 2026-12-27
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.47 -->
+
+### What's Changed
+#### New features
+* PC Engine: CD-ROM² games with system cards, ADPCM sound, CD audio and the Arcade Card by @Hexagon in https://github.com/Hexagon/hemulator/pull/1177
+* PC: hard disks up to 127 GB, with FAT32 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1182
+* PC: programs that keep data next to their code run faster, and so does drawing to VGA memory by @Hexagon in https://github.com/Hexagon/hemulator/pull/1186
+* PC: NE2000 network card behind a built-in router by @Hexagon in https://github.com/Hexagon/hemulator/pull/1179
+* PC Engine: fifth player, mouse, Memory Base 128 and Inspector tabs by @Hexagon in https://github.com/Hexagon/hemulator/pull/1189
+* PC: Realtek RTL8029AS network card for the PCI bus by @Hexagon in https://github.com/Hexagon/hemulator/pull/1190
+* Breakpoints: stop when the program reads or writes an address by @Hexagon in https://github.com/Hexagon/hemulator/pull/1191
+* PC: save states by @Hexagon in https://github.com/Hexagon/hemulator/pull/1194
+* Nintendo DS: breakpoints and Debug tab for both processors by @Hexagon in https://github.com/Hexagon/hemulator/pull/1195
+* PC: start from CDs with a hard disk image by @Hexagon in https://github.com/Hexagon/hemulator/pull/1196
+* Network: programs in the emulated PC can ping other computers on Windows too by @Oliodh in https://github.com/Hexagon/hemulator/pull/1198
+* Keep more game saves: MSX save RAM and clock, SaveKey, High Score Cart by @Hexagon in https://github.com/Hexagon/hemulator/pull/1197
+* PC docs: how to log on faster with Dial-Up Networking in Windows 98 by @Oliodh in https://github.com/Hexagon/hemulator/pull/1201
+* N64: a little faster in games that flush the processor's cache or miss it often by @Oliodh in https://github.com/Hexagon/hemulator/pull/1202
+* PC: a printer on LPT1, which saves what programs print as text or PostScript files by @Oliodh in https://github.com/Hexagon/hemulator/pull/1203
+* NES: Bandai boards with EEPROM and Namco 163 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1205
+* PC: loading a save state takes the hard disk back by @Hexagon in https://github.com/Hexagon/hemulator/pull/1207
+* PC: monochrome video adapters, MDA and Hercules by @Hexagon in https://github.com/Hexagon/hemulator/pull/1209
+* PC: text mode is drawn faster by @Hexagon in https://github.com/Hexagon/hemulator/pull/1208
+#### Bug fixes
+* PC: programs that sleep in the BIOS no longer slow the emulator down by @Hexagon in https://github.com/Hexagon/hemulator/pull/1175
+* PC: copying files in a DOS window of Windows 95 no longer stops halfway by @Hexagon in https://github.com/Hexagon/hemulator/pull/1188
+* x86: Windows 95 knows a 486, with the flags of a real 386 after DIV and IDIV by @Hexagon in https://github.com/Hexagon/hemulator/pull/1187
+* Atari 7800: draw the last byte of overfull lines where the console's video chip does by @Oliodh in https://github.com/Hexagon/hemulator/pull/1204
+* PC: floppy drives work in Windows 98 with its own driver by @Oliodh in https://github.com/Hexagon/hemulator/pull/1200
+* PC: Windows 95 reads a floppy that is inserted after it started by @Hexagon in https://github.com/Hexagon/hemulator/pull/1206
+#### Documentation
+* PC docs: Windows 95 moved to Pentium with ACPI, and how to repair it by @Hexagon in https://github.com/Hexagon/hemulator/pull/1185
+* PC docs: network cards tested in Windows 95, Windows 3.1 and DOS by @Hexagon in https://github.com/Hexagon/hemulator/pull/1192
+#### Dependency updates
+* chore(deps): update rust crate ureq to v3.6.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1148
+* fix(deps): update rust crate windows-sys to 0.101 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1199
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.46...v0.0.47
+
 ## [v0.0.46](https://github.com/Hexagon/hemulator/releases/tag/v0.0.46) - 2026-12-27
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.46 -->
