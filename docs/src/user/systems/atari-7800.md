@@ -30,7 +30,7 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 - **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
 - **Controllers**: Two joysticks with two buttons, and the console's Reset, Select and Pause
 - **NTSC and PAL**, chosen by the cartridge
-- **High scores**: The SaveKey, which many homebrew games use, is always connected on the right. For the High Score Cart, mount its ROM (4 KB) under **Mount Points > High Score Cart**; its scores are shared by all games
+- **High scores**: The SaveKey, which many homebrew games use, is always connected on the right. For the High Score Cart, mount its ROM (4 KB) under **Mount Points > High Score Cart ROM**; its scores are shared by all games
 - Difficulty switches, in **View → Machine**
 - **Debugger** and **save states**
 - 320×240 picture (PAL: 320×288)
