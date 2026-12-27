@@ -439,6 +439,14 @@ impl Tia {
         }
     }
 
+    /// Whether the capacitors of the paddles are discharged, as VBLANK was written last.
+    /// The register itself follows two color clocks later.
+    pub fn dumps_paddles(&self) -> bool {
+        let mut pending = self.pending.iter();
+        let write = pending.find(|w| w.delay != 0 && w.register == reg::VBLANK);
+        write.map_or(self.input.dumped(), |write| write.val & 0x80 != 0)
+    }
+
     /// Write a register (0x00-0x3F). WSYNC is up to the CPU's bus.
     pub fn write(&mut self, register: u8, val: u8) {
         use reg::*;
