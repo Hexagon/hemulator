@@ -28,8 +28,6 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::ppi_8255::{Port, Ppi8255};
 use emu_core::tms9918a::Tms9918a;
 use serde::Deserialize;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Bits of a joystick state, see [`Sg1000Memory::set_controller`]
 pub mod buttons {
@@ -53,8 +51,8 @@ pub struct Sg1000Memory {
     pub(crate) cartridge: Option<Cartridge>,
 
     // Shared components
-    vdp: Rc<RefCell<Tms9918a>>,
-    psg: Rc<RefCell<Sg1000Psg>>,
+    pub(crate) vdp: Tms9918a,
+    pub(crate) psg: Sg1000Psg,
 
     // SC-3000
     ppi: Ppi8255,
@@ -71,7 +69,7 @@ pub struct Sg1000Memory {
 
 impl Sg1000Memory {
     /// Create a bus without a cartridge
-    pub fn new(model: Model, vdp: Rc<RefCell<Tms9918a>>, psg: Rc<RefCell<Sg1000Psg>>) -> Self {
+    pub fn new(model: Model, vdp: Tms9918a, psg: Sg1000Psg) -> Self {
         Self {
             model,
             ram: vec![0; model.work_ram()],
@@ -173,7 +171,7 @@ impl Sg1000Memory {
     }
 
     fn read_vdp(&mut self, port: u8) -> u8 {
-        let mut vdp = self.vdp.borrow_mut();
+        let vdp = &mut self.vdp;
         if port & 1 == 0 {
             vdp.read_data()
         } else {
@@ -182,7 +180,7 @@ impl Sg1000Memory {
     }
 
     fn write_vdp(&mut self, port: u8, value: u8) {
-        let mut vdp = self.vdp.borrow_mut();
+        let vdp = &mut self.vdp;
         if port & 1 == 0 {
             vdp.write_data(value)
         } else {
@@ -238,7 +236,7 @@ impl Sg1000Memory {
     }
 
     fn write_psg(&mut self, value: u8) {
-        let mut psg = self.psg.borrow_mut();
+        let psg = &mut self.psg;
         psg.write(value);
         self.wait_states += psg.clocks_to_ready();
     }
@@ -319,12 +317,10 @@ fn unmapped_read(port: u8) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
-    use std::rc::Rc;
 
     fn create_bus(model: Model) -> Sg1000Memory {
-        let vdp = Rc::new(RefCell::new(Tms9918a::new()));
-        let psg = Rc::new(RefCell::new(Sg1000Psg::new()));
+        let vdp = Tms9918a::new();
+        let psg = Sg1000Psg::new();
         let mut bus = Sg1000Memory::new(model, vdp, psg);
         bus.set_cartridge(Some(vec![0; 0x8000]));
         bus
@@ -340,7 +336,7 @@ mod tests {
         let mut bus = create_test_bus();
 
         // Get initial PSG state
-        let initial_state = bus.psg.borrow().get_state();
+        let initial_state = bus.psg.get_state();
 
         // Write to different PSG ports - all should write to the same PSG
         bus.io_write(0x40, 0x80); // Tone 0 frequency low
@@ -349,16 +345,16 @@ mod tests {
         bus.io_write(0x7F, 0xBF); // Noise attenuation
 
         // PSG state should have changed after writes
-        let updated_state = bus.psg.borrow().get_state();
+        let updated_state = bus.psg.get_state();
         assert_ne!(
             initial_state, updated_state,
             "PSG state should change after writes through mirrored ports"
         );
 
         // Write through unmapped port should not affect PSG
-        let state_before = bus.psg.borrow().get_state();
+        let state_before = bus.psg.get_state();
         bus.io_write(0x3F, 0xFF); // Port before PSG range
-        let state_after = bus.psg.borrow().get_state();
+        let state_after = bus.psg.get_state();
         assert_eq!(
             state_before, state_after,
             "PSG state should not change from writes to unmapped ports"
@@ -378,7 +374,7 @@ mod tests {
         bus.io_write(0xBE, 0x55);
 
         // All writes should have been accepted and VDP VRAM should have changed
-        let vdp_state = bus.vdp.borrow().get_state();
+        let vdp_state = bus.vdp.get_state();
         let vram = vdp_state.get("vram").unwrap().as_array().unwrap();
         assert!(!vram.is_empty(), "VDP VRAM should exist after data writes");
 
@@ -409,7 +405,7 @@ mod tests {
         let mut bus = create_test_bus();
 
         // Get initial VDP state
-        let initial_state = bus.vdp.borrow().get_state();
+        let initial_state = bus.vdp.get_state();
 
         // Write to different odd VDP control ports in the VDP range
         bus.io_write(0x81, 0x00);
@@ -418,7 +414,7 @@ mod tests {
         bus.io_write(0xBF, 0xE0);
 
         // VDP registers should have changed after control writes
-        let updated_state = bus.vdp.borrow().get_state();
+        let updated_state = bus.vdp.get_state();
         assert_ne!(
             initial_state, updated_state,
             "VDP state should change after control writes through mirrored ports"
@@ -479,10 +475,10 @@ mod tests {
     fn test_sc3000_port_enables_overlap() {
         // Port $00 has A7, A6 and A5 low: PSG, VDP and PPI all take the write
         let mut bus = create_bus(Model::Sc3000);
-        let psg_before = bus.psg.borrow().get_state();
+        let psg_before = bus.psg.get_state();
         bus.io_write(0x02, 0x9F & 0x90);
-        assert_ne!(bus.psg.borrow().get_state(), psg_before);
-        assert_eq!(bus.vdp.borrow().get_state()["vram"][0], 0x90);
+        assert_ne!(bus.psg.get_state(), psg_before);
+        assert_eq!(bus.vdp.get_state()["vram"][0], 0x90);
         // Only the VDP answers on $A0-$BF and nothing on $E0-$FF
         bus.io_write(0xBF, 0x00);
         bus.io_write(0xBF, 0x00);

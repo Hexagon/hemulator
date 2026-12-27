@@ -17,8 +17,6 @@ use crate::psg::ColecoVisionPsg;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::tms9918a::Tms9918a;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 /// Keypad key codes as seen on the controller data lines (active low, bits 0-3),
 /// indexed by key: 0-9, then `*` (10) and `#` (11).
@@ -115,8 +113,8 @@ pub struct ColecoVisionMemory {
     mega_bank: usize,
 
     // Shared components
-    vdp: Rc<RefCell<Tms9918a>>,
-    psg: Rc<RefCell<ColecoVisionPsg>>,
+    pub(crate) vdp: Tms9918a,
+    pub(crate) psg: ColecoVisionPsg,
 
     // Controllers
     controllers: [Controller; 2],
@@ -128,12 +126,7 @@ pub struct ColecoVisionMemory {
 
 impl ColecoVisionMemory {
     /// Create a new ColecoVision memory bus
-    pub fn new(
-        bios: Vec<u8>,
-        rom: Vec<u8>,
-        vdp: Rc<RefCell<Tms9918a>>,
-        psg: Rc<RefCell<ColecoVisionPsg>>,
-    ) -> Self {
+    pub fn new(bios: Vec<u8>, rom: Vec<u8>, vdp: Tms9918a, psg: ColecoVisionPsg) -> Self {
         Self {
             bios,
             ram: [0; 0x400],
@@ -241,7 +234,7 @@ impl ColecoVisionMemory {
     }
 
     fn write_psg(&mut self, value: u8) {
-        let mut psg = self.psg.borrow_mut();
+        let psg = &mut self.psg;
         psg.write(value);
         self.wait_states += psg.clocks_to_ready();
     }
@@ -266,9 +259,9 @@ impl MemoryZ80 for ColecoVisionMemory {
         match port & 0xE0 {
             0xA0 => {
                 if port & 1 == 0 {
-                    self.vdp.borrow_mut().read_data()
+                    self.vdp.read_data()
                 } else {
-                    self.vdp.borrow_mut().read_status()
+                    self.vdp.read_status()
                 }
             }
             0xE0 => {
@@ -295,9 +288,9 @@ impl MemoryZ80 for ColecoVisionMemory {
             0x80 => self.keypad_mode = true,
             0xA0 => {
                 if port & 1 == 0 {
-                    self.vdp.borrow_mut().write_data(value)
+                    self.vdp.write_data(value)
                 } else {
-                    self.vdp.borrow_mut().write_control(value)
+                    self.vdp.write_control(value)
                 }
             }
             0xC0 => self.keypad_mode = false,

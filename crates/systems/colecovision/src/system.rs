@@ -10,8 +10,6 @@ use emu_core::tms9918a::Tms9918a;
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
-use std::cell::RefCell;
-use std::rc::Rc;
 use thiserror::Error;
 
 /// ColecoVision emulator errors
@@ -46,10 +44,6 @@ pub struct ColecoVisionSystem {
     // CPU
     pub(crate) cpu: CpuZ80<ColecoVisionMemory>,
 
-    // Shared components
-    vdp: Rc<RefCell<Tms9918a>>,
-    psg: Rc<RefCell<ColecoVisionPsg>>,
-
     // Timing
     cycles: u64,
     /// Previous level of the VDP /INT output (for NMI edge detection)
@@ -69,22 +63,19 @@ pub struct ColecoVisionSystem {
 impl ColecoVisionSystem {
     /// Create a new ColecoVision system
     pub fn new() -> Self {
-        // Create shared components
-        let vdp = Rc::new(RefCell::new(Tms9918a::new()));
-        let psg = Rc::new(RefCell::new(ColecoVisionPsg::new()));
+        let vdp = Tms9918a::new();
+        let psg = ColecoVisionPsg::new();
 
         // Create empty BIOS and ROM
         let bios = vec![0; 0x2000]; // 8KB BIOS
         let rom = vec![0; 0x8000]; // 32KB default ROM size
-        let memory = ColecoVisionMemory::new(bios, rom, Rc::clone(&vdp), Rc::clone(&psg));
+        let memory = ColecoVisionMemory::new(bios, rom, vdp, psg);
 
         // Create CPU
         let cpu = CpuZ80::new(memory);
 
         Self {
             cpu,
-            vdp,
-            psg,
             cycles: 0,
             vdp_int_prev: false,
             bios_loaded: false,
@@ -110,8 +101,9 @@ impl ColecoVisionSystem {
             vec![0; 0x8000]
         };
 
-        let memory =
-            ColecoVisionMemory::new(bios_data, rom, Rc::clone(&self.vdp), Rc::clone(&self.psg));
+        let vdp = std::mem::replace(&mut self.cpu.memory.vdp, Tms9918a::new());
+        let psg = std::mem::take(&mut self.cpu.memory.psg);
+        let memory = ColecoVisionMemory::new(bios_data, rom, vdp, psg);
         self.cpu = CpuZ80::new(memory);
         self.reset();
     }
@@ -132,8 +124,9 @@ impl ColecoVisionSystem {
             vec![0; 0x2000]
         };
 
-        let memory =
-            ColecoVisionMemory::new(bios, rom_data, Rc::clone(&self.vdp), Rc::clone(&self.psg));
+        let vdp = std::mem::replace(&mut self.cpu.memory.vdp, Tms9918a::new());
+        let psg = std::mem::take(&mut self.cpu.memory.psg);
+        let memory = ColecoVisionMemory::new(bios, rom_data, vdp, psg);
         self.cpu = CpuZ80::new(memory);
         self.reset();
     }
@@ -143,12 +136,12 @@ impl ColecoVisionSystem {
     /// This method generates the requested number of audio samples by clocking
     /// the SN76489 PSG audio chip.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.psg.borrow_mut().generate_samples(count)
+        self.cpu.memory.psg.generate_samples(count)
     }
 
     /// Get tile viewer data for debugging
     pub fn get_tile_viewer_data(&self) -> TileViewerData {
-        let (vram, palette, registers) = self.vdp.borrow().get_tile_viewer_data();
+        let (vram, palette, registers) = self.cpu.memory.vdp.get_tile_viewer_data();
         TileViewerData {
             vram,
             palette,
@@ -234,8 +227,8 @@ impl System for ColecoVisionSystem {
 
     fn reset(&mut self) {
         self.cpu.reset();
-        self.vdp.borrow_mut().reset();
-        self.psg.borrow_mut().reset(); // Reset PSG without replacing the shared reference
+        self.cpu.memory.vdp.reset();
+        self.cpu.memory.psg.reset(); // Reset PSG without replacing the shared reference
         self.cycles = 0;
         self.vdp_int_prev = false;
         log(LogCategory::Bus, LogLevel::Info, || {
@@ -254,7 +247,7 @@ impl System for ColecoVisionSystem {
             let pc_before = self.cpu.pc as u32;
             let cpu_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             self.cycles += cpu_cycles as u64;
-            self.psg.borrow_mut().run(cpu_cycles);
+            self.cpu.memory.psg.run(cpu_cycles);
 
             if self.instruction_tracer.is_enabled() {
                 if let Some(instr) = self.disassemble_instruction(pc_before) {
@@ -266,7 +259,7 @@ impl System for ColecoVisionSystem {
             // Advance the VDP beam (renders lines as they complete)
             let scanline = ((self.cycles % CYCLES_PER_FRAME) / CYCLES_PER_LINE) as u16;
             let int_line = {
-                let mut vdp = self.vdp.borrow_mut();
+                let vdp = &mut self.cpu.memory.vdp;
                 vdp.set_scanline(scanline);
                 vdp.interrupt_line()
             };
@@ -275,12 +268,12 @@ impl System for ColecoVisionSystem {
             if int_line && !self.vdp_int_prev {
                 let nmi_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.cycles += nmi_cycles as u64;
-                self.psg.borrow_mut().run(nmi_cycles);
+                self.cpu.memory.psg.run(nmi_cycles);
             }
             self.vdp_int_prev = int_line;
         }
 
-        Ok(self.vdp.borrow().get_frame().clone())
+        Ok(self.cpu.memory.vdp.get_frame().clone())
     }
 
     fn save_state(&self) -> Value {
@@ -290,8 +283,8 @@ impl System for ColecoVisionSystem {
             "cycles": self.cycles,
             "vdp_int_prev": self.vdp_int_prev,
             "cpu": self.cpu.save_state(),
-            "vdp": self.vdp.borrow().get_state(),
-            "psg": self.psg.borrow().get_state(),
+            "vdp": self.cpu.memory.vdp.get_state(),
+            "psg": self.cpu.memory.psg.get_state(),
             "memory": self.cpu.memory.get_state(),
         })
     }
@@ -315,12 +308,12 @@ impl System for ColecoVisionSystem {
 
         // Load VDP state
         if let Some(vdp_state) = state.get("vdp") {
-            self.vdp.borrow_mut().set_state(vdp_state)?;
+            self.cpu.memory.vdp.set_state(vdp_state)?;
         }
 
         // Load PSG state
         if let Some(psg_state) = state.get("psg") {
-            self.psg.borrow_mut().set_state(psg_state)?;
+            self.cpu.memory.psg.set_state(psg_state)?;
         }
 
         // Load memory state

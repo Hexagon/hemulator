@@ -80,6 +80,10 @@ struct Link {
     host: *mut (dyn RspHost + 'static),
 }
 
+// SAFETY: `host` is only used while native code runs, which is within one call. It is
+// `NO_HOST` at all other times.
+unsafe impl Send for Link {}
+
 /// Stands in for the host when no native code runs.
 struct NoHost;
 

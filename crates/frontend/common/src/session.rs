@@ -34,6 +34,12 @@ pub struct Session {
     clock: Clock,
 }
 
+// A machine can run in a thread of its own, whatever its system is.
+const _: () = {
+    const fn is_send<T: Send>() {}
+    is_send::<Session>();
+};
+
 /// A frame that the machine has run
 pub struct Played<'a> {
     pub picture: Frame,

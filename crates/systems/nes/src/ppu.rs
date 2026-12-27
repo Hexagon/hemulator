@@ -49,7 +49,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// A nametable
 const SCREEN: usize = 0x400;
@@ -522,7 +522,7 @@ impl Ppu {
     }
 
     /// Let the cartridge take part in making the background
-    pub(crate) fn expand(&mut self, chr_rom: Rc<[u8]>) {
+    pub(crate) fn expand(&mut self, chr_rom: Arc<[u8]>) {
         self.vram.resize(TABLE_MEMORY, 0);
         self.expansion = Some(Expansion {
             chr_rom,
@@ -746,11 +746,11 @@ impl Ppu {
         was
     }
 
-    pub fn set_a12_callback(&self, cb: Option<Box<dyn FnMut(bool)>>) {
+    pub(crate) fn set_a12_callback(&self, cb: Option<Box<dyn FnMut(bool)>>) {
         *self.a12_callback.borrow_mut() = cb;
     }
 
-    pub fn set_chr_read_callback(&self, cb: Option<Box<ChrRead>>) {
+    pub(crate) fn set_chr_read_callback(&self, cb: Option<Box<ChrRead>>) {
         *self.chr_read_callback.borrow_mut() = cb;
     }
 
@@ -4809,13 +4809,12 @@ mod tests {
         // Reference: https://www.nesdev.org/wiki/PPU_rendering
 
         use std::cell::RefCell;
-        use std::rc::Rc;
 
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
 
         // Track CHR reads via callback
-        let chr_reads = Rc::new(RefCell::new(Vec::new()));
+        let chr_reads = std::rc::Rc::new(RefCell::new(Vec::new()));
         let chr_reads_clone = chr_reads.clone();
 
         ppu.set_chr_read_callback(Some(Box::new(move |addr| {
