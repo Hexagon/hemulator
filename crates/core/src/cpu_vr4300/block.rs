@@ -361,7 +361,7 @@ mod native {
     use super::super::block::{is_memory, Pause};
     use super::super::cache::{ICache, CODE_MEMORY};
     use super::super::fpu::Quick;
-    use super::super::jit::{Call, Exit, Found, Region, STOPPED};
+    use super::super::jit::{Call, Exit, Found, Memory, Region, STOPPED};
     use super::super::{FpuMode, Vr4300, Vr4300Bus};
 
     impl<B: Vr4300Bus> Vr4300<B> {
@@ -500,6 +500,35 @@ mod native {
         /// Execute an instruction for native code (see [`Call`]). Returns the
         /// cycles left, or [`STOPPED`] with the state stored.
         pub(crate) fn native_instruction(&mut self, left: i64, call: Call, pc: u64) -> i64 {
+            self.native_call(left, call, pc, is_memory(call.w), |cpu| {
+                cpu.execute(call.w);
+            })
+        }
+
+        /// [`Self::native_instruction`] for an instruction that is known to
+        /// be `op`.
+        #[inline(always)]
+        pub(crate) fn native_memory(&mut self, op: Memory, left: i64, call: Call, pc: u64) -> i64 {
+            self.native_call(left, call, pc, true, |cpu| match op {
+                Memory::Lw => cpu.op_lw(call.w),
+                Memory::Lhu => cpu.op_lhu(call.w),
+                Memory::Sh => cpu.op_sh(call.w),
+                Memory::Sw => cpu.op_sw(call.w),
+                Memory::Cache => cpu.op_cache(call.w),
+            })
+        }
+
+        /// Do `execute` as the instruction `call`. `memory`: see
+        /// [`is_memory`].
+        #[inline(always)]
+        fn native_call(
+            &mut self,
+            left: i64,
+            call: Call,
+            pc: u64,
+            memory: bool,
+            execute: impl FnOnce(&mut Self),
+        ) -> i64 {
             let end = self.blocks.run.end;
             // `left` is what will be left at the end of the piece of code
             // whose time native code has already accounted for.
@@ -517,10 +546,10 @@ mod native {
             self.next_pc = self.pc.wrapping_add(4);
             self.next_in_delay = false;
             self.exception_raised = false;
-            if is_memory(call.w) {
+            if memory {
                 self.report_cycles(self.instruction_start(before));
             }
-            self.execute(call.w);
+            execute(self);
             self.gpr[0] = 0;
             let left = end.wrapping_sub(self.cycles) as i64 - i64::from(call.rest);
             if self.exception_raised

@@ -105,21 +105,13 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 }
             }
             0x22 => self.op_lwl(i),
-            0x23 => {
-                if let Some(v) = self.load_u32(self.addr(i)) {
-                    self.gpr[rt(i)] = sext32(v);
-                }
-            }
+            0x23 => self.op_lw(i),
             0x24 => {
                 if let Some(v) = self.load_u8(self.addr(i)) {
                     self.gpr[rt(i)] = v as u64;
                 }
             }
-            0x25 => {
-                if let Some(v) = self.load_u16(self.addr(i)) {
-                    self.gpr[rt(i)] = v as u64;
-                }
-            }
+            0x25 => self.op_lhu(i),
             0x26 => self.op_lwr(i),
             0x27 => {
                 if !self.check64() {
@@ -133,15 +125,9 @@ impl<B: Vr4300Bus> Vr4300<B> {
                 let v = self.gpr[rt(i)];
                 self.store_u8(self.addr(i), v);
             }
-            0x29 => {
-                let v = self.gpr[rt(i)];
-                self.store_u16(self.addr(i), v);
-            }
+            0x29 => self.op_sh(i),
             0x2A => self.op_swl(i),
-            0x2B => {
-                let v = self.gpr[rt(i)] as u32;
-                self.store_u32(self.addr(i), v);
-            }
+            0x2B => self.op_sw(i),
             0x2C => self.op_sdl(i),
             0x2D => self.op_sdr(i),
             0x2E => self.op_swr(i),
@@ -639,7 +625,33 @@ impl<B: Vr4300Bus> Vr4300<B> {
         }
     }
 
-    fn op_cache(&mut self, i: u32) {
+    #[inline(always)]
+    pub(crate) fn op_lw(&mut self, i: u32) {
+        if let Some(v) = self.load_u32(self.addr(i)) {
+            self.gpr[rt(i)] = sext32(v);
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn op_lhu(&mut self, i: u32) {
+        if let Some(v) = self.load_u16(self.addr(i)) {
+            self.gpr[rt(i)] = v as u64;
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn op_sh(&mut self, i: u32) {
+        let v = self.gpr[rt(i)];
+        self.store_u16(self.addr(i), v);
+    }
+
+    #[inline(always)]
+    pub(crate) fn op_sw(&mut self, i: u32) {
+        let v = self.gpr[rt(i)] as u32;
+        self.store_u32(self.addr(i), v);
+    }
+
+    pub(crate) fn op_cache(&mut self, i: u32) {
         if self.mode != Mode::Kernel && self.cop0.status & (1 << 28) == 0 {
             self.raise_cop_unusable(0);
             return;

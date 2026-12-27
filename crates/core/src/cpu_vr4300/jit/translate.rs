@@ -16,7 +16,7 @@
 //! is left.
 
 use super::{region_signature, signature, stub_signature};
-use super::{slot, Call, Env, Exit, Region, MAX_WORDS, STOP_LIMIT, TABLE_MASK};
+use super::{slot, Call, Env, Exit, Memory, Region, MAX_WORDS, STOP_LIMIT, TABLE_MASK};
 use crate::cpu_vr4300::block::{itlb_entry, itlb_index};
 use crate::cpu_vr4300::cache::ICache;
 use crate::cpu_vr4300::fpu::Quick;
@@ -992,7 +992,11 @@ impl<'a> Translator<'a> {
     fn interpret(&mut self, i: usize, cost: u32) -> Value {
         self.store_next();
         let (what, pc) = self.call(i, cost);
-        self.call_stub(self.env.instruction_stub, what, pc)
+        let stub = match Memory::of(self.region.words[i]) {
+            Some(op) => self.env.memory_stubs[op as usize],
+            None => self.env.instruction_stub,
+        };
+        self.call_stub(stub, what, pc)
     }
 
     /// Go on at `next`, unless a helper has stored the state.
@@ -1088,6 +1092,7 @@ impl<'a> Translator<'a> {
             }
             0x0F => self.set_const(t, (w << 16) as i32 as u64),
             0x11 => self.cop1(i, cost),
+            0x2F => self.cache(i, cost),
             0x19 => {
                 let x = self.get(s);
                 let v = self.fb.ins().iadd_imm_s(x, simm(w));
@@ -1285,7 +1290,11 @@ impl<'a> Translator<'a> {
             let vaddr = base.wrapping_add(simm(w) as u64);
             let uncached = (vaddr as u32) >> 29 == 5;
             if uncached || vaddr & (size as u64 - 1) != 0 {
-                return self.call_helper(i, cost, self.env.instruction);
+                let helper = match Memory::of(w) {
+                    Some(op) => self.env.memory[op as usize],
+                    None => self.env.instruction,
+                };
+                return self.call_helper(i, cost, helper);
             }
             (line, data) = (self.cpu, self.cpu);
             line_offset = vaddr as i32 & 0x1FF0;
@@ -1381,6 +1390,52 @@ impl<'a> Translator<'a> {
         if let (Some(t), Some(v)) = (to, result) {
             self.regs[t] = Some(Known::Value(v));
         }
+    }
+
+    /// CACHE for the data cache. Programs go over whole buffers with the
+    /// operations for a line that the cache holds, and most often it does
+    /// not hold it. That is all native code finds out.
+    fn cache(&mut self, i: usize, cost: u32) {
+        let w = self.region.words[i];
+        if !matches!(rt(w), 0x11 | 0x15 | 0x19) {
+            return self.call_helper(i, cost, self.env.memory[Memory::Cache as usize]);
+        }
+        let mut vaddr = self.get(rs(w));
+        if simm(w) != 0 {
+            vaddr = self.fb.ins().iadd_imm_s(vaddr, simm(w));
+        }
+        // An aligned address in KSEG0
+        let segment = self.fb.ins().band_imm_s(vaddr, !0x1FFF_FFFF | 3);
+        let kseg0 = 0x8000_0000_u32 as i32;
+        let kseg0 = self
+            .fb
+            .ins()
+            .icmp_imm_s(IntCC::Equal, segment, i64::from(kseg0));
+
+        let low = self.fb.ins().ireduce(I32, vaddr);
+        let place = self.fb.ins().band_imm_s(low, 0x1FF0);
+        let place = self.fb.ins().uextend(I64, place);
+        let line = self.fb.ins().iadd(self.cpu, place);
+        let (tag_at, valid_at) = (self.env.off.tag, self.env.off.valid);
+        let tag = self.fb.ins().load(I32, flags(), line, tag_at);
+        let page = self.fb.ins().band_imm_s(low, 0x1FFF_F000);
+        let other = self.fb.ins().icmp(IntCC::NotEqual, tag, page);
+        let valid = self.fb.ins().load(I8, flags(), line, valid_at);
+        let invalid = self.fb.ins().icmp_imm_s(IntCC::Equal, valid, 0);
+        let absent = self.fb.ins().bor(other, invalid);
+        let nothing = self.fb.ins().band(kseg0, absent);
+
+        let present = cold_block(&mut self.fb, 0);
+        let done = self.fb.create_block();
+        let done_left = self.fb.append_block_param(done, I64);
+        self.fb
+            .ins()
+            .brif(nothing, done, &[self.left.into()], present, &[]);
+        self.fb.switch_to_block(present);
+        let left = self.interpret(i, cost);
+        self.go_on_unless_stopped(left, done, &[left]);
+        self.fb.switch_to_block(done);
+        self.left = done_left;
     }
 
     /// Between the host's byte order and that of the data cache.
