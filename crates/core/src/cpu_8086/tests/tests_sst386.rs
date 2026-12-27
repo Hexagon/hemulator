@@ -239,7 +239,6 @@ fn undefined_flags(name: &str) -> u32 {
         "bt" | "bts" | "btr" | "btc" => OF | SF | ZF | AF | PF,
         "bsf" | "bsr" => CF | OF | SF | AF | PF,
         "mul" | "imul" => SF | ZF | AF | PF,
-        "div" | "idiv" => CF | PF | AF | ZF | SF | OF,
         "aaa" | "aas" => OF | SF | ZF | PF,
         "aam" | "aad" => OF | AF | CF,
         "daa" | "das" => OF,
