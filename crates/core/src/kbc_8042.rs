@@ -747,6 +747,8 @@ impl Kbc8042 {
             }
             PendingCommand::WriteAux => {
                 self.timeout = false;
+                // As with the keyboard, this turns the interface on again.
+                self.ram[0] &= !CMD_AUX_DISABLE;
                 match self.aux.as_mut() {
                     Some(aux) => aux.write(value),
                     None => {
@@ -1078,6 +1080,21 @@ mod tests {
         fn reset(&mut self) {
             self.0.clear();
         }
+    }
+
+    #[test]
+    fn a_command_turns_the_aux_port_on() {
+        let mut kbc = Kbc8042::new();
+        kbc.attach_aux(Box::new(crate::ps2_mouse::Ps2Mouse::new()));
+        kbc.write_command(0xA7);
+        kbc.write_command(0xD4);
+        kbc.write_data(0xFF);
+        let answers = std::array::from_fn(|_| {
+            kbc.advance(10_000_000);
+            kbc.refill();
+            read_byte(&mut kbc)
+        });
+        assert_eq!(answers, [Some(0xFA), Some(0xAA), Some(0x00)]);
     }
 
     #[test]
