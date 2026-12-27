@@ -395,8 +395,6 @@ impl<M: Memory8086> Cpu8086<M> {
             #[cfg(x86_jit)]
             native: Cell::new(0),
             #[cfg(x86_jit)]
-            loops: Cell::new(false),
-            #[cfg(x86_jit)]
             heat: Cell::new(0),
         })
     }
@@ -440,6 +438,8 @@ impl<M: Memory8086> Cpu8086<M> {
             add(by_word!(w, push_reg), Kind::PushReg(w));
             add(by_word!(w, push_imm), Kind::PushImm(w));
             add(by_word!(w, pop_reg), Kind::PopReg(w));
+            add(by_word!(w, call), Kind::CallNear(w));
+            add(by_word!(w, ret), Kind::RetNear(w));
         }
         add(
             Self::extend_reg::<false, 1, 2>,

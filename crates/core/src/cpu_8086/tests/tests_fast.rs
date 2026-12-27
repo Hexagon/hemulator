@@ -936,12 +936,53 @@ fn data_next_to_code_is_written() {
     assert_eq!(cpu.memory.data[0x10FFF], 1000u32 as u8);
 }
 
-/// Loops that stay in one block, which native code goes around by itself:
-/// the result and the time are the same whatever the budget of a run is
+/// Execute `code` at 10000h until HLT in runs of `budget` clock cycles (0:
+/// with `step` alone). Returns where each run ended and how long it took,
+/// the registers at the end, and the time in all.
+fn in_runs(code: &[u8], budget: u32) -> (Vec<(u32, u32)>, [u32; 10], u64) {
+    let mut cpu = cpu(true, CpuModel::IntelPentium);
+    protect(&mut cpu, true);
+    for (i, byte) in code.iter().enumerate() {
+        cpu.memory.write(0x10000 + i as u32, *byte);
+    }
+    cpu.ip = 0x10000;
+    cpu.sp = 0x9000;
+    let (mut cycles, mut runs) = (0u64, Vec::new());
+    while !cpu.halted {
+        let mut spent = if budget == 0 { 0 } else { cpu.run(budget) };
+        assert!(spent < budget + 20, "{spent} of {budget}");
+        if spent == 0 {
+            spent = cpu.step();
+        }
+        cycles += spent as u64;
+        runs.push((cpu.ip, spent));
+        assert!(runs.len() < 100_000, "does not end");
+    }
+    (runs, registers(&cpu), cycles)
+}
+
+/// The result of `code` is that of `step`, and with native code every run
+/// ends where it does without, whatever its budget is
+fn same_runs(code: &[u8]) -> [u32; 10] {
+    let (_, stepped, _) = in_runs(code, 0);
+    let mut time = None;
+    for budget in [1, 7, 50, 333, 100_000] {
+        crate::cpu_8086::fast::compile_blocks(0);
+        let plain = in_runs(code, budget);
+        crate::cpu_8086::fast::compile_blocks(1);
+        let native = in_runs(code, budget);
+        assert_eq!(plain, native, "budget {budget}");
+        assert_eq!(native.1, stepped, "budget {budget}");
+        assert_eq!(*time.get_or_insert(native.2), native.2, "budget {budget}");
+    }
+    stepped
+}
+
+/// Loops that stay in one block, which native code goes around by itself
 #[test]
 fn a_loop_in_one_block_is_step() {
     // nop, then eight times: mov ecx, n / next: add eax, ecx / dec ecx /
-    // jnz next, the last one as cmp ecx, 0 / jne; then hlt
+    // jnz next, every other one as cmp ecx, 0 / jne; then hlt
     let mut code = vec![0x90];
     for i in 0..8u32 {
         code.push(0xB9);
@@ -954,34 +995,8 @@ fn a_loop_in_one_block_is_step() {
         }
     }
     code.push(0xF4);
-    let mut results = Vec::new();
-    for budget in [0, 1, 7, 50, 333, 100_000] {
-        let mut cpu = cpu(true, CpuModel::IntelPentium);
-        protect(&mut cpu, true);
-        for (i, byte) in code.iter().enumerate() {
-            cpu.memory.write(0x10000 + i as u32, *byte);
-        }
-        cpu.ip = 0x10000;
-        let (mut cycles, mut runs) = (0u64, 0u32);
-        while !cpu.halted {
-            let mut spent = if budget == 0 { 0 } else { cpu.run(budget) };
-            assert!(spent < budget + 20, "{spent} of {budget}");
-            if spent == 0 {
-                spent = cpu.step();
-            }
-            cycles += spent as u64;
-            runs += 1;
-            assert!(runs < 100_000, "does not end");
-        }
-        results.push((cpu.ax, cpu.cx, cpu.ip, cpu.flags, cycles));
-    }
     let sum: u32 = (0..8).map(|i| (300 + 37 * i) * (301 + 37 * i) / 2).sum();
-    assert_eq!(results[0].0, sum);
-    // `step` counts the time in its own way
-    results[0].4 = results[1].4;
-    for result in &results {
-        assert_eq!(*result, results[0]);
-    }
+    assert_eq!(same_runs(&code)[0], sum);
 }
 
 /// A data segment at 20800h with offsets 0 to FFFh, in DS
@@ -1134,4 +1149,27 @@ fn native_code_tells_of_changed_code() {
         0xE2, 0xEC, 0xF4,
     ];
     assert_eq!(both(&code, 0x10000, |_| {}).ax, 5050);
+}
+
+/// A loop over several blocks, which native code goes through without the
+/// run loop
+#[test]
+fn native_code_goes_from_block_to_block() {
+    // nop / mov ecx, 500 / next: add eax, ecx / test cl, 1 / jz even /
+    // add ebx, 3 / even: dec ecx / jnz next / hlt
+    let code = [
+        0x90, 0xB9, 0xF4, 1, 0, 0, 0x01, 0xC8, 0xF6, 0xC1, 0x01, 0x74, 0x03, 0x83, 0xC3, 0x03,
+        0x49, 0x75, 0xF3, 0xF4,
+    ];
+    let r = same_runs(&code);
+    assert_eq!((r[0], r[3]), (125_250, 750));
+    // With a subroutine that is called from two places: nop / mov ecx, 300 /
+    // next: push ecx / call add / push 2 / call add / dec ecx / jnz next /
+    // hlt / add: add eax, [esp + 4] / ret 4
+    let code = [
+        0x90, 0xB9, 0x2C, 1, 0, 0, 0x51, 0xE8, 11, 0, 0, 0, 0x6A, 2, 0xE8, 4, 0, 0, 0, 0x49, 0x75,
+        0xF0, 0xF4, 0x03, 0x44, 0x24, 0x04, 0xC2, 4, 0,
+    ];
+    let r = same_runs(&code);
+    assert_eq!((r[0], r[4]), (45_750, 0x9000));
 }
