@@ -75,10 +75,12 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 
 Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included.
 
-1. **Install Windows first**, on a machine with SVGA and without the 3D card. This is the order that has been tested. With the **Windows 95 3D** preset, set **View → Machine → 3D card** to **None** and press **Apply and restart** before you start Setup. Shut Windows down when it is installed.
-2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows).
-3. **Choose the card** in **View → Machine → 3D card**, or with `"accelerator": "Voodoo2"` in the project file (`"Voodoo"` is the first model). Press **Apply and restart**.
-4. **Windows finds a PCI Multimedia Video Device.** Press **Next**, then **Other Locations...**, and type the folder of the driver. If it asks for a disk, type the same folder again.
+1. **Install Windows** on a machine with SVGA. The 3D card of the **Windows 95 3D** preset can be there from the start: Setup leaves it alone.
+2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
+3. **Start the driver wizard**:
+   - *If the card was there when you installed Windows*: open **Control Panel → System → Device Manager**. Under **Other devices**, choose **PCI Multimedia Video Device** and press **Properties**, and then **Update Driver...** on the **Driver** tab.
+   - *If not*: choose the card in **View → Machine → 3D card**, or with `"accelerator": "Voodoo2"` in the project file (`"Voodoo"` is the first model), and press **Apply and restart**. Windows finds a PCI Multimedia Video Device by itself.
+4. **Give it the driver.** Press **Next**, then **Other Locations...**, and type the folder of the driver. If it asks for a disk, type the same folder again.
 5. **Install DirectX** after the restart. The readme of the driver says which version: 5 or later for the Voodoo, and 7 for the last Voodoo2 driver.
 
 Direct3D and Glide programs then use the card in full screen.
