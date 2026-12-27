@@ -27,7 +27,7 @@ What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is
 | **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows for Workgroups 3.11** | – | ? | ? | ? | ? | ✅ |
-| **Windows 95 OSR2** | – | ? | ? | ✅ | ✅ | ✅ |
+| **Windows 95 OSR2** | – | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 98 SE** | – | – | ? | ? | ? | 🟡 |
 | **Windows 2000** | – | – | – | ? | ? | ? |
 | **Windows XP** | – | – | – | ? | ? | ? |
@@ -72,10 +72,11 @@ What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Installs from its floppies and starts from the hard disk. Runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
+| Windows 95 OSR2 | ✅ Works | 0.0.47 | Installs and starts to the desktop on an 80386 with 16 MB and VGA |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 95 OSR2, Small Linux 0.8.1, KolibriOS.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
 
 **Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
 
@@ -90,13 +91,14 @@ What runs depends on the [PC type](../user/systems/pc.md#machine-type), which is
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Starts from the hard disk and runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
+| Windows 95 OSR2 | ✅ Works | 0.0.47 | Installs and starts to the desktop, with SVGA |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 95 OSR2, Windows 98 SE, Small Linux 0.8.1.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Small Linux 0.8.1.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 

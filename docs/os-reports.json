@@ -172,6 +172,18 @@
       "XT"
     ],
     "types": {
+      "AT": {
+        "status": "works",
+        "version": "0.0.47",
+        "note": "Installs and starts to the desktop on an 80386 with 16 MB and VGA",
+        "reports": []
+      },
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.47",
+        "note": "Installs and starts to the desktop, with SVGA",
+        "reports": []
+      },
       "Pentium with PCI": {
         "status": "works",
         "version": "0.0.46",
