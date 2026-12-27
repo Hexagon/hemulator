@@ -4,7 +4,7 @@ Nintendo's Game & Watch handhelds (1980–1991) and compatible LCD games, built 
 
 ## Current Status
 
-✅ Functional. 79 games are known (59 Nintendo, 20 Elektronika).
+✅ Functional. 159 games are known (59 Nintendo, 56 Tiger, 20 Elektronika, 17 Konami, 7 Tronica).
 
 - [x] SM500, SM5A, SM510, SM511 and SM512
 - [x] Buzzer and melody generator
@@ -12,7 +12,7 @@ Nintendo's Game & Watch handhelds (1980–1991) and compatible LCD games, built 
 - [x] MAME ROM sets (`.zip`) and LCD-Game-Shrinker files (`.gw`)
 - [x] Save states and debugger
 - [ ] MAME artwork archives (backdrop and case)
-- [ ] Tiger, Konami and other makers from MAME sets (they work as `.gw`)
+- [ ] Gakken, Nelsonic (SM530) and other makers from MAME sets (some work as `.gw`)
 
 ### Verification
 

@@ -17,6 +17,8 @@ mod debugger;
 mod psg;
 #[cfg(test)]
 mod smoke_tests;
+mod spinner;
+mod super_game_module;
 mod system;
 
 pub use system::ColecoVisionSystem;

@@ -15,16 +15,15 @@
 
 use emu_core::cpu_6502::Memory6502;
 use emu_core::mos_6532::Mos6532;
+use emu_core::rolling_ball::RollingBall;
 use emu_core::save_key::SaveKey;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
-use crate::controller::{
-    sees_beam, Controller, ControllerDetector, ControllerKind, PortLines, RollingBall,
-};
+use crate::controller::{sees_beam, Controller, ControllerDetector, ControllerKind, PortLines};
 use crate::television::{Standard, Television};
-use crate::tia::{reg, Tia, HBLANK, LINE_WIDTH};
+use crate::tia::{reg, Tia, BLACK, HBLANK, LINE_WIDTH};
 
 /// Address space of the 6507
 const ADDRESS_MASK: u16 = 0x1FFF;
@@ -83,6 +82,9 @@ pub struct Hardware {
 
     #[serde(skip)]
     controllers: [Controller; 2],
+    /// The second joysticks of a QuadTari
+    #[serde(skip)]
+    second_controllers: [Controller; 2],
     #[serde(skip)]
     balls: [RollingBall; 2],
     /// Kinds of controllers in use, and those chosen by the user
@@ -115,6 +117,7 @@ impl Hardware {
             cartridge: None,
             television: Television::new(None),
             controllers: Default::default(),
+            second_controllers: Default::default(),
             balls: Default::default(),
             kinds: Default::default(),
             chosen_kinds: [None; 2],
@@ -176,6 +179,14 @@ impl Hardware {
         }
     }
 
+    /// The second joystick of a QuadTari in a port
+    pub fn set_second_controller(&mut self, port: usize, controller: Controller) {
+        if let Some(slot) = self.second_controllers.get_mut(port) {
+            *slot = controller;
+            self.update_ports();
+        }
+    }
+
     pub fn controller(&self, port: usize) -> Controller {
         self.controllers[port]
     }
@@ -214,7 +225,14 @@ impl Hardware {
         let mut data = 0;
         for port in 0..2 {
             let shift = 4 * (1 - port);
-            let lines: PortLines = self.controllers[port].lines(
+            // The bit that discharges the paddles switches a QuadTari.
+            let is_second = self.kinds[port] == ControllerKind::QuadTari && self.tia.input.dumped();
+            let controllers = if is_second {
+                &self.second_controllers
+            } else {
+                &self.controllers
+            };
+            let lines: PortLines = controllers[port].lines(
                 self.kinds[port],
                 driven >> shift & 0x0F,
                 &self.balls[port],
@@ -261,7 +279,13 @@ impl Hardware {
                     LINE_WIDTH as f32,
                     self.television.standard().height() as f32,
                 ];
-                let seen = sees_beam(self.controllers[port].aim, line, clock, size);
+                let aim = self.controllers[port].aim;
+                // Nothing comes from the picture tube where it is black
+                let is_lit = |[x, _]: [f32; 2]| {
+                    let pixel = (x.clamp(0.0, 1.0) * size[0]) as usize;
+                    self.tia.line()[pixel.min(LINE_WIDTH - 1)] & 0xFE != BLACK
+                };
+                let seen = sees_beam(aim, line, clock, size) && aim.is_some_and(is_lit);
                 self.tia.input.set_digital(port, !seen);
             }
         }
@@ -269,7 +293,7 @@ impl Hardware {
 
     fn end_frame(&mut self) {
         for port in 0..2 {
-            if self.kinds[port] == ControllerKind::LightGun {
+            if let ControllerKind::LightGun | ControllerKind::QuadTari = self.kinds[port] {
                 continue;
             }
             let wanted = self.detectors[port].end_frame(self.kinds[port]);
@@ -335,6 +359,9 @@ impl Hardware {
                     _ => {}
                 }
                 self.tia.write(register, val);
+                if register == reg::VBLANK && self.kinds.contains(&ControllerKind::QuadTari) {
+                    self.update_ports();
+                }
             }
             Chip::Ram => self.riot.write_ram(addr as u8, val),
             Chip::Riot => {
@@ -430,6 +457,7 @@ impl Hardware {
     /// Take over what is not part of save states.
     fn restore_external(&mut self, old: &mut Hardware) {
         self.controllers = old.controllers;
+        self.second_controllers = old.second_controllers;
         self.balls = old.balls;
         self.chosen_kinds = old.chosen_kinds;
         self.switches = old.switches;
@@ -583,6 +611,34 @@ mod tests {
         b.hardware_mut().set_controller(1, stick);
         assert_eq!(b.read(0x0280), 0b1111_1011);
         assert_eq!((b.read(0x0C) >> 7, b.read(0x0D) >> 7), (1, 0));
+    }
+
+    #[test]
+    fn quadtari_has_two_joysticks() {
+        let mut b = Atari2600Bus::new();
+        b.hardware_mut()
+            .choose_controller(0, Some(ControllerKind::QuadTari));
+        let first = Controller {
+            up: true,
+            ..Default::default()
+        };
+        let second = Controller {
+            down: true,
+            fire: true,
+            ..Default::default()
+        };
+        b.hardware_mut().set_controller(0, first);
+        b.hardware_mut().set_second_controller(0, second);
+        let mut read = |vblank: u8| {
+            b.write(reg::VBLANK.into(), vblank);
+            b.read(0x80);
+            [b.read(0x0280), b.read(0x0C) & 0x80]
+        };
+        assert_eq!(read(0x00), [0xEF, 0x80]);
+        assert_eq!(read(0x80), [0xDF, 0x00]);
+        assert_eq!(read(0x02), [0xEF, 0x80]);
+        // How games find it
+        assert_eq!([b.read(0x08) >> 7, b.read(0x09) >> 7], [1, 0]);
     }
 
     #[test]

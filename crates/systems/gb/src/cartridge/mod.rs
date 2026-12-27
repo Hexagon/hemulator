@@ -108,6 +108,8 @@ pub struct Cartridge {
     dots: u32,
     /// Tilt of the cartridge to the right and down, -1 to 1
     pub tilt: [f32; 2],
+    /// The motor was on at some time since [`Cartridge::start_frame`].
+    has_rumbled: bool,
 }
 
 /// Whether the ROM is a collection with a menu in the first 256 KB, with a
@@ -222,6 +224,7 @@ impl Cartridge {
             is_changed: false,
             dots: 0,
             tilt: [0.0; 2],
+            has_rumbled: false,
         };
         cartridge.store_clock();
         Some(cartridge)
@@ -389,7 +392,10 @@ impl Cartridge {
                 0 | 1 => self.is_ram_enabled = val == 0x0A,
                 2 => *bank = *bank & 0x100 | val as u16,
                 3 => *bank = *bank & 0xFF | (val as u16 & 1) << 8,
-                4 | 5 => *ram_bank = val & 15,
+                4 | 5 => {
+                    *ram_bank = val & 15;
+                    self.has_rumbled |= self.is_rumbling();
+                }
                 _ => {}
             },
             Mapper::Mbc7 {
@@ -658,8 +664,18 @@ impl Cartridge {
         }
     }
 
-    /// The motor of the cartridge shakes the console.
-    pub fn is_rumbling(&self) -> bool {
+    /// The motor of the cartridge shook the console during the frame. Games switch
+    /// it on and off quickly for a weaker effect.
+    pub fn has_rumbled(&self) -> bool {
+        self.has_rumbled
+    }
+
+    pub fn start_frame(&mut self) {
+        self.has_rumbled = self.is_rumbling();
+    }
+
+    /// The motor is on.
+    fn is_rumbling(&self) -> bool {
         matches!(self.mapper, Mapper::Mbc5 { ram_bank, has_motor: true, .. } if ram_bank & 8 != 0)
     }
 

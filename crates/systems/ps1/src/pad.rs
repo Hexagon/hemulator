@@ -1,5 +1,6 @@
 //! Controllers on the SIO0 port: digital pad (SCPH-1080) and DualShock
-//! (SCPH-1200) with analog mode and the configuration command set.
+//! (SCPH-1200) with analog mode and the configuration command set, and the
+//! light gun Namco GunCon (NPC-103).
 //!
 //! The pad answers one byte per byte the console sends (full duplex) and
 //! pulls /ACK after every byte except the last one of a packet.
@@ -8,6 +9,7 @@
 //! - psx-spx Controllers and Memory Cards:
 //!   <https://psx-spx.consoledev.net/controllersandmemorycards/>
 //! - psx-spx Controllers - Configuration Commands (DualShock)
+//! - psx-spx Controllers - Lightguns (Namco)
 
 /// Button bits as seen by software (1 = pressed here; the protocol sends
 /// them inverted). Bit order matches the two button bytes of a read.
@@ -38,7 +40,31 @@ pub enum PadKind {
     /// SCPH-1200 DualShock: starts in digital mode, analog mode via the
     /// Analog button or configuration commands.
     DualShock,
+    /// Namco GunCon (ID 5A63h): a trigger (Circle), button A (Start) and
+    /// button B (Cross). It also gets the video signal from the console and
+    /// counts itself when it sees the beam.
+    LightGun,
 }
+
+impl emu_core::options::OptionValue for PadKind {
+    fn choices() -> Vec<Self> {
+        vec![Self::DualShock, Self::Digital, Self::LightGun]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::DualShock => "DualShock",
+            Self::Digital => "Digital controller",
+            Self::LightGun => "Light gun (GunCon)",
+        }
+        .into()
+    }
+}
+
+/// What the light gun answers when it has not seen the beam
+const NO_LIGHT: [u16; 2] = [0x0001, 0x000A];
+/// The counter of the light gun for the horizontal position
+const LIGHT_GUN_HZ: f64 = 8_000_000.0;
 
 /// Input state of one controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -77,6 +103,14 @@ pub struct Pad {
     rumble_map: [u8; 6],
     /// Last motor values (small motor on/off, large motor 0-255).
     pub rumble: (bool, u8),
+    /// What the light gun saw last: 8 MHz clocks after the horizontal sync and
+    /// lines after the vertical sync, or nothing beside the screen. Not in
+    /// states of version 0.0.47 and older.
+    #[serde(default)]
+    aim: Option<[u16; 2]>,
+    /// The trigger is pulled with the pointer
+    #[serde(default)]
+    trigger: bool,
     // Transfer state
     pos: usize,
     command: u8,
@@ -95,6 +129,8 @@ impl Pad {
             config_mode: false,
             rumble_map: [0xFF; 6],
             rumble: (false, 0),
+            aim: None,
+            trigger: false,
             pos: 0,
             command: 0,
             reply: Vec::new(),
@@ -129,6 +165,16 @@ impl Pad {
         }
     }
 
+    /// Aim the light gun at the beam position in video clocks and lines, or
+    /// beside the screen
+    pub fn aim(&mut self, beam: Option<(u32, u32)>, video_hz: f64, trigger: bool) {
+        self.aim = beam.map(|(clocks, line)| {
+            let x = f64::from(clocks) * LIGHT_GUN_HZ / video_hz;
+            [x as u16, line as u16]
+        });
+        self.trigger = trigger;
+    }
+
     /// The console released /SEL: the packet is over.
     pub fn deselect(&mut self) {
         self.pos = 0;
@@ -138,7 +184,9 @@ impl Pad {
     }
 
     fn id(&self) -> u8 {
-        if self.config_mode {
+        if self.kind == PadKind::LightGun {
+            0x63
+        } else if self.config_mode {
             0xF3
         } else if self.analog {
             0x73
@@ -147,7 +195,25 @@ impl Pad {
         }
     }
 
+    /// Buttons and position of the light gun. L1 shoots beside the screen, which
+    /// loads the gun in most games.
+    fn light_gun_report(&self) -> Vec<u8> {
+        let mut pressed = self.input.buttons & (buttons::START | buttons::CIRCLE | buttons::CROSS);
+        let loads = self.input.buttons & buttons::L1 != 0;
+        if loads || self.trigger {
+            pressed |= buttons::CIRCLE;
+        }
+        let [x, y] = self.aim.filter(|_| !loads).unwrap_or(NO_LIGHT);
+        [!pressed, x, y]
+            .into_iter()
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    }
+
     fn report(&self) -> Vec<u8> {
+        if self.kind == PadKind::LightGun {
+            return self.light_gun_report();
+        }
         let b = !self.input.buttons;
         let mut b = b;
         if self.kind == PadKind::Digital || !self.analog {
@@ -270,7 +336,6 @@ impl Pad {
             }
             _ => {}
         }
-        // TODO: Pass `rumble` to the frontend (force feedback).
     }
 }
 
@@ -299,6 +364,22 @@ mod tests {
                 (0xBF, false)
             ]
         );
+    }
+
+    #[test]
+    fn light_gun_sends_the_position() {
+        let mut gun = Pad::new(PadKind::LightGun);
+        let read = |gun: &mut Pad| {
+            let reply = packet(gun, &[0x01, 0x42, 0, 0, 0, 0, 0, 0, 0]);
+            assert!(!reply[8].1, "the last byte");
+            reply[1..].iter().map(|x| x.0).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&mut gun), [0x63, 0x5A, 0xFF, 0xFF, 1, 0, 10, 0]);
+        gun.aim(Some((1888, 136)), 53_693_175.0, true);
+        // 1888 video clocks are 281 of the gun
+        assert_eq!(read(&mut gun), [0x63, 0x5A, 0xFF, 0xDF, 0x19, 1, 136, 0]);
+        gun.input.buttons = buttons::L1;
+        assert_eq!(read(&mut gun), [0x63, 0x5A, 0xFF, 0xDF, 1, 0, 10, 0]);
     }
 
     #[test]

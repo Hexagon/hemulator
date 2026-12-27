@@ -31,14 +31,15 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - Shadow and highlight, interlace with double height, all scroll modes
 - YM2612 incl. LFO, SSG-EG, CSM and the converter of the first model
 - Pads with three and six buttons in both ports
-- Save RAM, kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
+- Four players with the cartridges that have two more sockets for pads (J-Cart), such as Micro Machines 2
+- Save RAM and serial EEPROM (NBA Jam, Micro Machines 2, Wonder Boy in Monster World), kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
 - Bank switching (SSF2 mapper) for ROMs above 4 MB
 - NTSC and PAL; the ROM header decides, or **View → Machine**, which also has the kind of pads
 - Save states, debugger, tile and palette viewer
 
 ## Known Limitations
 
-- No saves on serial EEPROM, no multitap, light guns or mouse
+- No multitap, light guns or mouse
 - No Master System mode, Mega-CD or 32X
 
 ## Controls

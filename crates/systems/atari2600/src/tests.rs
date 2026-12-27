@@ -329,7 +329,7 @@ fn light_gun_is_recognized_and_sees_its_target() {
     // Count in $80 how often the light comes
     let mut code = frame_program(262);
     let gun = [
-        0xA2, 0x00, // LDX #0
+        0xA2, 0x0E, 0x86, 0x09, // LDX #$0E, STX COLUBK
         0x24, 0x0C, 0x10, 0x08, 0x24, 0x0C, 0x10, 0x04, // BIT INPT4, BPL seen
         0x24, 0x0C, 0x10, 0x00, 0x24, 0x0C, 0x10, 0x00, //
         0xA5, 0x0C, 0x30, 0xFC, // LDA INPT4, BMI
@@ -353,6 +353,14 @@ fn light_gun_is_recognized_and_sees_its_target() {
     );
     run(&mut s, 5);
     assert_ne!(ram(&s), [0]);
+
+    // A black picture gives no light
+    code[0x101] = 0;
+    let mut dark = system(&code);
+    dark.set_controller(0, s.controller(0));
+    run(&mut dark, 5);
+    assert_eq!(dark.controller_kind(0), ControllerKind::LightGun);
+    assert_eq!(ram(&dark), [0]);
 }
 
 #[test]

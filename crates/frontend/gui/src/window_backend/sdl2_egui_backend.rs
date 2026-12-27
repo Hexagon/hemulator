@@ -1210,4 +1210,13 @@ impl WindowBackend for Sdl2EguiBackend {
     fn gamepad_axis_value(&self, pad: u32, axis: u8) -> i16 {
         self.get_gamepad_axis(pad, axis)
     }
+
+    fn set_rumble(&mut self, pad: u32, [slow, fast]: [u16; 2]) {
+        /// Longer than a frame, so that it does not stop in between
+        const MILLISECONDS: u32 = 100;
+        if let Some(controller) = self.game_controllers.get_mut(&pad) {
+            // Fails if the gamepad has no motors
+            let _ = controller.set_rumble(slow, fast, MILLISECONDS);
+        }
+    }
 }

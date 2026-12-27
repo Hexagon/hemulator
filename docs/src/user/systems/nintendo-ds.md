@@ -29,7 +29,7 @@ Simple 2D games can be played. Do not expect commercial games to work yet.
 - No 3D graphics, which most games use for a part of their picture
 - No sound capture, which some games use for echo and surround effects
 - No windows, blending or mosaic
-- No clock, and the console's settings (language, name) cannot be changed
+- The console's settings (language, name) cannot be changed
 - No save states
 
 ## Controls

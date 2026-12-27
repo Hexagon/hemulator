@@ -25,14 +25,16 @@ An 8 KB BIOS is required and not included. It is found by itself if it is next t
 - **CPU**: the complete Z80
 - **Graphics**: TMS9918A with its four modes, and 32 sprites with collisions and the limit of 4 on a line
 - **Sound**: SN76489 with three tones and noise
+- **Super Game Module**: 32 KB of RAM and a second sound chip (AY-3-8910), which many newer games need. Always connected
 - **Controllers**: two joysticks with two fire buttons, and the keypad of player 1
+- **Steering wheel** (Turbo) and **Roller Controller**, a ball (Slither, Victory): choose one as controller 1 in the Machine section of the property pane, click on the picture and use the mouse
 - Save states
 
 ## Known Limitations
 
 - The keypad of player 2 has no keys yet
-- No expansion modules, such as the Super Game Module
-- No Super Action Controllers, spinners or other special controllers
+- No Atari 2600 adapter
+- No Super Action Controllers
 
 ## Controls
 

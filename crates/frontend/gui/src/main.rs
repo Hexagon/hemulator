@@ -37,7 +37,7 @@ use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
 /// system's controller format differs ([`emu_frontend::system::Machine::set_pad`]).
 fn apply_controller_input(
     sys: &mut EmulatorSystem,
-    window: &dyn WindowBackend,
+    window: &mut dyn WindowBackend,
     input: &settings::InputConfig,
 ) {
     let system = sys.system_name().to_string();
@@ -50,7 +50,7 @@ fn apply_controller_input(
         // TODO: Let the user pin a specific controller to a player (see TODO.md)
         let pad = pads.get(port).map(|(id, _)| *id);
         let bindings = input.resolve(Some(&system), port);
-        let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
+        let state = input_mapper::read_pad_state(&*window, &bindings, pad, input.bindings.deadzone);
         // Ports beyond the first count as plugged in when a gamepad is
         // assigned to them (matters for systems that detect controllers)
         let connected = match sys {
@@ -58,6 +58,9 @@ fn apply_controller_input(
             _ => port == 0,
         };
         sys.set_pad(port, &state, connected || pad.is_some());
+        if let Some(pad) = pad {
+            window.set_rumble(pad, sys.rumble(port));
+        }
     }
 }
 
@@ -3023,7 +3026,7 @@ fn main() {
                 let input_cfg = session.runtime.input(&settings);
                 // While a binding is captured the press must not reach the game
                 if !egui_app.input_dialog.is_capturing() {
-                    apply_controller_input(&mut session.sys, &egui_backend, input_cfg);
+                    apply_controller_input(&mut session.sys, &mut egui_backend, input_cfg);
                 }
             }
             if let EmulatorSystem::PC(pc_sys) = &mut session.sys {
@@ -3051,6 +3054,10 @@ fn main() {
             EmulatorSystem::C64(s) => c64::uses_mouse(s),
             EmulatorSystem::MSX(s) => s.uses_mouse(),
             EmulatorSystem::Atari800(s) => s.uses_mouse(),
+            EmulatorSystem::Atari5200(s) => s.uses_mouse(),
+            EmulatorSystem::Atari7800(s) => s.uses_mouse(),
+            EmulatorSystem::ColecoVision(s) => s.uses_mouse(),
+            EmulatorSystem::SMS(s) => s.uses_mouse(),
             EmulatorSystem::PcEngine(s) => s.uses_mouse(),
             _ => false,
         };
@@ -3108,6 +3115,26 @@ fn main() {
                 pce_sys.move_mouse(x, y);
                 let [left, right, _] = egui_backend.mouse_buttons();
                 pce_sys.set_mouse_buttons(left, right);
+            } else if let EmulatorSystem::Atari5200(atari_sys) = &mut session.sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity;
+                let [left, right, _] = egui_backend.mouse_buttons();
+                atari_sys.roll_trackball([dx, dy].map(|d| d as f32 * scale), [left, right]);
+            } else if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity * 0.4;
+                let button = egui_backend.mouse_buttons()[0];
+                atari_sys.roll([dx, dy].map(|d| d as f32 * scale), button);
+            } else if let EmulatorSystem::ColecoVision(coleco_sys) = &mut session.sys {
+                let (dx, dy) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity * 0.25;
+                let [left, right, _] = egui_backend.mouse_buttons();
+                coleco_sys.turn([dx, dy].map(|d| d as f32 * scale), [left, right]);
+            } else if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
+                let (dx, _) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity * 0.5;
+                let button = egui_backend.mouse_buttons()[0];
+                sms_sys.turn_paddle(dx as f32 * scale, button);
             } else if let EmulatorSystem::Atari800(atari_sys) = &mut session.sys {
                 // Both paddles of a pair: one for each axis
                 let (dx, dy) = egui_backend.take_mouse_motion();
@@ -3135,15 +3162,42 @@ fn main() {
             }
         } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
             pce_sys.set_mouse_buttons(false, false);
+        } else if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
+            sms_sys.turn_paddle(0.0, false);
+        } else if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
+            atari_sys.roll([0.0; 2], false);
         }
 
-        // A light gun and the DS's pen point at the pointer, so the mouse stays free
+        // Light guns and pens are where the pointer is, so the mouse stays free
         let pointer = egui_app
             .tab_manager
             .emulator_pointer
             .filter(|_| egui_app.property_pane.mouse_enabled);
         if let EmulatorSystem::NDS(nds_sys) = &mut session.sys {
             nds_sys.set_pen(pointer.and_then(|(position, pressed)| pressed.then_some(position)));
+        }
+        if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
+            sms_sys.set_light_phaser(
+                pointer.map(|(position, _)| position),
+                pointer.is_some_and(|(_, button)| button),
+            );
+        }
+        if let EmulatorSystem::SG1000(sg_sys) = &mut session.sys {
+            // The surface of the graphic board stands for the picture
+            let pen = pointer.and_then(|(position, pressed)| pressed.then_some(position));
+            sg_sys.set_pen(pen.map(|[x, y]| ((x * 255.0) as u8, (y * 191.0) as u8)));
+        }
+        if let EmulatorSystem::PS1(ps1_sys) = &mut session.sys {
+            ps1_sys.set_light_gun(
+                pointer.map(|(position, _)| position),
+                pointer.is_some_and(|(_, button)| button),
+            );
+        }
+        if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
+            atari_sys.set_light_gun(
+                pointer.map(|(position, _)| position),
+                pointer.is_some_and(|(_, button)| button),
+            );
         }
         if let EmulatorSystem::Atari2600(atari_sys) = &mut session.sys {
             atari2600_input::apply_pointer(

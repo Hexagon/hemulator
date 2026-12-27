@@ -47,7 +47,7 @@ These are supported:
 | 30 | UNROM 512 (homebrew), which can save to its flash memory |
 | 34 | BNROM |
 | 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
-| 69 | Sunsoft FME-7 (the sound of the 5B is missing) |
+| 69 | Sunsoft FME-7 and 5B, with its sound |
 | 70, 152 | Bandai 74161/32 |
 | 71, 232 | Camerica, Quattro |
 | 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |

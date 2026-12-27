@@ -8,6 +8,7 @@ use crate::sound::{self, Sound};
 use crate::spi::Spi;
 use emu_core::arm7_bios;
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
+use emu_core::rtc_seiko::{Lines, Model, SeikoRtc};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
@@ -37,6 +38,8 @@ pub mod reg {
     pub const VCOUNT: u32 = 0x006;
     pub const KEYINPUT: u32 = 0x130;
     pub const EXTKEYIN: u32 = 0x136;
+    /// The lines of the clock on the ARM7: data, clock, select, and their directions
+    pub const RTC: u32 = 0x138;
     pub const IPCSYNC: u32 = 0x180;
     pub const IPCFIFOCNT: u32 = 0x184;
     pub const IPCFIFOSEND: u32 = 0x188;
@@ -255,6 +258,8 @@ pub struct Io {
     pub timers: Timers,
     /// The sound, which the ARM7 has
     pub sound: Sound,
+    /// The clock, which the ARM7 has
+    rtc: SeikoRtc,
     /// DMA channels that are copying, one bit each. A copy to the DMA
     /// registers does not start its own channel again.
     dma_running: u8,
@@ -291,6 +296,7 @@ impl Io {
             iflags: 0,
             timers: Timers::default(),
             sound: Sound::default(),
+            rtc: SeikoRtc::new(Model::S35180),
             dma_running: 0,
         }
     }
@@ -391,6 +397,13 @@ impl Io {
                 0x003C | u16::from(shared.ext_keys & 3) | u16::from(shared.spi.pen.is_none()) << 6
             }
             reg::SPIDATA if self.cpu == ARM7 => u16::from(shared.spi.output),
+            reg::RTC if self.cpu == ARM7 => {
+                let lines = self.reg16(reg::RTC);
+                match lines & 0x10 {
+                    0 => lines & !1 | u16::from(self.rtc.output()),
+                    _ => lines,
+                }
+            }
             reg::IPCSYNC => shared.ipc.sync(self.cpu),
             reg::IPCFIFOCNT => shared.ipc.fifo_count(self.cpu),
             reg::IF => self.iflags as u16,
@@ -466,6 +479,14 @@ impl Io {
                     self.regs[at as usize] = byte;
                 }
                 0x247 if self.cpu == ARM9 => shared.wramcnt = byte & 3,
+                reg::RTC if self.cpu == ARM7 => {
+                    self.regs[at as usize] = byte;
+                    self.rtc.set_lines(Lines {
+                        select: byte & 4 != 0,
+                        clock: byte & 2 != 0,
+                        data: byte & 1 != 0,
+                    });
+                }
                 // A byte to the save chip
                 0x1A2 => shared.backup.transfer(byte, self.reg16(reg::AUXSPICNT)),
                 // SPICNT's busy bit stays 0: a byte is through at once

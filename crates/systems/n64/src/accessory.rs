@@ -12,12 +12,13 @@
 //! is how libultra detects a missing or unplugged pak.
 //!
 //! Each accessory decodes the 64 KB address space itself (the Controller Pak
-//! uses 0x0000-0x7FFF for SRAM and 0x8000 for bank select; a Rumble Pak would
-//! answer 0x80 at 0x8000 and drive the motor at 0xC000). New accessories are
+//! uses 0x0000-0x7FFF for SRAM and 0x8000 for bank select; the Rumble Pak
+//! answers 0x80 at 0x8000 and has the motor at 0xC000). New accessories are
 //! added as variants of [`Accessory`].
 //!
 //! Behaviour follows ares (`n64/controller/gamepad`).
 
+use emu_core::options::OptionValue;
 use serde::{Deserialize, Serialize};
 
 /// Size of one Controller Pak bank (the standard Nintendo pak has one bank).
@@ -63,7 +64,9 @@ pub fn data_crc(data: &[u8]) -> u8 {
 pub enum Accessory {
     /// Controller Pak (memory card, 32 KB battery-backed SRAM).
     ControllerPak(ControllerPak),
-    // TODO: RumblePak, TransferPak (see TODO.md)
+    /// Rumble Pak, a motor
+    RumblePak(RumblePak),
+    // TODO: TransferPak (see TODO.md)
 }
 
 impl Accessory {
@@ -71,6 +74,7 @@ impl Accessory {
     pub fn name(&self) -> &'static str {
         match self {
             Accessory::ControllerPak(_) => "Controller Pak",
+            Accessory::RumblePak(_) => "Rumble Pak",
         }
     }
 
@@ -78,6 +82,7 @@ impl Accessory {
     pub fn read(&mut self, address: u16, out: &mut [u8]) {
         match self {
             Accessory::ControllerPak(pak) => pak.read(address, out),
+            Accessory::RumblePak(pak) => pak.read(address, out),
         }
     }
 
@@ -85,6 +90,51 @@ impl Accessory {
     pub fn write(&mut self, address: u16, data: &[u8]) {
         match self {
             Accessory::ControllerPak(pak) => pak.write(address, data),
+            Accessory::RumblePak(pak) => pak.write(address, data),
+        }
+    }
+}
+
+/// What the user plugs into a controller
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccessoryKind {
+    ControllerPak,
+    RumblePak,
+}
+
+impl OptionValue for AccessoryKind {
+    fn choices() -> Vec<Self> {
+        vec![Self::ControllerPak, Self::RumblePak]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::ControllerPak => "Controller Pak (saves)",
+            Self::RumblePak => "Rumble Pak",
+        }
+        .to_string()
+    }
+}
+
+/// Rumble Pak: a motor that is on or off.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RumblePak {
+    is_on: bool,
+}
+
+impl RumblePak {
+    pub fn is_on(&self) -> bool {
+        self.is_on
+    }
+
+    /// Games find the pak by the 0x80 at 0x8000.
+    fn read(&self, address: u16, out: &mut [u8]) {
+        out.fill(if address >> 12 == 8 { 0x80 } else { 0 });
+    }
+
+    fn write(&mut self, address: u16, data: &[u8]) {
+        if address >> 12 == 0xC {
+            self.is_on = data.last().is_some_and(|byte| byte & 1 != 0);
         }
     }
 }

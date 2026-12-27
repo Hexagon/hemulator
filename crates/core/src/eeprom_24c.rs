@@ -1,5 +1,5 @@
-//! Serial EEPROMs of the 24C family with an I2C bus: 24C01, 24C02 and 24C256, and
-//! the older X24C01
+//! Serial EEPROMs of the 24C family with an I2C bus: 24C02 to 24C16, 24C65 and
+//! 24C256, and the older X24C01
 //!
 //! The bus has a line for the clock and one for data, which both sides can pull
 //! low. Data changes while the clock is low. A change while it is high is a start
@@ -8,7 +8,8 @@
 //! receiver confirms each byte by pulling the data line low during a ninth clock.
 //!
 //! The X24C01 has no control byte: the first byte has the address and the
-//! direction, and all bytes come with the lowest bit first.
+//! direction. Which bit of a byte comes first is up to the program: the direction is
+//! the last one, and the contents only have to come back as they were.
 //!
 //! What is written is kept from the stop on. That takes no time here, so the chip
 //! always answers.
@@ -28,10 +29,21 @@ const CONTROL: u8 = 0xA0;
 /// The kinds of chips
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
-    /// 128 bytes, without a control byte
+    /// 128 bytes, without a control byte, for programs that send the lowest bit first
     X24c01,
+    /// The same chip for programs that send the highest bit first
+    X24c01HighFirst,
     /// 256 bytes. The pins that number several chips are not looked at.
     C02,
+    /// 512 bytes. This and the next two have the upper bits of the address in the
+    /// control byte.
+    C04,
+    /// 1 KB
+    C08,
+    /// 2 KB
+    C16,
+    /// 8 KB, as chip number 0
+    C65,
     /// 32 KB, as chip number 0
     C256,
 }
@@ -39,8 +51,12 @@ pub enum Kind {
 impl Kind {
     pub fn size(self) -> usize {
         match self {
-            Self::X24c01 => 0x80,
+            Self::X24c01 | Self::X24c01HighFirst => 0x80,
             Self::C02 => 0x100,
+            Self::C04 => 0x200,
+            Self::C08 => 0x400,
+            Self::C16 => 0x800,
+            Self::C65 => 0x2000,
             Self::C256 => 0x8000,
         }
     }
@@ -48,14 +64,25 @@ impl Kind {
     /// Bytes that can be written at once. The address stays within them.
     fn page(self) -> usize {
         match self {
-            Self::X24c01 => 4,
+            Self::X24c01 | Self::X24c01HighFirst => 4,
             Self::C02 => 8,
-            Self::C256 => 64,
+            Self::C04 | Self::C08 | Self::C16 => 16,
+            Self::C65 | Self::C256 => 64,
         }
     }
 
+    /// The chip has no control byte
+    fn is_simple(self) -> bool {
+        matches!(self, Self::X24c01 | Self::X24c01HighFirst)
+    }
+
+    /// The address has two bytes
+    fn is_large(self) -> bool {
+        matches!(self, Self::C65 | Self::C256)
+    }
+
     fn accepts(self, control: u8) -> bool {
-        let mask = if self == Self::C256 { 0xFE } else { 0xF0 };
+        let mask = if self.is_large() { 0xFE } else { 0xF0 };
         control & mask == CONTROL
     }
 }
@@ -128,6 +155,14 @@ impl Eeprom24c {
     /// Whether the chip lets go of the data line. Otherwise it pulls it low.
     pub fn output(&self) -> bool {
         self.output
+    }
+
+    /// Level of the data line when the program holds it with a driver that the chip
+    /// cannot pull against, as latches in cartridges do: what the chip sends, or else
+    /// what the program sends
+    pub fn driven_line(&self, data: bool) -> bool {
+        let sends = self.phase == Phase::Read && self.count < 8 + self.clock as u8;
+        self.output && (data || sends)
     }
 
     /// The program is talking to a chip of this kind, which has answered.
@@ -250,8 +285,9 @@ impl Eeprom24c {
     /// The phase after a confirmed byte
     fn next_phase(&self) -> Phase {
         match (self.phase, self.kind) {
-            (Phase::Control, Kind::C256) => Phase::AddressHigh,
-            (Phase::Control, Kind::C02) | (Phase::AddressHigh, _) => Phase::AddressLow,
+            (Phase::Control, kind) if kind.is_large() => Phase::AddressHigh,
+            (Phase::Control, kind) if !kind.is_simple() => Phase::AddressLow,
+            (Phase::AddressHigh, _) => Phase::AddressLow,
             _ => Phase::Write,
         }
     }
@@ -260,13 +296,17 @@ impl Eeprom24c {
     fn receive(&mut self, value: u8) -> bool {
         match self.phase {
             Phase::Control if self.kind == Kind::X24c01 => self.address = value as u16 & 0x7F,
+            Phase::Control if self.kind.is_simple() => self.address = value as u16 >> 1,
             Phase::Control if !self.kind.accepts(value) => {
                 self.phase = Phase::Idle;
                 return false;
             }
+            Phase::Control if !self.kind.is_large() => {
+                self.address = self.address & 0xFF | (value as u16 & 0x0E) << 7;
+            }
             Phase::AddressHigh => self.address = (value as u16) << 8,
-            Phase::AddressLow if self.kind == Kind::C256 => self.address |= value as u16,
-            Phase::AddressLow => self.address = value as u16,
+            Phase::AddressLow if self.kind.is_large() => self.address |= value as u16,
+            Phase::AddressLow => self.address = self.address & 0x700 | value as u16,
             Phase::Write => {
                 let page = self.kind.page();
                 if self.pending.len() == page {
@@ -412,6 +452,44 @@ mod tests {
         bus.send_all(&[0x15 | 0x80]);
         assert_eq!([bus.read(true), bus.read(false)], [0xC1, 0x02]);
         bus.stop();
+    }
+
+    #[test]
+    fn x24c01_with_the_highest_bit_first() {
+        let mut bus = Bus::new(Kind::X24c01HighFirst);
+        // The page of four bytes starts over
+        bus.send_all(&[0x16 << 1, 1, 2, 3]);
+        bus.stop();
+        assert_eq!(bus.0.data()[0x14..0x18], [3, 0xFF, 1, 2]);
+        bus.send_all(&[0x16 << 1 | 1]);
+        assert_eq!([bus.read(true), bus.read(false)], [1, 2]);
+    }
+
+    #[test]
+    fn upper_address_bits_in_the_control_byte() {
+        for (kind, control, page) in [(Kind::C04, 0x02, 1), (Kind::C16, 0x0E, 7)] {
+            let mut bus = Bus::new(kind);
+            bus.send_all(&[0xA0 | control, 0x34, 0x5A]);
+            bus.stop();
+            assert_eq!(bus.0.data()[page << 8 | 0x34], 0x5A, "{kind:?}");
+            assert_eq!(bus.0.data()[0x34], 0xFF);
+            bus.send_all(&[0xA0 | control, 0x34]);
+            bus.send_all(&[0xA1 | control]);
+            assert_eq!(bus.read(false), 0x5A);
+        }
+    }
+
+    #[test]
+    fn line_against_a_driver() {
+        let mut bus = Bus::new(Kind::C02);
+        assert!(bus.0.driven_line(true) && !bus.0.driven_line(false));
+        bus.0.data_mut()[0] = 0x80;
+        bus.send_all(&[0xA0, 0]);
+        bus.send_all(&[0xA1]);
+        bus.set(&[(0, 0), (1, 0)]);
+        assert!(bus.0.driven_line(false), "the chip sends a 1");
+        bus.set(&[(0, 0)]);
+        assert!(!bus.0.driven_line(true), "the chip sends a 0");
     }
 
     #[test]

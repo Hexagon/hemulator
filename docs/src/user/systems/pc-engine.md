@@ -40,6 +40,7 @@ Version 3 runs all but the few unlicensed games that came with a card of their o
 - **Sound**: Six channels with waveforms, samples, noise and frequency modulation, in stereo
 - **HuCards** of all sizes, also the largest one with 2.5 MB, and the one with battery-backed RAM
 - **CD-ROM²**: Drive, CD audio, sampled sound (ADPCM), fader, and the RAM of CD-ROM², Super CD-ROM² and the Arcade Card. Tested with free test programs
+- **Games on two discs**: eject the disc under Mount Points while the game runs, and insert the other one
 - **Saves**: Games that can save in the backup memory of a CD-ROM unit or Tennokoe 2 find it. Each game has its own
 - **Memory Base 128**: The save unit that some later games on CD use. All games share it, as on the real one
 - **Controllers**: Up to five pads on a multitap, with two, three or six buttons, and the mouse
@@ -54,6 +55,7 @@ In **View → Machine**:
 | Console | PC Engine or SuperGrafx. **Automatic** decides by the extension of the file |
 | Region | America runs games from both regions. Change it if a game refuses to start |
 | Pads | Choose 6 buttons only for games that support them. Others react to buttons that you have not pressed. With 3 buttons, III is a second Select or Run, for all games |
+| Turbo for button I, II | The switches of the Turbo Pad: hold the button and it fires by itself, slow (about 7 shots per second) or fast (about 15) |
 | Multitap | Turn it off if a game does not react to the pad |
 | Mouse | Choose the place of the first or second pad, only for games that support it. Others see directions that you have not pressed |
 | Backup memory | Turn it off to play as on a console without accessories. The CD-ROM units always have it |
@@ -65,7 +67,7 @@ In **View → Machine**:
 
 - CD-ROM² has not been tried with a real system card and games yet
 - How long the drive takes to find a place is an estimate, so scenes that follow the music can be a little off
-- Discs cannot be changed while a game runs, and CD+G discs show no pictures
+- CD+G discs show no pictures
 - Audio tracks in MP3, OGG or FLAC files, and CHD images, are not supported
 - The mouse and the Memory Base 128 work in free test programs, but have not been tried with commercial games
 

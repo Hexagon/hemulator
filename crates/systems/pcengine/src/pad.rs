@@ -60,6 +60,45 @@ impl OptionValue for PadKind {
     }
 }
 
+/// A switch above button I or II of the Turbo Pad: the button fires by itself while it
+/// is held. A counter in the pad runs with the CLR line, which most games pulse once per
+/// frame, and releases the button half of the time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Turbo {
+    #[default]
+    Off,
+    /// Eight pulses for a shot
+    Slow,
+    /// Four pulses for a shot
+    Fast,
+}
+
+impl OptionValue for Turbo {
+    fn choices() -> Vec<Self> {
+        vec![Self::Off, Self::Slow, Self::Fast]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Off => "Off",
+            Self::Slow => "Slow",
+            Self::Fast => "Fast",
+        }
+        .into()
+    }
+}
+
+impl Turbo {
+    /// The switch lets go of the button now.
+    fn releases(self, pulses: u8) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Slow => pulses & 4 != 0,
+            Self::Fast => pulses & 2 != 0,
+        }
+    }
+}
+
 /// Lines that the console drives
 const SELECT: u8 = 1;
 const CLEAR: u8 = 2;
@@ -68,6 +107,10 @@ const CLEAR: u8 = 2;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Port {
     pub kind: PadKind,
+    /// The switches of buttons I and II on all pads. Not in states of version 0.0.47
+    /// and older.
+    #[serde(default)]
+    pub turbo: [Turbo; 2],
     pub has_multitap: bool,
     pub buttons: [u16; PADS],
     #[serde(default)]
@@ -80,12 +123,16 @@ pub struct Port {
     pad: u8,
     /// A pad with six buttons shows the four new ones every second time.
     shows_more: bool,
+    /// Pulses of the CLR line, for [`Turbo`]
+    #[serde(default)]
+    pulses: u8,
 }
 
 impl Default for Port {
     fn default() -> Self {
         Self {
             kind: PadKind::default(),
+            turbo: [Turbo::Off; 2],
             has_multitap: true,
             buttons: [0; PADS],
             mouse: Mouse::default(),
@@ -93,6 +140,7 @@ impl Default for Port {
             lines: 0,
             pad: 0,
             shows_more: false,
+            pulses: 0,
         }
     }
 }
@@ -110,6 +158,7 @@ impl Port {
         self.lines = state.lines;
         self.pad = state.pad;
         self.shows_more = state.shows_more;
+        self.pulses = state.pulses;
     }
 
     /// Set the lines to the pads, at a master clock.
@@ -118,6 +167,7 @@ impl Port {
         self.lines = val & (SELECT | CLEAR);
         if rising & CLEAR != 0 {
             self.shows_more = !self.shows_more;
+            self.pulses = self.pulses.wrapping_add(1);
             self.mouse.clear(clock);
             self.memory_base.clock(val & SELECT != 0);
         }
@@ -158,6 +208,12 @@ impl Port {
         } else {
             pressed
         };
+        let mut pressed = pressed;
+        for (switch, button) in self.turbo.into_iter().zip([buttons::I, buttons::II]) {
+            if switch.releases(self.pulses) {
+                pressed &= !button;
+            }
+        }
         let shows_more = self.kind == PadKind::SixButtons && self.shows_more;
         let pressed = match (shows_more, has_directions) {
             // All directions at once is what the pad is known by.
@@ -185,6 +241,26 @@ impl Port {
 mod tests {
     use super::*;
     use crate::mouse::MousePort;
+
+    #[test]
+    fn turbo_switches_fire_by_themselves() {
+        let mut port = Port {
+            turbo: [Turbo::Fast, Turbo::Slow],
+            ..Port::default()
+        };
+        port.buttons[0] = buttons::I | buttons::II | buttons::RUN;
+        let read: Vec<u8> = (0..16).map(|_| read_all(&mut port, 1)[0] >> 4).collect();
+        assert!(read.iter().all(|val| val & 8 != 0), "RUN has no switch");
+        let shots = |button: u8| {
+            let pressed = |val: u8| val & button != 0;
+            let next = read.iter().skip(1);
+            let pairs = read.iter().zip(next);
+            pairs.filter(|&(&a, &b)| pressed(a) != pressed(b)).count()
+        };
+        assert_eq!([shots(1), shots(2)], [8, 4]);
+        port.turbo = [Turbo::Off; 2];
+        assert!((0..8).all(|_| read_all(&mut port, 1)[0] >> 4 == 0xB));
+    }
 
     /// Read all pads like games do: directions in the lower four bits.
     fn read_all(port: &mut Port, count: usize) -> Vec<u8> {

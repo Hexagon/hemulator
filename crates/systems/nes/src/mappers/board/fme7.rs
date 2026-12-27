@@ -1,8 +1,14 @@
-//! Sunsoft FME-7 and 5B (69). The sound of the 5B is not emulated.
+//! Sunsoft FME-7 and 5B (69). The 5B also has the sound chip YM2149 (Gimmick!).
 
 use super::banks::Banks;
 use super::{mirroring_of, Low};
 use crate::ppu::Ppu;
+use emu_core::apu::{Ay38910, AyVariant};
+
+/// CPU cycles per step of the sound counters
+const SOUND_DIVIDER: u32 = 16;
+/// Volume of a channel at its loudest, 7.5 dB above a pulse wave of the console
+const SOUND_LEVEL: f64 = 0.354;
 
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Fme7 {
@@ -13,6 +19,12 @@ pub struct Fme7 {
     counting: bool,
     counter: u16,
     pub irq: bool,
+    /// From when the game first uses it: boards with the FME-7 have none.
+    /// Not in states of version 0.0.47 and older.
+    #[serde(default)]
+    sound: Option<Ay38910>,
+    #[serde(default)]
+    sound_register: u8,
 }
 
 impl Fme7 {
@@ -24,7 +36,13 @@ impl Fme7 {
         match address {
             0x8000..=0x9FFF => self.command = value & 0xF,
             0xA000..=0xBFFF => self.set_parameter(value, banks, ppu),
-            _ => {} // TODO: sound of the 5B (see TODO.md)
+            0xC000..=0xDFFF => self.sound_register = value,
+            // The upper bits of the register number turn writing off.
+            0xE000.. if self.sound_register < 0x10 => self
+                .sound
+                .get_or_insert_with(|| Ay38910::new(AyVariant::Ym2149, SOUND_DIVIDER))
+                .write(self.sound_register, value),
+            _ => {}
         }
     }
 
@@ -45,6 +63,14 @@ impl Fme7 {
             0xE => self.counter = self.counter & 0xFF00 | value as u16,
             _ => self.counter = self.counter & 0xFF | (value as u16) << 8,
         }
+    }
+
+    /// The mean level during a number of CPU cycles
+    pub fn sound(&mut self, cycles: u32) -> f64 {
+        let Some(chip) = &mut self.sound else {
+            return 0.0;
+        };
+        chip.run(cycles) as f64 / cycles.max(1) as f64 * SOUND_LEVEL
     }
 
     pub fn low(&self, address: u16, banks: &Banks) -> Low {

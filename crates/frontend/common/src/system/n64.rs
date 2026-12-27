@@ -64,5 +64,9 @@ impl Machine for N64System {
         }
     }
 
+    fn rumble(&self, port: usize) -> [u16; 2] {
+        [if self.is_rumbling(port) { 0xC000 } else { 0 }; 2]
+    }
+
     common_parts!();
 }

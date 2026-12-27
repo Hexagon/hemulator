@@ -207,6 +207,7 @@ impl Cartridge {
             .collect::<String>();
         let name = name.trim().to_string();
 
+        let id = word(0x16);
         let mut images = Images::default();
         let mut at = long(0x10);
         while at + 0x10 <= data.len() {
@@ -219,12 +220,14 @@ impl Cartridge {
             let rom = data
                 .get(at + 0x10..at + 0x10 + size)
                 .ok_or(CrtError::Damaged)?;
-            images.place(bank, address, rom)?;
+            match banked::socket_banks(id, bank, size) {
+                Some(banks) => images.place_in_socket(banks, rom)?,
+                None => images.place(bank, address, rom)?,
+            }
             // Some tools do not count the header
             at += long(at + 4).max(size + 0x10);
         }
 
-        let id = word(0x16);
         let revision = data[0x1A];
         let freezer = |model, images| AnyBoard::Freezer(Freezer::new(model, images));
         let plain = |kind, images| AnyBoard::PlainFreezer(PlainFreezer::new(kind, images));
@@ -300,13 +303,21 @@ impl Cartridge {
     pub fn save_data(&self) -> Option<Vec<u8>> {
         match &self.board {
             AnyBoard::Gmod2(board) => Some(board.save_data()),
+            AnyBoard::EasyFlash(board) => Some(board.save_data()),
             _ => None,
         }
     }
 
+    /// A game can save on the cartridge
+    pub fn can_save(&self) -> bool {
+        matches!(self.board, AnyBoard::Gmod2(_) | AnyBoard::EasyFlash(_))
+    }
+
     pub fn load_save_data(&mut self, data: &[u8]) {
-        if let AnyBoard::Gmod2(board) = &mut self.board {
-            board.load_save_data(data);
+        match &mut self.board {
+            AnyBoard::Gmod2(board) => board.load_save_data(data),
+            AnyBoard::EasyFlash(board) => board.load_save_data(data),
+            _ => {}
         }
     }
 
@@ -429,6 +440,22 @@ fn put(target: &mut Vec<u8>, at: usize, data: &[u8]) {
 }
 
 impl Images {
+    /// Put a chip into the `count` banks from `first` on, repeating it.
+    fn place_in_socket(
+        &mut self,
+        (first, count): (usize, usize),
+        rom: &[u8],
+    ) -> Result<(), CrtError> {
+        let is_whole = rom.len().is_multiple_of(BANK_SIZE) && !rom.is_empty();
+        if !is_whole || rom.len() > count * BANK_SIZE || first + count > 0x100 {
+            return Err(CrtError::Damaged);
+        }
+        for (i, bank) in rom.chunks(BANK_SIZE).cycle().take(count).enumerate() {
+            put(&mut self.low, (first + i) * BANK_SIZE, bank);
+        }
+        Ok(())
+    }
+
     /// Put a chip of a CRT file into the banks.
     fn place(&mut self, bank: usize, address: u16, rom: &[u8]) -> Result<(), CrtError> {
         let Self { low, high } = self;
@@ -596,6 +623,62 @@ mod tests {
     }
 
     #[test]
+    fn boards_with_sockets() {
+        // Chips whose banks count up
+        let chip = |first: u8, banks: u8| {
+            (first..first + banks)
+                .flat_map(|bank| vec![bank; 0x2000])
+                .collect::<Vec<_>>()
+        };
+        let low = |cartridge: &mut Cartridge, addr, val| {
+            cartridge.io_write(addr, val, 0);
+            cartridge.low(0x8000).unwrap()
+        };
+
+        let chips = [
+            (0, 0x8000, chip(0, 1)),
+            (1, 0x8000, chip(1, 4)),
+            (2, 0x8000, chip(5, 4)),
+        ];
+        let mut dela = Cartridge::from_crt(&crt(24, 0, 1, &chips)).unwrap();
+        for (val, bank) in [(0x01, 1), (0x31, 4), (0x32, 8), (0x33, 0), (0, 0)] {
+            assert_eq!(low(&mut dela, 0xDE00, val), bank);
+        }
+        dela.io_accessed(0xDE00, 0x91, 0);
+        assert_eq!(dela.mapping(), Mapping::OFF);
+
+        let chips = [
+            (0, 0x8000, chip(0, 1)),
+            (1, 0x8000, chip(1, 1)),
+            (3, 0x8000, chip(2, 2)),
+        ];
+        let mut rex = Cartridge::from_crt(&crt(27, 0, 1, &chips)).unwrap();
+        assert_eq!(rex.low(0x8000), Some(0));
+        for (val, bank) in [(0x20, 1), (0x02, 2), (0x12, 3), (0x22, 2), (0x01, 0xFF)] {
+            assert_eq!(low(&mut rex, 0xDFA0, val), bank);
+        }
+        rex.io_accessed(0xDFC0, 0, 0);
+        assert_eq!(rex.mapping(), Mapping::OFF);
+        rex.io_accessed(0xDFE0, 0, 0);
+        assert_eq!(rex.mapping(), Mapping::ROM_8K);
+        let huge = [(0, 0x8000, chip(0, 5))];
+        assert!(Cartridge::from_crt(&crt(27, 0, 1, &huge)).is_err());
+    }
+
+    #[test]
+    fn silverrock_has_two_boards() {
+        let chips: Vec<_> = (0..16u16)
+            .map(|b| (b, 0x8000, vec![b as u8; 0x2000]))
+            .collect();
+        let mut hugo = Cartridge::from_crt(&crt(55, 0, 1, &chips)).unwrap();
+        for (addr, val, bank) in [(0xDE00, 0x80, 1), (0xDE00, 0x70, 14), (0xDE0B, 0, 11)] {
+            hugo.io_write(addr, val, 0);
+            assert_eq!(hugo.low(0x8000), Some(bank));
+        }
+        assert_eq!(hugo.mapping(), Mapping::ROM_8K);
+    }
+
+    #[test]
     fn epyx_disappears() {
         let file = crt(10, 0, 1, &[(0, 0x8000, vec![5; 0x2000])]);
         let mut epyx = Cartridge::from_crt(&file).unwrap();
@@ -605,6 +688,63 @@ mod tests {
         epyx.tick(1001);
         assert_eq!(epyx.mapping(), Mapping::ROM_8K);
         assert_eq!(epyx.io_peek(0xDF10), Some(5));
+    }
+
+    /// What flash tools do before each byte
+    fn program(cartridge: &mut Cartridge, commands: &[(u8, u16, u8)], register: u8) {
+        for &(bank, address, value) in commands {
+            cartridge.io_write(0xDE00, register | bank, 0);
+            cartridge.high_write(0xE000 | address, value, 0);
+        }
+    }
+
+    #[test]
+    fn gmod2_flash_is_written_and_saved() {
+        let file = crt(60, 0, 1, &[(0, 0x8000, vec![0xFF; 0x2000])]);
+        let mut gmod2 = Cartridge::from_crt(&file).unwrap();
+        assert!(gmod2.can_save());
+        let new = gmod2.save_data().unwrap();
+        assert_eq!(new.len(), 0x800, "the EEPROM");
+        let unlock = [(2, 0x1555, 0xAA), (1, 0x0AAA, 0x55), (2, 0x1555, 0xA0)];
+        program(&mut gmod2, &unlock, 0xC0);
+        assert_eq!(gmod2.mapping(), Mapping::ULTIMAX);
+        program(&mut gmod2, &[(5, 0x0123, 0x42)], 0xC0);
+        gmod2.io_write(0xDE00, 5, 0);
+        assert_eq!(gmod2.low(0x8123), Some(0x42));
+        // Without the bit nothing is written
+        program(&mut gmod2, &unlock, 0);
+        program(&mut gmod2, &[(5, 0x0123, 0)], 0);
+        assert_eq!(gmod2.low(0x8123), Some(0x42));
+
+        let saves = gmod2.save_data().unwrap();
+        let mut other = Cartridge::from_crt(&file).unwrap();
+        other.load_save_data(&new);
+        assert_eq!(other.save_data().unwrap().len(), 0x800);
+        other.load_save_data(&saves);
+        other.io_write(0xDE00, 5, 0);
+        assert_eq!(other.low(0x8123), Some(0x42));
+        assert_eq!(other.save_data().unwrap(), saves);
+    }
+
+    #[test]
+    fn easyflash_keeps_saves() {
+        let file = crt(32, 1, 0, &[(0, 0x8000, vec![0xFF; 0x2000])]);
+        let mut easyflash = Cartridge::from_crt(&file).unwrap();
+        assert!(easyflash.can_save());
+        assert!(easyflash.save_data().unwrap().is_empty());
+        easyflash.io_write(0xDE02, 5, 0);
+        assert_eq!(easyflash.mapping(), Mapping::ULTIMAX);
+        let unlock = [(0, 0x0555, 0xAA), (0, 0x02AA, 0x55), (0, 0x0555, 0xA0)];
+        program(&mut easyflash, &unlock, 0);
+        program(&mut easyflash, &[(3, 0x0010, 0x42)], 0);
+        let saves = easyflash.save_data().unwrap();
+        assert_eq!(saves.len(), 0x10_0000);
+        assert_eq!(saves[0x8_0000 + 3 * BANK_SIZE + 0x10], 0x42);
+
+        let mut other = Cartridge::from_crt(&file).unwrap();
+        other.load_save_data(&saves);
+        other.io_write(0xDE00, 3, 0);
+        assert_eq!(other.high(0xA010), Some(0x42));
     }
 
     #[test]

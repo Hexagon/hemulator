@@ -15,8 +15,8 @@ pub enum Chip8Mode {
     /// CHIP-48 on the HP48 calculator (64x32)
     Chip48,
     /// SUPER-CHIP 1.1 on the HP48 calculator (64x32 or 128x64). In the low
-    /// resolution, it waits for the next frame after a sprite and scrolls half as
-    /// far; in the high one, VF tells how many rows of a sprite hit something.
+    /// resolution, it waits for the next frame after a sprite and scrolls by half
+    /// pixels; the picture stays when the resolution changes; in the high one, VF tells how many rows of a sprite hit something.
     SuperChip11,
     /// SUPER-CHIP as most emulators run it (64x32 or 128x64)
     SuperChip,

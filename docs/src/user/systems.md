@@ -20,8 +20,8 @@ Each system has its own page, with the files you can open, settings and known li
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
 | <a id="nes-nintendo-entertainment-system"></a>**[NES](systems/nes.md)** | ✅ Fully Working | No | Some rare cartridge boards |
-| <a id="snes-super-nintendo-entertainment-system"></a>**[SNES](systems/snes.md)** | ✅ Functional | No | S-DD1, CX4 and other rare enhancement chips |
-| <a id="n64-nintendo-64"></a>**[Nintendo 64](systems/n64.md)** | ✅ Functional | No | Full speed in heavy scenes on slow computers, Rumble Pak, Transfer Pak |
+| <a id="snes-super-nintendo-entertainment-system"></a>**[SNES](systems/snes.md)** | ✅ Functional | No | CX4 and other rare enhancement chips |
+| <a id="n64-nintendo-64"></a>**[Nintendo 64](systems/n64.md)** | ✅ Functional | No | Full speed in heavy scenes on slow computers, Transfer Pak |
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
 | <a id="gba-game-boy-advance"></a>**[Game Boy Advance](systems/gba.md)** | ✅ Functional | No | Link cable |
@@ -32,27 +32,27 @@ Each system has its own page, with the files you can open, settings and known li
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
-| <a id="sms-sega-master-system"></a>**[Master System](systems/sms.md)** | ✅ Fully Working | Optional | Light Phaser, paddles |
+| <a id="sms-sega-master-system"></a>**[Master System](systems/sms.md)** | ✅ Fully Working | Optional | 3-D glasses, Sports Pad |
 | **[Game Gear](systems/sms.md)** | ✅ Fully Working | Optional | Link cable |
 | <a id="sg-1000-and-sc-3000"></a>**[SG-1000 and SC-3000](systems/sg-1000.md)** | ✅ Fully Working | No | Disk station, printer |
-| <a id="mega-drive"></a>**[Mega Drive / Genesis](systems/mega-drive.md)** | ✅ Functional | No | EEPROM saves, multitap, light guns, Mega-CD, 32X |
-| <a id="saturn"></a>**[Saturn](systems/saturn.md)** | ✅ Functional | Optional | Few commercial games tried; MPEG card, light gun, multitap, ROM cartridges |
+| <a id="mega-drive"></a>**[Mega Drive / Genesis](systems/mega-drive.md)** | ✅ Functional | No | Multitap, light guns, Mega-CD, 32X |
+| <a id="saturn"></a>**[Saturn](systems/saturn.md)** | ✅ Functional | Optional | Few commercial games tried; MPEG card, light gun, multitap |
 
 ## Atari
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
 | <a id="atari-2600"></a>**[Atari 2600](systems/atari-2600.md)** | ✅ Fully Working | No | A few rare cartridge boards and controllers |
-| <a id="atari-5200"></a>**[Atari 5200](systems/atari-5200.md)** | ✅ Fully Working | Optional | Trackball |
-| <a id="atari-7800"></a>**[Atari 7800](systems/atari-7800.md)** | 🚧 In Development | Optional | Light gun, paddles, some homebrew cartridges |
+| <a id="atari-5200"></a>**[Atari 5200](systems/atari-5200.md)** | ✅ Fully Working | Optional | Light pen |
+| <a id="atari-7800"></a>**[Atari 7800](systems/atari-7800.md)** | 🚧 In Development | Optional | Paddles, some homebrew cartridges |
 
 ## Other Consoles
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
-| <a id="ps1-sony-playstation"></a>**[PlayStation](systems/playstation.md)** | ✅ Functional | **Yes** | Not every game runs yet; multitap, light guns, rumble |
+| <a id="ps1-sony-playstation"></a>**[PlayStation](systems/playstation.md)** | ✅ Functional | **Yes** | Not every game runs yet; multitap |
 | <a id="pc-engine"></a>**[PC Engine / TurboGrafx-16](systems/pc-engine.md)** | 🚧 In Development | Only for CD games: system card | Few games tried yet, none on CD |
-| <a id="colecovision"></a>**[ColecoVision](systems/colecovision.md)** | ✅ Functional | **Yes** | Keypad of player 2, expansion modules |
+| <a id="colecovision"></a>**[ColecoVision](systems/colecovision.md)** | ✅ Functional | **Yes** | Keypad of player 2, Super Action Controllers |
 
 ## Computers
 

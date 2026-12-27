@@ -27,6 +27,7 @@
 
 use cartridge::SaveType;
 use emu_core::media::SaveFile;
+use emu_core::options::{parse, MachineOption, OptionError};
 use std::borrow::Cow;
 use std::cell::RefCell;
 
@@ -43,6 +44,7 @@ pub mod debugger;
 pub mod dma;
 pub mod eeprom;
 pub mod flash;
+mod gpio;
 pub mod ppu;
 mod save_state;
 #[cfg(test)]
@@ -144,6 +146,13 @@ pub struct GbaBus {
     open_bus: u32,
     #[serde(default)]
     wait_states: wait_states::WaitStates,
+    /// Clock and motor of the cartridge.
+    /// Not in states of version 0.0.47 and older.
+    #[serde(default)]
+    gpio: Option<gpio::Gpio>,
+    /// Chosen by the user
+    #[serde(skip)]
+    sunlight: gpio::Sunlight,
 }
 
 impl std::fmt::Debug for GbaBus {
@@ -233,6 +242,8 @@ impl GbaBus {
             bios_latch: bios::LATCH_AFTER_START,
             open_bus: 0,
             wait_states: wait_states::WaitStates::default(),
+            gpio: None,
+            sunlight: Default::default(),
         }
     }
 
@@ -247,6 +258,7 @@ impl GbaBus {
     /// Load cartridge ROM data
     pub fn load_rom(&mut self, data: &[u8]) {
         self.rom = data.to_vec();
+        self.gpio = gpio::Gpio::new(data);
     }
 
     /// The cartridge ROM at `addr`, for instructions
@@ -311,6 +323,8 @@ impl GbaBus {
         state.save_type_known = self.save_type_known;
         state.bios = std::mem::take(&mut self.bios);
         state.rom = std::mem::take(&mut self.rom);
+        state.gpio = state.gpio.or(self.gpio.take());
+        state.sunlight = self.sunlight;
         *self = state;
         Ok(())
     }
@@ -319,6 +333,8 @@ impl GbaBus {
     /// has saved stay.
     fn power_on(&mut self) {
         let old = std::mem::take(self);
+        self.gpio = old.gpio.and_then(|_| gpio::Gpio::new(&old.rom));
+        self.sunlight = old.sunlight;
         self.rom = old.rom;
         self.save_type = old.save_type;
         self.save_type_known = old.save_type_known;
@@ -586,7 +602,13 @@ impl MemoryArm7 for GbaBus {
                     return self.eeprom.borrow_mut().read_bit() as u8;
                 }
                 let offset = (addr & 0x01FFFFFF) as usize;
-                if offset < self.rom.len() {
+                let gpio = self
+                    .gpio
+                    .as_ref()
+                    .filter(|_| (0xC4..0xCA).contains(&offset));
+                if let Some(value) = gpio.and_then(|gpio| gpio.read(offset as u32 & !1)) {
+                    value.to_le_bytes()[offset & 1]
+                } else if offset < self.rom.len() {
                     self.rom[offset]
                 } else {
                     // Open-bus: GBA returns (addr/2) as halfword for out-of-bounds ROM
@@ -789,6 +811,10 @@ impl MemoryArm7 for GbaBus {
                     && eeprom::Eeprom::is_eeprom_address(addr, self.rom.len())
                 {
                     self.eeprom.borrow_mut().write_bit(val);
+                    return;
+                }
+                if let (0x0800_00C4..=0x0800_00C8, Some(gpio)) = (addr, &mut self.gpio) {
+                    gpio.write(addr & 0xFF, val, self.sunlight);
                     return;
                 }
                 self.write_byte(addr, val as u8);
@@ -1062,6 +1088,12 @@ impl GbaSystem {
         self.cpu.memory.update_keypad_irq();
     }
 
+    /// The motor of the cartridge shook the console during the last frame.
+    pub fn has_rumbled(&self) -> bool {
+        let gpio = self.cpu.memory.gpio.as_ref();
+        gpio.is_some_and(gpio::Gpio::has_rumbled)
+    }
+
     /// Check if a ROM is loaded
     fn has_rom(&self) -> bool {
         !self.cpu.memory.rom.is_empty()
@@ -1249,6 +1281,9 @@ impl System for GbaSystem {
 
         // Run CPU for one frame's worth of cycles, or the rest of a frame that
         // a breakpoint stopped
+        if let Some(gpio) = &mut self.cpu.memory.gpio {
+            gpio.start_frame();
+        }
         if self.total_cycles >= self.frame_end {
             self.frame_end = self.total_cycles + CYCLES_PER_FRAME;
         }
@@ -1465,6 +1500,19 @@ impl System for GbaSystem {
 
     fn load_state(&mut self, v: &Value) -> Result<(), serde_json::Error> {
         save_state::load(self, v)
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let sunlight = self.cpu.memory.sunlight;
+        vec![MachineOption::new("sunlight", "Sunlight", sunlight).per_game()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "sunlight" => self.cpu.memory.sunlight = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
     }
 
     fn supports_save_states(&self) -> bool {

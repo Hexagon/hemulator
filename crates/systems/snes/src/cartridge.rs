@@ -3,6 +3,7 @@
 use crate::coprocessors::{
     dsp1::Dsp1,
     sa1::Sa1,
+    sdd1::Sdd1,
     superfx::{GsuRevision, SuperFx},
     ChipType, EnhancementChip,
 };
@@ -290,9 +291,10 @@ impl Cartridge {
         // - 0x25 = ExHiROM
         // - 0x30 = LoROM + FastROM
         // - 0x31 = HiROM + FastROM
+        // - 0x32 = S-DD1, with the header where LoROM has it
         // - 0x35 = ExHiROM + FastROM
         match map_mode {
-            0x20 | 0x23 | 0x30 => Some(MappingMode::LoROM),
+            0x20 | 0x23 | 0x30 | 0x32 => Some(MappingMode::LoROM),
             0x21 | 0x31 => Some(MappingMode::HiROM),
             0x25 | 0x35 => Some(MappingMode::ExHiROM),
             _ => None,
@@ -386,7 +388,7 @@ impl Cartridge {
         // Determine header offset based on mapping mode
         let header_offset = Self::header_base(rom, mapping_mode);
 
-        if header_offset + 0x16 >= rom.len() {
+        if header_offset + 0x18 >= rom.len() {
             return (ChipType::None, None);
         }
 
@@ -421,6 +423,16 @@ impl Cartridge {
                     format!("SNES Cartridge: {} coprocessor detected", chip_type.name())
                 });
                 Some(RefCell::new(Box::new(Self::create_sa1(rom, header_offset))))
+            }
+            ChipType::Sdd1 => {
+                log(LogCategory::Bus, LogLevel::Info, || {
+                    format!("SNES Cartridge: {} coprocessor detected", chip_type.name())
+                });
+                let ram_size = match rom[header_offset + 0x18] {
+                    size @ 1..=8 => 0x400 << size,
+                    _ => 0,
+                };
+                Some(RefCell::new(Box::new(Sdd1::new(rom.to_vec(), ram_size))))
             }
             ChipType::None => None,
             _ => {
@@ -784,6 +796,20 @@ impl Cartridge {
     pub fn tick_chip(&mut self, master_cycles: u32) {
         if let Some(ref chip) = self.chip {
             chip.borrow_mut().tick(master_cycles as u64);
+        }
+    }
+
+    /// Tell the enhancement chip that a channel begins with a DMA.
+    pub fn dma_starts(&self, channel: usize, addr: u32) {
+        if let Some(chip) = &self.chip {
+            chip.borrow_mut().dma_starts(channel, addr);
+        }
+    }
+
+    /// Tell the enhancement chip that the DMA of a channel has ended.
+    pub fn dma_ends(&self) {
+        if let Some(chip) = &self.chip {
+            chip.borrow_mut().dma_ends();
         }
     }
 

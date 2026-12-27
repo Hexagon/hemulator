@@ -382,18 +382,19 @@ pub fn flush_disk_images(
     log
 }
 
-/// Save what the printer of the PC has printed since the last call, each
+/// Save what the printer of a PC or an MSX has printed since the last call, each
 /// document in a file of its own. With `all`, also the one it is working on.
 fn save_printouts(sys: &mut EmulatorSystem, all: bool) -> Vec<String> {
-    let EmulatorSystem::PC(pc) = sys else {
-        return Vec::new();
+    let (documents, folder) = match sys {
+        EmulatorSystem::PC(pc) => (pc.take_printed(all), "pc"),
+        EmulatorSystem::MSX(msx) => (msx.take_printed(all), "msx"),
+        _ => return Vec::new(),
     };
-    let documents = pc.take_printed(all);
-    let folder = storage::data_dir().join("printouts").join("pc");
+    let folder = storage::data_dir().join("printouts").join(folder);
     let saved = documents.iter().map(|document| {
         let path = write_printout(&folder, document);
         path.map_or_else(
-            |e| format!("Could not save what the PC printed: {e}"),
+            |e| format!("Could not save what was printed: {e}"),
             |path| format!("Printed to {}", path.display()),
         )
     });

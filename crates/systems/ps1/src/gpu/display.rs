@@ -62,13 +62,14 @@ impl Gpu {
         (clocks / self.dot_clock_divider() as i32 + 2) & !3
     }
 
-    fn open_window(&mut self) {
+    /// Where the window is with the present settings: its left edge and width in
+    /// video clocks, and its first line and height in lines
+    fn place_window(&self) -> [i32; 4] {
         let (first, last) = (
             self.display_horiz_start as i32,
             self.display_horiz_end as i32,
         );
         let clocks = (last - first).clamp(WINDOW_CLOCKS, MAX_CLOCKS);
-        let width = self.pixels_in(clocks) as u32;
         let left = window_start(WINDOW_LEFT, WINDOW_CLOCKS, first, last);
 
         let (first, last) = (self.display_vert_start as i32, self.display_vert_end as i32);
@@ -79,7 +80,22 @@ impl Gpu {
         };
         let lines = (last - first).clamp(normal_lines, MAX_LINES);
         let top = window_start(normal_top, lines, first, last);
+        [left, clocks, top, lines]
+    }
 
+    /// When the beam is at a place on the picture, with both axes from 0 to 1:
+    /// video clocks since the horizontal sync, and lines since the vertical sync
+    pub fn beam_at(&self, position: [f32; 2]) -> (u32, u32) {
+        let [left, clocks, top, lines] = self.place_window();
+        let at = |start: i32, size: i32, part: f32| {
+            (start as f32 + size as f32 * part.clamp(0.0, 1.0)).max(0.0) as u32
+        };
+        (at(left, clocks, position[0]), at(top, lines, position[1]))
+    }
+
+    fn open_window(&mut self) {
+        let [left, clocks, top, lines] = self.place_window();
+        let width = self.pixels_in(clocks) as u32;
         let has_two_fields = self.has_two_fields();
         let height = (lines as u32) << u32::from(has_two_fields);
         if (self.frame.width, self.frame.height) != (width, height) {
@@ -185,6 +201,13 @@ mod tests {
         let picture = next_picture(&mut gpu(0x09, 0x23..0x123));
         assert_eq!((picture.width, picture.height), (320, 256));
         assert_eq!(picture.pixels[255 * 320 + 255], RED);
+    }
+
+    #[test]
+    fn the_beam_is_where_the_picture_is() {
+        let gpu = gpu(0x01, 0x10..0x100);
+        assert_eq!(gpu.beam_at([0.0, 0.0]), (608, 16));
+        assert_eq!(gpu.beam_at([0.5, 0.5]), (608 + 1280, 16 + 120));
     }
 
     #[test]

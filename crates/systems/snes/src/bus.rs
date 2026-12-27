@@ -884,6 +884,9 @@ impl SnesBus {
             });
             // 8 cycles overhead per channel
             cycles += 8;
+            if let Some(cartridge) = &self.cartridge {
+                cartridge.dma_starts(ch, a_addr);
+            }
 
             // HDMA takes its channel over: a general-purpose transfer on a
             // channel that is also enabled for HDMA ends at the next HDMA
@@ -967,6 +970,9 @@ impl SnesBus {
             // reloading the counter.
             self.dma_channels[ch].a_addr = a_addr;
             self.dma_channels[ch].size = remaining as u16;
+            if let Some(cartridge) = &self.cartridge {
+                cartridge.dma_ends();
+            }
         }
 
         cycles

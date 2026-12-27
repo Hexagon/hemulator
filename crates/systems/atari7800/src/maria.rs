@@ -244,6 +244,18 @@ impl Maria {
         self.clock
     }
 
+    /// Where the beam is: line of the picture, and color clocks after its first
+    /// pixel. Before that pixel, the position continues that of the line before.
+    pub fn beam(&self) -> (f32, f32) {
+        let line = self.line as f32 - self.standard.top() as f32;
+        let clock = (self.clock as f32 - HBLANK_CLOCKS as f32) / 2.0;
+        if clock < 0.0 {
+            (line - 1.0, clock + LINE_CLOCKS as f32 / 2.0)
+        } else {
+            (line, clock)
+        }
+    }
+
     pub fn colors(&self) -> &[u8; 32] {
         &self.colors
     }

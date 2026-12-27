@@ -43,6 +43,7 @@ use emu_core::apu::TimingMode;
 use emu_core::cpu_vr4300::Vr4300State;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
@@ -119,7 +120,7 @@ pub struct N64System {
 }
 
 // Re-export controller types for convenience
-pub use accessory::{Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
+pub use accessory::{Accessory, AccessoryKind, ControllerPak, CONTROLLER_PAK_SIZE};
 pub use pif::{ControllerButtons, ControllerState};
 // Re-export save type for use by the frontend
 pub use cartridge::{is_n64_rom, SaveType};
@@ -355,6 +356,11 @@ impl N64System {
         self.cpu.bus().can_save()
     }
 
+    /// The Rumble Pak in a controller (0-3) shakes it.
+    pub fn is_rumbling(&self, channel: usize) -> bool {
+        self.cpu.bus().pif().is_rumbling(channel)
+    }
+
     /// Export controller pak (mempak) data for the given controller slot (0-based).
     ///
     /// Returns `None` when no pak is currently inserted in that slot.
@@ -383,6 +389,14 @@ pub const CONTROLLER_PAK_MOUNTS: [&str; 4] = [
     "ControllerPak2",
     "ControllerPak3",
     "ControllerPak4",
+];
+
+/// Machine options for what is plugged into the controllers
+const ACCESSORY_OPTIONS: [(&str, &str); 4] = [
+    ("accessory1", "Accessory of controller 1"),
+    ("accessory2", "Accessory of controller 2"),
+    ("accessory3", "Accessory of controller 3"),
+    ("accessory4", "Accessory of controller 4"),
 ];
 
 /// The controller (0-3) with the Controller Pak of a mount point
@@ -638,6 +652,29 @@ impl System for N64System {
 
     fn get_total_cycles(&self) -> u64 {
         self.cpu.cpu.cycles
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let pif = self.cpu.bus().pif();
+        let slots = ACCESSORY_OPTIONS.iter().enumerate();
+        slots
+            .map(|(channel, (id, label))| {
+                MachineOption::new(id, label, pif.accessory(channel)).per_game()
+            })
+            .collect()
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let channel = ACCESSORY_OPTIONS
+            .iter()
+            .position(|(option, _)| *option == id);
+        let channel = channel.ok_or_else(|| OptionError::unknown_option(id))?;
+        let accessory = parse(id, value)?;
+        self.cpu
+            .bus_mut()
+            .pif_mut()
+            .set_accessory(channel, accessory);
+        Ok(())
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {

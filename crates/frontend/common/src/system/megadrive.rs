@@ -17,7 +17,7 @@ impl Machine for MegaDriveSystem {
     }
 
     fn controller_ports(&self) -> usize {
-        2
+        self.pad_count()
     }
 
     fn set_pad(&mut self, port: usize, pad: &PadState, _connected: bool) {

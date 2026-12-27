@@ -17,7 +17,7 @@
 //! | Port | Device |
 //! |------|--------|
 //! | 7Ch-7Dh | MSX-MUSIC, in a cartridge |
-//! | 90h-91h | Printer, not connected |
+//! | 90h-91h | Printer |
 //! | 98h-9Bh | VDP |
 //! | A0h-A2h | PSG, and the joysticks behind it |
 //! | A8h-ABh | PPI: slots, keyboard, cassette, key click |
@@ -39,7 +39,9 @@ use emu_core::cpu_z80::MemoryZ80;
 use emu_core::key_matrix::KeyMatrix;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::SaveFile;
+use emu_core::parallel_port::{HostLines, ParallelDevice};
 use emu_core::ppi_8255::{Port, Ppi8255};
+use emu_core::printer::Printer;
 use emu_core::rtc_mc146818::RtcDateTime;
 use emu_core::rtc_rp5c01::Rp5c01;
 use serde::de::Error;
@@ -72,6 +74,11 @@ const MOTOR_OFF: u8 = 0x10;
 const TAPE_OUT: u8 = 0x20;
 const CLICK: u8 = 0x80;
 
+/// Port 90h, written: low while the byte on the data lines is valid
+const PRINTER_STROBE: u8 = 0x01;
+/// Port 90h, read: high while the printer cannot take a byte
+const PRINTER_BUSY: u8 = 0x02;
+
 /// Signal from the tape in port A of the PSG
 const TAPE_IN: u8 = 0x80;
 /// Length of a CPU cycle
@@ -90,6 +97,13 @@ pub enum Device {
 
 #[derive(Serialize, Deserialize)]
 struct Ram(#[serde(with = "emu_core::serde_state::blob")] Vec<u8>);
+
+/// The latches of the ports 90h and 91h
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct PrinterLines {
+    data: u8,
+    strobe: bool,
+}
 
 /// Everything around the CPU
 pub struct Bus {
@@ -119,6 +133,12 @@ pub struct Bus {
     /// Cycle that the clock has been run until
     clock_time: u64,
     host_time: fn() -> RtcDateTime,
+
+    pub printer: Printer,
+    /// What the program has put on the cable to the printer
+    printer_lines: PrinterLines,
+    /// Cycle that the printer has been run until
+    printer_time: u64,
 
     sampler: Sampler,
     /// Cycle that the sound has been computed until
@@ -155,6 +175,9 @@ impl Bus {
             clock_register: 0,
             clock_time: 0,
             host_time,
+            printer: Printer::new(),
+            printer_lines: PrinterLines::default(),
+            printer_time: 0,
             sampler: Sampler::default(),
             sound_time: 0,
             keyboard: KeyMatrix::new(&KEYS),
@@ -195,6 +218,11 @@ impl Bus {
         }
         self.clock_register = 0;
         self.clock_time = 0;
+        // The printer has its own power switch, and what it has printed stays
+        self.run_printer();
+        self.printer.finish_document();
+        self.printer_lines = PrinterLines::default();
+        self.printer_time = 0;
         self.sampler = Sampler::default();
         self.sound_time = 0;
         self.now = 0;
@@ -376,6 +404,22 @@ impl Bus {
         }
     }
 
+    /// Let the printer work until now
+    pub fn run_printer(&mut self) {
+        let ns = |cycles: u64| (cycles as f64 * CYCLE_US * 1000.0) as u64;
+        self.printer.advance(ns(self.now) - ns(self.printer_time));
+        self.printer_time = self.now;
+    }
+
+    fn update_printer_lines(&mut self) {
+        self.run_printer();
+        self.printer.host_lines(HostLines {
+            data: self.printer_lines.data,
+            strobe: self.printer_lines.strobe,
+            ..Default::default()
+        });
+    }
+
     pub fn clock_ram(&self) -> Option<[u8; CLOCK_RAM_SIZE]> {
         self.clock.as_ref().map(Rp5c01::ram)
     }
@@ -476,6 +520,9 @@ impl Bus {
             "clock": self.clock,
             "clock_register": self.clock_register,
             "clock_time": self.clock_time,
+            "printer": self.printer,
+            "printer_lines": self.printer_lines,
+            "printer_time": self.printer_time,
             "sampler": self.sampler,
             "sound_time": self.sound_time,
             "now": self.now,
@@ -495,11 +542,17 @@ impl Bus {
         let mouse = Option::<(usize, Mouse)>::deserialize(&state["mouse"])?;
         let sampler = Deserialize::deserialize(&state["sampler"])?;
         let mut deck = TapeDeck::deserialize(&state["deck"])?;
+        // Not in states of version 0.0.47 and older
+        let printer = Option::<Printer>::deserialize(&state["printer"])?;
+        let printer_lines = Option::<PrinterLines>::deserialize(&state["printer_lines"])?;
+        let printer_time = Option::<u64>::deserialize(&state["printer_time"])?;
         let tape_position = Option::deserialize(&state["tape_position"])?;
         let number = |name: &str| u64::deserialize(&state[name]);
         let (now, clock_time) = (number("now")?, number("clock_time")?);
         let (sound_time, tape_time) = (number("sound_time")?, number("tape_time")?);
+        let printer_time = printer_time.unwrap_or(now);
         if clock_time > now
+            || printer_time > now
             || tape_time > now
             || sound_time > now
             || now - sound_time > CPU_HZ as u64
@@ -516,6 +569,12 @@ impl Bus {
             }
         }
         self.video.set_state(&state["video"])?;
+        // What is on paper stays there
+        let documents = self.printer.take_documents();
+        self.printer = printer.unwrap_or_default();
+        self.printer.add_documents(documents);
+        self.printer_lines = printer_lines.unwrap_or_default();
+        self.printer_time = printer_time;
         if let Some(disk) = disk {
             self.disk.restore(disk);
         }
@@ -594,8 +653,13 @@ impl MemoryZ80 for Bus {
         // Only the lower address lines are connected
         let port = port as u8;
         match port {
-            // TODO: a printer. Without one the line says busy.
-            0x90 => 0xFF,
+            0x90 => {
+                self.run_printer();
+                match self.printer.lines().busy {
+                    true => 0xFF,
+                    false => !PRINTER_BUSY,
+                }
+            }
             0x98..=0x9B => self.video.read(port),
             0xA2 => {
                 self.run_tape();
@@ -631,6 +695,14 @@ impl MemoryZ80 for Bus {
                 for cartridge in self.cartridges.iter_mut().flatten() {
                     cartridge.write_music_port(port, value);
                 }
+            }
+            0x90 => {
+                self.printer_lines.strobe = value & PRINTER_STROBE == 0;
+                self.update_printer_lines();
+            }
+            0x91 => {
+                self.printer_lines.data = value;
+                self.update_printer_lines();
             }
             0x98..=0x9B => self.video.write(port, value),
             0xA0 => self.psg_register = value & 0x0F,
@@ -727,6 +799,25 @@ mod tests {
         // The register is hidden in another slot
         bus.io_write(0xA8, 0x3F);
         assert_eq!(bus.read(0xFFFF), 0xFF);
+    }
+
+    #[test]
+    fn printer_takes_bytes() {
+        let mut bus = bus(Model::Msx);
+        for byte in *b"Hi\r\n" {
+            assert_eq!(bus.io_read(0x90) & PRINTER_BUSY, 0);
+            bus.io_write(0x91, byte);
+            bus.io_write(0x90, 0);
+            assert_ne!(bus.io_read(0x90) & PRINTER_BUSY, 0);
+            bus.io_write(0x90, 1);
+            bus.now += 100;
+        }
+        assert!(bus.printer.take_documents().is_empty(), "more may come");
+        bus.now += 6 * CPU_HZ as u64;
+        bus.run_printer();
+        let documents = bus.printer.take_documents();
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].text(), "Hi\n");
     }
 
     #[test]

@@ -33,9 +33,10 @@ impl ColecoVisionPsg {
         self.0.clocks_to_ready()
     }
 
-    /// Advance the chip by a number of CPU cycles.
-    pub fn run(&mut self, cycles: u32) {
-        self.0.run(cycles);
+    /// Advance the chip by a number of CPU cycles, together with another one. `other`
+    /// runs it for a number of cycles and returns the sum of its level over them.
+    pub fn run(&mut self, cycles: u32, other: impl FnMut(u32) -> f32) {
+        self.0.run_mixed(cycles, 1.0, other);
     }
 
     /// Reset the PSG to its power-on state.

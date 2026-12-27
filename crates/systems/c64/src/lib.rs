@@ -693,11 +693,11 @@ impl System for C64System {
                 self.save_file.detach();
             }
             SAVE_RAM => {
-                let mut saves = self.cartridge_saves().ok_or(C64Error::NoSaves)?;
-                self.save_file.attach(&mut saves, data);
                 if let Some(cartridge) = &mut self.hardware_mut().cartridge {
-                    cartridge.load_save_data(&saves);
+                    cartridge.load_save_data(data);
                 }
+                let mut saves = self.cartridge_saves().ok_or(C64Error::NoSaves)?;
+                self.save_file.attach(&mut saves, &[]);
                 return Ok(());
             }
             "KERNAL" => {
@@ -772,7 +772,9 @@ impl System for C64System {
     }
 
     fn save_ram_mount(&self) -> Option<&'static str> {
-        self.cartridge_saves().map(|_| SAVE_RAM)
+        let hardware = self.cpu.memory.hardware();
+        let can_save = hardware.cartridge.as_ref().is_some_and(Cartridge::can_save);
+        can_save.then_some(SAVE_RAM)
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {

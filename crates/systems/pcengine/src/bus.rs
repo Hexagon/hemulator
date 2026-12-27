@@ -106,6 +106,9 @@ pub struct Hardware {
     pub cd_memory: Option<CdMemory>,
     #[serde(skip)]
     pub disc: Option<Arc<Disc>>,
+    /// The disc was taken out while the console was on.
+    #[serde(skip)]
+    pub waits_for_disc: bool,
     #[serde(default)]
     pub cd: Option<Box<CdUnit>>,
     /// When the CD-ROM unit has to run
@@ -148,6 +151,7 @@ impl Hardware {
             is_system_card: false,
             cd_memory: None,
             disc: None,
+            waits_for_disc: false,
             cd: None,
             cd_clock: 0,
             ram: vec![0; ram_size],
@@ -165,6 +169,14 @@ impl Hardware {
             io_buffer: 0,
             clocks_per_cycle: SLOW_CLOCKS,
             clock: 0,
+        }
+    }
+
+    /// Bring what is in the drive up to date while the console is on.
+    pub fn change_disc(&mut self) {
+        self.waits_for_disc = self.disc.is_none();
+        if let Some(cd) = &mut self.cd {
+            cd.change_disc(self.disc.clone());
         }
     }
 
@@ -221,6 +233,7 @@ impl Hardware {
             is_system_card: self.is_system_card,
             cd_memory: self.cd_memory,
             disc: self.disc.take(),
+            waits_for_disc: self.waits_for_disc,
             cd: self.cd.take(),
             cd_clock: 0,
             region: self.region,

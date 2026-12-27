@@ -207,9 +207,9 @@ impl GbSystem {
         self.cpu.memory.serial.take_output()
     }
 
-    /// The cartridge shakes the console.
-    pub fn is_rumbling(&self) -> bool {
-        self.cartridge().is_some_and(Cartridge::is_rumbling)
+    /// The cartridge shook the console during the last frame.
+    pub fn has_rumbled(&self) -> bool {
+        self.cartridge().is_some_and(Cartridge::has_rumbled)
     }
 
     /// The cartridge keeps something in a save file. It should get that before it
@@ -323,6 +323,9 @@ impl System for GbSystem {
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
         if self.cartridge().is_none() {
             return Err(GbError::NoCartridge);
+        }
+        if let Some(cartridge) = &mut self.cpu.memory.cartridge {
+            cartridge.start_frame();
         }
         if self.cpu.memory.clock >= self.frame_end {
             self.frame_end += ppu::FRAME_DOTS;

@@ -187,6 +187,11 @@ impl CdUnit {
         }
     }
 
+    /// Put another disc in the drive, or none, while the unit is on.
+    pub fn change_disc(&mut self, disc: Option<Arc<Disc>>) {
+        self.drive.set_disc(disc);
+    }
+
     /// Continue from a state, if it is one of a unit with the same memory.
     pub fn restore(&mut self, state: Self) -> bool {
         let is_valid = state.ram.len() == self.ram.len()

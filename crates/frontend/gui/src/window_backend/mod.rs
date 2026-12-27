@@ -61,4 +61,8 @@ pub trait WindowBackend {
     fn gamepad_axis_value(&self, _pad: u32, _axis: u8) -> i16 {
         0
     }
+
+    /// Shake gamepad `pad` with its slow and fast motor. It stops soon unless this
+    /// is called again.
+    fn set_rumble(&mut self, _pad: u32, _strength: [u16; 2]) {}
 }

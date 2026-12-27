@@ -294,4 +294,4 @@ SMS ROMs are typically headerless binary files:
 
 ## Known Limitations
 
-- No Light Phaser, paddle or Game Gear link cable
+- No Game Gear link cable. The Light Phaser and the paddle work in the first port only

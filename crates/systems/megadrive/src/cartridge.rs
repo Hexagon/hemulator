@@ -1,5 +1,8 @@
-//! Cartridges: ROM, bank switching and save RAM
+//! Cartridges: ROM, bank switching, save RAM and serial EEPROM
 
+use crate::eeprom::SerialEeprom;
+use crate::j_cart::JCart;
+use emu_core::eeprom_24c::Eeprom24c;
 use serde::{Deserialize, Serialize};
 
 /// Size of the banks that the mapper of Super Street Fighter 2 switches
@@ -68,7 +71,7 @@ impl SaveRam {
             let bytes = rom.get(at..at + 4)?;
             Some(u32::from_be_bytes(bytes.try_into().ok()?))
         };
-        if let Some(&[b'R', b'A', kind, eeprom]) = rom.get(0x1B0..0x1B4) {
+        if let Some(&[b'R', b'A', kind, _]) = rom.get(0x1B0..0x1B4) {
             let lanes = match kind >> 3 & 3 {
                 2 => Lanes::Even,
                 3 => Lanes::Odd,
@@ -77,8 +80,7 @@ impl SaveRam {
             let (start, end) = (long(0x1B4)?, long(0x1B8)?);
             let is_valid =
                 (0x20_0000..0x40_0000).contains(&start) && end >= start && end - start < 0x10_0000;
-            // Type $40 is a serial EEPROM, which works differently.
-            if is_valid && eeprom != 0x40 {
+            if is_valid {
                 return Some(Self::new(start & !1, end | 1, lanes, true));
             }
         }
@@ -117,6 +119,11 @@ pub struct CartridgeState {
     is_ram_visible: bool,
     is_ram_protected: bool,
     ram: Vec<u8>,
+    /// Not in states of version 0.0.47 and older
+    eeprom: Option<Eeprom24c>,
+    /// Select line of a J-Cart. Not in states of version 0.0.47 and older
+    #[serde(default)]
+    j_cart_is_selected: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +134,8 @@ pub struct Cartridge {
     has_mapper: bool,
     banks: [u8; 8],
     save_ram: Option<SaveRam>,
+    eeprom: Option<SerialEeprom>,
+    j_cart: Option<JCart>,
     is_ram_visible: bool,
     is_ram_protected: bool,
 }
@@ -137,7 +146,11 @@ impl Cartridge {
         if !rom.len().is_multiple_of(2) {
             rom.push(0xFF);
         }
-        let save_ram = SaveRam::detect(&rom);
+        let eeprom = SerialEeprom::detect(&rom);
+        let save_ram = match eeprom {
+            Some(_) => None,
+            None => SaveRam::detect(&rom),
+        };
         let has_mapper =
             rom.len() > UNBANKED_SIZE || rom.get(0x100..0x108) == Some(b"SEGA SSF".as_slice());
         Self {
@@ -150,6 +163,8 @@ impl Cartridge {
                 .is_some_and(|ram| ram.start as usize >= rom.len()),
             is_ram_protected: false,
             save_ram,
+            eeprom,
+            j_cart: JCart::detect(&rom),
             rom,
         }
     }
@@ -158,6 +173,9 @@ impl Cartridge {
     pub fn reset(&mut self) {
         self.banks = [0, 1, 2, 3, 4, 5, 6, 7];
         self.is_ram_protected = false;
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.power_cycle();
+        }
         self.is_ram_visible = self
             .save_ram
             .as_ref()
@@ -218,6 +236,13 @@ impl Cartridge {
             let byte = |addr| ram.index(addr).map_or(0xFF, |index| ram.data[index]);
             return u16::from_be_bytes([byte(addr), byte(addr + 1)]);
         }
+        if let Some(pads) = self.j_cart.as_ref().filter(|_| JCart::is_here(addr)) {
+            let eeprom = self.eeprom.as_ref().and_then(|eeprom| eeprom.read(addr));
+            return pads.read() | eeprom.unwrap_or(0) & 0x80;
+        }
+        if let Some(word) = self.eeprom.as_ref().and_then(|eeprom| eeprom.read(addr)) {
+            return word;
+        }
         let index = self.rom_index(addr);
         match self.rom.get(index..index + 2) {
             Some(bytes) => u16::from_be_bytes([bytes[0], bytes[1]]),
@@ -225,7 +250,38 @@ impl Cartridge {
         }
     }
 
+    /// Sockets for the pads of players 3 and 4, if the cartridge has them
+    pub fn j_cart_mut(&mut self) -> Option<&mut JCart> {
+        self.j_cart.as_mut()
+    }
+
+    pub fn has_j_cart(&self) -> bool {
+        self.j_cart.is_some()
+    }
+
+    pub fn write_word(&mut self, addr: u32, val: u16) {
+        if let Some(pads) = self.j_cart.as_mut().filter(|_| JCart::is_here(addr)) {
+            pads.write(val as u8);
+        }
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.write_word(addr, val);
+        }
+        let [high, low] = val.to_be_bytes();
+        self.write_ram(addr, high);
+        self.write_ram(addr | 1, low);
+    }
+
     pub fn write_byte(&mut self, addr: u32, val: u8) {
+        if let Some(pads) = self.j_cart.as_mut().filter(|_| JCart::is_here(addr)) {
+            pads.write(val);
+        }
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.write_byte(addr, val);
+        }
+        self.write_ram(addr, val);
+    }
+
+    fn write_ram(&mut self, addr: u32, val: u8) {
         if self.is_ram_protected || self.ram_at(addr).is_none() {
             return;
         }
@@ -262,15 +318,19 @@ impl Cartridge {
         self.save_ram
             .as_ref()
             .is_some_and(|ram| ram.is_declared || ram.is_modified)
+            || self.eeprom.is_some()
     }
 
     /// Save files are possible: some cartridges with RAM do not declare it.
     pub fn can_save(&self) -> bool {
-        self.save_ram.is_some()
+        self.save_ram.is_some() || self.eeprom.is_some()
     }
 
-    /// Contents of the save RAM, if it has changed
+    /// Contents of the save RAM or the EEPROM, if they have changed
     pub fn modified_save(&self) -> Option<&[u8]> {
+        if let Some(eeprom) = &self.eeprom {
+            return eeprom.modified();
+        }
         self.save_ram
             .as_ref()
             .filter(|ram| ram.is_modified)
@@ -281,11 +341,17 @@ impl Cartridge {
         if let Some(ram) = &mut self.save_ram {
             ram.is_modified = false;
         }
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.mark_saved();
+        }
     }
 
     /// Fill the save RAM from a file. An empty one stands for a new file and
     /// changes nothing.
     pub fn load_save(&mut self, data: &[u8]) {
+        if let Some(eeprom) = &mut self.eeprom {
+            eeprom.load(data);
+        }
         let Some(ram) = self.save_ram.as_mut().filter(|_| !data.is_empty()) else {
             return;
         };
@@ -314,6 +380,8 @@ impl Cartridge {
                 .save_ram
                 .as_ref()
                 .map_or_else(Vec::new, |ram| ram.data.clone()),
+            eeprom: self.eeprom.as_ref().map(|eeprom| eeprom.chip().clone()),
+            j_cart_is_selected: self.j_cart.as_ref().is_some_and(|pads| pads.is_selected),
         }
     }
 
@@ -321,6 +389,12 @@ impl Cartridge {
         self.banks = state.banks;
         self.is_ram_visible = state.is_ram_visible;
         self.is_ram_protected = state.is_ram_protected;
+        if let Some(pads) = &mut self.j_cart {
+            pads.is_selected = state.j_cart_is_selected;
+        }
+        if let (Some(eeprom), Some(chip)) = (&mut self.eeprom, state.eeprom) {
+            eeprom.set_chip(chip);
+        }
         if let Some(ram) = &mut self.save_ram {
             if ram.data.len() == state.ram.len() && ram.data != state.ram {
                 ram.data = state.ram;

@@ -110,6 +110,14 @@ impl Flash {
         }
     }
 
+    /// Replace the first bytes with those of a save file.
+    pub fn load(&mut self, contents: &[u8]) {
+        for (target, &byte) in self.data.iter_mut().zip(contents) {
+            self.modified |= *target != byte;
+            *target = byte;
+        }
+    }
+
     pub fn data(&self) -> &[u8] {
         &self.data
     }

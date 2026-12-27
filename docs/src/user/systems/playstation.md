@@ -42,13 +42,13 @@ Without a mounted card, slot 1 uses `saves/ps1/memcard1.mcr`, which all games sh
 - **Sound**: all 24 voices with reverb, CD audio and XA
 - **Movies** (MDEC)
 - **CD-ROM**: single and double speed, all commands of retail consoles
-- **Controllers**: digital pad and DualShock with analog sticks
+- **Controllers**: digital pad, DualShock with analog sticks, and the light gun GunCon for games such as Time Crisis and Point Blank (**View → Machine → Controller 1**)
 - **NTSC and PAL**, from the region of the BIOS
 - Save states, of about 0.7 MB each
 
 ## Known Limitations
 
-- **Controllers**: no multitap, mouse or light guns, and the gamepad does not rumble
+- **Controllers**: no multitap or mouse. The other light gun, the Konami Justifier, is not emulated, and the GunCon has not been tried with its games yet
 - **Sound**: no XA emphasis, and no ADPCM from RAM ("sound map")
 - **CD-ROM**: seek times are approximate. No multi-session discs, and no subchannel data beyond Q
 - **Timing**: DMA, GPU and movie decoding times are averages and estimates. The CPU stands still during DMA bursts, and a drawing command starts only when the one before it is done

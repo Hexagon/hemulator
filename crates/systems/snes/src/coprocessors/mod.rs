@@ -7,6 +7,7 @@
 //!
 //! - **DSP-1**: Math coprocessor for 3D calculations (multiply, divide, sin, cos, etc.)
 //! - **SA-1**: A second 65C816 with its own memory map, DMA and arithmetic unit
+//! - **S-DD1**: Unpacks pictures while a DMA copies them
 //! - **SuperFX/SuperFX2**: Graphics coprocessor (GSU-1/GSU-2) for 3D rendering and effects
 //!
 //! ## References
@@ -19,6 +20,7 @@
 
 pub mod dsp1;
 pub mod sa1;
+pub mod sdd1;
 pub mod superfx;
 
 use serde::{Deserialize, Serialize};
@@ -115,7 +117,11 @@ impl ChipType {
     pub fn is_implemented(self) -> bool {
         matches!(
             self,
-            ChipType::Dsp1 | ChipType::SuperFx | ChipType::SuperFx2 | ChipType::Sa1
+            ChipType::Dsp1
+                | ChipType::SuperFx
+                | ChipType::SuperFx2
+                | ChipType::Sa1
+                | ChipType::Sdd1
         )
     }
 
@@ -188,6 +194,12 @@ pub trait EnhancementChip {
     fn maps_address(&self, _addr: u32) -> bool {
         false
     }
+
+    /// A channel begins with a DMA from an address of the console.
+    fn dma_starts(&mut self, _channel: usize, _addr: u32) {}
+
+    /// The DMA of a channel has ended.
+    fn dma_ends(&mut self) {}
 
     /// Level of the chip's IRQ output to the SNES CPU.
     fn irq_line(&self) -> bool {

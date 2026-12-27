@@ -134,6 +134,19 @@ pub fn reads_light_gun(image: &[u8], port: usize) -> bool {
     })
 }
 
+/// Whether a program says that it wants a QuadTari in a port. Those of Champ Games and
+/// RobotWar have the word in the numbers of their own letters.
+pub fn wants_quadtari(image: &[u8], port: usize) -> bool {
+    const BOTH: [[u8; 8]; 3] = [
+        *b"QUADTARI",
+        [0x1B, 0x1F, 0x0B, 0x0E, 0x1E, 0x0B, 0x1C, 0x13],
+        [0x1C, 0x20, 0x0C, 0x0F, 0x1F, 0x0C, 0x1D, 0x14],
+    ];
+    let code = Code(image);
+    let one = [b"QUADL", b"QUADR"][port & 1];
+    BOTH.iter().any(|word| code.contains(word)) || code.contains(one)
+}
+
 pub fn detect(image: &[u8]) -> Scheme {
     if let Some(scheme) = detect_harmony(image) {
         return scheme;

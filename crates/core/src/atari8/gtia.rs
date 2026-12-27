@@ -544,9 +544,26 @@ impl Gtia {
 /// the color burst. The colors are decoded from that signal, with the step
 /// adjusted (as with the console's trimmer) so hue 15 is close to hue 1. TV
 /// sets show the burst phase itself, hue 1, as gold.
-// TODO: PAL colors, whose hues have other phases
 pub fn palette() -> Vec<u32> {
     const HUE_STEP: f32 = 25.7;
+    palette_of(|hue| (hue - 1) as f32 * HUE_STEP)
+}
+
+/// The same for the PAL version of the chip.
+///
+/// It has no trimmer: the hues are the 16 phases that delays of half a cycle of the
+/// chip's clock give, 22.5 degrees apart, without the two between hue 6 and 7 and
+/// between hue 10 and 11. Hue 15 is the same as hue 1.
+pub fn pal_palette() -> Vec<u32> {
+    const PHASE_STEP: f32 = 360.0 / 16.0;
+    palette_of(|hue| {
+        let skipped = (hue >= 7) as u32 + (hue >= 11) as u32;
+        (hue - 1 + skipped) as f32 * PHASE_STEP
+    })
+}
+
+/// `delay` gives the phase of a hue after hue 1, in degrees.
+fn palette_of(delay: impl Fn(u32) -> f32) -> Vec<u32> {
     const HUE_1_PHASE: f32 = 165.0;
     const SATURATION: f32 = 0.17;
     const GAMMA: f32 = 0.9;
@@ -557,7 +574,7 @@ pub fn palette() -> Vec<u32> {
             let (u, v) = if hue == 0 {
                 (0.0, 0.0)
             } else {
-                let angle = (HUE_1_PHASE - (hue - 1) as f32 * HUE_STEP).to_radians();
+                let angle = (HUE_1_PHASE - delay(hue)).to_radians();
                 (SATURATION * angle.cos(), SATURATION * angle.sin())
             };
             let level = |v: f32| (v.clamp(0.0, 1.0).powf(GAMMA) * 255.0).round() as u32;
@@ -767,8 +784,29 @@ mod tests {
     }
 
     #[test]
+    fn pal_hues() {
+        let pal = pal_palette();
+        assert_eq!(pal[0x18], pal[0xF8], "the last hue is the first one");
+        assert_eq!(pal[..0x20], palette()[..0x20], "gray and hue 1");
+        // Opposite colors are 180 degrees apart: hue 1 and 8, hue 2 and 9
+        let channels = |c: u32| [16, 8, 0].map(|shift| (c >> shift & 255) as i32);
+        for hue in [1, 2] {
+            let [a, b] = [hue, hue + 7].map(|hue| channels(pal[hue * 16 + 8]));
+            let gray = channels(pal[8]);
+            for i in 0..3 {
+                assert!((a[i] + b[i] - 2 * gray[i]).abs() < 8, "{a:?} {b:?}");
+            }
+        }
+    }
+
+    #[test]
     fn palette_is_ordered_by_luminance() {
-        let p = palette();
+        for p in [palette(), pal_palette()] {
+            check_luminance(p);
+        }
+    }
+
+    fn check_luminance(p: Vec<u32>) {
         assert_eq!(p[0x00], 0xFF00_0000);
         assert_eq!(p[0x0F], 0xFFFF_FFFF);
         let sum = |c: u32| (c >> 16 & 255) + (c >> 8 & 255) + (c & 255);

@@ -23,7 +23,7 @@ standard asks for, with the most common sizes of memory.
 | Save states | Complete |
 | MSX-MUSIC (`emu_core::apu::ym2413`) | FM-PAC with save RAM, built in or from a file; the ROM of a machine with MSX-MUSIC |
 | Mouse (`src/mouse.rs`) | In either joystick port |
-| Printer | Not implemented |
+| Printer (`emu_core::printer`) | Text; no graphics, and code page 437 instead of the MSX characters |
 
 ### Known limitations
 
@@ -51,7 +51,7 @@ standard asks for, with the most common sizes of memory.
 ### I/O ports
 
 ```
-$90-$91  Printer (not connected)
+$90-$91  Printer: strobe and busy, data
 $98-$9B  VDP
 $A0-$A2  PSG: register, write, read
 $A8-$AB  PPI: slots, keyboard, cassette and key click

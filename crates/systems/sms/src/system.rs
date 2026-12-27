@@ -1,6 +1,7 @@
 //! Sega Master System main system implementation
 
 use crate::bus::SmsMemory;
+use crate::light_phaser::ControllerKind;
 use crate::psg::SmsPsg;
 use crate::vdp::Vdp;
 use emu_core::cpu_z80::{CpuZ80, MemoryZ80};
@@ -178,6 +179,33 @@ impl SmsSystem {
         self.cpu.memory.set_controller_2(state);
     }
 
+    /// Point the Light Phaser at a place in the picture, from 0.0 to 1.0 from the left
+    /// and the top, or beside it. Does nothing if it is not connected.
+    pub fn set_light_phaser(&mut self, aim: Option<[f32; 2]>, trigger: bool) {
+        let (width, height) = {
+            let vdp = &self.cpu.memory.vdp;
+            let frame = vdp.get_frame();
+            (frame.width as f32, frame.height as f32)
+        };
+        if let Some(phaser) = &mut self.cpu.memory.light_phaser {
+            phaser.aim = aim.map(|[x, y]| ((x * width) as i32, (y * height) as i32));
+            phaser.trigger = trigger;
+        }
+    }
+
+    /// A paddle is connected, which the frontend turns with the mouse.
+    pub fn uses_mouse(&self) -> bool {
+        self.cpu.memory.paddle.is_some()
+    }
+
+    /// Turn the paddle by a number of its 256 steps to the right, and set its button.
+    pub fn turn_paddle(&mut self, steps: f32, button: bool) {
+        if let Some(paddle) = &mut self.cpu.memory.paddle {
+            paddle.turn(steps);
+            paddle.button = button;
+        }
+    }
+
     /// Set the PAUSE button of the Master System, which causes a NMI when it goes
     /// down. The Game Gear has none.
     pub fn set_pause_button(&mut self, pressed: bool) {
@@ -198,7 +226,7 @@ impl Default for SmsSystem {
 }
 
 /// CPU cycles per line, on NTSC and PAL
-const CYCLES_PER_LINE: u64 = 228;
+pub(crate) const CYCLES_PER_LINE: u64 = 228;
 
 impl SmsSystem {
     /// Clock of the CPU
@@ -325,6 +353,7 @@ impl System for SmsSystem {
             // Update cycle-in-scanline on the bus so TH transitions can latch H-counter
             let cycle_in_scanline = (self.cycles % CYCLES_PER_LINE) as u32;
             self.cpu.memory.set_cycle_in_scanline(cycle_in_scanline);
+            self.cpu.memory.run_controllers(scanline as i32);
 
             // Check if VDP /INT line is active (any enabled interrupt pending).
             // On real SMS hardware, the Z80 has a single /IRQ line driven by
@@ -406,7 +435,18 @@ impl System for SmsSystem {
             return Vec::new();
         }
         let has_fm = self.cpu.memory.psg.has_fm();
-        vec![MachineOption::new("fm_sound", "FM sound unit", has_fm).restarts()]
+        let memory = &self.cpu.memory;
+        let controller = if memory.light_phaser.is_some() {
+            ControllerKind::LightPhaser
+        } else if memory.paddle.is_some() {
+            ControllerKind::Paddle
+        } else {
+            ControllerKind::ControlPad
+        };
+        vec![
+            MachineOption::new("fm_sound", "FM sound unit", has_fm).restarts(),
+            MachineOption::new("controller1", "Controller 1", controller).per_game(),
+        ]
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
@@ -418,6 +458,14 @@ impl System for SmsSystem {
                     self.cpu.memory.psg.set_fm(has_fm);
                     self.reset();
                 }
+            }
+            "controller1" if !self.is_game_gear => {
+                let kind: ControllerKind = parse(id, value)?;
+                let memory = &mut self.cpu.memory;
+                let phaser = memory.light_phaser.unwrap_or_default();
+                let paddle = memory.paddle.unwrap_or_default();
+                memory.light_phaser = (kind == ControllerKind::LightPhaser).then_some(phaser);
+                memory.paddle = (kind == ControllerKind::Paddle).then_some(paddle);
             }
             _ => return Err(OptionError::unknown_option(id)),
         }

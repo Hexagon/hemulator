@@ -35,6 +35,7 @@ impl Machine for GameAndWatchSystem {
                 (V::A, gw::A),
                 (V::B, gw::B),
                 (V::X, gw::C),
+                (V::Y, gw::D),
                 (V::StickUp, gw::LEFT_UP),
                 (V::StickDown, gw::LEFT_DOWN),
                 (V::RStickUp, gw::RIGHT_UP),

@@ -10,14 +10,60 @@ use crate::sound::Sound;
 use crate::vdp1::{self, Vdp1};
 use crate::vdp2::{self, Vdp2};
 use emu_core::cpu_sh2::{Sh2, Sh2Bus};
+use emu_core::options::OptionValue;
 use emu_core::serde_state::blob;
 use serde::{Deserialize, Serialize};
 
 /// Each of the two main memories
 const RAM_SIZE: usize = 0x10_0000;
-/// Memory cartridge, the larger of the two that were sold
-const CARTRIDGE_SIZE: usize = 0x40_0000;
-const CARTRIDGE_ID: u8 = 0x5C;
+/// The cartridge in the slot
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MemoryCartridge {
+    None,
+    /// Two halves of 512 KB, 2 MB apart
+    Ram1M,
+    #[default]
+    Ram4M,
+}
+
+impl MemoryCartridge {
+    const fn size(self) -> usize {
+        match self {
+            Self::None => 0,
+            Self::Ram1M => 0x10_0000,
+            Self::Ram4M => 0x40_0000,
+        }
+    }
+
+    /// What it answers at $04FFFFFF. An empty slot leaves the lines high.
+    const fn id(self) -> u8 {
+        match self {
+            Self::None => 0xFF,
+            Self::Ram1M => 0x5A,
+            Self::Ram4M => 0x5C,
+        }
+    }
+}
+
+impl OptionValue for MemoryCartridge {
+    fn choices() -> Vec<Self> {
+        vec![Self::Ram4M, Self::Ram1M, Self::None]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "None",
+            Self::Ram1M => "RAM, 1 MB",
+            Self::Ram4M => "RAM, 4 MB",
+        }
+        .into()
+    }
+}
+/// The largest ROM cartridge
+const MAX_CARTRIDGE_ROM: usize = 0x200_0000;
+/// What the header of a cartridge begins with
+const CARTRIDGE_HEADER: &[u8] = b"SEGA SEGASATURN ";
+
 /// Bits of an address that the buses see
 const ADDRESS_MASK: u32 = 0x07FF_FFFF;
 
@@ -41,8 +87,12 @@ pub struct Hardware {
     low_ram: Vec<u8>,
     #[serde(with = "blob")]
     high_ram: Vec<u8>,
+    /// Its size tells the kind.
     #[serde(with = "blob")]
     cartridge: Vec<u8>,
+    /// ROM cartridge, which takes the slot from the memory
+    #[serde(skip)]
+    cartridge_rom: Vec<u8>,
     pub backup: Backup,
     pub scu: Scu,
     pub smpc: Smpc,
@@ -89,7 +139,8 @@ impl Hardware {
             has_bios: false,
             low_ram: vec![0; RAM_SIZE],
             high_ram: vec![0; RAM_SIZE],
-            cartridge: vec![0; CARTRIDGE_SIZE],
+            cartridge: vec![0; MemoryCartridge::default().size()],
+            cartridge_rom: Vec::new(),
             backup: Backup::new(),
             scu: Scu::new(),
             smpc: Smpc::new(clock),
@@ -113,10 +164,80 @@ impl Hardware {
         }
     }
 
-    /// Power-on. Disc, ROM, backup memory, settings and controllers stay.
+    pub fn memory_cartridge(&self) -> MemoryCartridge {
+        let mut kinds = MemoryCartridge::choices().into_iter();
+        let kind = kinds.find(|kind| kind.size() == self.cartridge.len());
+        kind.unwrap_or(MemoryCartridge::None)
+    }
+
+    pub fn insert_memory_cartridge(&mut self, kind: MemoryCartridge) {
+        self.cartridge = vec![0; kind.size()];
+    }
+
+    /// Put a ROM cartridge in the slot, or take it out if there is no data.
+    /// Returns false when the size cannot be that of a cartridge.
+    pub fn insert_cartridge_rom(&mut self, data: &[u8]) -> bool {
+        if data.len() > MAX_CARTRIDGE_ROM || !data.len().is_multiple_of(2) {
+            return false;
+        }
+        let mut rom = data.to_vec();
+        // Copies of the chip itself have the two bytes of each word exchanged
+        let is_header = |(a, b): (&[u8], &[u8])| a.len() == 2 && a[0] == b[1] && a[1] == b[0];
+        if rom.len() >= CARTRIDGE_HEADER.len()
+            && rom.chunks(2).zip(CARTRIDGE_HEADER.chunks(2)).all(is_header)
+        {
+            rom.as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .for_each(|word| word.swap(0, 1));
+        }
+        // A size between two powers of two: the rest reads as empty
+        if !rom.is_empty() {
+            rom.resize(rom.len().next_power_of_two(), 0xFF);
+        }
+        self.cartridge_rom = rom;
+        true
+    }
+
+    pub fn has_cartridge_rom(&self) -> bool {
+        !self.cartridge_rom.is_empty()
+    }
+
+    /// Byte of the ROM cartridge, which is repeated in its area
+    fn cartridge_rom_byte(&self, addr: usize) -> u8 {
+        self.cartridge_rom[addr & (self.cartridge_rom.len() - 1)]
+    }
+
+    /// The number at the end of the cartridge area. Only memory has one.
+    fn cartridge_id(&self) -> u8 {
+        if self.has_cartridge_rom() {
+            0xFF
+        } else {
+            self.memory_cartridge().id()
+        }
+    }
+
+    /// Place of an address of the cartridge in its memory, if there is one
+    #[inline]
+    fn cartridge_index(&self, addr: usize) -> Option<usize> {
+        if self.has_cartridge_rom() {
+            return None;
+        }
+        const SIZE_1M: usize = MemoryCartridge::Ram1M.size();
+        const SIZE_4M: usize = MemoryCartridge::Ram4M.size();
+        match self.cartridge.len() {
+            SIZE_4M => Some(addr & (SIZE_4M - 1)),
+            SIZE_1M => Some((addr & 0x20_0000) >> 2 | addr & 0x7_FFFF),
+            _ => None,
+        }
+    }
+
+    /// Power-on. Disc, cartridge, ROM, backup memory, settings and controllers stay.
     pub fn power_on(&mut self, time: u64) {
         let mut new = Self::new(0);
+        new.insert_memory_cartridge(self.memory_cartridge());
         std::mem::swap(&mut new.rom, &mut self.rom);
+        std::mem::swap(&mut new.cartridge_rom, &mut self.cartridge_rom);
         std::mem::swap(&mut new.backup, &mut self.backup);
         std::mem::swap(&mut new.smpc, &mut self.smpc);
         std::mem::swap(&mut new.cd, &mut self.cd);
@@ -132,6 +253,7 @@ impl Hardware {
     /// Take over what is not in a save state.
     pub fn keep_media(&mut self, other: &mut Self) {
         self.rom = std::mem::take(&mut other.rom);
+        self.cartridge_rom = std::mem::take(&mut other.cartridge_rom);
         self.has_bios = other.has_bios;
         self.cd.keep_disc(&mut other.cd);
         self.backup.modified = true;
@@ -414,7 +536,10 @@ impl Hardware {
             0x00 => self.rom[addr & (crate::ROM_SIZE - 1)],
             0x01 if addr & 0x8_0001 == 0x8_0001 => self.backup.read(addr >> 1),
             0x02 => self.low_ram[addr & (RAM_SIZE - 1)],
-            0x24..=0x27 => self.cartridge[addr & (CARTRIDGE_SIZE - 1)],
+            0x20..=0x3F if self.has_cartridge_rom() => self.cartridge_rom_byte(addr),
+            0x24..=0x27 => self
+                .cartridge_index(addr)
+                .map_or(0xFF, |index| self.cartridge[index]),
             0x5A => self.sound.cpu.bus.scsp.ram[addr & 0x7_FFFF],
             0x5C if addr & 0x8_0000 == 0 => self.vdp1.vram[addr & (vdp1::VRAM_SIZE - 1)],
             0x5E => self.vdp2.vram[addr & (vdp2::VRAM_SIZE - 1)],
@@ -551,7 +676,12 @@ impl Sh2Bus for Hardware {
         match addr >> 20 {
             0x60..=0x7F => word(&self.high_ram, index & (RAM_SIZE - 1)),
             0x02 => word(&self.low_ram, index & (RAM_SIZE - 1)),
-            0x24..=0x27 => word(&self.cartridge, index & (CARTRIDGE_SIZE - 1)),
+            0x20..=0x3F if self.has_cartridge_rom() => {
+                u16::from_be_bytes([index, index + 1].map(|addr| self.cartridge_rom_byte(addr)))
+            }
+            0x24..=0x27 => self
+                .cartridge_index(index)
+                .map_or(0xFFFF, |index| word(&self.cartridge, index)),
             _ => self.read_device(addr),
         }
     }
@@ -584,7 +714,11 @@ impl Sh2Bus for Hardware {
         match addr >> 20 {
             0x60..=0x7F => self.high_ram[index & (RAM_SIZE - 1)] = val,
             0x02 => self.low_ram[index & (RAM_SIZE - 1)] = val,
-            0x24..=0x27 => self.cartridge[index & (CARTRIDGE_SIZE - 1)] = val,
+            0x24..=0x27 => {
+                if let Some(index) = self.cartridge_index(index) {
+                    self.cartridge[index] = val;
+                }
+            }
             0x01 if addr & 0x8_0000 == 0 => {
                 if addr & 1 != 0 {
                     self.smpc.write(addr, val);
@@ -626,7 +760,9 @@ impl Sh2Bus for Hardware {
             }
             0x02 => self.low_ram[index & (RAM_SIZE - 1)..][..2].copy_from_slice(&bytes),
             0x24..=0x27 => {
-                self.cartridge[index & (CARTRIDGE_SIZE - 1)..][..2].copy_from_slice(&bytes);
+                if let Some(index) = self.cartridge_index(index) {
+                    self.cartridge[index..][..2].copy_from_slice(&bytes);
+                }
             }
             0x5E => self.vdp2.vram[index & (vdp2::VRAM_SIZE - 1)..][..2].copy_from_slice(&bytes),
             0x5C if addr & 0x8_0000 == 0 => {
@@ -664,7 +800,7 @@ impl Hardware {
             0x00 => word(&self.rom, addr as usize & (crate::ROM_SIZE - 1)),
             0x01 if addr & 0x8_0000 == 0 => 0xFF00 | self.smpc.read(addr + 1) as u16,
             0x01 => 0xFF00 | self.backup.read((addr as usize & 0xFFFF) >> 1) as u16,
-            0x4F if addr >= 0x04FF_FFFE => 0xFF00 | CARTRIDGE_ID as u16,
+            0x4F if addr >= 0x04FF_FFFE => 0xFF00 | self.cartridge_id() as u16,
             0x58 if is_cd_data(addr) => self.cd.read_data(),
             0x58 => self.cd.read_register(addr),
             0x5A | 0x5B => self.sound.bus().read16(sound_address(addr)),
@@ -719,6 +855,55 @@ mod tests {
     use super::*;
 
     #[test]
+    fn memory_cartridges() {
+        let mut hw = Hardware::new(0);
+        hw.insert_memory_cartridge(MemoryCartridge::Ram1M);
+        hw.power_on(0);
+        assert_eq!(hw.memory_cartridge(), MemoryCartridge::Ram1M);
+        assert_eq!(hw.read8(0x24FF_FFFF), 0x5A);
+        hw.write16(0x0240_0010, 0x1234);
+        hw.write16(0x0260_0010, 0x5678);
+        // Each half is repeated
+        assert_eq!(hw.read16(0x0248_0010), 0x1234);
+        assert_eq!(hw.read16(0x0278_0010), 0x5678);
+        assert_eq!(hw.peek(0x0260_0011), 0x78);
+
+        hw.insert_memory_cartridge(MemoryCartridge::None);
+        assert_eq!(hw.read8(0x24FF_FFFF), 0xFF);
+        hw.write16(0x0240_0010, 0x1234);
+        hw.write8(0x0240_0010, 0x12);
+        assert_eq!(hw.read16(0x0240_0010), 0xFFFF);
+    }
+
+    #[test]
+    fn rom_cartridge_takes_the_slot() {
+        let mut rom = vec![0; 0x20_0000];
+        rom[..16].copy_from_slice(CARTRIDGE_HEADER);
+        rom[0x1F_FFFE..].copy_from_slice(&[0x12, 0x34]);
+        let mut swapped = rom.clone();
+        swapped
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .for_each(|word| word.swap(0, 1));
+        let mut hw = Hardware::new(0);
+        for image in [&rom, &swapped] {
+            assert!(hw.insert_cartridge_rom(image));
+            hw.power_on(0);
+            assert_eq!(hw.read32(0x2200_0000), 0x5345_4741);
+            assert_eq!(hw.read16(0x021F_FFFE), 0x1234);
+            // Repeated, also where the memory would be
+            assert_eq!(hw.read16(0x025F_FFFE), 0x1234);
+            hw.write16(0x025F_FFFE, 0);
+            assert_eq!(hw.peek(0x025F_FFFF), 0x34);
+            assert_eq!(hw.read8(0x24FF_FFFF), 0xFF);
+        }
+        assert!(!hw.insert_cartridge_rom(&[0; 3]));
+        assert!(hw.insert_cartridge_rom(&[]));
+        assert_eq!(hw.read8(0x24FF_FFFF), 0x5C);
+    }
+
+    #[test]
     fn memory_map() {
         let mut hw = Hardware::new(0);
         hw.write32(0x2600_0010, 0x1234_5678);
@@ -728,7 +913,7 @@ mod tests {
         // Cartridge and its number
         hw.write8(0x0243_2101, 0x99);
         assert_eq!(hw.read16(0x0243_2100), 0x0099);
-        assert_eq!(hw.read8(0x24FF_FFFF), CARTRIDGE_ID);
+        assert_eq!(hw.read8(0x24FF_FFFF), 0x5C);
         // Backup memory is on odd addresses
         hw.write8(0x0018_1001, 0x42);
         assert_eq!(hw.read16(0x0018_1000), 0xFF42);

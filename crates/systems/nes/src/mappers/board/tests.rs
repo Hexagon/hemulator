@@ -256,6 +256,24 @@ fn fme7_interrupts_when_its_counter_passes_zero() {
 }
 
 #[test]
+fn sunsoft_5b_has_sound() {
+    let mut machine = Machine::new(69, 0, 128, 128);
+    // Channel A: a period of 10, only the tone, and the loudest volume
+    for (register, value) in [(0, 10), (7, 0x3E), (8, 0xF)] {
+        machine.write(&[(0xC000, register), (0xE000, value)]);
+    }
+    let levels: Vec<f64> = (0..3200).map(|_| machine.board.sound(1)).collect();
+    let rises = levels.windows(2).filter(|pair| pair[0] < pair[1]).count();
+    assert_eq!(rises, 10, "32 cycles for each step of the period");
+    assert_eq!(levels.iter().copied().fold(0.0, f64::max), 0.354);
+    // The upper bits of the register number turn writing off.
+    machine.write(&[(0xC000, 0x18), (0xE000, 0)]);
+    assert!(machine.board.sound(3200) > 0.1);
+    machine.write(&[(0xC000, 8), (0xE000, 0)]);
+    assert_eq!(machine.board.sound(3200), 0.0);
+}
+
+#[test]
 fn vrc1_and_vrc3_select_banks() {
     let mut machine = Machine::new(75, 0, 128, 128);
     machine.write(&[(0x8000, 1), (0xA000, 2), (0xC000, 3), (0x9000, 0b101)]);

@@ -4,9 +4,11 @@
 //! - 0x0000-0x1FFF: BIOS ROM (8KB)
 //! - 0x2000-0x5FFF: Expansion port (open bus)
 //! - 0x6000-0x7FFF: RAM (1KB, mirrored 8 times)
+//! - 0x0000-0x7FFF: RAM of the Super Game Module, when a program turns it on
 //! - 0x8000-0xFFFF: Cartridge ROM (32KB; larger ROMs use the MegaCart mapper)
 //!
 //! I/O ports are decoded on A7-A5 only (A0/A1 select within a range):
+//! - 0x50-0x53, 0x7F: Super Game Module
 //! - 0x80-0x9F (write): select keypad mode for both controllers
 //! - 0xA0-0xBF: TMS9918A VDP (even = data, odd = control/status)
 //! - 0xC0-0xDF (write): select joystick mode for both controllers
@@ -14,9 +16,12 @@
 //! - 0xE0-0xFF (read): controller 1 (A1=0, e.g. 0xFC) / controller 2 (A1=1, e.g. 0xFF)
 
 use crate::psg::ColecoVisionPsg;
+use crate::spinner::{ControllerKind, Spinner};
+use crate::super_game_module::SuperGameModule;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::tms9918a::Tms9918a;
+use serde::Deserialize;
 
 /// Keypad key codes as seen on the controller data lines (active low, bits 0-3),
 /// indexed by key: 0-9, then `*` (10) and `#` (11).
@@ -112,12 +117,17 @@ pub struct ColecoVisionMemory {
     /// Any access of the CPU to 0xFFC0-0xFFFF chooses it.
     mega_bank: usize,
 
+    /// In the expansion port
+    pub(crate) module: SuperGameModule,
+
     // Shared components
     pub(crate) vdp: Tms9918a,
     pub(crate) psg: ColecoVisionPsg,
 
     // Controllers
     controllers: [Controller; 2],
+    pub(crate) controller_kind: ControllerKind,
+    spinners: [Spinner; 2],
     /// Controller mode: true = keypad/right fire, false = joystick/left fire
     keypad_mode: bool,
     /// Cycles that the sound chip has held the CPU
@@ -132,9 +142,12 @@ impl ColecoVisionMemory {
             ram: [0; 0x400],
             rom,
             mega_bank: 0,
+            module: SuperGameModule::default(),
             vdp,
             psg,
             controllers: [Controller::default(); 2],
+            controller_kind: ControllerKind::default(),
+            spinners: [Spinner::default(); 2],
             keypad_mode: false,
             wait_states: 0,
         }
@@ -145,6 +158,33 @@ impl ColecoVisionMemory {
         if let Some(c) = self.controllers.get_mut(index) {
             c.buttons = state;
         }
+    }
+
+    /// Turn the wheel of the first port, or the ball, and press the fire buttons of
+    /// the first controller as well.
+    pub fn turn(&mut self, [x, y]: [f32; 2], [left, right]: [bool; 2]) {
+        match self.controller_kind {
+            ControllerKind::HandController => return,
+            ControllerKind::SteeringWheel => self.spinners[0].turn(x),
+            ControllerKind::RollerController => {
+                self.spinners[0].turn(x);
+                self.spinners[1].turn(y);
+            }
+        }
+        let fire =
+            if left { buttons::FIRE_LEFT } else { 0 } | if right { buttons::FIRE_RIGHT } else { 0 };
+        self.controllers[0].buttons |= fire;
+    }
+
+    /// Run the wheels along with the CPU. Returns whether they interrupt it.
+    pub fn run_spinners(&mut self, cycles: u32) -> bool {
+        if self.controller_kind == ControllerKind::HandController {
+            return false;
+        }
+        self.spinners.iter_mut().fold(false, |interrupts, spinner| {
+            spinner.run(cycles);
+            interrupts | spinner.interrupts()
+        })
     }
 
     /// Set pressed keypad keys for a controller (0 or 1): bit n = key n (0-9, 10 = `*`, 11 = `#`)
@@ -195,6 +235,7 @@ impl ColecoVisionMemory {
             "ram": self.ram.to_vec(),
             "keypad_mode": self.keypad_mode,
             "mega_bank": self.mega_bank,
+            "module": self.module,
         })
     }
 
@@ -216,6 +257,9 @@ impl ColecoVisionMemory {
         if let Some(bank) = state.get("mega_bank").and_then(|v| v.as_u64()) {
             self.mega_bank = bank as usize;
         }
+        // Not in states of version 0.0.47 and older
+        let module = Option::<SuperGameModule>::deserialize(&state["module"])?;
+        self.module = module.filter(SuperGameModule::is_valid).unwrap_or_default();
 
         Ok(())
     }
@@ -224,6 +268,9 @@ impl ColecoVisionMemory {
 impl ColecoVisionMemory {
     /// What the CPU would read at an address
     pub fn peek(&self, addr: u16) -> u8 {
+        if let Some(value) = self.module.read(addr) {
+            return value;
+        }
         match addr {
             0x0000..=0x1FFF => self.bios.get(addr as usize).copied().unwrap_or(0xFF),
             0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize],
@@ -247,6 +294,9 @@ impl MemoryZ80 for ColecoVisionMemory {
     }
 
     fn write(&mut self, addr: u16, value: u8) {
+        if self.module.write(addr, value) {
+            return;
+        }
         match addr {
             0x6000..=0x7FFF => self.ram[(addr & 0x3FF) as usize] = value,
             _ => self.select_bank(addr),
@@ -266,8 +316,14 @@ impl MemoryZ80 for ColecoVisionMemory {
             }
             0xE0 => {
                 let index = ((port >> 1) & 1) as usize;
-                self.controllers[index].read(self.keypad_mode)
+                let lines = self.controllers[index].read(self.keypad_mode);
+                if self.keypad_mode || self.controller_kind == ControllerKind::HandController {
+                    lines
+                } else {
+                    self.spinners[index].apply(lines)
+                }
             }
+            _ if port == 0x52 => self.module.io_read(port).unwrap_or(0xFF),
             _ => {
                 log(LogCategory::Bus, LogLevel::Debug, || {
                     format!("ColecoVision: Read from unmapped port ${:02X}", port)
@@ -295,6 +351,7 @@ impl MemoryZ80 for ColecoVisionMemory {
             }
             0xC0 => self.keypad_mode = false,
             0xE0 => self.write_psg(value),
+            _ if self.module.io_write(port, value) => {}
             _ => {
                 log(LogCategory::Bus, LogLevel::Debug, || {
                     format!(

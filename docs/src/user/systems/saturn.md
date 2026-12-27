@@ -32,14 +32,15 @@ Not needed. Without one, Hemulator starts the disc directly and answers the call
 - **Region and TV standard** from the disc
 - **Controllers**: Two control pads. Move the analog stick to change to a 3D Control Pad
 - **Saves**: The internal memory of 32 KB, with one file for each game
-- **RAM cartridge** of 4 MB, always inserted
+- **RAM cartridge** of 4 MB, 1 MB or none: **View → Machine → Cartridge**. A few games only know the one of 1 MB
+- **ROM cartridge**, which The King of Fighters '95 and Ultraman need besides their disc: mount its file as **ROM Cartridge**. It takes the place of the RAM cartridge
 - **Debugger** and **save states**
 
 ## Known Limitations
 
 - The caches of the CPUs affect the timing, but never return old data as on a console
 - Without a BIOS there is no CD player, no screen for the settings and saves, and no built-in font, which a few homebrew programs use
-- No MPEG card, backup memory cartridge or other cartridges
+- No MPEG card, backup memory cartridge or cheat cartridge
 - Mouse, racing wheel, light gun, keyboard and multitap are not emulated
 
 ## Controls

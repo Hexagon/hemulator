@@ -328,6 +328,7 @@ impl Board {
         match &mut self.chip {
             Chip::Mmc5(chip) => chip.sound(cycles),
             Chip::Vrc6(chip) => chip.sound(cycles),
+            Chip::Fme7(chip) => chip.sound(cycles),
             Chip::Namco163(chip) => chip.sound(self.submapper, cycles),
             _ => 0.0,
         }

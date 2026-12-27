@@ -188,6 +188,34 @@ fn collisions() {
 }
 
 #[test]
+fn super_chip_11_scrolls_by_half_pixels() {
+    // The top of a 0 in the low resolution, moved down by a pixel and a half and right by two
+    let code = [0xA000, 0xD001, 0x00C3, 0x00FB];
+    let system = run(Chip8Mode::SuperChip11, &code);
+    assert!(!system.is_high_res());
+    assert_eq!(system.display.size(), HIGH_RES);
+    let pixels = lit(&system, 0);
+    let rows = pixels.iter().map(|&(_, y)| y);
+    assert_eq!((rows.clone().min(), rows.max()), (Some(3), Some(4)));
+    assert_eq!(pixels.iter().map(|&(x, _)| x).min(), Some(4));
+
+    // The picture stays when the resolution changes, unlike in the usual version
+    let shown = |mode| lit(&run(mode, &[0xA000, 0xD001, 0x00FF]), 0).len();
+    assert!(shown(Chip8Mode::SuperChip11) > 0);
+    assert_eq!(shown(Chip8Mode::SuperChip), 0);
+
+    // The state of an older version has the small picture
+    let mut state = run(Chip8Mode::SuperChip, &[0xA000, 0xD001]).save_state();
+    state["machine"]["mode"] = "SuperChip11".into();
+    let display = state["machine"]["display"].as_object_mut().unwrap();
+    display.remove("pixel_size").unwrap();
+    let mut system = machine(Chip8Mode::SuperChip11, &[0x1200]);
+    system.load_state(&state).unwrap();
+    assert_eq!(system.display.size(), HIGH_RES);
+    assert!(!system.is_high_res());
+}
+
+#[test]
 fn smoke_controls() {
     let mut system = machine(Chip8Mode::Chip8, &[0xF30A, 0x6401, 0x1204]);
     let mut frame = |down| {

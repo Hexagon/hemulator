@@ -10,7 +10,7 @@ nav_order: 7
 
 **Status**: ✅ Functional
 
-Nintendo's Game & Watch handhelds (1980–1991) and the Elektronika games made in the Soviet Union. All of them run on a small Sharp microcontroller with a watch crystal.
+Nintendo's Game & Watch handhelds (1980–1991), the Elektronika games made in the Soviet Union, and LCD games by Tiger (1988–1996), Konami (1989–1991) and Tronica (1982–1983). All of them run on a small Sharp microcontroller with a watch crystal.
 
 ## Hardware
 
@@ -20,7 +20,7 @@ Nintendo's Game & Watch handhelds (1980–1991) and the Elektronika games made i
 
 ## Files
 
-- **`.zip`**: a MAME ROM set such as `gnw_popeye.zip`, with the program and the `.svg` artwork. 79 games are known: 59 by Nintendo and 20 by Elektronika. Use sets that hold all files of the game (merged or non-merged)
+- **`.zip`**: a MAME ROM set such as `gnw_popeye.zip`, with the program and the `.svg` artwork. 159 games are known: 59 by Nintendo, 56 by Tiger, such as Mortal Kombat, Sonic The Hedgehog and Street Fighter II, 20 by Elektronika, 17 by Konami, such as Contra, Gradius and Teenage Mutant Ninja Turtles, and 7 by Tronica. Use sets that hold all files of the game (merged or non-merged)
 - **`.gw`**: files made by LCD-Game-Shrinker, in all its variants (LZ4, ZLIB, LZMA, JPEG background). These also cover games from other makers
 
 `.mgw` files from gw-libretro are not supported. They contain a simulation of the game in a script, not the program of the original chip. Hemulator says so when you open one.

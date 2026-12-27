@@ -123,6 +123,13 @@ pub struct Sa1Memory {
     pub(super) wait_cycles: Cell<u32>,
     /// The SNES CPU used the ROM in its last instruction, so the SA-1 waits for it
     snes_uses_rom: bool,
+    /// Accesses of the SNES CPU to I-RAM and BW-RAM in its last instruction. Each can
+    /// hold up the SA-1 once.
+    /// Not in states of version 0.0.47 and older.
+    #[serde(default)]
+    snes_uses_iram: Cell<u8>,
+    #[serde(default)]
+    snes_uses_bw_ram: Cell<u8>,
     #[serde(skip)]
     vector: Option<u16>,
 }
@@ -207,6 +214,8 @@ impl Sa1Memory {
             bits_position: Cell::new(0),
             wait_cycles: Cell::new(0),
             snes_uses_rom: false,
+            snes_uses_iram: Cell::new(0),
+            snes_uses_bw_ram: Cell::new(0),
             vector: None,
         }
     }
@@ -284,6 +293,32 @@ impl Sa1Memory {
 
     pub fn snes_instruction_done(&mut self) {
         self.snes_uses_rom = false;
+        self.snes_uses_iram.set(0);
+        self.snes_uses_bw_ram.set(0);
+    }
+
+    /// The SNES CPU reads or writes a memory that both have.
+    fn note_snes_access(&self, addr: u32) {
+        let uses = match (is_system_bank(addr), addr & 0xFFFF) {
+            (true, 0x3000..=0x37FF) => &self.snes_uses_iram,
+            (true, 0x6000..=0x7FFF) => &self.snes_uses_bw_ram,
+            (false, _) if addr & 0xF0_0000 == 0x40_0000 => &self.snes_uses_bw_ram,
+            _ => return,
+        };
+        uses.set(uses.get().saturating_add(1));
+    }
+
+    /// The SA-1 uses BW-RAM: that takes two cycles, and two more while the SNES CPU has it.
+    fn wait_for_bw_ram(&self) {
+        self.wait(1);
+        self.wait_for_snes(&self.snes_uses_bw_ram);
+    }
+
+    fn wait_for_snes(&self, uses: &Cell<u8>) {
+        if let Some(left) = uses.get().checked_sub(1) {
+            uses.set(left);
+            self.wait(2);
+        }
     }
 
     // === Timer ===
@@ -422,6 +457,7 @@ impl Sa1Memory {
             self.snes_uses_rom = true;
             return value;
         }
+        self.note_snes_access(addr);
         match (is_system_bank(addr), addr & 0xFFFF) {
             (true, 0x2300) => self.snes_irq_flags & 0xA0 | self.scnt & 0x5F,
             (true, 0x3000..=0x37FF) => self.iram[addr as usize & 0x7FF],
@@ -443,6 +479,7 @@ impl Sa1Memory {
     }
 
     pub fn snes_write(&mut self, addr: u32, value: u8) {
+        self.note_snes_access(addr);
         match (is_system_bank(addr), addr & 0xFFFF) {
             (true, register @ 0x2200..=0x23FF) => self.snes_write_register(register as u16, value),
             (true, 0x3000..=0x37FF) => {
@@ -666,7 +703,6 @@ impl Memory65c816 for Sa1Memory {
             return vector.to_le_bytes()[addr as usize & 1];
         }
         if let Some(value) = self.read_rom(addr) {
-            // TODO: Wait for the SNES CPU in I-RAM and BW-RAM too
             if self.snes_uses_rom {
                 self.wait(1);
             }
@@ -675,16 +711,18 @@ impl Memory65c816 for Sa1Memory {
         match (is_system_bank(addr), addr & 0xFFFF) {
             (true, register @ 0x2200..=0x23FF) => self.sa1_read_register(register as u16),
             (true, 0x6000..=0x7FFF) if self.sa1_window & 0x80 != 0 => {
-                self.wait(1);
+                self.wait_for_bw_ram();
                 self.read_bitmap(u32::from(self.sa1_window & 0x7F) << 13 | addr & 0x1FFF)
             }
             (false, _) if addr & 0xF0_0000 == 0x60_0000 => {
-                self.wait(1);
+                self.wait_for_bw_ram();
                 self.read_bitmap(addr & 0x0F_FFFF)
             }
             (system, offset) => {
                 if !system || offset >= 0x6000 {
-                    self.wait(1);
+                    self.wait_for_bw_ram();
+                } else if matches!(offset, 0x0000..=0x07FF | 0x3000..=0x37FF) {
+                    self.wait_for_snes(&self.snes_uses_iram);
                 }
                 self.read_memory(addr)
             }
@@ -695,12 +733,13 @@ impl Memory65c816 for Sa1Memory {
         match (is_system_bank(addr), addr & 0xFFFF) {
             (true, register @ 0x2200..=0x23FF) => self.sa1_write_register(register as u16, value),
             (true, 0x0000..=0x07FF | 0x3000..=0x37FF) => {
+                self.wait_for_snes(&self.snes_uses_iram);
                 if self.sa1_iram_enable >> (addr >> 8 & 7) & 1 != 0 {
                     self.iram[addr as usize & 0x7FF] = value;
                 }
             }
             (true, 0x6000..=0x7FFF) => {
-                self.wait(1);
+                self.wait_for_bw_ram();
                 let offset = addr & 0x1FFF;
                 if self.sa1_window & 0x80 != 0 {
                     self.write_bitmap(u32::from(self.sa1_window & 0x7F) << 13 | offset, value);
@@ -710,11 +749,11 @@ impl Memory65c816 for Sa1Memory {
             }
             (false, _) => match addr & 0xF0_0000 {
                 0x40_0000 => {
-                    self.wait(1);
+                    self.wait_for_bw_ram();
                     self.write_bw_ram(addr & 0x0F_FFFF, value);
                 }
                 0x60_0000 => {
-                    self.wait(1);
+                    self.wait_for_bw_ram();
                     self.write_bitmap(addr & 0x0F_FFFF, value);
                 }
                 _ => {}

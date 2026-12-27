@@ -357,15 +357,19 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
   - Multiplication, division and cumulative sum, the reader of bit streams, and the H/V timer
   - Verified with Super Mario RPG against bsnes-mercury: the pictures of the introduction,
     the menus and the first rooms are the same, and the game plays through its first boss
-  - **Simplified**: the SA-1 waits for the SNES CPU only when both use the ROM, not when
-    both use I-RAM or BW-RAM, and a DMA copy is done at once and then charged
+  - **Simplified**: the SA-1 waits for the SNES CPU when both use the ROM, I-RAM or BW-RAM,
+    counted by instructions and not by cycles, and a DMA copy is done at once and then charged
   - Reference: [fullsnes SA-1](https://problemkaputt.de/fullsnes.htm#snescartsa1programmable10mhz65c816cpuakasuperaccelerator35games), [SNESLab SA-1](https://sneslab.net/wiki/SA-1), [division by zero](https://sneslab.net/wiki/Cumulative_Sum), ares
+
+- ✅ **S-DD1** - Decompression chip (Star Ocean, Street Fighter Alpha 2)
+  - Unpacks data while a DMA reads it, and chooses the ROM in banks $C0-$FF
+  - The decoder is compared with the output of Snes9x's. No game has been tried yet
+  - Reference: [fullsnes S-DD1](https://problemkaputt.de/fullsnes.htm#snescartsdd1datadecompressor), ares, Snes9x
 
 - ❌ **Not Yet Implemented**
   - DSP-2 - Math coprocessor variant (Dungeon Master)
   - DSP-3 - Math coprocessor variant (SD Gundam GX)
   - DSP-4 - Math coprocessor variant (Top Gear 3000)
-  - S-DD1 - Decompression chip (Star Ocean, Street Fighter Alpha 2)
   - CX4 - Coprocessor (Mega Man X2, Mega Man X3)
   - SPC7110 - Data decompression (Far East of Eden Zero)
   - ST010/ST011/ST018 - Various coprocessors (F1 ROC II, Hayazashi Nidan Morita Shougi)
@@ -382,7 +386,6 @@ The emulator now includes a framework for enhancement chip (coprocessor) support
 1. **Super FX** - Test with more commercial games (Star Fox, Yoshi's Island)
 
 **Priority 2 - Moderately Common**
-2. **S-DD1** - Decompression chip, ~5 games including Star Ocean
 3. **CX4** - Used in Mega Man X2/X3
 
 **Priority 3 - Less Common**
@@ -515,7 +518,7 @@ Games known to work:
 - 🔧 **Yoshi's Island** - Super FX (GSU-2) implemented, not yet tested with the game
 - ✅ **Doom** - Super FX (GSU-2); title, menu and gameplay verified
 - ✅ **Super Mario RPG** - SA-1; from the introduction through the first boss
-- ❌ **Star Ocean** - Requires S-DD1 chip (not yet implemented)
+- 🔧 **Star Ocean** - S-DD1 implemented, not yet tested with the game
 - ❌ **Mega Man X2/X3** - Requires CX4 chip (not yet implemented)
 
 ## Development
@@ -561,8 +564,8 @@ cargo run -- game.sfc --log-bus debug
    - Good enough for most games
 
 3. **Enhancement Chips** - Most chips not yet implemented
-   - DSP-1, Super FX and SA-1 implemented (see Enhancement Chips)
-   - Other chips not yet implemented: S-DD1, CX4, SPC7110, ST-series, OBC-1
+   - DSP-1, Super FX, SA-1 and S-DD1 implemented (see Enhancement Chips)
+   - Other chips not yet implemented: CX4, SPC7110, ST-series, OBC-1
    - Games requiring unimplemented chips or features will not work properly
    - See Enhancement Chip Roadmap section for planned implementations
 

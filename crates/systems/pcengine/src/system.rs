@@ -143,14 +143,19 @@ impl PcEngineSystem {
         Ok(())
     }
 
-    /// Insert a disc in the CD-ROM unit, and turn the console off and on.
-    // TODO: Change the disc while a game runs, for the games that have two.
+    /// Insert a disc in the CD-ROM unit, and turn the console off and on. It stays on
+    /// if a disc was taken out before, since some games have two.
     pub fn insert_disc(&mut self, disc: Disc) {
         log(LogCategory::Bus, LogLevel::Info, || {
             format!("PC Engine: disc with {} tracks", disc.tracks().len())
         });
-        self.hardware_mut().disc = Some(Arc::new(disc));
-        self.start_game();
+        let hardware = self.hardware_mut();
+        hardware.disc = Some(Arc::new(disc));
+        if hardware.waits_for_disc {
+            hardware.change_disc();
+        } else {
+            self.start_game();
+        }
     }
 
     fn insert_system_card(&mut self, data: &[u8]) -> Result<(), PcEngineError> {
@@ -397,6 +402,8 @@ impl System for PcEngineSystem {
                 .restarts(),
             MachineOption::new("region", "Region", hardware.region).restarts(),
             MachineOption::new("pads", "Pads", hardware.port.kind),
+            MachineOption::new("turbo_1", "Turbo for button I", hardware.port.turbo[0]),
+            MachineOption::new("turbo_2", "Turbo for button II", hardware.port.turbo[1]),
             MachineOption::new(
                 "multitap",
                 "Multitap (5 players)",
@@ -420,6 +427,8 @@ impl System for PcEngineSystem {
             "model" => self.set_model(parse(id, value)?),
             "region" => self.set_region(parse(id, value)?),
             "pads" => self.set_pad_kind(parse(id, value)?),
+            "turbo_1" => self.hardware_mut().port.turbo[0] = parse(id, value)?,
+            "turbo_2" => self.hardware_mut().port.turbo[1] = parse(id, value)?,
             "multitap" => self.set_multitap(parse(id, value)?),
             "mouse" => self.set_mouse(parse(id, value)?),
             "memory_base" => self.set_memory_base(parse(id, value)?),
@@ -512,8 +521,14 @@ impl System for PcEngineSystem {
                 self.connect();
             }
             DISC => {
-                self.hardware_mut().disc = None;
-                self.start_game();
+                let is_cd_game = self.cartridge.is_none() && self.system_card.is_some();
+                let hardware = self.hardware_mut();
+                hardware.disc = None;
+                if is_cd_game && hardware.cd.is_some() {
+                    hardware.change_disc();
+                } else {
+                    self.start_game();
+                }
             }
             SAVE_RAM => self.has_save_file = false,
             MEMORY_BASE => self.hardware_mut().port.memory_base = MemoryBase::default(),

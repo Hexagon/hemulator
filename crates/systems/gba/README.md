@@ -16,6 +16,7 @@ a full PPU rendering pipeline, DMA controller, hardware timers, cartridge identi
   - Layer compositing with priority, windowing, color effects
   - Alpha blending, brightness increase/decrease
   - Mosaic effect for all background types and per sprite
+- **Clock, motor and light sensor** (`src/gpio.rs`): the four lines on the cartridge, with the S-3511A clock (`emu_core::rtc_seiko`, shared with the Nintendo DS) and the rumble motor
 - **Cartridge Identification**: Full GBA ROM header parsing
   - Game title, game code, maker code (30+ known publishers)
   - Region detection from game code

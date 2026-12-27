@@ -56,6 +56,24 @@ pub enum Kind {
     TurtleGraphics,
     BmpDataTurbo,
     MagicDesk16,
+    /// EPROM board of Dela with a base EPROM and two of 32 KB
+    DelaEp64,
+    /// EPROM board of Rex with a base EPROM and eight sockets, see [`socket_banks`]
+    RexEp256,
+    /// Silverrock: the games of Hugo, and the Kalas Puffs and Guldkorn Expressen
+    Silverrock,
+}
+
+/// The banks of a chip on boards where chips have different sizes: where the
+/// first one is, and how many there are. The board repeats smaller chips.
+pub fn socket_banks(id: u16, socket: usize, size: usize) -> Option<(usize, usize)> {
+    let banks = size / BANK_SIZE;
+    match (id, socket) {
+        (24 | 27, 0) => Some((0, 1)),
+        (24, socket) => Some((1 + (socket - 1) * banks, banks)),
+        (27, socket) => Some((1 + (socket - 1) * 4, 4)),
+        _ => None,
+    }
 }
 
 impl Kind {
@@ -94,6 +112,9 @@ impl Kind {
             76 => Self::TurtleGraphics,
             83 => Self::BmpDataTurbo,
             85 => Self::MagicDesk16,
+            24 => Self::DelaEp64,
+            27 => Self::RexEp256,
+            55 => Self::Silverrock,
             _ => return None,
         })
     }
@@ -131,6 +152,9 @@ impl Kind {
             Self::TurtleGraphics => "Turtle Graphics II",
             Self::BmpDataTurbo => "BMP-Data Turbo 2000",
             Self::MagicDesk16 => "Magic Desk 16K",
+            Self::DelaEp64 => "Dela EP64",
+            Self::RexEp256 => "Rex EP256",
+            Self::Silverrock => "Silverrock",
         }
     }
 }
@@ -177,6 +201,9 @@ impl Banked {
             | Kind::Mach5
             | Kind::BlackBox3
             | Kind::Drean
+            | Kind::DelaEp64
+            | Kind::RexEp256
+            | Kind::Silverrock
             | Kind::TurtleGraphics => Mapping::ROM_8K,
             Kind::SuperGames
             | Kind::WarpSpeed
@@ -248,6 +275,16 @@ impl Banked {
             _ => {}
         }
     }
+
+    /// The register of the Dela EP64, which takes over the data lines at every
+    /// access. Only 8 of the 16 bank numbers have a chip.
+    fn write_dela_ep64(&mut self, val: u8) {
+        self.enable(val & 0x80 == 0);
+        self.select(match val >> 4 & 3 | (val & 3) << 2 {
+            bank @ 4..=11 => bank as usize - 3,
+            _ => 0,
+        });
+    }
 }
 
 impl Board for Banked {
@@ -310,7 +347,7 @@ impl Board for Banked {
         }
     }
 
-    fn io_accessed(&mut self, addr: u16, _open_bus: u8, now: u64) {
+    fn io_accessed(&mut self, addr: u16, open_bus: u8, now: u64) {
         self.io_touched(addr);
         let first = addr < 0xDF00;
         match self.kind {
@@ -323,6 +360,9 @@ impl Board for Banked {
             Kind::Ross if first => self.select(1),
             Kind::Ross => self.enable(false),
             Kind::BlackBox4 => self.enable(first),
+            Kind::DelaEp64 if first => self.write_dela_ep64(open_bus),
+            Kind::RexEp256 if addr == 0xDFC0 => self.enable(false),
+            Kind::RexEp256 if addr == 0xDFE0 => self.enable(true),
             _ => {}
         }
     }
@@ -412,6 +452,17 @@ impl Board for Banked {
                 self.select(val_bank & 0x7F);
                 self.enable(val & 0x80 == 0);
             }
+            Kind::DelaEp64 if first => self.write_dela_ep64(val),
+            // Socket and bank in it
+            Kind::RexEp256 if addr == 0xDFA0 && val & 0xC8 == 0 => {
+                self.select(1 + (val_bank & 7) * 4 + (val_bank >> 4));
+            }
+            // The first board takes the bank from the data, with its lowest bit
+            // in bit 7, and the second one from the address
+            Kind::Silverrock if addr == 0xDE00 => {
+                self.select(val_bank >> 3 & 0x0E | val_bank >> 7);
+            }
+            Kind::Silverrock if first => self.select(addr as usize & 0x0F),
             Kind::Rgcd if first && !self.locked => {
                 self.select(val_bank & 7);
                 if val & 8 != 0 {

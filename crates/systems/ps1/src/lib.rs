@@ -45,6 +45,7 @@ pub mod xa;
 use emu_core::cpu_mips_r3000a::CpuR3000A;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
@@ -206,7 +207,30 @@ impl Ps1System {
         }
     }
 
+    /// Where the light gun in port 1 points, from 0 to 1 on both axes of the
+    /// picture, and whether the trigger is pulled
+    pub fn set_light_gun(&mut self, position: Option<[f32; 2]>, trigger: bool) {
+        let gpu = &self.bus().gpu;
+        let beam = position.map(|position| gpu.beam_at(position));
+        let video_hz = self.video_hz();
+        if let Some(gun) = self.pad_mut(0).filter(|p| p.kind == pad::PadKind::LightGun) {
+            gun.aim(beam, video_hz, trigger);
+        }
+    }
+
+    fn video_hz(&self) -> f64 {
+        match self.timing() {
+            emu_core::apu::TimingMode::Pal => 53_203_425.0,
+            _ => 53_693_175.0,
+        }
+    }
+
     /// The controller in `port`, if one is plugged in.
+    pub fn pad(&self, port: usize) -> Option<&pad::Pad> {
+        self.bus().sio0.slots.get(port)?.pad.as_ref()
+    }
+
+    /// The same, to change it
     pub fn pad_mut(&mut self, port: usize) -> Option<&mut pad::Pad> {
         self.bus_mut()
             .sio0
@@ -402,16 +426,10 @@ impl System for Ps1System {
     }
 
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
-        use emu_core::apu::TimingMode;
-
         let gpu = &self.bus().gpu;
-        let video_hz = match self.timing() {
-            TimingMode::Pal => 53_203_425.0,
-            _ => 53_693_175.0,
-        };
         // Interlaced pictures have the lines of two fields
         let fields = if frame.height > 288 { 2.0 } else { 1.0 };
-        let pixel_hz = video_hz / gpu.dot_clock_divider() as f64;
+        let pixel_hz = self.video_hz() / gpu.dot_clock_divider() as f64;
         emu_core::pixel_aspect::television(pixel_hz, self.timing()) * fields
     }
 
@@ -493,6 +511,19 @@ impl System for Ps1System {
         Ok(frame)
     }
 
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let kind = self.pad(0).map_or(pad::PadKind::DualShock, |pad| pad.kind);
+        vec![MachineOption::new("controller1", "Controller 1", kind).per_game()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "controller1" => self.set_pad_kind(0, Some(parse(id, value)?)),
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
+    }
+
     fn save_state(&self) -> Value {
         let state = || -> Result<Value, serde_json::Error> {
             Ok(serde_json::json!({
@@ -529,8 +560,11 @@ impl System for Ps1System {
         let pending_exe = Option::<exe::PsxExe>::deserialize(&state["pending_exe"])?;
         let direct_boot = bool::deserialize(&state["direct_boot"])?;
 
+        // What is plugged in is the choice of the user, not of the state.
+        let controller = self.pad(0).map(|pad| pad.kind);
         self.cpu.load_state(cpu);
         self.cpu.memory.restore_state(bus);
+        self.set_pad_kind(0, controller);
         self.total_cycles = total_cycles;
         self.frame_index = frame_index;
         self.pending_exe = pending_exe;

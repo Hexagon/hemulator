@@ -83,6 +83,7 @@ handler.
   byte timing from JOY_BAUD/JOY_MODE, /ACK with IRQ7, slot select; digital pad (ID 5A41h) and
   DualShock (analog mode 5A73h, config mode F3h with commands 43h-4Dh, Analog button);
   memory cards (128 KB, Read/Write/Get ID, FLAG, checksums, formatted blank cards).
+  Light gun Namco GunCon (5A63h) in port 1, aimed with the pointer.
   JaCzekanski's `input/pad` test reports every button; the BIOS memory card manager works.
 - ✅ **Save states** — Every component derives serde `Serialize`/`Deserialize` (large memories
   as compressed blobs via `emu_core::serde_state`, CPU via `CpuR3000A::save_state`); the BIOS,
@@ -134,7 +135,8 @@ handler.
 ### What's Missing
 
 - ⏳ **Game Compatibility** — Few commercial discs were tested; Gran Turismo stopped after its notice screens when last tried
-- ⏳ **Controllers** — No multitap, mouse, light guns or rumble
+- ⏳ **Controllers** — No multitap or mouse, and no light gun with the interrupt of the console
+  (Konami Justifier). The GunCon has not been tried with its games
 - ⏳ **CD audio** — No XA emphasis and no sound map (ADPCM from RAM)
 
 ## Hardware Overview
