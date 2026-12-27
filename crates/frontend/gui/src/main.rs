@@ -6026,6 +6026,7 @@ fn main() {
                 }
                 let [left, right, middle] = egui_backend.mouse_buttons();
                 pc_sys.mouse_buttons(left, right, middle);
+                pc_sys.mouse_wheel(egui_backend.take_mouse_wheel());
             } else if let EmulatorSystem::MSX(msx_sys) = &mut sys {
                 let (dx, dy) = egui_backend.take_mouse_motion();
                 let scale = egui_app.property_pane.mouse_sensitivity;

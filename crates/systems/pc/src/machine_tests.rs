@@ -574,3 +574,124 @@ fn the_memory_size_is_that_of_the_bios_data_area() {
     let regs = sys.cpu.get_registers();
     assert_eq!((regs.bx as u16, regs.ax as u16), (639, 636));
 }
+
+/// The IDE controller of the machine types with PCI moves data by itself, where the
+/// BIOS or the operating system has put its registers. The others have none, as
+/// installed systems expect.
+#[test]
+fn the_ide_controller_has_dma_on_new_machines() {
+    const IDE_CONFIG: u32 = 0x8000_3900;
+    for (setup, has_dma) in [
+        ((MachineType::Pci486, CpuModel::Intel80486, 8192), true),
+        (
+            (MachineType::Unrestricted, CpuModel::Intel80486, 8192),
+            false,
+        ),
+    ] {
+        let mut sys = machine(setup);
+        let mut image = vec![0; 1 << 20];
+        image[3 * 512..4 * 512].fill(0xA5);
+        sys.mount("HardDrive", &image).unwrap();
+        let bus = sys.cpu.bus_mut();
+        let config = |bus: &mut PcBus, register: u32| {
+            bus.io_write_dword(0xCF8, IDE_CONFIG | register);
+            bus.io_read_dword(0xCFC)
+        };
+        assert_eq!(
+            config(bus, 0x08) >> 8,
+            if has_dma { 0x01_0180 } else { 0x01_0100 }
+        );
+        let port = config(bus, 0x20);
+        assert_eq!(port, if has_dma { 0xF001 } else { 0 });
+        if !has_dma {
+            assert_eq!(bus.io_read(0xF002), 0xFF);
+            continue;
+        }
+        // The table at 1000h: 512 bytes to 2000h
+        for (address, byte) in (0x1000..).zip([0x00, 0x20, 0, 0, 0x00, 0x02, 0, 0x80]) {
+            bus.write(address, byte);
+        }
+        #[rustfmt::skip]
+        let writes = [
+            (0xF005, 0x10), (0xF000, 0x08),
+            (0x1F6, 0xE0), (0x1F2, 1), (0x1F3, 3), (0x1F4, 0), (0x1F5, 0), (0x1F7, 0xC8),
+            (0xF000, 0x09),
+        ];
+        for (port, v) in writes {
+            bus.io_write(port, v);
+        }
+        for _ in 0..100 {
+            bus.tick(1000, 50_000_000);
+        }
+        assert_eq!(bus.io_read(0xF002), 0x64);
+        assert_eq!(bus.io_read(0x1F7), 0x50);
+        assert!((0x2000..0x2200).all(|address| bus.read(address) == 0xA5));
+        assert_eq!(bus.read(0x2200), 0);
+    }
+}
+
+/// A driver gets the packets of a PS/2 mouse from the BIOS.
+#[test]
+fn a_ps2_mouse_reaches_its_driver() {
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 8192));
+    sys.set_mouse_type(MouseType::Ps2);
+    sys.cpu.bios_post();
+    #[rustfmt::skip]
+    let driver = [
+        0x55, // PUSH BP
+        0x89, 0xE5, // MOV BP,SP
+        0x8B, 0x46, 0x0C, 0x2E, 0xA3, 0x00, 0x05, // MOV AX,[BP+12]; MOV CS:[500h],AX
+        0x8B, 0x46, 0x0A, 0x2E, 0xA3, 0x02, 0x05, // the same for X
+        0x8B, 0x46, 0x08, 0x2E, 0xA3, 0x04, 0x05, // and Y
+        0x2E, 0xFF, 0x06, 0x06, 0x05, // INC WORD CS:[506h]
+        0x5D, // POP BP
+        0xCB, // RETF
+    ];
+    for (address, byte) in (0x600..).zip(driver) {
+        sys.cpu.bus_mut().write(address, byte);
+    }
+    #[rustfmt::skip]
+    start(&mut sys, &[
+        0xCD, 0x11, 0x89, 0xC6, // INT 11h; MOV SI,AX
+        0xB8, 0x05, 0xC2, 0xB7, 0x03, 0xCD, 0x15, // C205h: packets of 3 bytes
+        0x89, 0xDF, // MOV DI,BX
+        0x31, 0xC0, 0x8E, 0xC0, // ES = 0
+        0xBB, 0x00, 0x06, 0xB8, 0x07, 0xC2, 0xCD, 0x15, // C207h: the driver
+        0xB7, 0x01, 0xB8, 0x00, 0xC2, 0xCD, 0x15, // C200h: on
+        0x72, 0xFE, // JC here
+        0xFB, 0xEB, 0xFE, // STI, and wait
+    ]);
+    let run = |sys: &mut PcSystem| {
+        for _ in 0..20_000 {
+            let cycles = sys.cpu.step();
+            sys.cpu.bus_mut().tick(cycles, 1_000_000);
+            sys.cpu.service_interrupts();
+        }
+    };
+    run(&mut sys);
+    let regs = sys.cpu.get_registers();
+    assert_eq!((regs.si & 4, regs.di & 0xFFFF), (4, 0x00AA));
+    sys.mouse_motion(7, 2);
+    run(&mut sys);
+    let word = |sys: &PcSystem, at| {
+        u16::from_le_bytes([sys.cpu.bus().read(at), sys.cpu.bus().read(at + 1)])
+    };
+    let seen = [0x500, 0x502, 0x504, 0x506].map(|at| word(&sys, at));
+    assert_eq!(seen, [0x28, 7, 0xFE, 1]);
+    sys.mouse_buttons(true, false, false);
+    run(&mut sys);
+    assert_eq!([0x500, 0x506].map(|at| word(&sys, at)), [0x09, 2]);
+}
+
+#[test]
+fn a_ps2_mouse_belongs_to_the_newer_machines() {
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 8192));
+    assert_eq!(sys.mouse_type(), MouseType::Serial);
+    sys.set_machine_option("mouse", "Ps2").unwrap();
+    assert_eq!(sys.mouse_type(), MouseType::Ps2);
+    assert!(sys.cpu.bus_mut().serial[0].mouse_mut().is_none());
+    // An older type takes the serial mouse.
+    sys.set_machine_option("machine_type", "At").unwrap();
+    assert_eq!(sys.mouse_type(), MouseType::Serial);
+    assert!(sys.set_machine_option("mouse", "Ps2").is_err());
+}

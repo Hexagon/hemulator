@@ -13,7 +13,7 @@
 //! - IBM Personal Computer XT Technical Reference (6936808), April 1983
 //! - IBM Personal Computer AT Technical Reference (6139362), September 1985
 
-use crate::bus::{AcceleratorType, SoundCardType, VideoAdapterType};
+use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
 use emu_core::cpu_8086::CpuModel;
 use emu_core::options::OptionValue;
 
@@ -62,6 +62,8 @@ pub struct Hardware {
     /// memory for programs, and has power management and the tables that newer
     /// systems look for.
     pub modern_bios: bool,
+    /// The IDE controller moves data without the CPU (bus master)
+    pub ide_dma: bool,
 }
 
 const PC_XT: u8 = 0xFE;
@@ -115,6 +117,7 @@ impl MachineType {
             // As the AT with 512 KB of 1985, which AT compatible machines give
             model: [PC_AT, 0x01],
             modern_bios: true,
+            ide_dma: true,
         };
         match self {
             Self::Unrestricted => Hardware {
@@ -125,6 +128,7 @@ impl MachineType {
                     _ => [PS2_MODEL_80, 0],
                 },
                 modern_bios: false,
+                ide_dma: false,
                 ..pci_board
             },
             Self::Xt => Hardware {
@@ -134,12 +138,14 @@ impl MachineType {
                 bios_extensions: false,
                 model: [PC_XT, 0],
                 modern_bios: false,
+                ide_dma: false,
             },
             Self::At => Hardware {
                 port_92: false,
                 pci: false,
                 bios_extensions: false,
                 modern_bios: false,
+                ide_dma: false,
                 ..pci_board
             },
             Self::Pci486 | Self::PciPentium => pci_board,
@@ -185,6 +191,11 @@ impl MachineType {
         card == AcceleratorType::None || !matches!(self, Self::Xt | Self::At)
     }
 
+    pub fn fits_mouse(self, mouse: MouseType) -> bool {
+        // The BIOS functions for a PS/2 mouse need the extended data area.
+        mouse == MouseType::Serial || matches!(self, Self::Pci486 | Self::PciPentium)
+    }
+
     pub fn fits_sound_card(self, card: SoundCardType) -> bool {
         // The Sound Blaster 16 needs a slot with 16 bits.
         card == SoundCardType::None || self != Self::Xt
@@ -225,6 +236,7 @@ mod tests {
                 bios_extensions: true,
                 model: [model, 0],
                 modern_bios: false,
+                ide_dma: false,
             };
             assert_eq!(hardware, before, "{cpu:?}");
         }

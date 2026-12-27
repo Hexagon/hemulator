@@ -679,6 +679,15 @@ impl<M: Memory8086> Cpu8086<M> {
         self.halted_by_hlt = false;
     }
 
+    /// The time stamp counter, which RDTSC reads
+    pub fn time_stamp(&self) -> u64 {
+        self.tsc
+    }
+
+    pub fn set_time_stamp(&mut self, cycles: u64) {
+        self.tsc = cycles;
+    }
+
     /// Let time pass in which the CPU executes nothing, because of HLT or a slow
     /// device. The time stamp counter runs all the same.
     pub fn idle(&mut self, cycles: u32) {

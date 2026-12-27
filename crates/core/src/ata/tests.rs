@@ -338,3 +338,135 @@ fn mode_select_sets_the_volume() {
     ata.advance(1_000_000, &mut host);
     assert_eq!(ata.cdrom_mut(0).unwrap().audio_frame(), [0x0808, 0]);
 }
+
+/// 64 KB of memory
+struct Ram(Vec<u8>);
+
+impl bus_master::DmaMemory for Ram {
+    fn dma_read(&mut self, address: u32) -> u8 {
+        self.0[address as usize]
+    }
+    fn dma_write(&mut self, address: u32, v: u8) {
+        self.0[address as usize] = v;
+    }
+}
+
+/// Memory with a table at 100h of areas: address, length, and the last is marked
+fn ram_with_table(areas: &[(u32, u16)]) -> Ram {
+    let mut ram = Ram(vec![0; 0x1_0000]);
+    for (i, (address, length)) in areas.iter().enumerate() {
+        let at = 0x100 + i * 8;
+        ram.0[at..at + 4].copy_from_slice(&address.to_le_bytes());
+        ram.0[at + 4..at + 6].copy_from_slice(&length.to_le_bytes());
+        ram.0[at + 7] = if i + 1 == areas.len() { 0x80 } else { 0 };
+    }
+    ram
+}
+
+/// Start the controller, and run until the interrupt. Its status.
+fn run_dma(ata: &mut AtaChannel, host: &mut Disks, ram: &mut Ram, direction: u8) -> u8 {
+    let mut dma = bus_master::BusMaster::set_up();
+    dma.write(5, 0x01);
+    dma.write(0, direction | 1);
+    assert_eq!(dma.read(2) & 5, 1);
+    for _ in 0..100_000 {
+        dma.run(ata, ram);
+        if dma.read(2) & 4 != 0 {
+            assert!(ata.irq());
+            let status = dma.read(2);
+            dma.write(2, 0x64);
+            assert_eq!(dma.read(2) & 4, 0);
+            return status;
+        }
+        ata.advance(1000, host);
+    }
+    panic!("no interrupt, status {:02X}", ata.alternate_status());
+}
+
+fn disk_with_dma() -> AtaChannel {
+    let mut ata = with_disk();
+    ata.set_dma(true);
+    ata
+}
+
+#[test]
+fn dma_reads_into_scattered_memory() {
+    let (mut ata, mut host) = (disk_with_dma(), disks());
+    // 20 sectors, more than a block, in areas that end within sectors
+    let mut ram = ram_with_table(&[(0x1000, 0x300), (0x8000, 20 * 512 - 0x300)]);
+    command(&mut ata, 0xE0, [30, 0, 0], 20, 0xC8);
+    let status = run_dma(&mut ata, &mut host, &mut ram, 8);
+    assert_eq!(status, 0x64, "the interrupt, and not active");
+    assert_eq!(ata.read(REG_STATUS), 0x50);
+    let mut data = ram.0[0x1000..0x1300].to_vec();
+    data.extend(&ram.0[0x8000..0x8000 + 20 * 512 - 0x300]);
+    assert_eq!(data, host.0[30 * 512..50 * 512]);
+}
+
+#[test]
+fn dma_writes_to_the_disk() {
+    let (mut ata, mut host) = (disk_with_dma(), disks());
+    let mut ram = ram_with_table(&[(0x2000, 17 * 512)]);
+    for (i, byte) in ram.0[0x2000..].iter_mut().enumerate() {
+        *byte = (i * 7 / 8) as u8;
+    }
+    command(&mut ata, 0xE0, [5, 0, 0], 17, 0xCA);
+    let status = run_dma(&mut ata, &mut host, &mut ram, 0);
+    assert_eq!(status, 0x64);
+    assert_eq!(host.0[5 * 512..22 * 512], ram.0[0x2000..0x2000 + 17 * 512]);
+}
+
+/// The interrupt with the controller still active tells of a short transfer, and
+/// no interrupt of a table that is too short.
+#[test]
+fn dma_tells_of_the_wrong_length() {
+    let (mut ata, mut host) = (disk_with_dma(), disks());
+    let mut ram = ram_with_table(&[(0x1000, 0x1000)]);
+    command(&mut ata, 0xE0, [0, 0, 0], 1, 0xC8);
+    assert_eq!(run_dma(&mut ata, &mut host, &mut ram, 8), 0x65);
+
+    let mut ram = ram_with_table(&[(0x1000, 0x200)]);
+    ata.read(REG_STATUS);
+    command(&mut ata, 0xE0, [0, 0, 0], 2, 0xC8);
+    let mut dma = bus_master::BusMaster::set_up();
+    dma.write(5, 0x01);
+    dma.write(0, 9);
+    for _ in 0..10_000 {
+        dma.run(&mut ata, &mut ram);
+        ata.advance(1000, &mut host);
+    }
+    assert_eq!(dma.read(2), 0x60);
+    assert!(!ata.irq());
+}
+
+#[test]
+fn drives_without_a_dma_controller_have_no_dma() {
+    let (mut ata, mut host) = (with_disk(), disks());
+    command(&mut ata, 0xE0, [0, 0, 0], 1, 0xC8);
+    assert_eq!(wait(&mut ata, &mut host) & 1, 1);
+    assert_eq!(ata.read(REG_ERROR), ABRT);
+    for (has_dma, expected) in [(false, (0x0A00, 0)), (true, (0x0B00, 0x0407))] {
+        ata.set_dma(has_dma);
+        ata.write(REG_STATUS, 0xEC);
+        let words: Vec<u16> = (0..256).map(|_| ata.read_data()).collect();
+        assert_eq!((words[49], words[63]), expected);
+    }
+}
+
+#[test]
+fn packet_commands_read_with_dma() {
+    let (mut ata, mut host) = (with_cdrom(), Disks(Vec::new()));
+    ata.set_dma(true);
+    let mut ram = ram_with_table(&[(0x1000, 0x800), (0x4000, 0x1000)]);
+    ata.write(REG_ERROR, 1);
+    command(&mut ata, 0xA0, [0, 0, 0], 0, 0xA0);
+    // READ (10) of three sectors from 5
+    for word in [0x0028, 0, 0x0500, 0, 0x0003, 0] {
+        ata.write_data(word);
+    }
+    assert_eq!(run_dma(&mut ata, &mut host, &mut ram, 8), 0x64);
+    assert_eq!(ata.read(REG_COUNT) & 3, REASON_COMMAND | REASON_TO_HOST);
+    assert_eq!(ata.read(REG_STATUS) & (BSY | DRQ | ERR), 0);
+    assert_eq!(ram.0[0x1000..0x1800], [5; 2048]);
+    assert_eq!(ram.0[0x4800..0x5000], [7; 2048]);
+}

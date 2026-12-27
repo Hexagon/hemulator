@@ -29,6 +29,9 @@ const DISPLAY_ADDRESS: u32 = 0xE000_0000;
 /// Same for the 3D card
 const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 
+/// Where the BIOS puts the DMA registers of the IDE channels
+const IDE_DMA_PORT: u16 = 0xF000;
+
 /// Devices on the bus that can have an interrupt: the display and three slots
 pub const IRQ_SLOTS: [u8; 4] = [8, 9, 10, 11];
 /// The interrupts that they can have: IRQ 9, 10 and 11, as a set of bits
@@ -38,7 +41,7 @@ const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
 
 /// The devices as the BIOS leaves them
-pub fn devices(video: VideoAdapterType, accelerator: Option<Function>) -> PciBus {
+pub fn devices(video: VideoAdapterType, accelerator: Option<Function>, has_dma: bool) -> PciBus {
     let identity = |vendor, device, class| Identity {
         vendor,
         device,
@@ -56,12 +59,24 @@ pub fn devices(video: VideoAdapterType, accelerator: Option<Function>) -> PciBus
     isa.set(0x60, &[0x80; 4]);
     isa.set_writable(0x60, &[0x8F; 4]);
 
-    // At the ISA addresses, and without bus master transfers
-    let mut ide = Function::new(identity(INTEL, 0x7010, 0x01_0100));
-    ide.set(0x04, &[0x01, 0x00, 0x80, 0x02]);
+    // At the ISA addresses
+    let mut ide = if has_dma {
+        let ports = Region::Io { size: 16 };
+        let mut ide = Function::new(identity(INTEL, 0x7010, 0x01_0180)).with_bar(4, ports);
+        ide.set(0x20, &(IDE_DMA_PORT as u32 | 1).to_le_bytes());
+        ide.set(0x04, &[0x05]);
+        // Both channels on, with the timing of PIO mode 4 and DMA mode 2
+        ide.set(0x40, &[0x07, 0xA3, 0x07, 0xA3]);
+        ide
+    } else {
+        let mut ide = Function::new(identity(INTEL, 0x7010, 0x01_0100));
+        ide.set(0x04, &[0x01]);
+        // Both channels on, with the slowest timing
+        ide.set(0x40, &[0x00, 0x80, 0x00, 0x80]);
+        ide
+    };
+    ide.set(0x06, &[0x80, 0x02]);
     ide.set_writable(0x04, &[0x05]);
-    // Both channels on, with the slowest timing
-    ide.set(0x40, &[0x00, 0x80, 0x00, 0x80]);
     ide.set_writable(0x40, &[0xFF; 4]);
 
     let mut functions = vec![(HOST_BRIDGE, host), (ISA_BRIDGE, isa), (IDE, ide)];
@@ -91,6 +106,15 @@ const NOT_FOUND: u8 = 0x86;
 const BAD_REGISTER: u8 = 0x87;
 const SET_FAILED: u8 = 0x88;
 const BUFFER_TOO_SMALL: u8 = 0x89;
+
+/// The first port of the DMA of the IDE channels, if it answers, and whether it may
+/// use the memory
+pub fn ide_dma(pci: &PciBus) -> Option<(u16, bool)> {
+    const BUS_MASTER: u8 = 4;
+    let ide = pci.function(IDE)?;
+    let port = ide.bar(4).filter(|port| *port != 0)?;
+    Some((port as u16, ide.read(0x04) & BUS_MASTER != 0))
+}
 
 impl PcCpu {
     /// INT 1Ah AH=B1h. The carry flag tells whether the function failed; so it

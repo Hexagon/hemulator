@@ -164,6 +164,9 @@ mod tests {
     fn every_choice_of_every_system_works() {
         for system in SystemType::ALL {
             let start = || create_system(system, &Settings::default());
+            let options_at_first = start().machine_options();
+            let first_model = emu_core::options::machine_model(&options_at_first)
+                .map_or(String::new(), |model| model.value.clone());
             for option in options(&start(), c64::InputConfig::default()) {
                 let mut sys = start();
                 let mut input = c64::InputConfig::default();
@@ -171,6 +174,13 @@ mod tests {
                 assert!(option.choices.len() > 1, "{system:?} {id}");
                 assert!(option.choices.iter().any(|c| c.value == option.value));
                 for choice in &option.choices {
+                    let machines = choice.machines.iter().flatten();
+                    // Another model can have parts that the first one cannot.
+                    if let (Some(model), false) = (machines.last(), choice.fits(Some(&first_model)))
+                    {
+                        sys = start();
+                        set(&mut sys, &mut input, "machine_type", model).unwrap();
+                    }
                     set(&mut sys, &mut input, id, &choice.value).unwrap();
                     assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
                 }

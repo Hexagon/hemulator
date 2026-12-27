@@ -66,9 +66,9 @@ All fonts include complete CP437 (Code Page 437) character set with:
 ### What's Missing
 
 - ✅ **Audio**: PC speaker, from the timer output and the data bit of port 61h over time, so tones, clicks and digitized sound work. The `sound_card` option adds a Sound Blaster 16 (CT1745 mixer, DSP 4.05) with OPL3 music: port 220h, IRQ 5, DMA 1 and 5, AdLib ports 388h. Digitized sound with 8 and 16 bits up to 44.1 kHz, Creative ADPCM with 4, 2.6 and 2 bits as in the firmware of the DSP, CD audio through its mixer. A General MIDI synthesizer (`emu_core::midi`) is on the MIDI connector of the card, as a Wave Blaster would be, and plays what comes to the MPU-401 at 330h in UART mode and to the MIDI commands of the DSP. Its instruments are in `assets/gm.bank` ([origin](assets/README.md)). The mixer starts where the drivers of the card leave it, louder than a card without them. Each port access takes 1 µs, as on the ISA bus. Recording is silent (`emu_core::sound_blaster`, `emu_core::apu::ymf262`, `emu_core::apu::creative_adpcm`). The synthesizer was compared with FluidSynth playing the original FluidR3 bank: all programs and kits, and whole pieces of music
-- ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. PIO only, no PCI bus master
+- ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. The machine types with PCI have the bus master of the PIIX3 at port F000h, with multiword DMA mode 2. The others, `Unrestricted` too, only have PIO
 - ⏳ **Parallel**: No LPT port support
-- ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1
+- ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
@@ -156,6 +156,10 @@ into COM1. It is powered by DTR and RTS and answers a reset (RTS raised) with
 `M`, then sends 3-byte packets at 1200 baud 7N1, which is what Windows 3.1 and
 CTMOUSE expect. Host input goes through `PcSystem::mouse_motion` and
 `PcSystem::mouse_buttons`, which also feed the built-in INT 33h driver. In the GUI, clicking the screen captures the host mouse (Ctrl+F10 releases it).
+
+The machine types with PCI can have a PS/2 mouse (`emu_core::ps2_mouse::Ps2Mouse`)
+on the second port of the keyboard controller instead, with IRQ 12. `bios_mouse.rs`
+has its BIOS functions (INT 15h, AH=C2h). `PcSystem::mouse_wheel` turns its wheel.
 
 A modem (`emu_core::modem::Modem`) can be plugged into COM2. Its sound is mixed
 with the other sound sources in `PcBus::audio_samples`. What answers its calls
@@ -453,7 +457,7 @@ When adding PC features:
 - **OSDev Wiki**: https://wiki.osdev.org/
 - **Intel 8259A** Programmable Interrupt Controller data sheet (ICW/OCW, AEOI, special mask, poll mode)
 - **Motorola MC146818A** Real-Time Clock data sheet; IBM PC/AT Technical Reference (CMOS layout, shutdown codes)
-- **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042), keyboard scan code set 1
+- **IBM PS/2 Hardware Interface Technical Reference**: Keyboard/Auxiliary Device Controller (8042), keyboard scan code set 1; mouse commands and packets (`ps2_mouse.rs`)
 - **IBM PC/AT Technical Reference** BIOS listing (KB_INT, K16) and **IBM PS/2 and PC BIOS Interface Technical Reference** (Keyboard Services, scan code/character tables): INT 09h/16h (`bios_keyboard.rs`)
 - **SeaBIOS** `src/kbd.c`: F0h/E0h keystroke conventions for enhanced keys; QEMU + SeaBIOS + FreeDOS KEYB 2.10 used as reference for the Swedish layout test
 - **USB HID Usage Tables** (Keyboard page) / SDL2 `SDL_Scancode` and Microsoft "Keyboard Scan Code Specification": host key to set-1 mapping

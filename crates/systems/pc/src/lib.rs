@@ -9,6 +9,7 @@ mod apm; // Advanced Power Management (INT 15h AH=53h)
 mod bios;
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
+mod bios_mouse; // PS/2 mouse BIOS (INT 15h AH=C2h, IRQ 12)
 mod bios_tables; // Tables in the ROM for newer systems, and entries for protected mode
 mod bus;
 mod cd_boot; // Starting from a CD-ROM
@@ -54,7 +55,7 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use bus::{AcceleratorType, ModemType, SoundCardType};
+pub use bus::{AcceleratorType, ModemType, MouseType, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
     create_hard_disk, translated_geometry, DiskImageError, MAX_HARD_DISK_MB, MIN_HARD_DISK_MB,
@@ -188,6 +189,7 @@ impl PcSystem {
         let mut bios = generate_minimal_bios(hardware);
         bios_tables::write(&mut bios, hardware, cpu, memory_kb);
         if hardware.modern_bios {
+            bios_mouse::write(&mut bios);
             // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
             let mut rom = bios_tables::video_rom();
             rom.resize(0x4_0000 - bios.len(), 0xFF);
@@ -302,6 +304,7 @@ impl PcSystem {
         next.set_accelerator(self.accelerator());
         next.set_internet(self.internet());
         next.set_modem(self.modem());
+        next.set_mouse_type(self.mouse_type());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_bios(&bios);
@@ -348,10 +351,13 @@ impl PcSystem {
 
     /// Handle keyboard input (called by GUI)
     /// Host mouse movement in mickeys (dy positive = down). Feeds both the
-    /// serial mouse on COM1 and the built-in INT 33h driver.
+    /// mouse of the machine and the built-in INT 33h driver.
     pub fn mouse_motion(&mut self, dx: i32, dy: i32) {
         let bus = self.cpu.bus_mut();
         if let Some(m) = bus.serial[0].mouse_mut() {
+            m.motion(dx, dy);
+        }
+        if let Some(m) = bus.kbc.aux_mut() {
             m.motion(dx, dy);
         }
         bus.mouse
@@ -364,11 +370,22 @@ impl PcSystem {
         if let Some(m) = bus.serial[0].mouse_mut() {
             m.buttons(left, right, middle);
         }
+        if let Some(m) = bus.kbc.aux_mut() {
+            m.buttons(left, right, middle);
+        }
         bus.mouse.update_buttons(mouse::MouseButtons {
             left,
             right,
             middle,
         });
+    }
+
+    /// Steps of the wheel of the host mouse, positive towards the user. Only a PS/2
+    /// mouse has one.
+    pub fn mouse_wheel(&mut self, steps: i32) {
+        if let Some(m) = self.cpu.bus_mut().kbc.aux_mut() {
+            m.wheel(steps);
+        }
     }
 
     /// Press a key given by its one-byte set 1 make code. 5Dh and 5Eh stand
@@ -469,6 +486,15 @@ impl PcSystem {
     /// Put in another sound card, or none
     pub fn set_sound_card(&mut self, card: SoundCardType) {
         self.cpu.bus_mut().set_sound_card(card);
+    }
+
+    pub fn mouse_type(&self) -> MouseType {
+        self.cpu.bus().mouse_type()
+    }
+
+    /// Connect another mouse
+    pub fn set_mouse_type(&mut self, mouse: MouseType) {
+        self.cpu.bus_mut().set_mouse_type(mouse);
     }
 
     /// The modem on COM2
@@ -1047,6 +1073,7 @@ impl System for PcSystem {
                 None
             };
 
+            let start = self.cpu.time_stamp();
             let mut cycles = 0;
             if pc_before.is_none() && !has_breakpoints {
                 cycles = self
@@ -1057,8 +1084,8 @@ impl System for PcSystem {
                 cycles = self.cpu.step();
             }
             let wait_cycles = self.cpu.bus_mut().take_wait_cycles(cpu_hz);
-            self.cpu.idle(wait_cycles);
             cycles += wait_cycles;
+            self.cpu.set_time_stamp(start.wrapping_add(cycles as u64));
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
 
@@ -1147,6 +1174,10 @@ impl System for PcSystem {
             MachineOption::new("modem", "Modem", self.modem())
                 .restarts()
                 .per_game(),
+            MachineOption::new("mouse", "Mouse", self.mouse_type())
+                .limited(MachineType::fits_mouse)
+                .restarts()
+                .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
                 .restarts()
                 .per_game(),
@@ -1194,6 +1225,7 @@ impl System for PcSystem {
         let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
         let mut modem = self.modem();
+        let mut mouse = self.mouse_type();
         let mut internet = self.internet();
         let mut priority = self.boot_priority();
         match id {
@@ -1210,6 +1242,7 @@ impl System for PcSystem {
                 video = parse(id, fitting("video_mode"))?;
                 accelerator = parse(id, fitting("accelerator"))?;
                 sound = parse(id, fitting("sound_card"))?;
+                mouse = parse(id, fitting("mouse"))?;
             }
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
@@ -1217,6 +1250,7 @@ impl System for PcSystem {
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
+            "mouse" => mouse = parse(id, value)?,
             "internet_safe_mode" => internet.safe_mode = parse(id, value)?,
             "internet_https_helper" => internet.https_helper = parse(id, value)?,
             "internet_small_pictures" => internet.small_pictures = parse(id, value)?,
@@ -1229,7 +1263,8 @@ impl System for PcSystem {
             && machine.fits_memory(memory.0)
             && machine.fits_video(video)
             && machine.fits_accelerator(accelerator)
-            && machine.fits_sound_card(sound))
+            && machine.fits_sound_card(sound)
+            && machine.fits_mouse(mouse))
         {
             return Err(OptionError::DoesNotFit {
                 id: id.into(),
@@ -1243,12 +1278,14 @@ impl System for PcSystem {
             || accelerator != self.accelerator()
             || sound != self.sound_card()
             || modem != self.modem()
+            || mouse != self.mouse_type()
             || priority != self.boot_priority()
         {
             self.set_boot_priority(priority);
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
             self.set_modem(modem);
+            self.set_mouse_type(mouse);
             self.rebuild(machine, cpu_model, memory.0, video);
         }
         Ok(())
@@ -3762,6 +3799,7 @@ mod freedos_regression {
                 "Voodoo2",
                 "SoundBlaster16",
                 "Sportster56K",
+                "Serial",
                 "HardDriveFirst",
                 "off",
                 "on",

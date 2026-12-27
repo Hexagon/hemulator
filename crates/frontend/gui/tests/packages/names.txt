@@ -45,6 +45,7 @@ default pc cpu_model Intel8086
 default pc machine_type Unrestricted
 default pc memory_kb 640
 default pc modem None
+default pc mouse Serial
 default pc sound_card None
 default pc video_mode CGA
 default pcengine backup on
@@ -421,6 +422,8 @@ option pc memory_kb 8192
 option pc modem None
 option pc modem Sportster28800
 option pc modem Sportster56K
+option pc mouse Ps2
+option pc mouse Serial
 option pc sound_card None
 option pc sound_card SoundBlaster16
 option pc video_mode CGA

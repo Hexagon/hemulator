@@ -8,13 +8,15 @@
 //!   sectors belong to the system, which gives them out through [`AtaHost`].
 //! - CD-ROM drives: packet commands, see [`atapi`].
 //!
-//! Data moves through the 16-bit data register (PIO). Commands take a short
-//! time, advanced by [`AtaChannel::advance`], and end with an interrupt.
+//! Data moves through the 16-bit data register (PIO), or with DMA if the channel
+//! has a controller for it, see [`bus_master`]. Commands take a short time,
+//! advanced by [`AtaChannel::advance`], and end with an interrupt.
 //!
 //! References: T10/X3T10 2008D ATA-3 (register set, protocols, IDENTIFY
 //! DEVICE); SFF-8020i ATA Packet Interface for CD-ROMs, revision 2.6.
 
 pub mod atapi;
+pub mod bus_master;
 
 use atapi::{Cdrom, Execution};
 
@@ -47,6 +49,13 @@ const REASON_TO_HOST: u8 = 0x02;
 
 /// Most sectors for READ/WRITE MULTIPLE
 const MAX_MULTIPLE: u8 = 16;
+
+/// Sectors that a drive has at a time for DMA
+const DMA_BLOCK: u8 = 16;
+/// Bytes of a CD that a drive has at a time for DMA
+const DMA_CHUNK: usize = 0x8000;
+/// Multiword DMA mode after a reset, as the BIOS sets it
+const DMA_MODE: u8 = 2;
 
 const COMMAND_NS: u64 = 20_000;
 const SECTOR_NS: u64 = 40_000;
@@ -124,6 +133,12 @@ struct Drive {
     multiple: u8,
     /// Most bytes of a part of a packet command's data
     chunk: usize,
+    /// The channel has a DMA controller
+    has_dma: bool,
+    /// Multiword DMA mode
+    dma_mode: u8,
+    /// The data of this command moves with DMA
+    is_dma: bool,
     /// Heads and sectors of the CHS translation
     heads: u8,
     sectors: u8,
@@ -136,6 +151,7 @@ pub struct AtaChannel {
     selected: usize,
     /// Device control: bit 1 = no interrupts, bit 2 = reset
     control: u8,
+    has_dma: bool,
 }
 
 impl Drive {
@@ -164,6 +180,7 @@ impl Drive {
         self.stop();
         self.irq = false;
         self.multiple = 0;
+        self.dma_mode = DMA_MODE;
         if let Kind::Disk(g) = self.kind {
             self.heads = g.heads;
             self.sectors = g.sectors;
@@ -176,6 +193,7 @@ impl Drive {
         self.after = Work::None;
         self.pending = Work::None;
         self.left = 0;
+        self.is_dma = false;
     }
 
     fn wait(&mut self, work: Work, ns: u64) {
@@ -291,6 +309,19 @@ impl Drive {
                     self.next_write();
                 }
             }
+            // READ DMA, WRITE DMA
+            0xC8 | 0xC9 if self.has_dma => {
+                if self.start_sectors(g.total, DMA_BLOCK) {
+                    self.is_dma = true;
+                    self.wait(Work::ReadDisk, COMMAND_NS);
+                }
+            }
+            0xCA | 0xCB if self.has_dma => {
+                if self.start_sectors(g.total, DMA_BLOCK) {
+                    self.is_dma = true;
+                    self.next_write();
+                }
+            }
             // READ VERIFY, SEEK
             0x40 | 0x41 => {
                 if self.start_sectors(g.total, 1) {
@@ -345,6 +376,11 @@ impl Drive {
                 (0x02 | 0x82 | 0x55 | 0xAA | 0x66 | 0xCC, _) | (0x03, 0x00..=0x0C) => {
                     self.wait(Work::Complete, COMMAND_NS)
                 }
+                // Multiword DMA modes
+                (0x03, 0x20..=0x22) if self.has_dma => {
+                    self.dma_mode = self.count & 7;
+                    self.wait(Work::Complete, COMMAND_NS)
+                }
                 _ => self.fail(ABRT),
             },
             _ => self.fail(ABRT),
@@ -364,12 +400,16 @@ impl Drive {
                     0 | 0xFFFF => 0xFFFE,
                     n => (n & !1).max(2) as usize,
                 };
+                if self.has_dma && self.features & 1 != 0 {
+                    self.is_dma = true;
+                    self.chunk = DMA_CHUNK;
+                }
                 self.count = REASON_COMMAND;
                 self.buffer = vec![0; atapi::PACKET_SIZE];
                 self.transfer(true, Work::Packet);
             }
             0xA1 => {
-                self.buffer = identify_cdrom();
+                self.buffer = self.identify_cdrom();
                 // Some drivers use one routine for this and for packets
                 self.set_byte_count(self.buffer.len());
                 self.transfer(false, Work::None);
@@ -403,6 +443,7 @@ impl Drive {
                 };
                 self.wait(Work::PacketData, ns.max(5_000));
             }
+            Work::Complete => self.wait(Work::Complete, 0),
             work => {
                 let sectors = (self.buffer.len() / SECTOR) as u64;
                 self.wait(work, sectors.max(1) * SECTOR_NS);
@@ -425,15 +466,14 @@ impl Drive {
                 self.left -= n;
                 self.set_sector_address(self.next - 1);
                 self.count = self.left as u8;
-                self.transfer(
-                    false,
-                    if self.left == 0 {
-                        Work::None
-                    } else {
-                        Work::ReadDisk
-                    },
-                );
-                self.irq = true;
+                let after = match (self.left, self.is_dma) {
+                    (0, false) => Work::None,
+                    // The interrupt comes when the data has been moved
+                    (0, true) => Work::Complete,
+                    _ => Work::ReadDisk,
+                };
+                self.transfer(false, after);
+                self.irq = !self.is_dma;
             }
             Work::WriteDisk => {
                 if !host.write_sectors(number, self.next, &self.buffer) {
@@ -449,7 +489,7 @@ impl Drive {
                 } else {
                     self.next_write();
                 }
-                self.irq = true;
+                self.irq = self.left == 0 || !self.is_dma;
             }
             Work::Packet => {
                 let packet = std::mem::take(&mut self.buffer);
@@ -485,7 +525,7 @@ impl Drive {
                         self.count = REASON_TO_HOST;
                         self.buffer = data;
                         self.transfer(false, Work::PacketData);
-                        self.irq = true;
+                        self.irq = !self.is_dma;
                     }
                     Err(key) => self.packet_end(Some(key)),
                 }
@@ -495,7 +535,7 @@ impl Drive {
                 self.count = 0;
                 self.buffer = vec![0; size];
                 self.transfer(true, Work::PacketWrite);
-                self.irq = true;
+                self.irq = !self.is_dma;
             }
             Execution::Done => self.packet_end(None),
             Execution::Failed(key) => self.packet_end(Some(key)),
@@ -548,25 +588,39 @@ impl Drive {
         w[67] = 120;
         w[68] = 120;
         w[80] = 0x000E; // ATA-1 to ATA-3
+        self.identify_dma(&mut w);
         to_bytes(&w)
     }
-}
 
-fn identify_cdrom() -> Vec<u8> {
-    let mut w = [0u16; 256];
-    // CD-ROM, removable, DRQ within 50 us of PACKET, 12-byte packets
-    w[0] = 0x85C0;
-    put_text(&mut w[10..20], "HEMU0002");
-    put_text(&mut w[23..27], "1.0");
-    put_text(&mut w[27..47], "HEMULATOR CD-ROM");
-    w[49] = 0x0A00;
-    w[51] = 0x0200;
-    w[53] = 0x0002;
-    w[64] = 0x0003;
-    w[67] = 120;
-    w[68] = 120;
-    w[80] = 0x000E;
-    to_bytes(&w)
+    /// What drives say about DMA
+    fn identify_dma(&self, w: &mut [u16; 256]) {
+        if self.has_dma {
+            w[49] |= 0x0100;
+            w[53] |= 0x0002;
+            // Multiword modes 0 to 2, and the one that is set
+            w[63] = 0x0007 | 0x0100 << self.dma_mode;
+            w[65] = 120;
+            w[66] = 120;
+        }
+    }
+
+    fn identify_cdrom(&self) -> Vec<u8> {
+        let mut w = [0u16; 256];
+        // CD-ROM, removable, DRQ within 50 us of PACKET, 12-byte packets
+        w[0] = 0x85C0;
+        put_text(&mut w[10..20], "HEMU0002");
+        put_text(&mut w[23..27], "1.0");
+        put_text(&mut w[27..47], "HEMULATOR CD-ROM");
+        w[49] = 0x0A00;
+        w[51] = 0x0200;
+        w[53] = 0x0002;
+        w[64] = 0x0003;
+        w[67] = 120;
+        w[68] = 120;
+        w[80] = 0x000E;
+        self.identify_dma(&mut w);
+        to_bytes(&w)
+    }
 }
 
 /// Text in IDENTIFY data: the first character is in the high byte
@@ -586,10 +640,43 @@ impl AtaChannel {
         Self::default()
     }
 
+    /// Whether the channel has a DMA controller, which the drives then support
+    pub fn set_dma(&mut self, has_dma: bool) {
+        self.has_dma = has_dma;
+        for drive in &mut self.drives {
+            drive.has_dma = has_dma;
+        }
+    }
+
+    /// Whether the drive waits for the DMA controller: to move data to the memory
+    /// (true) or from it
+    pub fn dma_request(&self) -> Option<bool> {
+        let drive = self.drive();
+        (drive.is_dma && drive.status & DRQ != 0 && drive.after != Work::Packet)
+            .then_some(!drive.writing)
+    }
+
+    /// The next data that the DMA controller reads or fills, at most `limit` bytes.
+    /// [`Self::dma_moved`] follows.
+    fn dma_data(&mut self, limit: usize) -> &mut [u8] {
+        let drive = &mut self.drives[self.selected];
+        let end = drive.buffer.len().min(drive.at + limit);
+        &mut drive.buffer[drive.at..end]
+    }
+
+    fn dma_moved(&mut self, n: usize) {
+        let drive = &mut self.drives[self.selected];
+        drive.at += n;
+        if drive.at >= drive.buffer.len() {
+            drive.buffer_done();
+        }
+    }
+
     /// Connect a hard disk, or remove the drive
     pub fn set_disk(&mut self, drive: usize, geometry: Option<DiskGeometry>) {
         self.drives[drive] = Drive {
             kind: geometry.map_or(Kind::None, Kind::Disk),
+            has_dma: self.has_dma,
             ..Drive::default()
         };
         self.drives[drive].reset();
@@ -599,6 +686,7 @@ impl AtaChannel {
     pub fn set_cdrom(&mut self, drive: usize) {
         self.drives[drive] = Drive {
             kind: Kind::Cdrom(Box::default()),
+            has_dma: self.has_dma,
             ..Drive::default()
         };
         self.drives[drive].reset();
