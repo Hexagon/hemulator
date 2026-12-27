@@ -374,7 +374,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 
 **Help Menu:**
 - User Manual (F1) - Open this manual in the browser
-- Open Data Folder - The folder with settings, saved games and screenshots
+- Open Data Folder - The folder with settings, saved games, screenshots and printouts
 - About - Version information
 
 #### Keyboard Shortcuts

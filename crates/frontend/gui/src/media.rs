@@ -4,8 +4,10 @@
 use crate::save_state::{self, GameSaves};
 use crate::{archive, storage, EmulatorSystem, RuntimeState};
 use emu_core::disk_storage::DiskFile;
+use emu_core::printer::Document;
 use emu_core::System;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -52,6 +54,7 @@ impl MediaFiles {
             update.errors.extend(folder.errors);
             update.saved = true;
         }
+        update.log.extend(save_printouts(sys, false));
         update
     }
 }
@@ -365,7 +368,47 @@ pub fn flush_disk_images(
         let folder = save_folder(sys, runtime_state, true);
         log.extend(folder.messages.into_iter().chain(folder.errors));
     }
+    if only.is_none() {
+        log.extend(save_printouts(sys, true));
+    }
     log
+}
+
+/// Save what the printer of the PC has printed since the last call, each
+/// document in a file of its own. With `all`, also the one it is working on.
+fn save_printouts(sys: &mut EmulatorSystem, all: bool) -> Vec<String> {
+    let EmulatorSystem::PC(pc) = sys else {
+        return Vec::new();
+    };
+    let documents = pc.take_printed(all);
+    let folder = storage::data_dir().join("printouts").join("pc");
+    let saved = documents.iter().map(|document| {
+        let path = write_printout(&folder, document);
+        path.map_or_else(
+            |e| format!("Could not save what the PC printed: {e}"),
+            |path| format!("Printed to {}", path.display()),
+        )
+    });
+    saved.collect()
+}
+
+/// Write `document` to a new file with the time in its name
+fn write_printout(folder: &Path, document: &Document) -> std::io::Result<PathBuf> {
+    fs::create_dir_all(folder)?;
+    let time = chrono::Local::now().format("%Y%m%d%H%M%S");
+    let (extension, content) = document.file();
+    let mut number = 1;
+    loop {
+        let path = folder.join(format!("{time}-{number}.{extension}"));
+        match fs::File::create_new(&path) {
+            Ok(mut file) => {
+                file.write_all(&content)?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => number += 1,
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Write one medium to its file if the guest has changed it. One from an archive
@@ -431,6 +474,23 @@ fn autosave_media(sys: &mut EmulatorSystem, runtime_state: &mut RuntimeState) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_printout_gets_a_file_of_its_own() {
+        let name = format!("hemulator-printouts-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        let print = |bytes: &[u8]| {
+            let bytes = bytes.to_vec();
+            write_printout(&folder, &Document { bytes }).unwrap()
+        };
+        let files = [print(b"one\r\n"), print(b"two\r\n"), print(b"%!PS three")];
+        let contents = files.each_ref().map(|file| fs::read(file).unwrap());
+        assert_eq!(contents, [&b"one\n"[..], b"two\n", b"%!PS three"]);
+        let types = files.each_ref().map(|file| file.extension().unwrap());
+        assert_eq!(types, ["txt", "txt", "ps"]);
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn each_n64_controller_keeps_a_pak_for_each_game() {
