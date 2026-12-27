@@ -12,11 +12,21 @@ nav_order: 3
 
 - **Icons at the left edge**: open the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
 - **Side panel**: the media and the hardware of the machine, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width
-- **Tabs**: the picture, and the settings when they are open. Drag a tab to put it beside another one
+- **Tabs**: one for each [machine](#several-machines), and one for the settings when they are open. Drag a tab to put it beside another one
 - **Search** in the menu bar (Ctrl+Shift+P): finds commands, systems, filters and recent games
 - **Settings** (Ctrl+,): display, sound, input and window, with a search
 
 In fullscreen without menus only the picture is shown.
+
+### Several Machines
+
+Each game, project or system that you open gets a tab of its own. An empty tab is used first. **+** or Ctrl+T opens an empty one.
+
+- **The machine whose tab you clicked last** gets the keyboard, the mouse and the gamepads, and it is the one you hear. The side panel, the menus and the status bar are about it
+- **Side by side**: drag a tab to an edge of the picture. All machines that you can see run
+- **Hidden machines**: a console pauses when its tab is hidden, and a computer goes on without sound. Right-click the tab and choose **Run when hidden** to change that for one machine
+- **The same disk in two machines**: only the first one saves its changes. The other one can use the disk, and a message says that its changes are not saved
+- **The next start** opens the same machines in the same tabs. They are turned on again when you first look at them, and do not go on where they were: use [save states](save-states.md) for that. Turn it off with **Open the last machines at start** in the settings. A start with a game or a project on the command line opens only that one, and leaves the list as it was
 
 ## Inspector Panel
 
