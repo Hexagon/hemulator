@@ -4,7 +4,7 @@ use crate::display_filter::DisplayFilter;
 use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
-use emu_core::options::MachineOption;
+use emu_core::options::{machine_model, MachineOption};
 use emu_pc::FloppyFormat;
 use std::collections::BTreeMap;
 
@@ -170,7 +170,8 @@ pub struct MountPoint {
 }
 
 /// A check box for a switch, and a list for everything else
-fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String) {
+/// `machine` is the model of the machine, which limits the choices.
+fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machine: Option<&str>) {
     if let Some(mut on) = option.switch() {
         if ui.checkbox(&mut on, option.label).changed() {
             // The choices of a switch are off and on.
@@ -182,7 +183,7 @@ fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String) {
     egui::ComboBox::from_id_salt(("machine_option", option.id))
         .selected_text(option.label_of(value))
         .show_ui(ui, |ui| {
-            for choice in &option.choices {
+            for choice in option.choices.iter().filter(|c| c.fits(machine)) {
                 ui.selectable_value(value, choice.value.clone(), &choice.label);
             }
         });
@@ -488,6 +489,32 @@ impl PropertyPane {
         self.preset_filter = Some(preset.filter);
     }
 
+    /// The model of the machine that is chosen now
+    fn chosen_model(&self) -> Option<String> {
+        let model = machine_model(&self.machine_options)?;
+        self.chosen_value(model.id).map(String::from)
+    }
+
+    /// Replace parts that the chosen model cannot have by the nearest it can.
+    fn fit_choices(&mut self) {
+        let model = self.chosen_model();
+        let mut fitting = Vec::new();
+        for option in &self.machine_options {
+            let chosen = self.machine_choices.get(option.id);
+            let value = option.fitting(chosen.unwrap_or(&option.value), model.as_deref());
+            fitting.push((
+                option.id,
+                (value != option.value).then(|| value.to_string()),
+            ));
+        }
+        for (id, value) in fitting {
+            match value {
+                Some(value) => self.machine_choices.insert(id, value),
+                None => self.machine_choices.remove(id),
+            };
+        }
+    }
+
     fn render_presets(&mut self, ui: &mut Ui) {
         if self.presets.is_empty() || self.machine_options.is_empty() {
             return;
@@ -526,11 +553,12 @@ impl PropertyPane {
         self.render_presets(ui);
         let mut changed = Vec::new();
         let mut filter = None;
+        let model = self.chosen_model();
         for option in &self.machine_options {
             let picked = self.machine_choices.get(option.id);
             let mut value = picked.unwrap_or(&option.value).clone();
             let before = value.clone();
-            render_option(ui, option, &mut value);
+            render_option(ui, option, &mut value, model.as_deref());
             if value == before {
                 continue;
             }
@@ -541,6 +569,9 @@ impl PropertyPane {
             } else {
                 self.machine_choices.insert(option.id, value);
             }
+        }
+        if self.chosen_model() != model {
+            self.fit_choices();
         }
         if !self.machine_choices.is_empty() {
             ui.add_space(3.0);
@@ -824,6 +855,30 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| pane.render_machine(ui));
         output.textures_delta.clear();
         pane.take_action()
+    }
+
+    #[test]
+    fn parts_follow_the_type_of_the_machine() {
+        let mut pc = emu_pc::PcSystem::new();
+        for (id, value) in [("cpu_model", "Intel80486"), ("memory_kb", "8192")] {
+            pc.set_machine_option(id, value).unwrap();
+        }
+        let mut pane = PropertyPane::new();
+        pane.machine_options = pc.machine_options();
+        let pick = |pane: &mut PropertyPane, value: &str| {
+            pane.machine_choices
+                .insert("machine_type", value.to_string());
+            pane.fit_choices();
+        };
+        pick(&mut pane, "Xt");
+        let chosen = |pane: &PropertyPane, id| pane.chosen_value(id).unwrap().to_string();
+        assert_eq!(chosen(&pane, "cpu_model"), "Intel80188");
+        assert_eq!(chosen(&pane, "memory_kb"), "640");
+        // What the machine has already is no change.
+        assert_eq!(pane.machine_choices.len(), 3);
+        pick(&mut pane, "Unrestricted");
+        assert_eq!(chosen(&pane, "machine_type"), "Unrestricted");
+        assert!(!pane.machine_choices.contains_key("machine_type"));
     }
 
     #[test]

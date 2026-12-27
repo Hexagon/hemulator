@@ -42,6 +42,7 @@ default nes audio_filter Off
 default pc accelerator None
 default pc boot_priority FloppyFirst
 default pc cpu_model Intel8086
+default pc machine_type Unrestricted
 default pc memory_kb 640
 default pc modem None
 default pc sound_card None
@@ -400,6 +401,11 @@ option pc cpu_model Intel8086
 option pc cpu_model Intel8088
 option pc cpu_model IntelPentium
 option pc cpu_model IntelPentiumMMX
+option pc machine_type At
+option pc machine_type Pci486
+option pc machine_type PciPentium
+option pc machine_type Unrestricted
+option pc machine_type Xt
 option pc memory_kb 1024
 option pc memory_kb 131072
 option pc memory_kb 16384

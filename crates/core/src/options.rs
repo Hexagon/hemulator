@@ -26,6 +26,10 @@ pub struct MachineOption {
     pub restarts: bool,
     /// It depends on the game, so the next game starts without it.
     pub per_game: bool,
+    /// It is the model of the machine, which decides what the other options can
+    /// be. It is set before them, and a file with a value that is not known is
+    /// not opened: the machine would be another one.
+    pub defines_machine: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,6 +37,19 @@ pub struct Choice {
     /// Stored in files, so it must not change
     pub value: String,
     pub label: String,
+    /// The machines that can have it: values of the option that
+    /// [`defines_machine`](MachineOption::defines_machine). All if `None`.
+    pub machines: Option<Vec<String>>,
+}
+
+impl Choice {
+    /// Whether the machine can have it. `None` is a system without models.
+    pub fn fits(&self, machine: Option<&str>) -> bool {
+        match (&self.machines, machine) {
+            (Some(machines), Some(machine)) => machines.iter().any(|m| m == machine),
+            _ => true,
+        }
+    }
 }
 
 /// A type whose values are the choices of an option
@@ -93,6 +110,7 @@ impl MachineOption {
         let choice = |choice: T| Choice {
             value: choice.value(),
             label: choice.label(),
+            machines: None,
         };
         Self {
             id,
@@ -101,7 +119,40 @@ impl MachineOption {
             value: value.value(),
             restarts: false,
             per_game: false,
+            defines_machine: false,
         }
+    }
+
+    /// The other options depend on this one.
+    pub fn defines_machine(self) -> Self {
+        Self {
+            defines_machine: true,
+            ..self
+        }
+    }
+
+    /// Only offer what the machine can have. `M` is the option that
+    /// [`defines_machine`](Self::defines_machine), and `T` is this one.
+    pub fn limited<M: OptionValue, T: OptionValue>(mut self, fits: impl Fn(M, T) -> bool) -> Self {
+        for choice in &mut self.choices {
+            let Some(value) = T::from_value(&choice.value) else {
+                continue;
+            };
+            let machines = M::choices().into_iter().filter(|m| fits(*m, value));
+            choice.machines = Some(machines.map(M::value).collect());
+        }
+        self
+    }
+
+    /// `value` if the machine can have it, or else the nearest one in the list
+    pub fn fitting<'a>(&'a self, value: &'a str, machine: Option<&str>) -> &'a str {
+        let Some(wanted) = self.choices.iter().position(|c| c.value == value) else {
+            return value;
+        };
+        let choices = self.choices.iter().enumerate();
+        let fitting = choices.filter(|(_, choice)| choice.fits(machine));
+        let nearest = fitting.min_by_key(|(i, _)| i.abs_diff(wanted));
+        nearest.map_or(value, |(_, choice)| &choice.value)
     }
 
     pub fn restarts(self) -> Self {
@@ -141,11 +192,24 @@ impl MachineOption {
     }
 }
 
+/// The option that is the model of the machine, if there is one
+pub fn machine_model(options: &[MachineOption]) -> Option<&MachineOption> {
+    options.iter().find(|option| option.defines_machine)
+}
+
 /// [`System::set_machine_option`](crate::System::set_machine_option) did nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OptionError {
     UnknownOption(String),
-    UnknownValue { id: String, value: String },
+    UnknownValue {
+        id: String,
+        value: String,
+    },
+    /// The model of the machine cannot have it.
+    DoesNotFit {
+        id: String,
+        value: String,
+    },
 }
 
 impl fmt::Display for OptionError {
@@ -153,6 +217,9 @@ impl fmt::Display for OptionError {
         match self {
             Self::UnknownOption(id) => write!(f, "this system has no option {id}"),
             Self::UnknownValue { id, value } => write!(f, "{id} cannot be {value}"),
+            Self::DoesNotFit { id, value } => {
+                write!(f, "{id} cannot be {value} in this type of machine")
+            }
         }
     }
 }
@@ -220,6 +287,54 @@ mod tests {
     fn a_value_that_is_not_offered_is_shown() {
         let option = MachineOption::new("pad", "Pad", Pad::Large(9));
         assert_eq!(option.choices.last().unwrap().value, "Large(9)");
+    }
+
+    #[test]
+    fn a_machine_limits_the_choices() {
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Model {
+            Any,
+            Old,
+            New,
+        }
+        impl OptionValue for Model {
+            fn choices() -> Vec<Self> {
+                vec![Self::Any, Self::Old, Self::New]
+            }
+            fn label(self) -> String {
+                self.value()
+            }
+        }
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        struct Memory(u32);
+        impl OptionValue for Memory {
+            fn choices() -> Vec<Self> {
+                [16, 64, 128, 256].map(Self).into()
+            }
+            fn label(self) -> String {
+                self.value()
+            }
+            fn value(self) -> String {
+                self.0.to_string()
+            }
+            fn from_value(value: &str) -> Option<Self> {
+                value.parse().ok().map(Self)
+            }
+        }
+        let fits = |model, Memory(size): Memory| match model {
+            Model::Any => true,
+            Model::Old => size <= 64,
+            Model::New => size >= 128,
+        };
+        // An unusual size from a file is limited too.
+        let option = MachineOption::new("memory", "Memory", Memory(500)).limited(fits);
+        let fitting = |value, machine| option.fitting(value, machine);
+        assert_eq!(fitting("500", Some("Any")), "500");
+        assert_eq!(fitting("500", Some("Old")), "64");
+        assert_eq!(fitting("16", Some("Old")), "16");
+        assert_eq!(fitting("16", Some("New")), "128");
+        assert_eq!(fitting("500", None), "500");
+        assert!(!option.choices[0].fits(Some("New")));
     }
 
     #[test]

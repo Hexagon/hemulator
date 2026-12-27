@@ -3,6 +3,7 @@
 //! This provides boot functionality for the PC system.
 //! The BIOS sets up the system and attempts to boot from disk.
 
+use crate::machine::Hardware;
 use emu_core::cpu_8086::CpuModel;
 
 pub use boot_priority::BootPriority;
@@ -234,39 +235,18 @@ mod boot_priority {
 /// NOTE: INT 21h (DOS API) is NOT provided by BIOS - DOS installs it during boot
 ///
 /// # Arguments
-/// * `cpu_model` - CPU model to determine system architecture (PC/XT/AT/PS2)
+/// * `hardware` - the motherboard that it is for
 ///
 /// Size: 64KB (standard BIOS size)
-pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
+pub fn generate_minimal_bios(hardware: &Hardware) -> Vec<u8> {
     let mut bios = vec![0x00; 0x10000]; // 64KB of zeros
 
-    // Determine system model byte and feature byte based on CPU model
-    // Standard PC Architecture Models:
-    // 0xFF = Original PC (8088)
-    // 0xFE = PC/XT (8088)
-    // 0xFC = PC/AT (80286+)
-    // 0xF8 = PS/2 Model 80 (80386+)
-    let (model_byte, feature_byte_1) = match cpu_model {
-        CpuModel::Intel8086 | CpuModel::Intel8088 => {
-            // PC/XT: No RTC, no 2nd PIC, basic system
-            (0xFE, 0x00)
-        }
-        CpuModel::Intel80186 | CpuModel::Intel80188 => {
-            // XT-compatible: Same as PC/XT
-            (0xFE, 0x00)
-        }
-        CpuModel::Intel80286 => {
-            // AT: Has RTC, 2nd PIC, keyboard intercept
-            // Feature byte 1: 0x70
-            //   bit 6: 2nd 8259 installed (1)
-            //   bit 5: Real-time clock installed (1)
-            //   bit 4: INT 15h/AH=4Fh keyboard intercept (1)
-            (0xFC, 0x70)
-        }
-        _ => {
-            // 386+ (PS/2 Model 80 or AT-compatible): Same features as AT
-            (0xF8, 0x70)
-        }
+    let [model_byte, submodel_byte] = hardware.model;
+    // Bit 6: second 8259, bit 5: real-time clock, bit 4: INT 15h AH=4Fh is
+    // called for every key
+    let feature_byte_1 = match model_byte {
+        0xFE => 0x00, // An 8086 class machine
+        _ => 0x70,
     };
 
     // Default handler for unused interrupt vectors: a lone IRET at
@@ -337,7 +317,7 @@ pub fn generate_minimal_bios(cpu_model: CpuModel) -> Vec<u8> {
         0x08,
         0x00,           // WORD: Number of bytes following (8 bytes)
         model_byte,     // BYTE: Model (adapts to CPU: 0xFE=XT, 0xFC=AT, 0xF8=PS/2)
-        0x00,           // BYTE: Submodel (00h)
+        submodel_byte,  // BYTE: Submodel
         0x01,           // BYTE: BIOS revision level (01h)
         feature_byte_1, // BYTE: Feature byte 1 (0x00 for XT, 0x70 for AT+)
         //   For AT+ (0x70):
@@ -791,6 +771,13 @@ pub fn update_post_screen_mounts(
     }
 }
 
+/// The BIOS of an unrestricted machine
+#[cfg(test)]
+pub(crate) fn bios_for(cpu_model: CpuModel) -> Vec<u8> {
+    let machine = crate::machine::MachineType::Unrestricted;
+    generate_minimal_bios(&machine.hardware(cpu_model))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -798,7 +785,7 @@ mod tests {
     #[test]
     fn test_bios_generation() {
         // Test with default 8086 CPU (should be XT)
-        let bios = generate_minimal_bios(CpuModel::Intel8086);
+        let bios = bios_for(CpuModel::Intel8086);
 
         // Check size
         assert_eq!(bios.len(), 0x10000);
@@ -818,7 +805,7 @@ mod tests {
 
     #[test]
     fn test_bios_date_signature() {
-        let bios = generate_minimal_bios(CpuModel::Intel8086);
+        let bios = bios_for(CpuModel::Intel8086);
 
         let date_offset = 0xFFF5;
         let date = &bios[date_offset..date_offset + 8];
@@ -828,28 +815,28 @@ mod tests {
     #[test]
     fn test_bios_model_byte_matches_cpu() {
         // Test XT model (8086/8088)
-        let bios_8086 = generate_minimal_bios(CpuModel::Intel8086);
+        let bios_8086 = bios_for(CpuModel::Intel8086);
         assert_eq!(bios_8086[0xFFFE], 0xFE); // PC XT
         assert_eq!(bios_8086[0xE002], 0xFE); // System config table model byte
         assert_eq!(bios_8086[0xE005], 0x00); // Feature byte 1 (no AT features)
 
-        let bios_8088 = generate_minimal_bios(CpuModel::Intel8088);
+        let bios_8088 = bios_for(CpuModel::Intel8088);
         assert_eq!(bios_8088[0xFFFE], 0xFE); // PC XT
         assert_eq!(bios_8088[0xE005], 0x00); // Feature byte 1 (no AT features)
 
         // Test AT model (286)
-        let bios_286 = generate_minimal_bios(CpuModel::Intel80286);
+        let bios_286 = bios_for(CpuModel::Intel80286);
         assert_eq!(bios_286[0xFFFE], 0xFC); // PC AT
         assert_eq!(bios_286[0xE002], 0xFC); // System config table model byte
         assert_eq!(bios_286[0xE005], 0x70); // Feature byte 1 (AT features: RTC, 2nd PIC, kbd intercept)
 
         // Test PS/2 model (386+)
-        let bios_386 = generate_minimal_bios(CpuModel::Intel80386);
+        let bios_386 = bios_for(CpuModel::Intel80386);
         assert_eq!(bios_386[0xFFFE], 0xF8); // PS/2 Model 80
         assert_eq!(bios_386[0xE002], 0xF8); // System config table model byte
         assert_eq!(bios_386[0xE005], 0x70); // Feature byte 1 (AT features)
 
-        let bios_486 = generate_minimal_bios(CpuModel::Intel80486);
+        let bios_486 = bios_for(CpuModel::Intel80486);
         assert_eq!(bios_486[0xFFFE], 0xF8); // PS/2 Model 80
         assert_eq!(bios_486[0xE005], 0x70); // Feature byte 1 (AT features)
     }
@@ -858,7 +845,7 @@ mod tests {
     fn test_bios_sets_up_int1eh_vector() {
         // Test that BIOS initialization code sets up INT 1Eh vector
         // INT 1Eh should point to the Disk Parameter Table (DPT) at F000:0250
-        let bios = generate_minimal_bios(CpuModel::Intel8086);
+        let bios = bios_for(CpuModel::Intel8086);
 
         // The BIOS initialization code should write to memory addresses 0x78-0x7B
         // to set up the INT 1Eh vector. Let's verify the instruction sequence exists.

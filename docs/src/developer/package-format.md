@@ -55,6 +55,12 @@ Name.hemupack
 | `project` | File name of the project |
 | `left_out` | Files that mounts lead to but that are not in the package, for the user to add |
 
+Names in `requires`:
+
+| Name | Meaning |
+| --- | --- |
+| `machine-type` | The machine is of a type that decides its hardware, such as `machine_type` of the PC. A reader that does not know the setting would build another machine |
+
 ## Rules for Names
 
 - Relative to the package, with `/` between folders. No empty parts, `.` or `..`
@@ -74,7 +80,7 @@ Name.hemupack
 
 Packages come from strangers, so a reader checks all of this before it writes anything:
 
-1. It knows the `format`, everything in `requires`, the version of the project and the system
+1. It knows the `format`, everything in `requires`, the version of the project, the system and the type of the machine
 2. The project exists, and so does everything that its mounts lead to, by the rules above. A mount that leads out of the package is refused, not ignored: it could give a stranger's machine a folder of the user as a disk
 3. No file is a symbolic link, there are at most 100,000 files, and they are at most 16 GB when unpacked
 
@@ -87,7 +93,7 @@ Hemulator sets the limits in point 3. Only the project and the files it leads to
 These rules keep it:
 
 - **The layout is general.** Nothing in it is about a system. A new system, a machine with other drives or an image format with several files is only other names in the project and other files beside it
-- **What a reader must know is in `requires`.** When something is added that an older version would misread or lose, it gets a name, and the packages that use it list the name. All other packages still open in older versions. No names exist yet
+- **What a reader must know is in `requires`.** When something is added that an older version would misread or lose, it gets a name, and the packages that use it list the name. All other packages still open in older versions
 - **What a reader does not know, it ignores**: other fields in `hemupack.json` and in the project, and files that nothing refers to
 - **The state of a machine is a file with a mount.** What a machine keeps when it is off, such as the settings of its firmware, is a file like a disk
 - **Names are kept.** Systems, mounts, settings and their values are known by the names they had, also after they get new ones

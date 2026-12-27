@@ -13,6 +13,7 @@ use crate::cpu::BDA_HARD_DRIVE_COUNT;
 use crate::disk::DiskController;
 use crate::dpmi::DpmiDriver;
 use crate::keyboard::Keyboard;
+use crate::machine::{Hardware, MachineType};
 use crate::mouse::Mouse;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
@@ -22,7 +23,7 @@ use crate::xms::XmsDriver;
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
-use emu_core::cpu_8086::Memory8086;
+use emu_core::cpu_8086::{CpuModel, Memory8086};
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
@@ -302,6 +303,9 @@ pub struct PcBus {
     cd_floppy: Option<Vec<u8>>,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
+    machine: MachineType,
+    /// What is on the motherboard, for the processor that is in it
+    hardware: Hardware,
     /// Address bits that the CPU has lines for
     pub(crate) address_mask: u32,
     /// What was written to port 61h (bit 0 = speaker gate, bit 1 = speaker data)
@@ -450,6 +454,8 @@ impl PcBus {
             cd_started: None,
             cd_floppy: None,
             pit,
+            machine: MachineType::default(),
+            hardware: MachineType::default().hardware(CpuModel::default()),
             address_mask: 0xF_FFFF,
             port61: 0,
             mouse: Mouse::new(),
@@ -537,6 +543,21 @@ impl PcBus {
     }
 
     /// Give the machine a PCI bus with its devices, or none
+    pub fn machine(&self) -> MachineType {
+        self.machine
+    }
+
+    pub fn hardware(&self) -> &Hardware {
+        &self.hardware
+    }
+
+    /// Build the machine on another motherboard, before it is turned on
+    pub fn set_machine(&mut self, machine: MachineType, cpu: CpuModel) {
+        self.machine = machine;
+        self.hardware = machine.hardware(cpu);
+        self.set_pci(self.hardware.pci);
+    }
+
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
         let devices = || crate::pci::devices(self.video_adapter_type, card);
@@ -683,12 +704,17 @@ impl PcBus {
     /// Propagate device interrupt outputs to the PIC inputs
     pub fn update_irq_lines(&mut self) {
         self.pic.set_irq(1, self.kbc.irq1());
-        self.pic.set_irq(8, self.rtc.irq());
-        self.pic.set_irq(12, self.kbc.irq12());
+        self.pic.set_irq(6, self.fdc.irq());
         for port in &self.serial {
             self.pic.set_irq(port.irq, port.irq_line());
         }
-        self.pic.set_irq(6, self.fdc.irq());
+        if !self.hardware.at_chips {
+            // The other lines are not in the slots, and nothing else is there.
+            self.pic.set_irq(2, !self.cga_active() && self.vga.irq());
+            return;
+        }
+        self.pic.set_irq(8, self.rtc.irq());
+        self.pic.set_irq(12, self.kbc.irq12());
         for (channel, irq) in self.ata.iter().zip([14, 15]) {
             self.pic.set_irq(irq, channel.irq());
         }
@@ -1092,6 +1118,9 @@ impl PcBus {
 
     /// How the PC can start from the disc in the CD-ROM drive
     pub fn cd_boot(&self) -> Option<CdBoot> {
+        if !self.hardware.bios_extensions {
+            return None;
+        }
         CdBoot::find(self.cd_drive().disc()?)
     }
 
@@ -1601,6 +1630,25 @@ impl PcBus {
         }
     }
 
+    /// Port C of the 8255 of the XT: half of the switches on the motherboard, and
+    /// the timer channel of the speaker
+    fn xt_port_62(&self) -> u8 {
+        // Bit 0: start as usual, bit 1: no coprocessor (the XT has none here),
+        // bits 2-3: all four banks of memory
+        const FIRST: u8 = 0b1101;
+        let video = if self.cga_active() { 0b10 } else { 0b00 };
+        // Two floppy drives, as in the equipment word
+        let second = 0b0100 | video;
+        let switches = if self.port61 & 0x08 == 0 {
+            FIRST
+        } else {
+            second
+        };
+        let timer = self.pit.speaker_output();
+        let speaker = timer && self.port61 & 0x02 != 0;
+        switches | (speaker as u8) << 4 | (timer as u8) << 5
+    }
+
     /// Read from an I/O port
     ///
     /// # I/O Port Map
@@ -1672,6 +1720,9 @@ impl PcBus {
             return v;
         }
         let value = match port {
+            _ if !self.hardware.has_port(port) => 0xFF,
+            0x61 if !self.hardware.at_chips => self.port61,
+            0x62 if !self.hardware.at_chips => self.xt_port_62(),
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
             0xC0..=0xDF => self.dma[1].read(((port - 0xC0) >> 1) as u8),
@@ -1783,6 +1834,7 @@ impl PcBus {
             return;
         }
         match port {
+            _ if !self.hardware.has_port(port) => {}
             // DMA controllers and page registers
             0x00..=0x0F => self.write_dma(0, port as u8, val),
             0x200..=0x207 => self.game_port.write(),
@@ -1822,6 +1874,8 @@ impl PcBus {
                 self.pit.set_speaker_gate(val & 0x01 != 0);
                 self.pit.set_speaker_data(val & 0x02 != 0);
             }
+            // An input of the 8255
+            0x60 if !self.hardware.at_chips => {}
             // Port 0x60 - Keyboard controller data (keyboard command or
             // parameter of a controller command)
             0x60 => {

@@ -1095,7 +1095,7 @@ mod tests {
         let mut bus = PcBus::new();
         bus.set_video_adapter_type(adapter);
         let model = emu_core::cpu_8086::CpuModel::Intel80286;
-        bus.load_bios(&crate::bios::generate_minimal_bios(model));
+        bus.load_bios(&crate::bios::bios_for(model));
         let mut cpu = PcCpu::with_model(bus, model);
         cpu.set_interrupt_vector(0x1F, 0xF000, FONT_8X8_OFFSET + 0x400);
         call(&mut cpu, mode as u32, 0, 0, 0);

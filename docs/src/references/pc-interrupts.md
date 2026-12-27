@@ -234,7 +234,7 @@ Floppy drives need time to start: on an error, reset with 00h and try again, at 
 
 **CHS to LBA**: `LBA = (cylinder × heads + head) × sectors per track + sector − 1`. Sectors count from 1, cylinders and heads from 0.
 
-**Hemulator**: all of the above except 09h-11h and 4Bh, for floppies and two hard disks (80h and 81h). 05h succeeds for floppies but does not erase anything.
+**Hemulator**: all of the above except 09h-11h and 4Bh, for floppies and two hard disks (80h and 81h). 05h succeeds for floppies but does not erase anything. The machine types XT and AT have no functions from 41h.
 
 ## INT 14h - Serial Port
 
@@ -291,7 +291,7 @@ DX is the port (0 = COM1).
 
 An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 2 = reserved).
 
-**Hemulator**: 24h, 4Fh, 84h, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h needs a 386 or later. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
+**Hemulator**: 24h, 4Fh, 84h, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h needs a 386 or later. The machine type XT has none of them, and AT not E801h and E820h: they answer AH = 86h with CF set. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
 
 ## INT 16h - Keyboard
 
@@ -318,7 +318,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 | 1 | Left Shift held | Left Alt held |
 | 0 | Right Shift held | Left Ctrl held |
 
-**Hemulator**: all of the above. 03h is accepted, but the repeat rate is that of the host.
+**Hemulator**: all of the above, but only 00h-02h with the machine type XT. 03h is accepted, but the repeat rate is that of the host.
 
 ## INT 17h, 18h and 19h - Printer and Boot
 
@@ -346,7 +346,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 
 A day has 1,573,040 (1800B0h) ticks.
 
-**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on the 486 and later. Earlier machines answer that there is no PCI bus.
+**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on machines with PCI. Others answer that there is no PCI bus. The machine type XT has only 00h and 01h, and returns from the rest with nothing changed.
 
 ## INT 20h-2Fh - DOS
 
@@ -692,7 +692,7 @@ The byte at F000:FFFE identifies the type of machine:
 | F9h | PC Convertible |
 | F8h | PS/2 Model 70 and 80 |
 
-**Hemulator** reports FEh for 8086 to 80188, FCh for the 80286, and F8h for the 80386 and later.
+**Hemulator** reports FEh for the machine type XT and FCh for the others. An unrestricted machine reports FEh for 8086 to 80188, FCh for the 80286, and F8h for the 80386 and later.
 
 ## Related Pages
 

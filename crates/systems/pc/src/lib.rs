@@ -18,6 +18,9 @@ mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod font; // Fonts of the video adapters
 mod keyboard;
+mod machine; // Types of machines: what is on the motherboard and in the BIOS
+#[cfg(test)]
+mod machine_tests;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod pci; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
@@ -59,6 +62,7 @@ pub use emu_core::floppy::{
     create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
 };
 pub use keyboard::*;
+pub use machine::MachineType;
 pub use shared_folder::SyncReport; // Export keyboard scancodes for GUI integration
 
 #[derive(Debug, Error)]
@@ -174,19 +178,30 @@ impl PcSystem {
         memory_kb: u32,
         video_adapter: VideoAdapterType,
     ) -> Self {
+        let machine = MachineType::Unrestricted;
+        Self::with_machine(machine, cpu_model, memory_kb, video_adapter)
+    }
+
+    /// Create a new PC system of a certain type. The parts have to fit it.
+    pub fn with_machine(
+        machine: MachineType,
+        cpu_model: CpuModel,
+        memory_kb: u32,
+        video_adapter: VideoAdapterType,
+    ) -> Self {
         let mut bus = PcBus::with_memory_kb(memory_kb);
 
         bus.set_video_adapter_type(video_adapter);
 
-        // Load minimal BIOS (pass CPU model for architecture-appropriate BIOS)
-        let bios = generate_minimal_bios(cpu_model);
+        // The BIOS of this motherboard
+        let bios = generate_minimal_bios(&machine.hardware(cpu_model));
         bus.load_bios(&bios);
 
         // Write BIOS POST screen to video RAM with actual CPU model and memory
         let cpu_speed_mhz = Self::cpu_speed_for_model(cpu_model);
         bios::write_post_screen_to_vram(bus.vram_mut(), cpu_model, memory_kb, cpu_speed_mhz);
 
-        let cpu = PcCpu::with_model(bus, cpu_model);
+        let cpu = PcCpu::with_machine(bus, cpu_model, machine);
 
         Self {
             cpu,
@@ -243,12 +258,26 @@ impl PcSystem {
         256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
     ];
 
+    pub fn machine_type(&self) -> MachineType {
+        self.cpu.bus().machine()
+    }
+
     /// Rebuild the machine with another CPU, memory size and video adapter, as
-    /// when the owner of a real PC swaps parts and switches it on again. A BIOS
-    /// ROM, inserted media (with their unsaved changes), the sound card, the 3D
+    /// when the owner of a real PC swaps parts and switches it on again. The
+    /// motherboard, a BIOS ROM, inserted media (with their unsaved changes), the sound card, the 3D
     /// card, the modem and the boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
-        let mut next = PcSystem::with_config(cpu_model, memory_kb, video);
+        self.rebuild(self.machine_type(), cpu_model, memory_kb, video);
+    }
+
+    fn rebuild(
+        &mut self,
+        machine: MachineType,
+        cpu_model: CpuModel,
+        memory_kb: u32,
+        video: VideoAdapterType,
+    ) {
+        let mut next = PcSystem::with_machine(machine, cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
         next.set_accelerator(self.accelerator());
         next.set_internet(self.internet());
@@ -797,13 +826,17 @@ impl System for PcSystem {
             C::lle("Video", self.video_adapter().name()),
             C::lle(
                 "Chipset",
-                if self.cpu.bus().pci.is_some() {
-                    "PIC, PIT, DMA, FDC, KBC, RTC, PCI"
-                } else {
-                    "PIC, PIT, DMA, FDC, KBC, RTC"
+                match self.cpu.bus().hardware() {
+                    hardware if hardware.pci => "PIC, PIT, DMA, FDC, KBC, RTC, PCI",
+                    hardware if hardware.at_chips => "PIC, PIT, DMA, FDC, KBC, RTC",
+                    _ => "PIC, PIT, DMA, FDC, PPI",
                 },
             ),
-            C::lle("Drives", "IDE hard disk, ATAPI CD-ROM"),
+            if self.machine_type() == MachineType::Xt {
+                C::hle("Drives", "Floppy and hard disks").with_note("hard disks through the BIOS")
+            } else {
+                C::lle("Drives", "IDE hard disk, ATAPI CD-ROM")
+            },
             C::lle("Game port", "Two joysticks"),
             if self.custom_bios.is_some() {
                 C::lle("BIOS", "PC BIOS").with_note("real ROM")
@@ -1057,19 +1090,28 @@ impl System for PcSystem {
     fn machine_options(&self) -> Vec<MachineOption> {
         // The whole machine belongs to one installation.
         let mut options = vec![
+            MachineOption::new("machine_type", "Machine type", self.machine_type())
+                .defines_machine()
+                .restarts()
+                .per_game(),
             MachineOption::new("cpu_model", "CPU", self.cpu_model())
+                .limited(MachineType::fits_cpu)
                 .restarts()
                 .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
+                .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
                 .restarts()
                 .per_game(),
             MachineOption::new("video_mode", "Video adapter", self.video_adapter())
+                .limited(MachineType::fits_video)
                 .restarts()
                 .per_game(),
             MachineOption::new("accelerator", "3D card", self.accelerator())
+                .limited(MachineType::fits_accelerator)
                 .restarts()
                 .per_game(),
             MachineOption::new("sound_card", "Sound card", self.sound_card())
+                .limited(MachineType::fits_sound_card)
                 .restarts()
                 .per_game(),
             MachineOption::new("modem", "Modem", self.modem())
@@ -1115,6 +1157,7 @@ impl System for PcSystem {
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        let mut machine = self.machine_type();
         let mut cpu_model = self.cpu_model();
         let mut memory = MemorySize(self.memory_kb());
         let mut video = self.video_adapter();
@@ -1124,6 +1167,20 @@ impl System for PcSystem {
         let mut internet = self.internet();
         let mut priority = self.boot_priority();
         match id {
+            "machine_type" => {
+                machine = parse(id, value)?;
+                // Parts that do not fit are replaced by the nearest that do.
+                let options = self.machine_options();
+                let fitting = |id| {
+                    let option = options.iter().find(|option| option.id == id);
+                    option.map_or("", |o| o.fitting(&o.value, Some(&machine.value())))
+                };
+                cpu_model = parse(id, fitting("cpu_model"))?;
+                memory = parse(id, fitting("memory_kb"))?;
+                video = parse(id, fitting("video_mode"))?;
+                accelerator = parse(id, fitting("accelerator"))?;
+                sound = parse(id, fitting("sound_card"))?;
+            }
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
@@ -1138,9 +1195,21 @@ impl System for PcSystem {
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
+        if !(machine.fits_cpu(cpu_model)
+            && machine.fits_memory(memory.0)
+            && machine.fits_video(video)
+            && machine.fits_accelerator(accelerator)
+            && machine.fits_sound_card(sound))
+        {
+            return Err(OptionError::DoesNotFit {
+                id: id.into(),
+                value: value.into(),
+            });
+        }
         self.set_internet(internet);
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
+            || machine != self.machine_type()
             || accelerator != self.accelerator()
             || sound != self.sound_card()
             || modem != self.modem()
@@ -1150,7 +1219,7 @@ impl System for PcSystem {
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
             self.set_modem(modem);
-            self.reconfigure(cpu_model, memory.0, video);
+            self.rebuild(machine, cpu_model, memory.0, video);
         }
         Ok(())
     }
@@ -1282,9 +1351,7 @@ impl System for PcSystem {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "BIOS" => {
-                // Reload default BIOS with current CPU model
-                let cpu_model = self.cpu.model();
-                let bios = generate_minimal_bios(cpu_model);
+                let bios = generate_minimal_bios(self.cpu.bus().hardware());
                 self.cpu.bus_mut().load_bios(&bios);
                 self.custom_bios = None;
                 Ok(())
@@ -3410,7 +3477,7 @@ mod freedos_regression {
         "workbench/images/x86boot.img",
     ];
 
-    fn screen_text(sys: &PcSystem) -> String {
+    pub(crate) fn screen_text(sys: &PcSystem) -> String {
         let bus = sys.cpu.bus();
         // VGA text: characters in plane 0 (odd/even), else the flat buffer
         let cell = |i: usize| {
@@ -3494,7 +3561,7 @@ mod freedos_regression {
     }
 
     /// Type ASCII text (lowercase letters, digits, space, '.', '>', '\r')
-    fn type_text(sys: &mut PcSystem, text: &str) {
+    pub(crate) fn type_text(sys: &mut PcSystem, text: &str) {
         const ROW1: &[u8] = b"qwertyuiop";
         const ROW2: &[u8] = b"asdfghjkl";
         const ROW3: &[u8] = b"zxcvbnm";
@@ -3657,6 +3724,7 @@ mod freedos_regression {
         assert_eq!(
             values,
             [
+                "Unrestricted",
                 "Intel80486",
                 "16384",
                 "VGA",

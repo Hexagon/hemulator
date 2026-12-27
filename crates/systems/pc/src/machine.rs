@@ -1,0 +1,236 @@
+//! The type of the machine, which is its motherboard.
+//!
+//! It decides which chips there are, which parts fit, and what the BIOS offers.
+//! Everything that differs between the types is in this file: the bus, the BIOS
+//! and the list of settings ask [`Hardware`] and [`MachineType`], and never look
+//! at the processor to guess what kind of machine it is in.
+//!
+//! What a type is, is a promise to the systems that are installed on it. A new
+//! chipset or BIOS that an operating system can see is a new type, not a change
+//! of an old one.
+//!
+//! # References
+//! - IBM Personal Computer XT Technical Reference (6936808), April 1983
+//! - IBM Personal Computer AT Technical Reference (6139362), September 1985
+
+use crate::bus::{AcceleratorType, SoundCardType, VideoAdapterType};
+use emu_core::cpu_8086::CpuModel;
+use emu_core::options::OptionValue;
+
+/// The names of the variants are stored in projects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MachineType {
+    /// Any processor with any parts, as every PC was before there were types.
+    /// Projects from that time depend on it.
+    #[default]
+    Unrestricted,
+    /// IBM PC/XT: 8-bit bus, one interrupt controller, no clock
+    Xt,
+    /// IBM PC/AT and its successors with an ISA bus
+    At,
+    /// 486 with PCI
+    Pci486,
+    /// Pentium with PCI
+    PciPentium,
+}
+
+impl OptionValue for MachineType {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        self.name().into()
+    }
+}
+
+/// What is on the motherboard, and what its BIOS knows
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hardware {
+    /// The chips of the AT: second interrupt and DMA controllers, 8042 keyboard
+    /// controller and clock with CMOS memory. Their BIOS services come with
+    /// them. Without, there is the 8255 of the XT.
+    pub at_chips: bool,
+    /// Port 92h: reset and the A20 gate without the keyboard controller
+    pub port_92: bool,
+    pub pci: bool,
+    /// Extended INT 13h, starting from a CD, and INT 15h E801h and E820h
+    pub bios_extensions: bool,
+    /// Model and submodel in the BIOS
+    pub model: [u8; 2],
+}
+
+const PC_XT: u8 = 0xFE;
+const PC_AT: u8 = 0xFC;
+const PS2_MODEL_80: u8 = 0xF8;
+
+impl Hardware {
+    /// Whether a chip of the motherboard can answer at the port. Others than
+    /// those that some machines lack are always there.
+    pub fn has_port(&self, port: u16) -> bool {
+        match port {
+            // The 8255 of the XT is at 60h-63h, in place of the 8042.
+            0x62 | 0x63 => !self.at_chips,
+            0x64 | 0x70 | 0x71 | 0xA0 | 0xA1 | 0xC0..=0xDF | 0xF0 | 0xF1 => self.at_chips,
+            0x92 => self.port_92,
+            0x4D0 | 0x4D1 | 0xCF8..=0xCFF => self.pci,
+            _ => true,
+        }
+    }
+}
+
+impl MachineType {
+    pub const ALL: [Self; 5] = [
+        Self::Unrestricted,
+        Self::Xt,
+        Self::At,
+        Self::Pci486,
+        Self::PciPentium,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Unrestricted => "Unrestricted",
+            Self::Xt => "XT",
+            Self::At => "AT",
+            Self::Pci486 => "486 with PCI",
+            Self::PciPentium => "Pentium with PCI",
+        }
+    }
+
+    /// The motherboard with a processor, which only matters to
+    /// [`Self::Unrestricted`]
+    pub fn hardware(self, cpu: CpuModel) -> Hardware {
+        let pci_board = Hardware {
+            at_chips: true,
+            port_92: true,
+            pci: true,
+            bios_extensions: true,
+            // As the AT with 512 KB of 1985, which AT compatible machines give
+            model: [PC_AT, 0x01],
+        };
+        match self {
+            Self::Unrestricted => Hardware {
+                pci: fits_pci_board(cpu),
+                model: match cpu {
+                    _ if is_8086_class(cpu) => [PC_XT, 0],
+                    CpuModel::Intel80286 => [PC_AT, 0],
+                    _ => [PS2_MODEL_80, 0],
+                },
+                ..pci_board
+            },
+            Self::Xt => Hardware {
+                at_chips: false,
+                port_92: false,
+                pci: false,
+                bios_extensions: false,
+                model: [PC_XT, 0],
+            },
+            Self::At => Hardware {
+                port_92: false,
+                pci: false,
+                bios_extensions: false,
+                ..pci_board
+            },
+            Self::Pci486 | Self::PciPentium => pci_board,
+        }
+    }
+
+    pub fn fits_cpu(self, cpu: CpuModel) -> bool {
+        let is_pentium = cpu.supports_pentium_instructions();
+        match self {
+            Self::Unrestricted => true,
+            Self::Xt => is_8086_class(cpu),
+            Self::At => matches!(cpu, CpuModel::Intel80286 | CpuModel::Intel80386),
+            Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
+            Self::PciPentium => is_pentium,
+        }
+    }
+
+    pub fn fits_memory(self, kb: u32) -> bool {
+        const MB: u32 = 1024;
+        match self {
+            Self::Unrestricted => true,
+            Self::Xt => kb <= 640,
+            // The 286 and the DMA controllers reach no more.
+            Self::At => (512..=16 * MB).contains(&kb),
+            Self::Pci486 => (MB..=64 * MB).contains(&kb),
+            Self::PciPentium => (8 * MB..=128 * MB).contains(&kb),
+        }
+    }
+
+    pub fn fits_video(self, adapter: VideoAdapterType) -> bool {
+        use VideoAdapterType::*;
+        match self {
+            Self::Unrestricted => true,
+            // The SVGA adapter is a PCI card.
+            Self::Xt | Self::At => adapter != Svga,
+            Self::Pci486 => adapter != Cga,
+            Self::PciPentium => matches!(adapter, Vga | Svga),
+        }
+    }
+
+    pub fn fits_accelerator(self, card: AcceleratorType) -> bool {
+        // The cards are for PCI.
+        card == AcceleratorType::None || !matches!(self, Self::Xt | Self::At)
+    }
+
+    pub fn fits_sound_card(self, card: SoundCardType) -> bool {
+        // The Sound Blaster 16 needs a slot with 16 bits.
+        card == SoundCardType::None || self != Self::Xt
+    }
+}
+
+/// Processors with the 20 address lines of the 8086
+fn is_8086_class(cpu: CpuModel) -> bool {
+    cpu.address_lines() == 20
+}
+
+fn fits_pci_board(cpu: CpuModel) -> bool {
+    cpu.supports_80486_instructions()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Installed systems depend on this. A changed line breaks them.
+    #[test]
+    fn unrestricted_machines_stay_as_they_were() {
+        for cpu in CpuModel::ALL {
+            let hardware = MachineType::Unrestricted.hardware(cpu);
+            let (pci, model) = match cpu {
+                CpuModel::Intel8086
+                | CpuModel::Intel8088
+                | CpuModel::Intel80186
+                | CpuModel::Intel80188 => (false, 0xFE),
+                CpuModel::Intel80286 => (false, 0xFC),
+                CpuModel::Intel80386 => (false, 0xF8),
+                _ => (true, 0xF8),
+            };
+            let before = Hardware {
+                at_chips: true,
+                port_92: true,
+                pci,
+                bios_extensions: true,
+                model: [model, 0],
+            };
+            assert_eq!(hardware, before, "{cpu:?}");
+        }
+    }
+
+    #[test]
+    fn every_type_has_parts() {
+        for machine in MachineType::ALL {
+            assert!(CpuModel::ALL.iter().any(|c| machine.fits_cpu(*c)));
+            assert!(VideoAdapterType::ALL.iter().any(|v| machine.fits_video(*v)));
+            let sizes = crate::PcSystem::MEMORY_SIZES_KB;
+            assert!(sizes.iter().any(|kb| machine.fits_memory(*kb)));
+        }
+        // Every processor has a type of its own.
+        for cpu in CpuModel::ALL {
+            let types = MachineType::ALL.iter().filter(|m| m.fits_cpu(cpu));
+            assert_eq!(types.count(), 2, "{cpu:?}");
+        }
+    }
+}

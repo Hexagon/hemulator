@@ -27,7 +27,7 @@ nav_order: 18
 
 | Preset | Hardware | Hard disk | Screen filter |
 |--------|----------|-----------|---------------|
-| **IBM XT** | 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
+| **IBM XT** | XT: 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
 | **DOS gaming** | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
 | **Windows 3.1** | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
 | **Windows 95** | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
@@ -79,7 +79,23 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the processor, memory, video adapter, 3D card, sound card, modem and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+
+### Machine Type
+
+The machine type is the motherboard. It decides which parts fit, which chips there are and what the built-in BIOS can do, so that old programs find an old PC, and new systems a new one.
+
+| Machine type | Processor | Memory | Video | Also |
+|---|---|---|---|---|
+| **XT** | 8086 to 80188 | up to 640 KB | CGA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
+| **AT** | 80286, 80386 | 512 KB to 16 MB | CGA to VGA | Clock, IDE controller |
+| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs |
+| **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
+| **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
+
+- The other lists only show what fits. When you change the type, a part that does not fit is replaced by the nearest one that does
+- **Unrestricted** is how the PC was before there were machine types. Projects from then open with it, and nothing in them changes. Keep it for a PC with an installed system: with another type, Windows can ask for new drivers
+- With a BIOS of your own, the type only decides the hardware
 
 ### Processor
 
@@ -105,7 +121,7 @@ The picture is made line by line, so colors, modes and scrolling can change in t
 
 ### 3D Card
 
-Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a 486 or later, for the PCI bus.
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a machine type with PCI, or a 486 or later in an unrestricted machine.
 
 - **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
 - **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
@@ -148,13 +164,15 @@ The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulat
 
 ### PCI Bus
 
-The 486 and later models have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The machine types with PCI, and unrestricted machines from the 486, have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
-The 80286 and later models have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker, or through the mixer of the sound card.
+All machines from the 80286 have an IDE controller with the hard disk and an ATAPI CD-ROM drive. DOS needs a driver for the CD-ROM drive: any ATAPI driver in `CONFIG.SYS`, and `MSCDEX` in `AUTOEXEC.BAT`. Audio tracks are heard together with the PC speaker, or through the mixer of the sound card.
 
-To start the PC from a bootable CD, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. CDs that start as a hard disk are not supported.
+An XT uses its hard disks through the BIOS and has no CD-ROM drive.
+
+To start the PC from a bootable CD, which takes a machine type with PCI or an unrestricted machine, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. CDs that start as a hard disk are not supported.
 
 The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
 
@@ -187,10 +205,11 @@ The PC has no save states. A `.hemu` project file keeps the mounted disks and th
 }
 ```
 
-Only `version` and `system` are required. An unknown value is replaced by the default, and the status bar says so.
+Only `version` and `system` are required. An unknown value is replaced by the default, and the status bar says so. A project with an unknown machine type does not open, since an installed system could be damaged by another machine. A value that does not fit the machine type is not used.
 
 | Setting | Default | Values |
 |---------|---------|--------|
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |

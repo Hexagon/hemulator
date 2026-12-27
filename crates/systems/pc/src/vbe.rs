@@ -389,7 +389,7 @@ mod tests {
     fn machine() -> PcCpu {
         let mut bus = PcBus::new();
         bus.set_video_adapter_type(VideoAdapterType::Svga);
-        bus.load_bios(&crate::bios::generate_minimal_bios(CpuModel::Intel80486));
+        bus.load_bios(&crate::bios::bios_for(CpuModel::Intel80486));
         let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80486);
         cpu.cpu.es = (BUFFER >> 4) as u16;
         cpu
