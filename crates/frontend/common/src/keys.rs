@@ -69,6 +69,8 @@ pub enum Key {
     Space,
     Tab,
     Backspace,
+    PageUp,
+    PageDown,
     LeftShift,
     RightShift,
     LeftCtrl,
@@ -92,7 +94,7 @@ pub enum Key {
 
 impl Key {
     /// Every key, for capturing a key press when rebinding
-    pub const ALL: [Key; 74] = [
+    pub const ALL: [Key; 76] = [
         Key::F1,
         Key::F2,
         Key::F3,
@@ -150,6 +152,8 @@ impl Key {
         Key::Space,
         Key::Tab,
         Key::Backspace,
+        Key::PageUp,
+        Key::PageDown,
         Key::LeftShift,
         Key::RightShift,
         Key::LeftCtrl,
@@ -239,6 +243,8 @@ pub fn string_to_key(s: &str) -> Option<Key> {
         "Space" => Some(Key::Space),
         "Tab" => Some(Key::Tab),
         "Backspace" => Some(Key::Backspace),
+        "PageUp" => Some(Key::PageUp),
+        "PageDown" => Some(Key::PageDown),
         "LeftShift" => Some(Key::LeftShift),
         "RightShift" => Some(Key::RightShift),
         "LeftCtrl" => Some(Key::LeftCtrl),

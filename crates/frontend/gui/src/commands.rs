@@ -24,6 +24,15 @@ pub enum Command {
     ImportPackage,
     Exit,
 
+    /// An empty tab
+    NewTab,
+    /// Close the active machine
+    CloseMachine,
+    NextMachine,
+    PreviousMachine,
+    /// Whether the active machine goes on when its tab is not shown
+    ToggleRunHidden,
+
     Reset,
     Pause,
     Resume,
@@ -98,7 +107,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 28] = [
+pub static COMMANDS: [Entry; 33] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -148,6 +157,36 @@ pub static COMMANDS: [Entry; 28] = [
         "Display, sound, input and window",
     ),
     entry(Command::Exit, Needs::Nothing, "Exit", "Quit the emulator"),
+    entry(
+        Command::NewTab,
+        Needs::Nothing,
+        "New Tab",
+        "A tab for another machine",
+    ),
+    entry(
+        Command::CloseMachine,
+        Needs::Machine,
+        "Close Machine",
+        "Turn the machine off and close its tab",
+    ),
+    entry(
+        Command::NextMachine,
+        Needs::Nothing,
+        "Next Machine",
+        "Go to the tab of the next machine",
+    ),
+    entry(
+        Command::PreviousMachine,
+        Needs::Nothing,
+        "Previous Machine",
+        "Go to the tab of the previous machine",
+    ),
+    entry(
+        Command::ToggleRunHidden,
+        Needs::Machine,
+        "Run When Hidden",
+        "Let the machine go on, or wait, when its tab is not shown",
+    ),
     entry(
         Command::Reset,
         Needs::Machine,

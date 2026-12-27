@@ -281,6 +281,8 @@ impl MenuBar {
                     });
                 });
                 self.entry(ui, Command::NewPc);
+                self.entry(ui, Command::NewTab);
+                self.entry(ui, Command::CloseMachine);
 
                 ui.separator();
 

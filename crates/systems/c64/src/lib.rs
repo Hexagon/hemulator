@@ -239,20 +239,17 @@ impl C64System {
         }
     }
 
-    /// Take the ROMs of another machine.
-    pub fn take_roms(&mut self, other: &mut Self) {
+    /// Get the same ROMs as another machine.
+    pub fn copy_roms(&mut self, other: &Self) {
         let clock = self.model.parts().clock();
-        let old = other.hardware_mut();
+        let old = other.cpu.memory.hardware();
         let new = self.hardware_mut();
-        new.roms = std::mem::take(&mut old.roms);
+        new.roms = old.roms.clone();
         if new.roms.characters.is_empty() {
             new.roms.characters = vec![0; 0x1000];
         }
-        new.drive = old.drive.take().map(|mut drive| {
-            drive.eject();
-            drive.set_host_clock(clock);
-            drive
-        });
+        let drive = old.drive.as_ref();
+        new.drive = drive.map(|drive| Box::new(drive.another(clock)));
         self.power_cycle();
     }
 

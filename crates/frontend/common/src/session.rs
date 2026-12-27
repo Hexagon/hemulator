@@ -30,6 +30,8 @@ pub struct Session {
     pub runtime: RuntimeState,
     /// How many times as fast as the real machine it runs. It is paused at 0.
     pub speed: f64,
+    /// What the lines that it logs begin with, for when several machines run
+    pub label: String,
     /// Run as many frames as there is time for
     pub benchmark: bool,
     files: MediaFiles,
@@ -165,6 +167,7 @@ impl Session {
             rom_hash: None,
             runtime: RuntimeState::new(),
             speed: 1.0,
+            label: String::new(),
             benchmark: false,
             files: MediaFiles::new(),
             log: Vec::new(),
@@ -192,18 +195,47 @@ impl Session {
         settings: &Settings,
     ) -> Result<(PathBuf, String), String> {
         self.save_media();
+        // A machine that the user has just asked for has nothing to pass on.
+        let current = (self.loaded && system.is_none()).then_some((&self.sys, &self.runtime));
+        let game = Self::load_game(path, system, bios, current, settings)?;
+        Ok(self.start_game(game))
+    }
+
+    /// Start a game beside another machine, which passes on what it has of its own, such
+    /// as the ROMs of a C64.
+    pub fn open_game_like(
+        &mut self,
+        other: &Session,
+        path: &Path,
+        bios: Option<&Path>,
+        settings: &Settings,
+    ) -> Result<(PathBuf, String), String> {
+        let current = other.loaded.then_some((&other.sys, &other.runtime));
+        let game = Self::load_game(path, None, bios, current, settings)?;
+        Ok(self.start_game(game))
+    }
+
+    fn load_game(
+        path: &Path,
+        system: Option<SystemType>,
+        bios: Option<&Path>,
+        current: Option<(&EmulatorSystem, &RuntimeState)>,
+        settings: &Settings,
+    ) -> Result<loader::Loaded, String> {
         let request = Request {
             path,
             system,
-            // A machine that the user has just asked for has nothing to pass on.
-            current: (self.loaded && system.is_none()).then_some((&mut self.sys, &self.runtime)),
+            current,
             bios,
         };
-        let game = loader::load(request, settings)?;
+        loader::load(request, settings)
+    }
+
+    fn start_game(&mut self, game: loader::Loaded) -> (PathBuf, String) {
         let path = game.path.clone();
         let message = game.start(&mut self.sys, &mut self.runtime, &mut self.rom_hash);
         self.loaded = true;
-        Ok((path, message))
+        (path, message)
     }
 
     /// Start the machine of a project. After an error the last one goes on as before.
@@ -360,6 +392,22 @@ impl Session {
     pub fn load_state(&mut self, slot: u8) -> Result<String, String> {
         let hash = self.rom_hash.as_deref();
         slots::load_state_from_slot(&mut self.sys, hash, &self.runtime, slot)
+    }
+
+    /// Name of its project, game or disk. Empty without any.
+    pub fn title(&self) -> String {
+        let project = self.runtime.current_project_path.as_deref();
+        let rank = |id: &str| {
+            let disks = ["HardDrive", "FloppyA"].iter().position(|disk| *disk == id);
+            project::game_mount(id).or(disks.map(|rank| 100 + rank))
+        };
+        let mounts = self.runtime.current_mounts.iter();
+        let main = mounts
+            .filter_map(|(id, file)| Some((rank(id)?, Path::new(file))))
+            .min();
+        let file = project.or(main.map(|(_, file)| file));
+        let name = file.and_then(Path::file_stem).unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     /// Whether there is anything to run

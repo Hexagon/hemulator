@@ -5,7 +5,7 @@ use emu_frontend::rom_detect::SystemType;
 use emu_frontend::settings::{Panels, ScalingMode, Settings, SidePanel};
 use emu_frontend::Session;
 use emu_gui::commands::Command;
-use emu_gui::egui_ui::{EguiApp, Tab};
+use emu_gui::egui_ui::{EguiApp, MachineView, Tab};
 use emu_gui::snapshot::Snapshot;
 
 /// Draw the window twice, since some parts get their size from the first time.
@@ -107,6 +107,39 @@ fn the_views_of_the_window_are_drawn() {
     check(&mut app, "Import Package...");
     app.set_system_loaded(true, "NES");
     check(&mut app, "Export as Package...");
+}
+
+#[test]
+fn each_machine_has_a_tab() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    app.set_system_loaded(true, "NES");
+    app.machine().title = "First".to_string();
+    let mut second = MachineView::new(1);
+    second.loaded = true;
+    second.system_name = "PC".to_string();
+    second.is_computer = true;
+    app.add_machine(second);
+    let texts = draw(&ctx, &mut app);
+    assert!(texts.contains("First") && texts.contains("PC"), "{texts}");
+    assert_eq!(app.chosen_machine(), Some(1));
+    let hidden = app.machine_of(0).unwrap();
+    assert!(!hidden.visible && !hidden.runs_hidden());
+    let shown = app.machine_of(1).unwrap();
+    assert!(shown.visible && shown.runs_hidden());
+
+    // Another tab, such as the settings, leaves the machine active.
+    app.tab_manager.active_machine = 1;
+    app.tab_manager.show_tab(Tab::Settings);
+    draw(&ctx, &mut app);
+    assert_eq!(app.chosen_machine(), Some(1));
+    app.show_next_machine(false);
+    assert_eq!(app.chosen_machine(), Some(0));
+    assert!(!app.show_empty_tab());
+
+    app.close_machine();
+    assert_eq!(app.take_closed(), [1]);
+    assert_eq!(app.chosen_machine(), Some(0));
 }
 
 #[test]

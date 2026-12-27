@@ -532,7 +532,9 @@ fn render_log_tab(ui: &mut Ui) {
                         };
 
                         ui.horizontal(|ui| {
-                            ui.colored_label(color, format!("[{:?}]", msg.category));
+                            if let Some(category) = msg.category {
+                                ui.colored_label(color, format!("[{category:?}]"));
+                            }
                             ui.label(&msg.message);
                         });
                     }
@@ -547,7 +549,10 @@ fn render_log_tab(ui: &mut Ui) {
                         // Build a formatted string of all log messages
                         let log_text = messages
                             .iter()
-                            .map(|msg| format!("[{:?}] {}", msg.category, msg.message))
+                            .map(|msg| match msg.category {
+                                Some(category) => format!("[{category:?}] {}", msg.message),
+                                None => msg.message.clone(),
+                            })
                             .collect::<Vec<_>>()
                             .join("\n");
                         ui.ctx().copy_text(log_text);

@@ -3,13 +3,14 @@ pub mod commands;
 mod crash;
 pub mod egui_ui;
 pub mod input_mapper;
+mod machines;
 pub mod screen;
 pub mod shortcuts;
 pub mod snapshot;
 mod system_adapter;
 pub mod window_backend;
 
-use egui_ui::{EguiApp, Tab};
+use egui_ui::{EguiApp, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
     archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
@@ -18,8 +19,9 @@ use emu_frontend::{
     session::{Mounted, Stop},
     settings,
     slots::*,
-    storage, EmulatorSystem, Runner, Session,
+    storage, EmulatorSystem, Session,
 };
+use machines::Machine;
 use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
@@ -839,22 +841,29 @@ fn create_disk_from_cli(format: &str) -> Result<(emu_pc::NewHardDisk, String), S
 }
 
 fn update_tab_mount_info(egui_app: &mut EguiApp, session: &Session) {
-    egui_app
-        .tab_manager
-        .update_mount_info(snapshot::mounts(session));
+    let mounts = snapshot::mounts(session);
+    let view = egui_app.machine();
+    view.mounts.clone_from(&mounts);
+    view.title = session.title();
+    view.is_computer = session.sys.has_keyboard();
+    egui_app.tab_manager.update_mount_info(mounts);
 }
 
-/// Show a machine that has just been started.
-fn show_new_machine(egui_app: &mut EguiApp, session: &Session, message: String) {
+/// Show a machine that has just been started in the active tab.
+fn show_new_machine(egui_app: &mut EguiApp, session: &Session) {
+    // The last picture of the previous system
+    egui_app.machine().screen.clear();
+    show_machine(egui_app, session);
+}
+
+/// Show another machine in the panels.
+fn show_machine(egui_app: &mut EguiApp, session: &Session) {
     let name = session.sys.display_name();
     egui_app.tab_manager.clear_debug_state();
-    // The last picture of the previous system
-    egui_app.screen.clear();
     egui_app.property_pane.reset_choices();
     egui_app.property_pane.system_name = name.to_string();
-    egui_app.status_bar.set_message(message);
     // At once, so that the start page knows if a cartridge is needed
-    egui_app.set_system_loaded(true, name);
+    egui_app.set_system_loaded(session.loaded, name);
     update_tab_mount_info(egui_app, session);
 }
 
@@ -1105,7 +1114,7 @@ fn show_stop(message: String, app: &mut EguiApp) {
 fn step_one_frame(session: &mut Session, app: &mut EguiApp) {
     match session.step() {
         Ok((picture, pixel_aspect, stop)) => {
-            app.screen.show(picture, pixel_aspect);
+            app.machine().screen.show(picture, pixel_aspect);
             app.status_bar.set_message(match stop {
                 Some(stop) => format!("Stopped at {stop}"),
                 None => "Stepped one frame".to_string(),
@@ -1657,19 +1666,22 @@ fn main() {
     }
 
     let audio = audio_out::AudioQueue::new();
-    let audio_queue = audio.clone();
     audio.set_volume(if settings.muted { 0 } else { settings.volume });
     let _stream = open_audio(&audio);
     crash::show_messages();
 
     session.benchmark = cli_args.benchmark;
-    let runner = Runner::start(session, move |system, samples, frames| {
-        audio_queue.push_frame_samples(samples, frames, audio_out::system_gain(system));
-    });
-    let runner = runner.unwrap_or_else(|e| {
-        eprintln!("Failed to start a thread for the machine: {e}");
-        std::process::exit(1);
-    });
+    update_tab_mount_info(&mut egui_app, &session);
+    let start_machine = |id, session| {
+        Machine::start(id, session, &audio).unwrap_or_else(|e| {
+            eprintln!("Failed to start a thread for the machine: {e}");
+            std::process::exit(1);
+        })
+    };
+    let mut machines = vec![start_machine(0, session)];
+    machines[0].activate();
+    let mut active = 0; // Its id
+    let mut next_id = 1;
 
     let mut last_frame = Instant::now();
     let mut idle = frame_pacing::Idle::default();
@@ -1710,16 +1722,85 @@ fn main() {
     let mut imported_project = None;
 
     let mut stopped = false; // By an error
+    let mut add_tab = false;
+    // To be put in a tab of its own
+    let mut new_machine: Option<Session> = None;
 
     // Main event loop with egui
     loop {
+        for id in egui_app.take_closed() {
+            if let Some(place) = machines.iter().position(|machine| machine.id == id) {
+                for line in machines.remove(place).runner.close() {
+                    egui_app.tab_manager.add_log(line);
+                }
+            }
+        }
+        if machines.is_empty() || std::mem::take(&mut add_tab) && !egui_app.show_empty_tab() {
+            new_machine = Some(Session::new());
+        }
+        let is_new = new_machine.is_some();
+        if let Some(session) = new_machine.take() {
+            let mut view = MachineView::new(next_id);
+            view.loaded = session.loaded;
+            machines.push(start_machine(next_id, session));
+            egui_app.add_machine(view);
+            next_id += 1;
+        }
+
+        let chosen = egui_app.chosen_machine().unwrap_or(active);
+        if chosen != active {
+            // Its tab can be behind another when the active one has been closed.
+            egui_app.dock_layout.show_tab(Tab::Machine(chosen));
+            if let Some(old) = machines.iter_mut().find(|machine| machine.id == active) {
+                old.speed = settings.emulation_speed;
+                old.resume_speed = resume_speed;
+                old.save_slots_of = egui_app.menu_bar.save_slots_of.take();
+                old.deactivate();
+            }
+            egui_app.put_inspector_away();
+            egui_app.tab_manager.active_machine = chosen;
+            active = chosen;
+            let new = machines.iter_mut().find(|machine| machine.id == active);
+            let new = new.expect("each tab has a machine");
+            settings.emulation_speed = new.speed;
+            resume_speed = new.resume_speed;
+            let slots_of = new.save_slots_of.take();
+            egui_app.menu_bar.save_slots = slots_of.as_deref().map(slot_times);
+            egui_app.menu_bar.save_slots_of = slots_of;
+            new.activate();
+            let session = new.runner.lock();
+            show_machine(&mut egui_app, &session);
+            drop(session);
+            if !is_new {
+                // The last one was about another machine.
+                egui_app.status_bar.set_message(String::new());
+            }
+            egui_app.bring_inspector();
+            egui_app.input_dialog.open = false;
+            egui_app.archive_dialog.close();
+            egui_app.package_dialog.close();
+            egui_backend.set_mouse_captured(false);
+            fast_forward = false;
+            // All panels are to be brought up to date.
+            system_ran = false;
+            last_inspector_refresh = None;
+            egui_app.dock_layout.clear_system();
+        }
+        let mut others_run = false;
+        for machine in machines.iter_mut().filter(|machine| machine.id != active) {
+            others_run |= machine.follow(&mut egui_app);
+        }
+        let several = machines.len() > 1;
+
         // The machine stands still until the window is drawn.
+        let place = machines.iter().position(|machine| machine.id == active);
+        let runner = &machines[place.expect("each tab has a machine")].runner;
         let mut borrowed = runner.lock();
         let session = &mut *borrowed;
 
         let news = runner.news();
         if let Some((picture, pixel_aspect)) = news.picture {
-            egui_app.screen.show(picture, pixel_aspect);
+            egui_app.machine().screen.show(picture, pixel_aspect);
         }
         fps_window_emulated += news.frames;
         for line in news.log {
@@ -1750,7 +1831,7 @@ fn main() {
             egui_app
                 .tab_manager
                 .add_log(format!("Details are in {}", log.display()));
-            egui_app.screen.clear();
+            egui_app.machine().screen.clear();
             show_stop(crash, &mut egui_app);
             stopped = true;
         }
@@ -1973,11 +2054,20 @@ fn main() {
             egui_app.tab_manager.show_snapshot(snapshot);
         }
 
+        if should_update_gui {
+            let view = egui_app.machine();
+            view.title = session.title();
+            view.is_computer = session.sys.has_keyboard();
+            let label = if several { view.name() } else { "" };
+            if session.label != label {
+                session.label = label.to_string();
+            }
+        }
         // Update menu bar system loaded state before rendering UI
         egui_app.set_system_loaded(session.loaded, session.sys.display_name());
 
         // Render egui UI
-        egui_app.screen.square_pixels = settings.square_pixels;
+        egui_app.set_square_pixels(settings.square_pixels);
         // Without menus there is only the picture, unless there is none or it has
         // stopped for something that the user must see
         egui_app.picture_only = (cli_args.no_gui
@@ -1986,6 +2076,7 @@ fn main() {
             && session.sys.has_required_mounts()
             && !session.runtime.stopped;
         egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
+        add_tab |= egui_app.take_add_tab();
 
         // Input configuration dialog (edits the active input config)
         if egui_app.input_dialog.open {
@@ -2053,6 +2144,9 @@ fn main() {
         fast_forward &= egui_backend.is_key_down(shortcuts::FAST_FORWARD);
 
         // Handle menu actions
+        // An empty tab, or one where the machine still has nothing to run, is used for the
+        // next machine. Without the GUI there are no tabs.
+        let in_place = cli_args.no_gui || !session.loaded || !session.sys.has_required_mounts();
         let mut project_to_open = imported_project.take();
         let mut game_to_open = None;
         let mut file_to_mount = None;
@@ -2064,14 +2158,23 @@ fn main() {
                     egui_app.archive_dialog.close();
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
-                            session.start_system(system, &settings);
+                            if in_place {
+                                session.start_system(system, &settings);
+                            } else {
+                                let mut fresh = Session::new();
+                                fresh.start_system(system, &settings);
+                                new_machine = Some(fresh);
+                            }
                             let message = match system {
                                 SystemType::C64 => {
                                     "New C64: mount the KERNAL, BASIC and character ROM".to_string()
                                 }
                                 _ => format!("Created new {} system", system.name()),
                             };
-                            show_new_machine(&mut egui_app, session, message);
+                            if in_place {
+                                show_new_machine(&mut egui_app, session);
+                            }
+                            egui_app.status_bar.set_message(message);
                         }
                         None => egui_app
                             .status_bar
@@ -2294,10 +2397,11 @@ fn main() {
                 Command::Screenshot => {
                     // Take screenshot of current frame
                     if session.loaded {
-                        if egui_app.screen.frame().is_some() {
+                        if egui_app.machine().screen.frame().is_some() {
                             let system_name = egui_app.property_pane.system_name.replace(" ", "_");
                             let pixels_per_point = egui_backend.egui_ctx().pixels_per_point();
                             let picture = egui_app
+                                .machine()
                                 .screen
                                 .capture(egui_backend.gl(), pixels_per_point)
                                 .map_err(Into::into);
@@ -2462,6 +2566,19 @@ fn main() {
                         None => {}
                     }
                 }
+                Command::NewTab => add_tab = true,
+                Command::CloseMachine => egui_app.close_machine(),
+                Command::NextMachine | Command::PreviousMachine => {
+                    egui_app.show_next_machine(action == Command::PreviousMachine);
+                }
+                Command::ToggleRunHidden => {
+                    let view = egui_app.machine();
+                    let runs = !view.runs_hidden();
+                    view.runs_hidden = Some(runs);
+                    let does = if runs { "goes on" } else { "waits" };
+                    let message = format!("{} {does} when its tab is not shown", view.name());
+                    egui_app.status_bar.set_message(message);
+                }
                 Command::Exit => {
                     // Exit the application by breaking out of the main loop
                     break;
@@ -2556,24 +2673,58 @@ fn main() {
         }
         if let Some(path) = game_to_open {
             let bios = cli_args.bios_path.as_deref().map(Path::new);
-            match session.open_game(&path, None, bios, &settings) {
+            let opened = if in_place {
+                session.open_game(&path, None, bios, &settings)
+            } else {
+                let mut fresh = Session::new();
+                let opened = fresh.open_game_like(session, &path, bios, &settings);
+                opened.inspect(|_| new_machine = Some(fresh))
+            };
+            match opened {
                 Ok((path, message)) => {
                     settings.add_recent_file(path.to_string_lossy().into_owned());
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
                     egui_app.update_recent_files(settings.get_recent_files().to_vec());
-                    show_new_machine(&mut egui_app, session, message);
+                    if in_place {
+                        show_new_machine(&mut egui_app, session);
+                    }
+                    egui_app.status_bar.set_message(message);
                 }
                 Err(e) => egui_app.status_bar.set_error(e),
             }
         }
 
+        // A project that is open already is shown. Its disks cannot be used twice.
+        if let Some(path) = &project_to_open {
+            let path = hemu_project::absolute(path);
+            let mut others = machines.iter().filter(|machine| machine.id != active);
+            let open = others.find(|machine| machine.project.as_ref() == Some(&path));
+            if let Some(open) = open {
+                egui_app.dock_layout.show_tab(Tab::Machine(open.id));
+                project_to_open = None;
+            }
+        }
         if let Some(path) = project_to_open {
-            match session.open_project(&path, &settings) {
+            // The open one starts again.
+            let is_open = session.runtime.current_project_path.as_deref()
+                == Some(hemu_project::absolute(&path).as_path());
+            let in_place = in_place || is_open;
+            let opened = if in_place {
+                session.open_project(&path, &settings)
+            } else {
+                let mut fresh = Session::new();
+                let opened = fresh.open_project(&path, &settings);
+                opened.inspect(|_| new_machine = Some(fresh))
+            };
+            match opened {
                 Ok(opened) => {
-                    show_new_machine(&mut egui_app, session, String::new());
-                    let display = opened.display.as_ref();
+                    if in_place {
+                        show_new_machine(&mut egui_app, session);
+                    }
+                    // The window belongs to all machines when there are several.
+                    let display = opened.display.as_ref().filter(|_| in_place && !several);
                     if let Some(display) = display.filter(|_| !egui_backend.is_window_enlarged()) {
                         egui_backend.set_size(display.window_width, display.window_height);
                     }
@@ -2960,9 +3111,8 @@ fn main() {
             }
         }
 
-        egui_app
-            .screen
-            .set_filter(session.runtime.display_filter(&settings));
+        let filter = session.runtime.display_filter(&settings);
+        egui_app.machine().screen.set_filter(filter);
 
         stopped |= session.runtime.stopped;
         session.speed = if fast_forward && settings.emulation_speed > 0.0 {
@@ -3156,7 +3306,7 @@ fn main() {
         // End egui frame and render
         drop(borrowed);
         egui_backend.end_frame();
-        if let Some(problem) = egui_app.screen.take_problem() {
+        if let Some(problem) = egui_app.machine().screen.take_problem() {
             egui_app.tab_manager.add_log(problem.clone());
             egui_app.status_bar.set_error(problem);
         }
@@ -3196,11 +3346,15 @@ fn main() {
             // The machine has the computer to itself between the pictures.
             std::thread::sleep(frame_pacing::BENCHMARK_INTERVAL);
         } else {
-            if running {
+            if running || others_run {
                 idle.wake();
                 let (soonest, latest) = frame_pacing::wait_while_running(frame_dt);
                 std::thread::sleep(soonest);
-                runner.wait_for_picture(latest);
+                if running {
+                    runner.wait_for_picture(latest);
+                } else {
+                    std::thread::sleep(latest);
+                }
             } else {
                 let repaint_after = egui_backend.repaint_after();
                 if egui_backend.wait_for_event(idle.wait(frame_dt, repaint_after)) {
@@ -3212,8 +3366,10 @@ fn main() {
     }
 
     // Persist guest writes to mounted disk images before exiting.
-    for line in runner.close() {
-        println!("{}", line);
+    for machine in machines {
+        for line in machine.runner.close() {
+            println!("{}", line);
+        }
     }
     if cli_args.no_gui && stopped {
         std::process::exit(1);

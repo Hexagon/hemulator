@@ -4,16 +4,16 @@ use super::archive_dialog::ArchiveDialog;
 use super::command_palette::CommandPalette;
 use super::dock_layout::{DockLayout, InspectorTabViewer, MainTabViewer};
 use super::input_dialog::InputDialog;
+use super::machine_view::{MachineId, MachineView};
 use super::menu_bar::MenuBar;
 use super::new_pc_dialog::NewPcDialog;
 use super::package_dialog::PackageDialog;
 use super::property_pane::PropertyPane;
 use super::settings_tab::SettingsTab;
 use super::status_bar::StatusBarWidget;
-use super::tabs::TabManager;
+use super::tabs::{Tab, TabManager};
 use super::{side_bar, theme};
 use crate::commands::Command;
-use crate::screen::Screen;
 use crate::settings::{Panels, ScalingMode, SidePanel};
 use egui::{CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup};
 use egui_dock::DockArea;
@@ -43,8 +43,11 @@ pub struct EguiApp {
     side_panel: SidePanel,
     themed: bool,
 
-    /// Picture of the emulated system
-    pub screen: Screen,
+    machines: Vec<MachineView>,
+    /// Tabs that the user has closed
+    closed: Vec<MachineId>,
+    /// The user wants an empty tab
+    add_tab: bool,
 }
 
 impl EguiApp {
@@ -66,7 +69,104 @@ impl EguiApp {
             menu_called: false,
             side_panel: SidePanel::Hidden,
             themed: false,
-            screen: Screen::default(),
+            machines: vec![MachineView::new(0)],
+            closed: Vec::new(),
+            add_tab: false,
+        }
+    }
+
+    /// The machine that gets the input. There always is one, which can be an empty tab.
+    pub fn machine(&mut self) -> &mut MachineView {
+        let id = self.tab_manager.active_machine;
+        let place = self.machines.iter().position(|view| view.id == id);
+        &mut self.machines[place.unwrap_or(0)]
+    }
+
+    pub fn machine_of(&mut self, id: MachineId) -> Option<&mut MachineView> {
+        self.machines.iter_mut().find(|view| view.id == id)
+    }
+
+    /// Open a tab for a machine and go to it.
+    pub fn add_machine(&mut self, view: MachineView) {
+        let tab = Tab::Machine(view.id);
+        self.machines.push(view);
+        self.dock_layout.show_tab(tab);
+    }
+
+    /// Go to an empty tab, if there is one.
+    pub fn show_empty_tab(&mut self) -> bool {
+        let empty = self.machines.iter().find(|view| !view.loaded);
+        let tab = empty.map(|view| Tab::Machine(view.id));
+        tab.inspect(|tab| self.dock_layout.show_tab(*tab)).is_some()
+    }
+
+    /// Go to the next machine, or the last with `back`.
+    pub fn show_next_machine(&mut self, back: bool) {
+        let tabs = self.dock_layout.main_state.iter_all_tabs();
+        let ids: Vec<_> = tabs
+            .filter_map(|(_, tab)| match tab {
+                Tab::Machine(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let active = self.tab_manager.active_machine;
+        let place = ids.iter().position(|id| *id == active).unwrap_or(0);
+        let step = if back { ids.len() - 1 } else { 1 };
+        self.dock_layout
+            .show_tab(Tab::Machine(ids[(place + step) % ids.len()]));
+    }
+
+    /// Close the tab of the active machine.
+    pub fn close_machine(&mut self) {
+        let id = self.tab_manager.active_machine;
+        if let Some(place) = self.dock_layout.main_state.find_tab(&Tab::Machine(id)) {
+            self.dock_layout.main_state.remove_tab(place);
+        }
+        self.closed.push(id);
+    }
+
+    /// Machines whose tabs have been closed since the last call. They are gone from the
+    /// window.
+    pub fn take_closed(&mut self) -> Vec<MachineId> {
+        let closed = std::mem::take(&mut self.closed);
+        self.machines.retain(|view| !closed.contains(&view.id));
+        closed
+    }
+
+    /// Whether the user has asked for an empty tab since the last call
+    pub fn take_add_tab(&mut self) -> bool {
+        std::mem::take(&mut self.add_tab)
+    }
+
+    /// The machine that is to get the input: the one in the tab that has the focus, or
+    /// the last one while that is another tab
+    pub fn chosen_machine(&mut self) -> Option<MachineId> {
+        let active = self.tab_manager.active_machine;
+        let is_open = self.machines.iter().any(|view| view.id == active);
+        self.dock_layout
+            .focused_machine()
+            .or(is_open.then_some(active))
+            .or_else(|| self.dock_layout.first_machine())
+    }
+
+    /// Keep what is set in the inspector for the machine that is active until now.
+    pub fn put_inspector_away(&mut self) {
+        let id = self.tab_manager.active_machine;
+        if let Some(view) = self.machines.iter_mut().find(|view| view.id == id) {
+            self.tab_manager.swap_inspector(&mut view.inspector);
+        } else {
+            self.tab_manager.swap_inspector(&mut Default::default());
+        }
+    }
+
+    /// Bring back what was set for the machine that is active from now on.
+    pub fn bring_inspector(&mut self) {
+        self.put_inspector_away();
+    }
+
+    pub fn set_square_pixels(&mut self, square: bool) {
+        for view in &mut self.machines {
+            view.screen.square_pixels = square;
         }
     }
 
@@ -101,6 +201,11 @@ impl EguiApp {
         self.menu_bar.set_system_loaded(loaded);
         self.tab_manager.system_loaded = loaded;
         self.tab_manager.system_name = system_name.to_string();
+        let view = self.machine();
+        view.loaded = loaded;
+        if view.system_name != system_name {
+            view.system_name = system_name.to_string();
+        }
     }
 
     /// Render the UI
@@ -114,6 +219,9 @@ impl EguiApp {
         }
 
         self.tab_manager.emulator_pointer = None;
+        self.machines
+            .iter_mut()
+            .for_each(|view| view.visible = false);
         if self.picture_only {
             let pointer = ctx.pointer_latest_pos().map(|pointer| pointer.y);
             let near = if self.menu_called { 40.0 } else { 2.0 };
@@ -139,7 +247,11 @@ impl EguiApp {
                 CentralPanel::default()
                     .frame(fill(Color32::BLACK))
                     .show(ui, |ui| {
-                        self.tab_manager.picture(ui, &self.screen, scaling_mode)
+                        let id = self.tab_manager.active_machine;
+                        if let Some(view) = self.machines.iter_mut().find(|v| v.id == id) {
+                            view.visible = true;
+                            self.tab_manager.picture(ui, view, scaling_mode);
+                        }
                     });
                 return;
             }
@@ -213,8 +325,11 @@ impl EguiApp {
                         settings_tab: &mut self.settings_tab,
                         menu_bar: &self.menu_bar,
                         property_pane: &mut self.property_pane,
-                        screen: &self.screen,
+                        only_welcome: self.machines.len() == 1 && !self.machines[0].loaded,
+                        machines: &mut self.machines,
                         scaling_mode,
+                        closed: &mut self.closed,
+                        add_tab: &mut self.add_tab,
                     };
                     DockArea::new(&mut self.dock_layout.main_state)
                         .id(Id::unique("main"))
@@ -222,6 +337,7 @@ impl EguiApp {
                         .show_leaf_close_all_buttons(false)
                         .show_leaf_collapse_buttons(false)
                         .draggable_tabs(true)
+                        .show_add_buttons(true)
                         .show_inside(ui, &mut viewer);
                 });
             let command = command.or(self.tab_manager.pending_menu_action.take());

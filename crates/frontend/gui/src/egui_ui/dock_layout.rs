@@ -1,15 +1,16 @@
 //! Tabs in the middle of the window and in the panel at the bottom
 
 use super::inspector_tabs::{get_tabs_for_system, render_inspector_tab, InspectorTab};
+use super::machine_view::{MachineId, MachineView};
 use super::menu_bar::MenuBar;
 use super::property_pane::PropertyPane;
 use super::settings_tab::SettingsTab;
 use super::tabs::{Tab, TabManager};
 use super::theme::icons;
 use crate::rom_detect::SystemType;
-use crate::screen::Screen;
 use crate::settings::ScalingMode;
 use egui::Ui;
+use egui_dock::widgets::tab_viewer::OnCloseResponse;
 use egui_dock::{DockState, TabViewer};
 
 /// State for the docking system
@@ -34,7 +35,7 @@ impl DockLayout {
 
         Self {
             inspector_state,
-            main_state: DockState::new(vec![Tab::Emulator]),
+            main_state: DockState::new(vec![Tab::Machine(0)]),
             inspector_visible: false, // Hidden by default
             current_system: None,
         }
@@ -71,12 +72,31 @@ impl DockLayout {
 
     /// Go to a tab in the middle, and open it first if it is not there.
     pub fn show_tab(&mut self, tab: Tab) {
-        match self.main_state.find_tab(&tab) {
-            Some(place) => {
-                let _ = self.main_state.set_active_tab(place);
-            }
-            None => self.main_state.push_to_focused_leaf(tab),
+        if self.main_state.find_tab(&tab).is_none() {
+            self.main_state.push_to_focused_leaf(tab);
         }
+        if let Some(place) = self.main_state.find_tab(&tab) {
+            let _ = self.main_state.set_active_tab(place);
+            self.main_state
+                .set_focused_node_and_surface(place.node_path());
+        }
+    }
+
+    /// The machine in the tab that has the focus
+    pub fn focused_machine(&mut self) -> Option<MachineId> {
+        match self.main_state.find_active_focused() {
+            Some((_, Tab::Machine(id))) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Any machine, for when the active one is closed
+    pub fn first_machine(&self) -> Option<MachineId> {
+        let mut tabs = self.main_state.iter_all_tabs();
+        tabs.find_map(|(_, tab)| match tab {
+            Tab::Machine(id) => Some(*id),
+            _ => None,
+        })
     }
 
     pub fn toggle_inspector(&mut self) {
@@ -130,24 +150,37 @@ pub struct MainTabViewer<'a> {
     pub settings_tab: &'a mut SettingsTab,
     pub menu_bar: &'a MenuBar,
     pub property_pane: &'a mut PropertyPane,
-    pub screen: &'a Screen,
+    pub machines: &'a mut [MachineView],
     pub scaling_mode: ScalingMode,
+    /// The only tab with a machine is empty, so there is nothing to close.
+    pub only_welcome: bool,
+    pub closed: &'a mut Vec<MachineId>,
+    pub add_tab: &'a mut bool,
+}
+
+impl MainTabViewer<'_> {
+    fn machine(&mut self, id: MachineId) -> Option<&mut MachineView> {
+        self.machines.iter_mut().find(|view| view.id == id)
+    }
 }
 
 impl TabViewer for MainTabViewer<'_> {
     type Tab = Tab;
 
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
-        egui::Id::unique(match tab {
-            Tab::Emulator => "emulator",
-            Tab::Settings => "settings",
-            Tab::About => "about",
-        })
+        match tab {
+            Tab::Machine(id) => egui::Id::unique(("machine", *id)),
+            Tab::Settings => egui::Id::unique("settings"),
+            Tab::About => egui::Id::unique("about"),
+        }
     }
 
     fn title(&mut self, tab: &mut Self::Tab) -> egui::WidgetText {
         match tab {
-            Tab::Emulator => self.tab_manager.picture_title().into(),
+            Tab::Machine(id) => {
+                let view = self.machine(*id);
+                view.map(|view| view.tab_title()).unwrap_or_default().into()
+            }
             Tab::Settings => format!("{}  Settings", icons::GEAR).into(),
             Tab::About => format!("{}  About", icons::INFO).into(),
         }
@@ -155,7 +188,13 @@ impl TabViewer for MainTabViewer<'_> {
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
         match tab {
-            Tab::Emulator => self.tab_manager.picture(ui, self.screen, self.scaling_mode),
+            Tab::Machine(id) => {
+                let Some(view) = self.machines.iter_mut().find(|view| view.id == *id) else {
+                    return;
+                };
+                view.visible = true;
+                self.tab_manager.picture(ui, view, self.scaling_mode);
+            }
             Tab::Settings => {
                 let pane = &mut *self.property_pane;
                 let menu = self.menu_bar;
@@ -173,7 +212,38 @@ impl TabViewer for MainTabViewer<'_> {
     }
 
     fn is_closeable(&self, tab: &Self::Tab) -> bool {
-        *tab != Tab::Emulator
+        !matches!(tab, Tab::Machine(_)) || !self.only_welcome
+    }
+
+    fn on_close(&mut self, tab: &mut Self::Tab) -> OnCloseResponse {
+        if let Tab::Machine(id) = tab {
+            self.closed.push(*id);
+        }
+        OnCloseResponse::Close
+    }
+
+    fn on_add(&mut self, _path: egui_dock::NodePath) {
+        *self.add_tab = true;
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Self::Tab, response: &egui::Response) {
+        if let Tab::Machine(id) = tab {
+            if let Some(view) = self.machine(*id).filter(|view| view.loaded) {
+                let text = format!("{}: {}", view.system_name, view.name());
+                response.clone().on_hover_text(text);
+            }
+        }
+    }
+
+    fn context_menu(&mut self, ui: &mut Ui, tab: &mut Self::Tab, _path: egui_dock::NodePath) {
+        let Tab::Machine(id) = tab else { return };
+        if let Some(view) = self.machine(*id).filter(|view| view.loaded) {
+            let mut runs = view.runs_hidden();
+            if ui.checkbox(&mut runs, "Run when hidden").changed() {
+                view.runs_hidden = Some(runs);
+                ui.close();
+            }
+        }
     }
 
     fn allowed_in_windows(&self, _tab: &mut Self::Tab) -> bool {

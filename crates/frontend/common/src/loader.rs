@@ -29,7 +29,7 @@ pub struct Request<'a> {
     pub system: Option<SystemType>,
     /// The running system. It decides what an ambiguous file is, and a C64
     /// passes its ROMs on to the next one.
-    pub current: Option<(&'a mut EmulatorSystem, &'a RuntimeState)>,
+    pub current: Option<(&'a EmulatorSystem, &'a RuntimeState)>,
     /// BIOS file chosen by the user, preferred to those next to the game
     pub bios: Option<&'a Path>,
 }
@@ -259,7 +259,7 @@ fn load_c64(
     settings: &Settings,
 ) -> Result<Loaded, String> {
     let (current, state) = match request.current {
-        Some((EmulatorSystem::C64(sys), state)) => (Some(sys.as_mut()), Some(state)),
+        Some((EmulatorSystem::C64(sys), state)) => (Some(sys.as_ref()), Some(state)),
         _ => (None, None),
     };
     let bios = request.bios.map(text);
@@ -868,7 +868,7 @@ mod tests {
         let bad = dir.join("bad.crt");
         fs::write(&bad, b"no cartridge").unwrap();
         let result = open(Request {
-            current: Some((&mut sys, &state)),
+            current: Some((&sys, &state)),
             ..request(&bad)
         });
         assert!(result.is_err());
@@ -877,7 +877,7 @@ mod tests {
         let good = dir.join("a.prg");
         fs::write(&good, [1, 8, 0, 0]).unwrap();
         let loaded = open(Request {
-            current: Some((&mut sys, &state)),
+            current: Some((&sys, &state)),
             ..request(&good)
         })
         .unwrap();
