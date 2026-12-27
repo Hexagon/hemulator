@@ -7,7 +7,7 @@ video controllers and four times the RAM.
 ## Current Status
 
 🚧 In development. All chips of the consoles are emulated, dot by dot and cycle by
-cycle. **Only one commercial game has been tried yet**, a HuCard for the TurboGrafx-16.
+cycle. **Only two commercial games have been tried yet**, both HuCards.
 Verified with:
 
 - **`cargo test -p emu_pcengine`**: tests of the video controller (background, sprites,
@@ -22,7 +22,12 @@ Verified with:
   only the look was compared in three of the public programs. The time of accesses to the
   video chips and of the vertical blank interrupt was the same, and so were frequencies,
   volumes, noise and modulation of the sound.
-- **The commercial game**, also against Mednafen: its intro and title were equal in every
+- **32 examples of the HuC compiler**, five of them for the SuperGrafx, and nine other
+  public programs. Those for the PC Engine looked like in Mednafen, except for one
+  example that goes wrong there too, and four that measure times and give other numbers.
+- **A commercial game with 2.5 MB**: its banks, two players, six buttons and save states
+  work.
+- **Another commercial game**, also against Mednafen: its intro and title were equal in every
   pixel in 170 samples from two minutes, after matching frames up to 12 apart, except the
   last line of the picture, which Mednafen leaves black. The sound was about 1.2 dB
   quieter, much the same over the whole spectrum. Pad and save states work.
@@ -95,7 +100,7 @@ SuperGrafx:    $0000 first VDC, $0008 VPC, $0010 second VDC
 | 384 KB | 256 KB in pages $00-$3F, 128 KB in $40-$7F, both repeated |
 | 512 KB | Pages $40-$7F have the second half, repeated |
 | 768 KB | 512 KB in pages $00-$3F, 256 KB in $40-$7F, repeated |
-| 2.5 MB | Pages $40-$7F have one of four banks, selected by a write to $1FF0-$1FF3 |
+| 2 MB, 2.5 MB | Pages $40-$7F have one of the banks of 512 KB after the first one, selected by a write to $1FF0-$1FF3 |
 | Others | Repeated from the next power of two |
 
 - A header of 512 bytes is skipped.

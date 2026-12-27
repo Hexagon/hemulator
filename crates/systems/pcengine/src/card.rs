@@ -9,8 +9,11 @@ const PAGE: usize = 0x2000;
 /// Header that some copiers put before the ROM
 const HEADER: usize = 0x200;
 
-/// Size of the ROM that has registers for its banks (Street Fighter II')
-const BANKED_SIZE: usize = 0x28_0000;
+/// The most that fits in the pages of a card. Larger ROMs have a register for banks:
+/// Street Fighter II' with 2.5 MB, and homebrew cards with 2 MB.
+const UNBANKED_SIZE: usize = 0x10_0000;
+/// All that the register can reach
+const MAX_SIZE: usize = 0x28_0000;
 /// Its banks of 512 KB, all behind the first one
 const BANK: usize = 0x8_0000;
 
@@ -49,7 +52,7 @@ impl HuCard {
             0
         };
         let mut rom = data[header..].to_vec();
-        if rom.len() < PAGE || rom.len() > BANKED_SIZE {
+        if rom.len() < PAGE || rom.len() > MAX_SIZE {
             return Err(CardError::Size(data.len()));
         }
         if Self::is_reversed(&rom) {
@@ -83,7 +86,7 @@ impl HuCard {
     fn page_position(&self, page: u8) -> usize {
         let page = page as usize & 0x7F;
         let size = self.rom.len();
-        if size == BANKED_SIZE {
+        if size > UNBANKED_SIZE {
             return match page {
                 0..=0x3F => page * PAGE,
                 _ => (self.state.bank as usize + 1) * BANK + (page & 0x3F) * PAGE,
@@ -116,7 +119,7 @@ impl HuCard {
             let cell = &mut self.state.ram[address as usize & (RAM_SIZE - 1)];
             self.ram_modified |= *cell != val;
             *cell = val;
-        } else if self.rom.len() == BANKED_SIZE && address & 0x1FFC == 0x1FF0 {
+        } else if self.rom.len() > UNBANKED_SIZE && address & 0x1FFC == 0x1FF0 {
             self.state.bank = address as u8 & 3;
         }
     }
@@ -206,18 +209,22 @@ mod tests {
 
     #[test]
     fn banks() {
-        let mut data = rom(0x140);
-        for (n, bank) in data.chunks_mut(BANK).enumerate() {
-            bank[1] = n as u8;
+        // The register chooses one of four banks, the last of which is missing in a card
+        // with 2 MB.
+        for (size, last) in [(0x140, 4), (0x100, 0xFF)] {
+            let mut data = rom(size);
+            for (n, bank) in data.chunks_mut(BANK).enumerate() {
+                bank[1] = n as u8;
+            }
+            let mut card = HuCard::new(&data).unwrap();
+            assert_eq!(card.read(0x8_0001), 1);
+            for (n, wanted) in [1, 2, 3, last].into_iter().enumerate() {
+                card.write(0x1FF0 + n as u32, 0);
+                assert_eq!([card.read(1), card.read(0x8_0001)], [0, wanted]);
+            }
+            card.reset();
+            assert_eq!(card.read(0x8_0001), 1);
         }
-        let mut card = HuCard::new(&data).unwrap();
-        assert_eq!(card.read(0x8_0001), 1);
-        for bank in 0..4 {
-            card.write(0x1FF0 + bank, 0);
-            assert_eq!([card.read(1), card.read(0x8_0001)], [0, bank as u8 + 1]);
-        }
-        card.reset();
-        assert_eq!(card.read(0x8_0001), 1);
     }
 
     #[test]
