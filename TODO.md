@@ -148,7 +148,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## PC Engine
 
 ### High
-- [ ] **Check with games**: one HuCard game runs without known faults. Try more, also on the SuperGrafx, with saves, the multitap, six buttons and the special cards. — `crates/systems/pcengine/`
+- [ ] **Check with games**: two HuCard games run without known faults, one of them with 2.5 MB, two players and six buttons. Try more, also on the SuperGrafx, with saves, more than two players, the card with RAM and those with 384 KB. — `crates/systems/pcengine/`
 - [ ] **CD-ROM²**: the units with their system cards, the ADPCM sound, the RAM (64 KB, 256 KB, Arcade Card) and discs. Most of the later games are on CD. `emu_core::optical` reads the images. — `crates/systems/pcengine/src/bus.rs`
 
 ### Medium
