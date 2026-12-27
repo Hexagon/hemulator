@@ -3,7 +3,8 @@
 //!
 //! Linux and macOS have them. Linux lets the groups in
 //! `net.ipv4.ping_group_range` use them, which most distributions set to all.
-//! Where there are none, a ping gets no answer.
+//! Where there are none, a ping gets no answer. Windows has its own way, in
+//! `ping_windows.rs`.
 
 use std::net::Ipv4Addr;
 
