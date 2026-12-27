@@ -166,7 +166,7 @@ All return AL = 4Fh if the function exists, and AH = 0 if it succeeded.
 
 | INT | Returns |
 |-----|---------|
-| 11h | AX = equipment word: bit 0 = floppy present, bit 1 = coprocessor, bits 2-3 = memory on the system board of a PC/XT (11 = 64 KB or more), or bit 2 = PS/2 mouse on an AT or later, bits 4-5 = initial video mode, bits 6-7 = number of floppies minus 1, bits 9-11 = serial ports, bits 14-15 = parallel ports |
+| 11h | AX = equipment word: bit 0 = floppy present, bit 1 = coprocessor, bits 2-3 = memory on the system board of a PC/XT (11 = 64 KB or more), or bit 2 = PS/2 mouse on an AT or later, bits 4-5 = initial video mode, bits 6-7 = number of floppy drives minus 1 (with or without a disk), bits 9-11 = serial ports, bits 14-15 = parallel ports |
 | 12h | AX = conventional memory in KB (at most 640) |
 
 ## INT 13h - Disk
@@ -231,6 +231,8 @@ DL is the drive: 00h = A:, 01h = B:, 80h = first hard disk, 81h = second.
 | CCh | Write fault (hard disk) |
 
 Floppy drives need time to start: on an error, reset with 00h and try again, at least three times.
+
+**Windows 95 and 98 and the floppy drives**: their floppy driver has to know which drive of the controller a BIOS drive is. It writes a sector with 03h for each BIOS drive, watches port 3F2h, and ends the call when the BIOS turns on a motor. So the BIOS has to write the drive and its motor bit to the port before it changes the disk. If it never does, Windows uses the floppy drives through the BIOS ("MS-DOS compatibility mode"). The equipment word, 08h and byte 10h of the CMOS memory have to agree on the number of drives, or Windows gives a floppy drive the wrong letter.
 
 **CHS to LBA**: `LBA = (cylinder × heads + head) × sectors per track + sector − 1`. Sectors count from 1, cylinders and heads from 0.
 
@@ -330,7 +332,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 
 **Printer status**: bit 7 = ready, 6 = acknowledge, 5 = out of paper, 4 = selected, 3 = error, 0 = timeout.
 
-**Hemulator**: 17h always answers that the printer is ready, but nothing is printed. 18h returns to the caller.
+**Hemulator**: 17h prints on LPT1, the only port with a printer. 18h returns to the caller.
 
 ## INT 1Ah - Time and Date
 

@@ -600,7 +600,9 @@ impl MenuBar {
                 }
                 if ui
                     .button("Open Data Folder")
-                    .on_hover_text("The folder with settings, saved games and screenshots")
+                    .on_hover_text(
+                        "The folder with settings, saved games, screenshots and printouts",
+                    )
                     .clicked()
                 {
                     self.pending_action = Some(MenuAction::OpenDataFolder);

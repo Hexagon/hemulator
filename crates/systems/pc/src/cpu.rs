@@ -6,6 +6,10 @@ use crate::bus::{PcBus, VideoAdapterType};
 use crate::machine::MachineType;
 use emu_core::cpu_8086::{Cpu8086, CpuModel, Memory8086};
 use emu_core::logging::{log, LogCategory, LogConfig, LogLevel};
+use emu_core::parallel_port::{
+    CONTROL_NOT_INIT, CONTROL_SELECT_IN, CONTROL_STROBE, STATUS_NOT_ACK, STATUS_NOT_BUSY,
+    STATUS_NOT_ERROR,
+};
 
 /// BIOS video interrupt (INT 10h) - excluded from interrupt logging to reduce noise
 #[allow(dead_code)]
@@ -100,7 +104,7 @@ pub struct PcCpu {
     hle_from_stub: bool,
     /// INT 14h wait while polling a UART: last BDA tick count seen and
     /// tick changes left before the timeout
-    serial_deadline: Option<(u32, u32)>,
+    port_deadline: Option<(u32, u32)>,
     /// VGA port accesses of the running INT 10h call while it is recorded
     /// for a CPU replay (called from virtual-8086 mode)
     pub(crate) vga_port_log: Option<Vec<crate::bios_io::IoOp>>,
@@ -207,7 +211,7 @@ impl PcCpu {
             undo_writes: false,
             vga_port_log: None,
             pending_port_program: None,
-            serial_deadline: None,
+            port_deadline: None,
             used_bios: false,
             wait_until: None,
             apm: Default::default(),
@@ -672,7 +676,7 @@ impl PcCpu {
                 self.cpu.memory.update_irq_lines();
                 20
             }
-            n if ip == service_stub(n) => {
+            n if ip == service_stub(n) || (n == 0x13 && ip == MOTOR_ON_STUB) => {
                 self.hle_from_stub = true;
                 let cycles = self.firmware_call(|bios| {
                     if bios.stack_is_missing() {
@@ -2518,6 +2522,10 @@ impl PcCpu {
 
     /// Handle INT 13h BIOS disk services
     fn handle_int13h(&mut self) -> u32 {
+        if self.show_floppy_motor() {
+            return 51;
+        }
+
         // Simulate INT instruction: push FLAGS, CS, IP and advance past INT opcode
         self.simulate_int_call();
 
@@ -2579,6 +2587,43 @@ impl PcCpu {
         self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid function
         self.set_carry_flag(true);
         51 // Approximate INT instruction timing
+    }
+
+    /// Before the BIOS uses a floppy disk, turn on the motor of the drive with
+    /// OUT instructions, if a monitor traps the port. Then the service starts
+    /// again at [`MOTOR_ON_STUB`]. Returns whether that is under way.
+    ///
+    /// Windows 95 and 98 write a sector with INT 13h and watch the port to learn
+    /// which drive of the controller a BIOS drive is. They end the call there,
+    /// so it must not have written anything yet. If the BIOS never uses the port,
+    /// they leave the floppy drives to it ("MS-DOS compatibility mode").
+    fn show_floppy_motor(&mut self) -> bool {
+        use crate::bios::MOTOR_ON_STUB;
+        const DIGITAL_OUTPUT_PORT: u16 = 0x3F2;
+        let function = (self.cpu.ax >> 8) as u8;
+        let drive = self.cpu.dx as u8;
+        if !matches!(function, 0x02..=0x05)
+            || !self.hle_from_stub
+            || self.cpu.ip as u16 == MOTOR_ON_STUB
+            || !self.cpu.in_v86_mode()
+            || self.cpu.io_access_allowed(DIGITAL_OUTPUT_PORT, 1)
+            || !self.cpu.memory.is_floppy_drive(drive)
+        {
+            return false;
+        }
+        // The motor and the drive, with DMA and interrupts on and no reset
+        let value = 0x10 << drive | 0x0C | drive;
+        let frame = [MOTOR_ON_STUB, self.cpu.cs, self.cpu.flags as u16];
+        let sp = (self.cpu.sp as u16).wrapping_sub(frame.len() as u16 * 2);
+        for (offset, word) in (0..).step_by(2).zip(frame) {
+            let address = self
+                .cpu
+                .linear_address(self.cpu.ss, sp.wrapping_add(offset));
+            self.write_word_linear(address, word);
+        }
+        self.cpu.sp = (self.cpu.sp & 0xFFFF_0000) | sp as u32;
+        self.start_port_program(&[crate::bios_io::IoOp::Out8(DIGITAL_OUTPUT_PORT, value)]);
+        true
     }
 
     /// Write the address of the sector that was read to the ports of the hard
@@ -2889,8 +2934,8 @@ impl PcCpu {
 
         // Check if drive exists
         let drive_exists = if drive < 0x80 {
-            // Floppy drive - check if floppy is mounted
-            self.cpu.memory.has_floppy(drive)
+            // With or without a disk
+            drive < self.cpu.memory.floppy_count()
         } else {
             self.cpu.memory.disk_image(drive).is_some()
         };
@@ -2932,15 +2977,7 @@ impl PcCpu {
             // DH = maximum head number (0-based)
             // DL = number of drives of this type
             let num_drives = if drive < 0x80 {
-                // Floppy drives: count floppy A and floppy B
-                let mut count = 0u8;
-                if self.cpu.memory.has_floppy(0x00) {
-                    count += 1;
-                }
-                if self.cpu.memory.has_floppy(0x01) {
-                    count += 1;
-                }
-                count
+                self.cpu.memory.floppy_count()
             } else {
                 // Hard drives: read from BIOS Data Area at 0x0040:0x0075
                 // If BDA is not initialized (0), count directly
@@ -4538,7 +4575,7 @@ impl PcCpu {
                 let msr = self.io_in(base + 6);
                 let lsr = self.io_in(base + 5);
                 let ready = msr & 0x30 == 0x30 && lsr & 0x20 != 0;
-                if let Some(cycles) = self.serial_wait(index, ready) {
+                if let Some(cycles) = self.wait_for_port(0x47C + index as u32, ready) {
                     return cycles;
                 }
                 if ready {
@@ -4555,7 +4592,7 @@ impl PcCpu {
                 let msr = self.io_in(base + 6);
                 let lsr = self.io_in(base + 5);
                 let ready = msr & 0x20 != 0 && lsr & 0x01 != 0;
-                if let Some(cycles) = self.serial_wait(index, ready) {
+                if let Some(cycles) = self.wait_for_port(0x47C + index as u32, ready) {
                     return cycles;
                 }
                 if ready {
@@ -4586,30 +4623,30 @@ impl PcCpu {
         self.cpu.memory.io_write(port, value);
     }
 
-    /// Poll-with-timeout helper for INT 14h. Returns `Some(cycles)` when the
+    /// Poll-with-timeout helper for INT 14h and INT 17h. Returns `Some(cycles)` when the
     /// call must be re-executed (still waiting) and `None` when the caller
     /// should finish, ready or timed out. Like the AT BIOS the wait runs
-    /// with interrupts enabled; the timeout is the BDA byte at 0x47C+port in
-    /// seconds (approximated with timer ticks). The inline fallback (no ROM
+    /// with interrupts enabled; the timeout is the BDA byte at `seconds`
+    /// (0x478 for printers, 0x47C for serial ports), in seconds (approximated with timer ticks). The inline fallback (no ROM
     /// stub) cannot wait and times out at once.
-    fn serial_wait(&mut self, index: u16, ready: bool) -> Option<u32> {
+    fn wait_for_port(&mut self, seconds: u32, ready: bool) -> Option<u32> {
         // TODO: the inline fallback (no ROM stub) times out at once
         if ready || !self.hle_from_stub {
-            self.serial_deadline = None;
+            self.port_deadline = None;
             return None;
         }
         let ticks =
             self.read_word_linear(0x46C) as u32 | (self.read_word_linear(0x46E) as u32) << 16;
         // Count tick changes rather than comparing against an absolute
         // deadline, so a wait across midnight (tick count reset) still ends
-        let secs = self.mem_read(0x47C + index as u32).max(1) as u32;
-        let (last, left) = *self.serial_deadline.get_or_insert((ticks, secs * 18 + 1));
+        let secs = self.mem_read(seconds).max(1) as u32;
+        let (last, left) = *self.port_deadline.get_or_insert((ticks, secs * 18 + 1));
         let left = if ticks != last { left - 1 } else { left };
         if left == 0 {
-            self.serial_deadline = None;
+            self.port_deadline = None;
             return None;
         }
-        self.serial_deadline = Some((ticks, left));
+        self.port_deadline = Some((ticks, left));
         self.cpu.ip = self.cpu.ip.wrapping_sub(2);
         self.cpu.flags |= 0x0200;
         Some(51)
@@ -4621,39 +4658,51 @@ impl PcCpu {
         // Skip the INT 17h instruction (2 bytes: 0xCD 0x17)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Get function code from AH register
-        let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
-
-        // Log stub call
-        self.log_stub_interrupt(0x17, Some(ah), "Printer Services (stub)");
-
+        const READY: u8 = CONTROL_NOT_INIT | CONTROL_SELECT_IN;
+        const TIMEOUT: u8 = 0x01;
+        let ah = (self.cpu.ax >> 8) as u8;
+        let index = self.cpu.dx as u16;
+        let base = if index < 3 {
+            self.read_word_linear(0x408 + index as u32 * 2)
+        } else {
+            0
+        };
+        if base == 0 {
+            // The BIOS leaves AH as it is when there is no such port
+            return 51;
+        }
+        let mut timeout = 0;
         match ah {
             0x00 => {
-                // Print character
-                // AL = character to print, DX = printer number (0-2)
-                // Returns: AH = printer status
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x9000; // AH = 0x90 (ready, no errors)
-                51
+                // Print AL, when the printer is not busy
+                let ready = self.io_in(base + 1) & STATUS_NOT_BUSY != 0;
+                if let Some(cycles) = self.wait_for_port(0x478 + index as u32, ready) {
+                    return cycles;
+                }
+                if ready {
+                    self.io_out(base, self.cpu.ax as u8);
+                    self.io_out(base + 2, READY | CONTROL_STROBE);
+                    self.io_out(base + 2, READY);
+                } else {
+                    timeout = TIMEOUT;
+                }
             }
             0x01 => {
-                // Initialize printer
-                // DX = printer number
-                // Returns: AH = printer status
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x9000; // AH = 0x90 (ready)
-                51
+                // Initialize: a pulse on INIT
+                self.io_out(base + 2, CONTROL_SELECT_IN);
+                self.io_out(base + 2, READY);
             }
-            0x02 => {
-                // Get printer status
-                // DX = printer number
-                // Returns: AH = printer status
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x9000; // AH = 0x90 (ready)
-                51
-            }
+            0x02 => {}
             _ => {
-                // Unsupported function
-                51
+                self.log_stub_interrupt(0x17, Some(ah), "Printer Services (unsupported)");
+                return 51;
             }
         }
+        // The status, with ACK and error as they are on the cable
+        let status = self.io_in(base + 1) ^ (STATUS_NOT_ACK | STATUS_NOT_ERROR);
+        let ah = (status & 0xF8) | timeout;
+        self.cpu.ax = (self.cpu.ax & 0xFFFF_00FF) | (ah as u32) << 8;
+        51
     }
 
     /// Handle INT 18h - Cassette BASIC / Boot Failure
@@ -5529,6 +5578,54 @@ mod tests {
         assert_eq!(cylinders(&cpu, 0x41), 100);
     }
 
+    /// A monitor that traps the port of the floppy motor sees it before the BIOS
+    /// writes to the disk
+    #[test]
+    fn int13h_turns_the_floppy_motor_on_first() {
+        use crate::bios::{service_stub, MOTOR_ON_STUB};
+        let mut bus = PcBus::new();
+        let model = CpuModel::Intel80386;
+        bus.load_bios(&crate::bios::bios_for(model));
+        bus.mount_floppy_b(vec![0; 1_474_560]);
+        let mut cpu = PcCpu::with_model(bus, model);
+        (cpu.cpu.cs, cpu.cpu.ip, cpu.cpu.ax) = (0, 0x1000, 1);
+        for (address, byte) in (0x1000..).zip([0x0F, 0x01, 0xF0]) {
+            cpu.cpu.memory.write(address, byte); // LMSW AX: protected mode
+        }
+        cpu.step();
+        cpu.cpu.flags |= 1 << 17; // Virtual-8086 mode
+        (cpu.cpu.ss, cpu.cpu.sp, cpu.cpu.es) = (0x2000, 0x1000, 0x3000);
+        cpu.cpu.memory.write(0x3_0000, 0x5A);
+        (cpu.cpu.ax, cpu.cpu.bx) = (0x0301, 0);
+        (cpu.cpu.cx, cpu.cpu.dx) = (0x0001, 0x0001); // Drive B:, first sector
+        cpu.hle_from_stub = true;
+        (cpu.cpu.cs, cpu.cpu.ip) = (0xF000, service_stub(0x13) as u32);
+        let first = |cpu: &PcCpu| {
+            let disk = cpu.cpu.memory.disk_image(1).unwrap();
+            let mut sector = [0; 512];
+            disk.read_at(0, &mut sector);
+            sector[0]
+        };
+
+        cpu.handle_int13h();
+        assert_eq!(cpu.cpu.ip, crate::bios_io::RUNNER_OFFSET as u32);
+        assert_eq!(first(&cpu), 0);
+        // The runner ends with IRET to the second stub, above its registers
+        let program = [1, 0xF2, 0x03, 0x2D, 0];
+        let start = 0x2_0000 + cpu.cpu.sp;
+        let bytes = [0, 1, 2, 3, 4].map(|i| cpu.mem_read(start + i));
+        assert_eq!(bytes, program);
+        let frame = 0x2_0000 + 0x1000 - 6;
+        assert_eq!(cpu.read_word_linear(frame), MOTOR_ON_STUB);
+        assert_eq!(cpu.read_word_linear(frame + 2), 0xF000);
+
+        (cpu.cpu.sp, cpu.cpu.ds) = (0x1000, 0);
+        cpu.cpu.ip = MOTOR_ON_STUB as u32;
+        cpu.handle_int13h();
+        assert_eq!(cpu.cpu.flags & 1, 0);
+        assert_eq!(first(&cpu), 0x5A);
+    }
+
     #[test]
     fn test_int13h_read_sectors_no_disk() {
         let bus = PcBus::new();
@@ -5820,19 +5917,15 @@ mod tests {
         cpu2.cpu.memory.write(addr2, 0xCD); // INT
         cpu2.cpu.memory.write(addr2 + 1, 0x13); // 13h
 
-        // Setup registers for AH=08h (get drive params), DL=00h (floppy A)
-        cpu2.cpu.ax = 0x0800;
-        cpu2.cpu.dx = 0x0000;
-
-        // Execute INT 13h
-        cpu2.step();
-
-        // Check that DL contains the number of floppy drives (should be 1)
-        let dl_floppy = cpu2.cpu.dx & 0xFF;
-        assert_eq!(
-            dl_floppy, 1,
-            "DL should contain number of floppy drives (1)"
-        );
+        // AH=08h (get drive params) for A: and for B:, which is empty
+        for drive in 0..2 {
+            cpu2.cpu.ip = 0x1000;
+            cpu2.cpu.ax = 0x0800;
+            cpu2.cpu.dx = drive;
+            cpu2.step();
+            assert_eq!(cpu2.cpu.flags & 1, 0, "drive {drive} exists");
+            assert_eq!(cpu2.cpu.dx & 0xFF, 2, "number of floppy drives");
+        }
     }
 
     #[test]
@@ -6596,10 +6689,10 @@ mod tests {
         // Execute INT 11h
         cpu.step();
 
-        // Equipment flags should reflect no floppy drives (bit 0 = 0)
+        // Two floppy drives (bit 0, bits 6-7 = 01), also without a disk
         // CGA 80x25 (bits 4-5 = 10)
         let equipment = cpu.cpu.ax;
-        assert_eq!(equipment & 0x01, 0x00); // No floppy drives
+        assert_eq!(equipment & 0xC1, 0x41);
         assert_eq!((equipment >> 4) & 0x03, 0b10); // CGA 80x25
 
         // Test with floppy drives mounted
@@ -6619,10 +6712,9 @@ mod tests {
         // Execute INT 11h
         cpu.step();
 
-        // Equipment flags should reflect one floppy drive
+        // A disk does not change the number of drives
         let equipment = cpu.cpu.ax;
-        assert_eq!(equipment & 0x01, 0x01); // Floppy drive installed
-        assert_eq!((equipment >> 6) & 0x03, 0b00); // 1 floppy drive (0b00 = 1 drive)
+        assert_eq!(equipment & 0xC1, 0x41);
 
         // Test with VGA adapter
         let mut bus = PcBus::new();

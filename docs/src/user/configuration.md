@@ -29,7 +29,7 @@ The Inspector helps with troubleshooting compatibility issues, understanding ROM
 
 ### Settings File (`config.json`)
 
-This file stores your preferences. It is in the data folder, together with `saves/` and `screenshots/`.
+This file stores your preferences. It is in the data folder, together with `saves/`, `screenshots/` and `printouts/`.
 
 **The data folder** is the first of these that can be written to:
 
