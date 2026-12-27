@@ -89,8 +89,8 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 
 | Machine type | Processor | Memory | Video | Also |
 |---|---|---|---|---|
-| **XT** | 8086 to 80188 | up to 640 KB | CGA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
-| **AT** | 80286, 80386 | 512 KB to 16 MB | CGA to VGA | Clock, IDE controller |
+| **XT** | 8086 to 80188 | up to 640 KB | MDA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
+| **AT** | 80286, 80386 | 512 KB to 16 MB | MDA to VGA | Clock, IDE controller |
 | **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off, DMA for the disks, PS/2 mouse |
 | **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
 | **Pentium with ACPI** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | As the Pentium with PCI, and ACPI: for Windows 2000 and XP, and Linux |
@@ -117,11 +117,15 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 
 ### Video
 
+- **MDA**: text with 80 columns for a monochrome monitor, as in the first business PCs. Letters can be bright, underlined, reversed or blink
+- **Hercules**: the text of the MDA, and graphics with 720x348 dots in programs that support the card. Programs that need a CGA do not run on it
 - **CGA**: text with 40 or 80 columns, 320x200 with four colors and 640x200 with two
 - **EGA**: 256 KB of memory, up to 640x350 with 16 of 64 colors, and the modes of the CGA
 - **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
+
+With the MDA and the Hercules, **Monitor color** in **View → Machine** makes the picture green, amber or white. It changes at once.
 
 The picture is made line by line, so colors, modes and scrolling can change in the middle of it.
 
@@ -287,7 +291,8 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium`, `AcpiPentium` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
-| `video_mode` | `CGA` | `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
+| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
+| `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
@@ -312,7 +317,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
-- **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
+- **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the machine type **Pentium with ACPI**

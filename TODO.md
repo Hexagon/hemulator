@@ -268,6 +268,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **3dfx Voodoo3 or Banshee**: Windows 2000 and XP have Direct3D drivers for these and not for the Voodoo Graphics and Voodoo2. The pixel pipeline in `emu_core::voodoo` is nearly the same; the 2D part, the PCI and AGP side and the video overlay are new. — `crates/core/src/voodoo/`
 - [ ] **Sound Blaster 16 recording**: Recording returns silence. — `crates/core/src/sound_blaster.rs`
 - [ ] **General MIDI synthesizer**: No portamento, mono mode, soft pedal or NRPNs (GS and XG sound parameters). — `crates/core/src/midi/synth.rs`
+- [ ] **Hercules and MDA**: no light pen (3B9h, 3BBh), no printer port on the card (3BCh-3BEh), no Hercules Plus or InColor, and no second adapter beside a CGA or VGA. — `crates/core/src/mda.rs`
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [x] **Serial ports**: ~~No 8250/16550 UART on COM1/COM2, so no serial mouse.~~ COM1/COM2 are 16550A UARTs (`emu_core::uart_8250`) on IRQ 4/3 with a Microsoft serial mouse (`emu_core::serial_mouse`) on COM1; INT 14h drives the UART. — `crates/systems/pc/src/serial.rs`
 - [x] **Host mouse not connected in the GUI**: ~~The GUI did not capture the host mouse.~~ Clicking the PC display captures the mouse (SDL relative mode); Ctrl+F10 or focus loss releases it. — `crates/frontend/gui/src/main.rs`

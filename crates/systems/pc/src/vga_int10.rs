@@ -1,7 +1,7 @@
-//! INT 10h video services for the VGA chip and the CGA
+//! INT 10h video services for the VGA chip, the CGA and the monochrome adapters
 //!
-//! Mode sets program the chip through [`crate::vga_bios`] or [`crate::cga_bios`], text
-//! output honours the current mode's columns, rows, page and character
+//! Mode sets program the chip through [`crate::vga_bios`], [`crate::cga_bios`]
+//! or [`crate::mda_bios`], text output honours the current mode's columns, rows, page and character
 //! height, and graphics modes draw characters and pixels into the planes.
 //! The BIOS data area is kept up to date the way a VGA BIOS does.
 //!
@@ -13,6 +13,7 @@ use crate::bios_io::IoOp;
 use crate::cga_bios;
 use crate::cpu::PcCpu;
 use crate::font;
+use crate::mda_bios;
 use crate::svga_bios::SvgaMode;
 use crate::vga_bios::{self, ModeInfo};
 use emu_core::vga::Model;
@@ -58,6 +59,10 @@ impl PcCpu {
 
     /// Write CRTC register `i` (index/data word at 3x4h)
     fn vga_set_crtc(&mut self, i: u8, v: u8) {
+        if let Some(mda) = &mut self.cpu.memory.mda {
+            mda.set_crtc(i, v);
+            return;
+        }
         if self.cpu.memory.cga_active() {
             self.cpu.memory.cga.set_crtc(i, v);
             return;
@@ -142,16 +147,19 @@ impl PcCpu {
     }
 
     fn is_ega(&self) -> bool {
-        self.cpu.memory.vga.model().is_ega() && !self.cpu.memory.cga_active()
+        self.cpu.memory.vga.model().is_ega() && self.cpu.memory.vga_active()
     }
 
     /// Whether the adapter is the GD5446
     pub(crate) fn is_svga(&self) -> bool {
-        self.cpu.memory.vga.model() == Model::Gd5446 && !self.cpu.memory.cga_active()
+        self.cpu.memory.vga.model() == Model::Gd5446 && self.cpu.memory.vga_active()
     }
 
     /// Information about the current BIOS mode
     fn vga_mode(&self) -> ModeInfo {
+        if self.cpu.memory.mda.is_some() {
+            return mda_bios::mode_info();
+        }
         let mode = self.mem_read(BDA_MODE) & 0x7F;
         if self.cpu.memory.cga_active() {
             return cga_bios::mode_info(mode).unwrap_or_else(|| cga_bios::mode_info(3).unwrap());
@@ -163,7 +171,7 @@ impl PcCpu {
 
     fn text_rows(&self) -> u32 {
         // The BIOS data area has the number of rows from the EGA on
-        if self.cpu.memory.cga_active() {
+        if !self.cpu.memory.vga_active() {
             return 25;
         }
         self.mem_read(BDA_ROWS) as u32 + 1
@@ -174,8 +182,8 @@ impl PcCpu {
     }
 
     fn char_height(&self) -> u32 {
-        if self.cpu.memory.cga_active() {
-            return 8;
+        if !self.cpu.memory.vga_active() {
+            return self.vga_mode().char_height as u32;
         }
         (self.mem_read(BDA_CHAR_HEIGHT) as u32).max(1)
     }
@@ -206,7 +214,7 @@ impl PcCpu {
         match self.ah() {
             // Functions of the EGA and VGA BIOS. Without one, the registers stay as
             // they are, which is how programs see that there is none.
-            0x10..=0x12 | 0x1A..=0x1C if self.cpu.memory.cga_active() => {}
+            0x10..=0x12 | 0x1A..=0x1C if !self.cpu.memory.vga_active() => {}
             // Added with the VGA
             0x10 if self.is_ega() && self.al() > 0x03 => {}
             0x11 if self.is_ega() && matches!(self.al(), 0x04 | 0x14 | 0x24) => {}
@@ -311,21 +319,26 @@ impl PcCpu {
         true
     }
 
-    /// INT 10h AH=00h on a CGA. A mode that it does not have changes nothing.
-    fn cga_set_mode(&mut self, mode: u8, clear: bool) {
-        let Some(info) = cga_bios::set_mode(&mut self.cpu.memory.cga, mode, clear) else {
-            return;
-        };
-        self.mem_write(BDA_MODE, mode);
+    /// What the BIOS of a machine without an EGA writes down about a mode
+    fn show_mode_in_bda(&mut self, info: ModeInfo, cursor: u16, port: u16) {
+        self.mem_write(BDA_MODE, info.mode);
         self.set_bda_word(BDA_COLS, info.cols as u16);
         self.set_bda_word(BDA_PAGE_SIZE, info.page_size);
         self.set_bda_word(BDA_PAGE_START, 0);
         for i in 0..16 {
             self.mem_write(BDA_CURSOR_POS + i, 0);
         }
-        self.set_bda_word(BDA_CURSOR_SHAPE, 0x0607);
+        self.set_bda_word(BDA_CURSOR_SHAPE, cursor);
         self.mem_write(BDA_ACTIVE_PAGE, 0);
-        self.set_bda_word(BDA_CRTC_PORT, 0x3D4);
+        self.set_bda_word(BDA_CRTC_PORT, port);
+    }
+
+    /// INT 10h AH=00h on a CGA. A mode that it does not have changes nothing.
+    fn cga_set_mode(&mut self, mode: u8, clear: bool) {
+        let Some(info) = cga_bios::set_mode(&mut self.cpu.memory.cga, mode, clear) else {
+            return;
+        };
+        self.show_mode_in_bda(info, 0x0607, 0x3D4);
         let registers = cga_bios::registers(mode);
         let (control, color) = registers.map_or((0x29, 0x30), |r| (r.mode_control, r.color_select));
         self.mem_write(BDA_MODE_CONTROL, control);
@@ -365,6 +378,13 @@ impl PcCpu {
     pub(crate) fn vga_set_mode(&mut self, requested: u8) {
         let mode = requested & 0x7F;
         let clear = requested & 0x80 == 0;
+        if let Some(mda) = &mut self.cpu.memory.mda {
+            // The BIOS sets the only mode there is, whatever a program asks for.
+            mda_bios::set_mode(mda, clear);
+            self.show_mode_in_bda(mda_bios::mode_info(), mda_bios::CURSOR, 0x3B4);
+            self.mem_write(BDA_MODE_CONTROL, mda_bios::MODE_CONTROL);
+            return;
+        }
         if self.cpu.memory.cga_active() {
             self.cga_set_mode(mode, clear);
             return;
@@ -442,7 +462,7 @@ impl PcCpu {
         self.mem_write(BDA_CURSOR_SHAPE + 1, start);
         let h = self.char_height() as u8;
         let (mut s, mut e) = (start & 0x1F, end & 0x1F);
-        if h > 8 && s <= 7 && e <= 7 && start & 0x60 == 0 {
+        if self.cpu.memory.vga_active() && h > 8 && s <= 7 && e <= 7 && start & 0x60 == 0 {
             if e < s {
                 // Two-part cursor: show the full cell
                 s = 0;
@@ -490,7 +510,7 @@ impl PcCpu {
         // Only touch the CRTC when the location changes (a BIOS call that
         // moves no cursor performs no port I/O)
         let vga = &self.cpu.memory.vga;
-        if self.cpu.memory.cga_active()
+        if !self.cpu.memory.vga_active()
             || vga.crtc(0x0E) != (loc >> 8) as u8
             || vga.crtc(0x0F) != loc as u8
         {
@@ -765,6 +785,9 @@ impl PcCpu {
 
     /// CGA palette (INT 10h AH=0Bh) mapped onto the attribute controller
     fn vga_apply_cga_palette(&mut self, pal: u8) {
+        if self.cpu.memory.mda.is_some() {
+            return;
+        }
         if self.cpu.memory.cga_active() {
             self.cpu.memory.cga.io_write(0x3D9, pal);
             return;
@@ -1122,6 +1145,8 @@ mod tests {
     fn modes_have_their_sizes() {
         use VideoAdapterType::*;
         for (adapter, mode, size) in [
+            (Mda, 0x07, (720, 350)),
+            (Hercules, 0x07, (720, 350)),
             (Cga, 0x03, (640, 200)),
             (Cga, 0x04, (640, 200)),
             (Ega, 0x01, (320, 350)),
@@ -1151,8 +1176,30 @@ mod tests {
     }
 
     #[test]
+    fn a_monochrome_adapter_is_always_in_its_only_mode() {
+        for adapter in [VideoAdapterType::Mda, VideoAdapterType::Hercules] {
+            let mut cpu = machine(adapter, 0x07);
+            cpu.mem_write(0xB0000, b'x');
+            call(&mut cpu, 0x0083, 0, 0, 0); // Mode 3, and keep the memory
+            assert_eq!(cpu.mem_read(0xB0000), b'x');
+            call(&mut cpu, 0x0003, 0, 0, 0);
+            assert_eq!(cpu.mem_read(0xB0000), b' ');
+            call(&mut cpu, 0x0F00, 0, 0, 0);
+            assert_eq!(cpu.cpu.ax, 0x5007);
+            assert_eq!(cpu.bda_word(BDA_CRTC_PORT), 0x3B4);
+            assert_eq!(cpu.bda_word(BDA_CURSOR_SHAPE), 0x0B0C);
+            // The lines of the cursor are those of the 6845.
+            call(&mut cpu, 0x0100, 0, 0x0007, 0);
+            let mda = cpu.cpu.memory.mda.as_ref().unwrap();
+            assert_eq!([10, 11].map(|register| mda.crtc(register)), [0, 7]);
+        }
+    }
+
+    #[test]
     fn programs_find_out_which_adapter_there_is() {
         for (adapter, combination, ega_memory) in [
+            (VideoAdapterType::Mda, 0x1A00, 0xFF10),
+            (VideoAdapterType::Hercules, 0x1A00, 0xFF10),
             (VideoAdapterType::Cga, 0x1A00, 0xFF10),
             (VideoAdapterType::Ega, 0x1A00, 0x0003),
             (VideoAdapterType::ExegaII, 0x1A00, 0x0003),
@@ -1169,7 +1216,7 @@ mod tests {
     #[test]
     fn a_character_in_every_mode_can_be_read_back() {
         for adapter in VideoAdapterType::ALL {
-            for mode in (0x00..=0x06).chain(0x0D..=0x13) {
+            for mode in (0x00..=0x07).chain(0x0D..=0x13) {
                 let mut cpu = machine(adapter, mode);
                 if cpu.mem_read(BDA_MODE) != mode {
                     continue;
@@ -1212,7 +1259,12 @@ mod tests {
     fn windows_scroll_both_ways() {
         for adapter in VideoAdapterType::ALL {
             let mut cpu = machine(adapter, 0x03);
-            let cell = |column: u32, row: u32| 0xB8000 + (row * 80 + column) * 2;
+            let base = if adapter.is_monochrome() {
+                0xB0000
+            } else {
+                0xB8000
+            };
+            let cell = |column: u32, row: u32| base + (row * 80 + column) * 2;
             for row in 0..25 {
                 cpu.mem_write(cell(3, row), b'a' + row as u8);
                 cpu.mem_write(cell(9, row), b'.');
@@ -1245,6 +1297,7 @@ mod tests {
     #[test]
     fn the_cursor_is_seen_where_the_next_character_goes() {
         for (adapter, width) in [
+            (VideoAdapterType::Mda, 9),
             (VideoAdapterType::Cga, 8),
             (VideoAdapterType::Ega, 8),
             (VideoAdapterType::Vga, 9),

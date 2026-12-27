@@ -1,19 +1,19 @@
 ---
-title: "CGA, EGA and VGA"
-seo_title: "CGA, EGA and VGA Emulation: Registers and Status"
-description: "How Hemulator emulates the CGA, EGA and VGA adapters of the PC: planes, write modes, mid-frame changes, I/O ports, what is missing and Rust use."
+title: "MDA, Hercules, CGA, EGA and VGA"
+seo_title: "MDA, Hercules, CGA, EGA, VGA Emulation: Registers, Status"
+description: "How Hemulator emulates the MDA, Hercules, CGA, EGA and VGA adapters of the PC: memory, I/O ports, mid-frame changes, what is missing and Rust use."
 parent: "CPU & Hardware References"
 ---
 
-# CGA, EGA and VGA in Hemulator
+# MDA, Hercules, CGA, EGA and VGA in Hemulator
 
 > **Not a specification.** This page documents how Hemulator emulates the chips and how much of them is implemented. For the definition of the real chips, use the sources under [References](#references).
 
-The three color adapters of the IBM PC are emulated from their registers. The picture comes from the chip alone, so modes that programs make by setting registers work as well as those of the BIOS. For the BIOS functions see [INT 10h](pc-interrupts.md#int-10h-video).
+The video adapters of the IBM PC are emulated from their registers. The picture comes from the chip alone, so modes that programs make by setting registers work as well as those of the BIOS. For the BIOS functions see [INT 10h](pc-interrupts.md#int-10h-video).
 
 ## Status in Hemulator
 
-`Cga` is in [`crates/core/src/cga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/cga.rs). `Vga` in [`crates/core/src/vga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/vga.rs) is both the VGA and, with `Model::Ega`, the EGA.
+`Cga` is in [`crates/core/src/cga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/cga.rs), and `Mda`, which is also the Hercules, in [`crates/core/src/mda.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mda.rs). They share the 6845 in [`crates/core/src/crtc_6845.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/crtc_6845.rs). `Vga` in [`crates/core/src/vga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/vga.rs) is both the VGA and, with `Model::Ega`, the EGA.
 
 | Feature | CGA | EGA | VGA |
 |---------|-----|-----|-----|
@@ -29,9 +29,41 @@ The three color adapters of the IBM PC are emulated from their registers. The pi
 | Light pen | ❌ | ❌ | ❌ |
 | Composite colors, snow | ❌ | - | - |
 
-Hercules, MDA and Super VGA are not emulated. Super VGA is [issue #925](https://github.com/Hexagon/hemulator/issues/925).
+The MDA and the Hercules have their own [section](#mda-and-hercules).
 
 **Checked with**: unit tests of the memory paths, modes and status bits, and by running DOS, Windows 3.1 and Windows 95. See the [README of the PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md).
+
+## MDA and Hercules
+
+| Feature | MDA | Hercules |
+|---------|-----|----------|
+| Text of 80×25 characters in 9×14 dots, with underlining | ✅ | ✅ |
+| Graphics with 720×348 dots in two pages | - | ✅ |
+| Formats that programs make with the 6845 | ✅ | ✅ |
+| Changes in the middle of a picture | ✅ By line | ✅ By line |
+| Light pen | - | ❌ |
+| Printer port of the card (3BCh-3BEh) | ❌ | ❌ |
+| Fonts in the memory (Hercules Plus) | - | - |
+
+The MDA has 4 KB of memory, which is seen eight times from B0000h to B7FFFh. The Hercules has 64 KB from B0000h, but looks like an MDA until port 3BFh turns the rest on. The result is always the 720×350 dots of the monitor, and each is dark, dim, normal or bright. The color comes from the monitor (`Phosphor`).
+
+| Port | Contents |
+|------|----------|
+| 3B4h, 3B5h | Index and data of the 6845. 3B0h-3B7h are the same two. Only registers 14-17 can be read |
+| 3B8h | Mode: picture on in bit 3, blinking in bit 5. Hercules: graphics in bit 1, second page in bit 7 |
+| 3BAh | Read: horizontal sync in bit 0, the dot at the beam in bit 3. Hercules: bit 7 is 0 in the vertical sync, and bits 6-4 are 0. MDA: bits 7-4 are 1 |
+| 3BFh | Hercules: bit 0 allows graphics and the memory from B1000h, bit 1 the second page at B8000h |
+
+| Attribute | Looks |
+|-----------|-------|
+| 00h, 08h, 80h, 88h | Nothing |
+| 70h, 78h | Dark or dim on normal |
+| F0h, F8h | The same and blinking, or on bright if blinking is off |
+| Others | Normal or bright (bit 3) on dark, underlined if bits 2-0 are 1, blinking with bit 7 |
+
+In graphics, the two lowest bits of the line select a quarter of the page: line *y* begins at *(y mod 4)* × 2000h + *(y div 4)* × 90.
+
+**Checked with**: unit tests of the attributes, status bits, memory and both pages, a program that finds the card and draws on it, and FreeDOS. Not compared with a real card.
 
 ## CGA
 
@@ -111,6 +143,9 @@ fn main() {
 - [FreeVGA](http://www.osdever.net/FreeVGA/vga/vga.htm) - registers and memory of the VGA
 - IBM Personal System/2 Hardware Interface Technical Reference, "Video Subsystem"
 - IBM Personal Computer Technical Reference, Options and Adapters, "Color/Graphics Monitor Adapter"
+- IBM Personal Computer Technical Reference, Options and Adapters, "Monochrome Display and Printer Adapter"
+- John Elliott: [Monochrome Display Adapter](https://www.seasip.info/VintagePC/mda.html) and [Hercules Graphics Card Plus](https://www.seasip.info/VintagePC/hercplus.html)
+- [Hercules Graphics Adapter](https://pdos.csail.mit.edu/6.1810/2017/readings/hardware/vgadoc/HERCULES.TXT) in VGADOC
 - Motorola MC6845 data sheet
 - [Chips and Technologies CS8240 Enhanced Graphics CHIPSet](https://theretroweb.com/chips/6487), revision 4, 1987
 - Richard F. Ferraro, Programmer's Guide to the EGA, VGA and Super VGA Cards

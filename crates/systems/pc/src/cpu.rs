@@ -1040,6 +1040,7 @@ impl PcCpu {
         // Bit 12: Game port
         // Bit 1: Math coprocessor
         let equipment_word: u16 = 0b0101_0100_0010_0001 // LPT1, game port, COM1+2, Floppy, CGA
+            | if self.cpu.memory.mda.is_some() { 0x30 } else { 0 } // Monochrome
             | (self.cpu.has_fpu() as u16) << 1
             | self.pointing_device_flag();
         self.mem_write(0x410, (equipment_word & 0xFF) as u8);
@@ -1365,7 +1366,7 @@ impl PcCpu {
     /// Handle INT 10h - BIOS Video Services
     ///
     /// Provides video hardware abstraction for DOS and applications through BIOS interrupt 0x10.
-    /// This implementation supports CGA, EGA, and VGA video modes and text operations.
+    /// This implementation supports MDA, Hercules, CGA, EGA, and VGA video modes and text operations.
     ///
     /// # Supported Subfunctions (AH register)
     /// - **0x00**: Set video mode (text/graphics modes 0x00-0x13)
@@ -2368,8 +2369,9 @@ impl PcCpu {
 
         // Bits 4-5: Initial video mode
         let video_mode_bits = match video_type {
-            VideoAdapterType::Cga => 0b10, // 80x25 color
-            _ => 0b00,                     // By the BIOS of the adapter
+            VideoAdapterType::Mda | VideoAdapterType::Hercules => 0b11, // 80x25 monochrome
+            VideoAdapterType::Cga => 0b10,                              // 80x25 color
+            _ => 0b00, // By the BIOS of the adapter
         };
         equipment_flags |= (video_mode_bits << 4) as u16;
 

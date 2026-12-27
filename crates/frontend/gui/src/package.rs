@@ -36,11 +36,13 @@ const FORMAT: u32 = 1;
 /// [`Manifest::requires`]. A name is added for something that an older version
 /// would misread or lose, and it is never removed. Only packages that use it
 /// name it, so that older versions can open all the others.
-const FEATURES: [&str; 2] = [MACHINE_TYPE, PC_ENGINE_DISC];
+const FEATURES: [&str; 3] = [MACHINE_TYPE, PC_ENGINE_DISC, PC_MONOCHROME];
 /// The machine is of a type that older versions would replace by another one.
 const MACHINE_TYPE: &str = "machine-type";
 /// A PC Engine with a disc or a system card. Older versions have no place for them.
 const PC_ENGINE_DISC: &str = "pc-engine-disc";
+/// A PC with an MDA or a Hercules. Older versions would put in a CGA.
+const PC_MONOCHROME: &str = "pc-monochrome-video";
 const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
@@ -334,9 +336,16 @@ fn requirements(project: &HemuProject) -> Vec<String> {
         && ["disc", "bios"]
             .iter()
             .any(|id| project.mounts.contains_key(*id));
+    let options = machine::of_project(project);
+    let adapter = options
+        .get("video_mode")
+        .filter(|_| system == Some(SystemType::PC));
+    let adapter = adapter.and_then(|name| emu_pc::VideoAdapterType::from_name(name));
+    let is_monochrome = adapter.is_some_and(|adapter| adapter.is_monochrome());
     let needs = [
         (matches!(model, Some(Ok(Some(_)))), MACHINE_TYPE),
         (has_disc, PC_ENGINE_DISC),
+        (is_monochrome, PC_MONOCHROME),
     ];
     let needed = needs.into_iter().filter(|(is_needed, _)| *is_needed);
     needed.map(|(_, name)| name.to_string()).collect()
@@ -975,6 +984,30 @@ mod tests {
         let unpacked = unpack(&path, &target).unwrap();
         assert_eq!(files_in(unpacked.parent().unwrap()).len(), 1);
         assert_eq!(files_in(&target).len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_versions_are_told_of_a_monochrome_adapter() {
+        let dir = test_dir("package-monochrome");
+        for (value, requires) in [
+            ("CGA", vec![]),
+            ("MDA", vec![PC_MONOCHROME]),
+            ("Hercules", vec![PC_MONOCHROME]),
+        ] {
+            let mut sys = create_system(SystemType::PC, &Settings::default());
+            sys.set_machine_option("video_mode", value).unwrap();
+            sys.set_machine_option("monitor_color", "Amber").unwrap();
+            let before = sys.machine_options();
+            let package = export(&sys, &RuntimeState::new(), &[], &dir, value).unwrap();
+            let mut zip = ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let manifest: Manifest =
+                serde_json::from_reader(zip.by_name(MANIFEST).unwrap()).unwrap();
+            assert_eq!(manifest.requires, requires);
+            let project = unpack(&package, &dir).unwrap();
+            let opened = project::open(&project, &Settings::default()).unwrap();
+            assert_eq!(opened.sys.machine_options(), before);
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 

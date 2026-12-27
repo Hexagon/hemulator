@@ -49,6 +49,11 @@ pub fn font_8x8() -> &'static [[u8; 8]; 256] {
     &FONT_8X8
 }
 
+/// The whole 8x14 font
+pub fn font_8x14() -> &'static [[u8; 14]; 256] {
+    &FONT_8X14
+}
+
 /// Get the 8x16 font glyph for a character code (CGA, VGA text mode)
 ///
 /// Returns a slice of 16 bytes, where each byte represents one scanline
@@ -93,7 +98,7 @@ static FONT_8X8: [[u8; 8]; 256] = include!("font_data_8x8.txt");
 /// This font is used by EGA text mode. Each character is 8 pixels wide
 /// and 14 scanlines tall. The font data is stored as arrays of bytes, with each
 /// byte representing one horizontal scanline of pixels.
-const FONT_8X14: [[u8; 14]; 256] = include!("font_data_8x14.txt");
+static FONT_8X14: [[u8; 14]; 256] = include!("font_data_8x14.txt");
 
 /// IBM PC 8x16 font data (256 characters, 16 bytes each)
 ///

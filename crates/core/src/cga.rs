@@ -13,6 +13,8 @@
 //!   Monitor Adapter"
 //! - Motorola MC6845 data sheet
 
+use crate::crtc_6845::{Beam, BeamEvent, Crtc6845};
+
 /// Picture size in dots of the 14.318 MHz clock
 pub const WIDTH: usize = 640;
 pub const HEIGHT: usize = 200;
@@ -29,7 +31,6 @@ const NS_PER_100_MS: u64 = 100_000_000;
 /// these, so a program that moves a sync signal moves the picture.
 const LEFT: i32 = 192;
 const TOP: i32 = 38;
-const VSYNC_LINES: u32 = 16;
 /// A monitor starts the next picture by itself if the sync does not come
 const MAX_LINES: u32 = 312;
 
@@ -63,92 +64,10 @@ pub const COLORS: [u32; 16] = [
     0xFFFF_FFFF,
 ];
 
-/// The programmable registers of the 6845
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct Crtc {
-    index: u8,
-    registers: [u8; 18],
-}
-
-impl Crtc {
-    fn write(&mut self, value: u8) {
-        const MASKS: [u8; 16] = [
-            0xFF, 0xFF, 0xFF, 0x0F, 0x7F, 0x1F, 0x7F, 0x7F, 0x03, 0x1F, 0x7F, 0x1F, 0x3F, 0xFF,
-            0x3F, 0xFF,
-        ];
-        if let Some(mask) = MASKS.get(self.index as usize) {
-            self.registers[self.index as usize] = value & mask;
-        }
-    }
-
-    /// Only the cursor and light pen positions can be read.
-    fn read(&self) -> u8 {
-        match self.index {
-            14..=17 => self.registers[self.index as usize],
-            _ => 0,
-        }
-    }
-
-    fn columns_total(&self) -> u32 {
-        self.registers[0] as u32 + 1
-    }
-    fn columns_shown(&self) -> u32 {
-        self.registers[1] as u32
-    }
-    fn hsync_column(&self) -> u32 {
-        self.registers[2] as u32
-    }
-    fn last_row(&self) -> u32 {
-        self.registers[4] as u32
-    }
-    fn adjust_lines(&self) -> u32 {
-        self.registers[5] as u32
-    }
-    fn rows_shown(&self) -> u32 {
-        self.registers[6] as u32
-    }
-    fn vsync_row(&self) -> u32 {
-        self.registers[7] as u32
-    }
-    fn last_line_of_row(&self) -> u32 {
-        self.registers[9] as u32
-    }
-    fn start_address(&self) -> u16 {
-        u16::from_be_bytes([self.registers[12], self.registers[13]])
-    }
-    fn cursor_address(&self) -> u16 {
-        u16::from_be_bytes([self.registers[14], self.registers[15]])
-    }
-
-    fn cursor_on_line(&self, line: u32) -> bool {
-        let start = self.registers[10];
-        start & 0x60 != 0x20
-            && (start as u32 & 0x1F..=self.registers[11] as u32 & 0x1F).contains(&line)
-    }
-}
-
-/// Where the 6845 is in the picture it generates
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct Position {
-    /// Dots since the start of the line
-    dot: u32,
-    /// The shown part of this line is finished
-    drawn: bool,
-    row: u32,
-    /// Line in the row
-    line: u32,
-    /// In the extra lines after the last row
-    adjusting: bool,
-    /// Address of the first character in the row
-    address: u16,
-    /// Lines since the vertical sync started
-    since_vsync: u32,
-}
-
 /// The adapter with its memory
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Cga {
-    crtc: Crtc,
+    crtc: Crtc6845,
     mode: u8,
     color: u8,
     #[serde(with = "crate::serde_state::blob")]
@@ -156,7 +75,7 @@ pub struct Cga {
     /// Character generator: 8 lines for each of the 256 characters
     #[serde(with = "crate::serde_state::blob")]
     font: Vec<u8>,
-    at: Position,
+    at: Beam,
     /// Part of a dot, in 1/[`NS_PER_100_MS`]
     dot_fraction: u64,
     frames: u32,
@@ -173,12 +92,12 @@ impl Cga {
     /// character.
     pub fn new(font: &[[u8; 8]; 256]) -> Self {
         Self {
-            crtc: Crtc::default(),
+            crtc: Crtc6845::default(),
             mode: 0,
             color: 0,
             memory: vec![0; MEMORY_SIZE],
             font: font.as_flattened().to_vec(),
-            at: Position::default(),
+            at: Beam::default(),
             dot_fraction: 0,
             frames: 0,
             drawing: vec![0; WIDTH * HEIGHT],
@@ -192,7 +111,7 @@ impl Cga {
 
     pub fn io_write(&mut self, port: u16, value: u8) {
         match port {
-            0x3D0..=0x3D7 if port & 1 == 0 => self.crtc.index = value & 0x1F,
+            0x3D0..=0x3D7 if port & 1 == 0 => self.crtc.select(value),
             0x3D0..=0x3D7 => self.crtc.write(value),
             0x3D8 => self.mode = value & 0x3F,
             0x3D9 => self.color = value & 0x3F,
@@ -213,11 +132,8 @@ impl Cga {
     /// bit 1 = light pen triggered, bit 2 = light pen switch open, bit 3 = vertical sync
     fn status(&self) -> u8 {
         let shown = self.at.dot < self.crtc.columns_shown() * self.column_dots();
-        0xF4 | u8::from(!shown || !self.row_shown()) | u8::from(self.in_vsync()) << 3
-    }
-
-    fn in_vsync(&self) -> bool {
-        self.at.since_vsync < VSYNC_LINES
+        0xF4 | u8::from(!shown || !self.at.row_shown(&self.crtc))
+            | u8::from(self.at.in_vsync()) << 3
     }
 
     /// The memory is at B8000h and again at BC000h.
@@ -232,13 +148,11 @@ impl Cga {
     /// Set a register of the 6845 as a program does by way of the ports, but without
     /// changing the selected one
     pub fn set_crtc(&mut self, register: u8, value: u8) {
-        let index = std::mem::replace(&mut self.crtc.index, register);
-        self.crtc.write(value);
-        self.crtc.index = index;
+        self.crtc.set(register, value);
     }
 
     pub fn crtc(&self, register: u8) -> u8 {
-        self.crtc.registers[register as usize]
+        self.crtc.register(register)
     }
 
     /// The last complete picture
@@ -257,84 +171,34 @@ impl Cga {
         }
     }
 
-    fn row_shown(&self) -> bool {
-        self.at.row < self.crtc.rows_shown() && !self.at.adjusting
-    }
-
     /// Let time pass
     pub fn advance(&mut self, ns: u64) {
         self.dot_fraction += ns * DOTS_PER_100_MS;
         let mut dots = (self.dot_fraction / NS_PER_100_MS) as u32;
         self.dot_fraction %= NS_PER_100_MS;
-        while dots > 0 {
-            let line_end = self.crtc.columns_total() * self.column_dots();
-            let shown_end = (self.crtc.columns_shown() * self.column_dots()).min(line_end);
-            let next = if self.at.drawn { line_end } else { shown_end };
-            // Registers may have changed so that the beam is past the end
-            let step = next.saturating_sub(self.at.dot).min(dots);
-            self.at.dot += step;
-            dots -= step;
-            if self.at.dot < next {
-                break;
-            }
-            if self.at.drawn {
-                self.at.dot = 0;
-                self.at.drawn = false;
-                self.next_line();
-            } else {
-                self.draw_line();
-                self.at.drawn = true;
-            }
-        }
-    }
-
-    fn next_line(&mut self) {
-        self.at.since_vsync += 1;
-        self.at.line += 1;
-        if self.at.adjusting {
-            if self.at.line >= self.crtc.adjust_lines() {
-                self.start_picture();
-            }
-        } else if self.at.line > self.crtc.last_line_of_row() {
-            self.at.line = 0;
-            self.at.address = self
-                .at
-                .address
-                .wrapping_add(self.crtc.columns_shown() as u16);
-            if self.at.row == self.crtc.last_row() {
-                if self.crtc.adjust_lines() > 0 {
-                    self.at.adjusting = true;
-                } else {
-                    self.start_picture();
+        while let Some(event) =
+            self.at
+                .advance(&self.crtc, self.column_dots(), MAX_LINES, &mut dots)
+        {
+            match event {
+                BeamEvent::LineShown => self.draw_line(),
+                BeamEvent::NextLine => {}
+                BeamEvent::VerticalSync => {
+                    self.frames = self.frames.wrapping_add(1);
+                    std::mem::swap(&mut self.drawing, &mut self.shown);
+                    self.drawing.fill(0);
                 }
-            } else {
-                // Seven bits: a row past the last one goes all the way round
-                self.at.row = (self.at.row + 1) & 0x7F;
             }
         }
-        let sync = !self.at.adjusting
-            && self.at.line == 0
-            && self.at.row == self.crtc.vsync_row()
-            && !self.in_vsync();
-        if sync || self.at.since_vsync >= MAX_LINES {
-            self.at.since_vsync = 0;
-            self.frames = self.frames.wrapping_add(1);
-            std::mem::swap(&mut self.drawing, &mut self.shown);
-            self.drawing.fill(0);
-        }
-    }
-
-    fn start_picture(&mut self) {
-        self.at.adjusting = false;
-        self.at.row = 0;
-        self.at.line = 0;
-        self.at.address = self.crtc.start_address();
     }
 
     /// Draw the shown part of the line the beam has just passed.
     fn draw_line(&mut self) {
         let y = self.at.since_vsync as i32 - TOP;
-        if !(0..HEIGHT as i32).contains(&y) || !self.row_shown() || self.mode & mode::ENABLE == 0 {
+        if !(0..HEIGHT as i32).contains(&y)
+            || !self.at.row_shown(&self.crtc)
+            || self.mode & mode::ENABLE == 0
+        {
             return;
         }
         let dots = self.column_dots() as i32;
