@@ -238,7 +238,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **8086 FE /2 to /7**: These undocumented forms do 8-bit variants of CALL, JMP and PUSH on the 8086. The core ignores them. — `crates/core/src/cpu_8086.rs`
 - [x] **Windows 95 first boot**: ~~Looped on INT 5 (BOUND ignored segment overrides) and jumped to 0000:0000 on INT 68h (unused vectors were zero).~~ Fixed: BOUND decoding, all unused vectors point at the BIOS IRET. — `crates/systems/pc/src/cpu.rs`
 - [ ] **IDE: more drives**: There are two hard disks and one CD-ROM drive. Packet commands for changers and multisession discs are missing. — `crates/core/src/ata/`, `crates/systems/pc/src/bus.rs`
-- [ ] **ACPI**: The BIOS of the machine types with PCI has APM, but no ACPI. It needs a new machine type with a newer chipset (430TX). — `crates/systems/pc/src/bios_tables.rs`
+- [ ] **ACPI**: only the machine type Pentium with ACPI has it, with the sleep state off. There is no standby (S1 to S4), and nothing presses its power button. — `crates/systems/pc/src/acpi.rs`
 - [ ] **CDs that start as a hard disk**: The BIOS starts El Torito CDs without emulation or with a floppy image, but not with a hard disk image. — `crates/systems/pc/src/cd_boot.rs`
 - [x] **PIT counter latch**: ~~A latched count was only released in latch access mode, so later latches/read-backs returned a stale value (hung Windows 95 hardware detection).~~ Replaced by the complete `emu_core::pit_8254`. — `crates/core/src/pit_8254.rs`
 - [x] **Paging and 32-bit segments**: ~~CR0.PG/CR3 unused; D/B bit ignored.~~ Two-level paging with TLB, #PF/CR2, accessed/dirty bits, CR0.WP and INVLPG; CS.D and SS.B select 32-bit defaults. Linux 2.0 boots. — `crates/core/src/cpu_8086/paging.rs`

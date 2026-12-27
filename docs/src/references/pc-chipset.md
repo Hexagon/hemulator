@@ -50,6 +50,10 @@ Characters take as long as the divisor and the format say, with a clock of 1.843
 
 Status, the command byte, and the commands that programs use, with the A20 line and the CPU reset among them. The keyboard answers all its commands, sends keys in the set that the program has chosen (set 2 at first), and knows in set 3 which keys repeat and which report that they are released. With translation on, as the BIOS leaves it, the controller turns set 2 into set 1. A device on the second port implements `Ps2AuxDevice`. That is `emu_core::ps2_mouse`, a mouse with three buttons and a wheel, on the machine types with PCI when it is chosen.
 
+## PIIX4 Power Management
+
+The registers that ACPI uses: a timer of 24 bits at 3.579545 MHz, events with their interrupt, and the sleep state, of which there is only off. The general inputs come from the owner. Not implemented: slower clocks, the states C2 and C3, standby and the SMBus.
+
 ## MC146818A
 
 Time and date in BCD or binary, 12 or 24 hours, alarm, and interrupts that are periodic, from the alarm or after each second. The flag for an update that is about to happen is set 244 µs before it. The time follows the emulated time.

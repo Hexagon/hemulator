@@ -91,13 +91,15 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 | **AT** | 80286, 80386 | 512 KB to 16 MB | CGA to VGA | Clock, IDE controller |
 | **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off, DMA for the disks, PS/2 mouse |
 | **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
+| **Pentium with ACPI** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | As the Pentium with PCI, and ACPI: for Windows 2000 and XP, and Linux |
 | **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
 
 - The other lists only show what fits. When you change the type, a part that does not fit is replaced by the nearest one that does
 - **Unrestricted** is how the PC was before there were machine types. Projects from then open with it, and nothing in them changes. Keep it for a PC with an installed system: with another type, Windows can ask for new drivers
 - With a BIOS of your own, the type only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need one of the types with PCI. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
-- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that
+- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **Pentium with ACPI**
+- **Pentium with ACPI** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose the type before you install: Windows 2000 and XP may not start with another one
 
 ### Processor
 
@@ -166,7 +168,7 @@ The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulat
 
 ### PCI Bus
 
-The machine types with PCI, and unrestricted machines from the 486, have a PCI bus with a host bridge, a PIIX3, the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The machine types with PCI, and unrestricted machines from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -211,7 +213,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium`, `AcpiPentium` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
@@ -238,7 +240,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
-- **Power management**: APM only, no ACPI, and no standby
+- **Power management**: no standby or hibernation. ACPI needs the machine type **Pentium with ACPI**
 - **Timing** is not cycle-accurate
 
 For technical details, see [crates/systems/pc/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md).

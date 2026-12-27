@@ -36,6 +36,7 @@ use emu_core::modem::{Modem, ModemModel};
 use emu_core::optical::Disc;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
+use emu_core::piix4_power::PowerManagement;
 use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
@@ -401,6 +402,8 @@ pub struct PcBus {
     ata: [AtaChannel; 2],
     /// Their DMA, which the machine types with PCI have
     ide_dma: [BusMaster; 2],
+    /// The registers for ACPI, which the machine types with it have
+    pub(crate) power: PowerManagement,
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
     /// Accesses to its ports that the processor has not waited for yet
@@ -560,6 +563,7 @@ impl PcBus {
             voodoo: None,
             voodoo_address: None,
             level_triggered: [0; 2],
+            power: PowerManagement::default(),
             port92: 0,
             fpu_error: false,
             fpu_ignore_error: false,
@@ -614,6 +618,16 @@ impl PcBus {
         self.xms.total_extended_memory_kb()
     }
 
+    /// The part of it that the BIOS leaves for the operating system
+    pub fn free_extended_kb(&self) -> u32 {
+        let reserved = if self.hardware.acpi {
+            crate::acpi::RESERVED_KB
+        } else {
+            0
+        };
+        self.extended_memory_kb() - reserved
+    }
+
     /// Set the video adapter type for equipment configuration
     pub fn set_video_adapter_type(&mut self, adapter_type: VideoAdapterType) {
         self.video_adapter_type = adapter_type;
@@ -662,11 +676,10 @@ impl PcBus {
     /// Give the machine a PCI bus with its devices, or none
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
-        let has_dma = self.hardware.ide_dma;
-        let devices = || crate::pci::devices(self.video_adapter_type, card, has_dma);
+        let devices = || crate::pci::devices(self.video_adapter_type, card, &self.hardware);
         self.pci = present.then(devices);
         for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
-            channel.set_dma(has_dma);
+            channel.set_dma(self.hardware.ide_dma);
             *dma = BusMaster::set_up();
         }
         self.pci_configured();
@@ -829,7 +842,8 @@ impl PcBus {
         // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
         let video = !self.cga_active() && self.vga.irq();
         let sound = self.sound.as_ref().and_then(|sound| sound.irq());
-        self.pic.set_irq(9, video || sound == Some(9));
+        self.pic
+            .set_irq(9, video || sound == Some(9) || self.power.irq());
         if self.sound.is_some() {
             for line in [5, 7, 10] {
                 self.pic.set_irq(line, sound == Some(line));
@@ -939,6 +953,9 @@ impl PcBus {
             channel.advance(ns, &mut disk);
         }
         self.run_ide_dma();
+        if self.hardware.acpi {
+            self.power.set_time(self.elapsed_ns);
+        }
         if let Some(card) = &mut self.voodoo {
             card.advance(ns);
         }
@@ -1072,7 +1089,7 @@ impl PcBus {
     /// Fill the CMOS configuration bytes the way an AT BIOS setup would
     pub fn init_cmos(&mut self, fpu: bool) {
         let base_kb = (self.conventional_size / 1024).min(640) as u16;
-        let ext_kb = ((self.ram.len() - EXTENDED_RAM) / 1024).min(0xFFFF) as u16;
+        let ext_kb = self.free_extended_kb().min(0xFFFF) as u16;
         // 0x10: floppy types (high nibble A:, low nibble B:): 4 = 1.44MB
         self.rtc.poke(0x10, 0x44);
         // 0x12: hard disk types (F = see 0x19/0x1A)
@@ -1142,6 +1159,7 @@ impl PcBus {
         self.fpu_ignore_error = false;
         self.reset_request = false;
         self.is_off = false;
+        self.power = PowerManagement::default();
         self.disk_controller.reset();
         for channel in &mut self.ata {
             channel.reset();
@@ -1893,6 +1911,9 @@ impl PcBus {
             self.update_irq_lines();
             return v;
         }
+        if let Some(v) = self.read_power(port) {
+            return v;
+        }
         if let Some((channel, register)) = self.ide_dma_port(port) {
             return self.ide_dma[channel].read(register);
         }
@@ -2008,6 +2029,9 @@ impl PcBus {
             } else {
                 self.vga.io_write(port, val);
             }
+            return;
+        }
+        if self.write_power(port, val) {
             return;
         }
         if let Some((channel, register)) = self.ide_dma_port(port) {

@@ -4,6 +4,7 @@
 //! - `_32_`: the BIOS32 service directory, which tells where the PCI BIOS is for
 //!   programs in protected mode
 //! - `_SM_`: SMBIOS, a description of the machine
+//! - `RSD PTR `: where the ACPI tables are, see [`crate::acpi`]
 //! - A ROM of the video adapter at C000h, which INT 10h goes through. X servers
 //!   that use the VESA BIOS only call it there.
 //!
@@ -28,6 +29,7 @@ const ROM: u32 = 0xF_0000;
 const ROUTING_TABLE: usize = 0x8000;
 const SERVICE_DIRECTORY: usize = 0x8100;
 const SMBIOS_ENTRY: usize = 0x8120;
+const ACPI_POINTER: usize = 0x8140;
 const SMBIOS_TABLES: usize = 0x8200;
 
 /// The entries for protected mode: `OUT B2h,AL` and a far return
@@ -58,7 +60,7 @@ pub fn video_rom() -> Vec<u8> {
 }
 
 /// Set the byte at `at` so that all of them add up to zero.
-fn set_checksum(table: &mut [u8], at: usize) {
+pub fn set_checksum(table: &mut [u8], at: usize) {
     table[at] = 0;
     let sum = table.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
     table[at] = sum.wrapping_neg();
@@ -86,6 +88,9 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
     directory.extend([0, 1, 0, 0, 0, 0, 0, 0]);
     set_checksum(&mut directory, 10);
     put(SERVICE_DIRECTORY, &directory);
+    if hardware.acpi {
+        put(ACPI_POINTER, &crate::acpi::root_pointer(memory_kb));
+    }
 
     let (count, longest, tables) = smbios_tables(cpu, memory_kb);
     put(SMBIOS_TABLES, &tables);
@@ -200,19 +205,18 @@ fn smbios_tables(cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
 
 impl PcCpu {
     /// A program wrote to port B2h. If it was one of the entries in the ROM, do
-    /// what it stands for. The far return after it keeps the registers and flags.
+    /// what it stands for. The far return after it keeps the registers and flags. ACPI
+    /// has commands for other programs.
     pub(crate) fn management_interrupt(&mut self) {
         let next = self.cpu.debug_translate(self.cpu.code_linear_address());
-        let Some(at) = next.and_then(|at| at.checked_sub(ROM + 2)) else {
-            return;
-        };
-        match u16::try_from(at) {
-            Ok(DIRECTORY_ENTRY) => self.find_service(),
-            Ok(PCI_ENTRY) => self.pci_bios(),
-            Ok(APM_ENTRY) => {
+        let at = next.and_then(|at| at.checked_sub(ROM + 2));
+        match at.and_then(|at| u16::try_from(at).ok()) {
+            Some(DIRECTORY_ENTRY) => self.find_service(),
+            Some(PCI_ENTRY) => self.pci_bios(),
+            Some(APM_ENTRY) => {
                 self.apm_bios();
             }
-            _ => {}
+            _ => self.cpu.memory.acpi_command(),
         }
     }
 
