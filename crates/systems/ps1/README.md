@@ -121,9 +121,9 @@ handler.
 - ✅ **Instruction Tracing** — Circular-buffer instruction trace with CPU state snapshots;
   enabled with `--trace-instructions` CLI flag; configurable history depth via `--trace-limit`
 - ✅ **Breakpoints** — Execute breakpoints via `BreakpointManager`; `step_frame` stops before the
-  instruction, `check_breakpoint()` tells where, and the next call goes on. Read/write breakpoint slots are
-  stored but not yet triggered from memory-access paths.
-  Set via `--breakpoint` CLI flag or the GUI Debug Inspector.
+  instruction, `check_breakpoint()` tells where, and the next call goes on. Read and write
+  breakpoints stop after the instruction that touched the address.
+  Set via `--breakpoint`, `--read-breakpoint` and `--write-breakpoint`, or the Debug tab of the Inspector.
 - ✅ **GPU Inspector Tab** — Live GPU state viewer in the Inspector dock:
   - GPUSTAT register decoded (draw/display mode, color depth, interlace, DMA direction)
   - Drawing area (left/top/right/bottom) and drawing offset (X/Y)
@@ -243,8 +243,8 @@ hemu --breakpoint 0x80030000 --breakpoint 0x80031000 --bios SCPH1001.BIN game.ex
 ```
 
 Breakpoints can also be added and removed at runtime from the **Debug** inspector tab in the GUI.
-Only execute breakpoints currently trigger mid-frame halting; read/write slots are stored but not
-yet connected to the PS1 bus memory-access paths.
+Breakpoints on addresses that are read or written work the same way, with `--read-breakpoint` and
+`--write-breakpoint`. They follow the CPU, not DMA.
 
 ### Debug Dump
 

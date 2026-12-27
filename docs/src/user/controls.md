@@ -10,7 +10,7 @@ nav_order: 2
 
 ### Multi-Player Support
 
-Hemulator supports up to 4 players for systems that support multiple controllers. By default, Player 1 and Player 2 are mapped to the keyboard.
+Hemulator supports up to 4 players for systems that support multiple controllers, and 5 on the PC Engine. By default, Player 1 and Player 2 are mapped to the keyboard.
 
 #### Player 1 Controller (Default Mapping)
 
@@ -457,7 +457,7 @@ Where:
 - `screenshots/nes/20231215143022456.png` - NES screenshot from Dec 15, 2023 at 2:30:22 PM
 - `screenshots/atari2600/20231215143025789.png` - Atari 2600 screenshot from Dec 15, 2023 at 2:30:25 PM
 
-The `screenshots` directory will be created automatically in the same folder as the emulator executable.
+The `screenshots` folder is in the [data folder](configuration.md#settings-file-config-json), and is created automatically. **Help → Open Data Folder** opens it.
 
 ### Window Management
 

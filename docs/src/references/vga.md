@@ -13,7 +13,7 @@ The video adapters of the IBM PC are emulated from their registers. The picture 
 
 ## Status in Hemulator
 
-`Cga` is in [`crates/core/src/cga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/cga.rs), and `Mda`, which is also the Hercules, in [`crates/core/src/mda.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mda.rs). They share the 6845 in [`crates/core/src/crtc_6845.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/crtc_6845.rs). `Vga` in [`crates/core/src/vga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/vga.rs) is both the VGA and, with `Model::Ega`, the EGA.
+`Cga` is in [`crates/core/src/cga.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/cga.rs), and `Mda`, which is also the Hercules, in [`crates/core/src/mda.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/mda.rs). They share the 6845 in [`crates/core/src/crtc_6845.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/crtc_6845.rs). `Vga` in [`crates/core/src/vga/mod.rs`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/vga/mod.rs) is both the VGA and, with `Model::Ega`, the EGA.
 
 | Feature | CGA | EGA | VGA |
 |---------|-----|-----|-----|

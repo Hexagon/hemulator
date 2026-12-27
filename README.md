@@ -8,8 +8,8 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 
 ## Features
 
-- 🎮 **Multiple Systems**: 22 emulated systems — see [System Status](#system-status) for details
-- 💾 **Save States**: 5 slots per game with menu-based save/load (Ctrl+1-5 / Ctrl+Shift+1-5)
+- 🎮 **Multiple Systems**: 23 emulated systems — see [System Status](#system-status) for details
+- 💾 **Save States**: 5 slots per game on every system except the Nintendo DS (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
 - 🖥️ **Cross-Platform GUI**: Built with SDL2 for Windows, Linux, and macOS
@@ -45,7 +45,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU) and SA-1. No S-DD1, CX4 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed on slow computers. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
-| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disks and CD-ROM drive with audio tracks, a folder of the host as a drive, Super VGA with VESA modes, 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider, save states |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium MMX CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disks and CD-ROM drive with audio tracks, a folder of the host as a drive, Super VGA with VESA modes, 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider, network cards (NE2000, RTL8029), save states |
 
 **Legend:**
 - ✅ Fully Working - Production ready
@@ -80,7 +80,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU), SA-1 | HLE: DSP-1 |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446), 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, game port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later) | 8086 to Pentium MMX, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446), 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, game port, NE2000 and RTL8029 network cards, parallel port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider, router behind the network cards, printer |
 
 ## Documentation
 
@@ -102,7 +102,7 @@ Linux packages, portable Windows versions and 32-bit versions are on the [Releas
 
 **Linux Dependencies:**
 ```bash
-sudo apt-get install libasound2-dev cmake pkg-config
+sudo apt-get install build-essential libasound2-dev libwayland-dev cmake pkg-config
 ```
 
 **Build and Run:**
@@ -150,7 +150,7 @@ cross build --profile release-quick --target aarch64-unknown-linux-gnu
 
 **Dependencies on Raspberry Pi OS:**
 ```bash
-sudo apt-get install libasound2-dev cmake pkg-config libsdl2-dev
+sudo apt-get install build-essential libasound2-dev libwayland-dev cmake pkg-config
 ```
 
 The ARM build produces both a standalone binary (`hemu`) and a Debian package (`hemu_*_arm64.deb`) for easy installation.
@@ -178,13 +178,14 @@ hemulator/
 │   │   ├── atari800/      # Atari 400/800, XL and XE
 │   │   ├── atari7800/     # Atari 7800
 │   │   ├── pcengine/      # PC Engine / TurboGrafx-16, SuperGrafx
+│   │   ├── c64/           # Commodore 64
 │   │   ├── gameandwatch/  # Game & Watch (Sharp SM5xx)
 │   │   ├── megadrive/     # Sega Mega Drive / Genesis
 │   │   ├── saturn/        # Sega Saturn
 │   │   ├── snes/          # Super Nintendo
 │   │   ├── n64/           # Nintendo 64
 │   │   ├── ps1/           # Sony PlayStation 1
-│   │   └── pc/            # IBM PC/XT
+│   │   └── pc/            # PC, from the XT to the Pentium MMX
 │   └── frontend/gui/      # GUI frontend (SDL2 + egui) - builds as 'hemu'
 ├── docs/                  # Documentation site source (ombryt)
 ├── ARCHITECTURE.md        # Architecture documentation
