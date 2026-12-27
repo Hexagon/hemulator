@@ -1645,9 +1645,26 @@ impl EmulatorSystem {
         matches!(self, EmulatorSystem::PC(sys) if sys.is_off())
     }
 
-    /// The breakpoints. None on systems without.
-    fn breakpoint_manager(&self) -> Option<&emu_core::breakpoints::BreakpointManager> {
-        Some(match self {
+    /// Names of the processors that the debugger can show, if there are several
+    fn processors(&self) -> &'static [&'static str] {
+        self.debugger()
+            .map_or(&[], |debugger| debugger.processors())
+    }
+
+    /// The one of them that it shows
+    fn processor(&self) -> usize {
+        self.debugger().map_or(0, |debugger| debugger.processor())
+    }
+
+    fn select_processor(&mut self, processor: usize) {
+        if let EmulatorSystem::NDS(sys) = self {
+            sys.select_processor(processor);
+        }
+    }
+
+    /// The breakpoints of a processor, by its place in [`Self::processors`]
+    fn breakpoint_manager(&self, processor: usize) -> &emu_core::breakpoints::BreakpointManager {
+        match self {
             EmulatorSystem::NES(sys) => sys.get_breakpoint_manager(),
             EmulatorSystem::GameBoy(sys) => sys.get_breakpoint_manager(),
             EmulatorSystem::GBA(sys) => sys.get_breakpoint_manager(),
@@ -1669,18 +1686,22 @@ impl EmulatorSystem {
             EmulatorSystem::MegaDrive(sys) => sys.get_breakpoint_manager(),
             EmulatorSystem::PcEngine(sys) => sys.get_breakpoint_manager(),
             EmulatorSystem::C64(sys) => sys.get_breakpoint_manager(),
-            EmulatorSystem::NDS(_) => return None,
-        })
+            EmulatorSystem::NDS(sys) => sys.get_breakpoint_manager(processor),
+        }
     }
 
     /// The breakpoint that stopped the last frame before its end, as text: "the
-    /// breakpoint at $8000", or "$8000, after a write to $0200".
+    /// breakpoint at $8000", or "$8000, after a write to $0200". With several
+    /// processors, "ARM7: " and so on goes first.
     fn check_breakpoint(&self) -> Option<String> {
         use emu_core::breakpoints::BreakpointType;
 
-        let manager = self.breakpoint_manager()?;
+        // The debugger shows the processor that stopped
+        let manager = self.breakpoint_manager(self.processor());
         let pc = manager.stopped_at()?;
-        Some(match manager.stopped_by() {
+        let processor = self.processors().get(self.processor());
+        let processor = processor.map_or(String::new(), |name| format!("{name}: "));
+        let stop = match manager.stopped_by() {
             None => format!("the breakpoint at ${pc:04X}"),
             Some(data) => {
                 let access = match data.breakpoint_type {
@@ -1689,18 +1710,25 @@ impl EmulatorSystem {
                 };
                 format!("${pc:04X}, after a {access} ${:04X}", data.address)
             }
-        })
+        };
+        Some(processor + &stop)
     }
 
-    /// Get all active breakpoints
-    fn get_breakpoints(&self) -> Vec<emu_core::breakpoints::Breakpoint> {
-        let manager = self.breakpoint_manager();
-        manager.map(|m| m.get_all()).unwrap_or_default()
+    /// All breakpoints, with their processors
+    fn get_breakpoints(&self) -> Vec<(usize, emu_core::breakpoints::Breakpoint)> {
+        let processors = 0..self.processors().len().max(1);
+        let of = |processor| self.breakpoint_manager(processor).get_all();
+        processors
+            .flat_map(|processor| of(processor).into_iter().map(move |bp| (processor, bp)))
+            .collect()
     }
 
-    /// The breakpoints, to change them. None on systems without.
-    fn breakpoint_manager_mut(&mut self) -> Option<&mut emu_core::breakpoints::BreakpointManager> {
-        Some(match self {
+    /// The breakpoints of a processor, to change them
+    fn breakpoint_manager_mut(
+        &mut self,
+        processor: usize,
+    ) -> &mut emu_core::breakpoints::BreakpointManager {
+        match self {
             EmulatorSystem::NES(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::GameBoy(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::Atari2600(sys) => sys.breakpoint_manager_mut(),
@@ -1722,8 +1750,8 @@ impl EmulatorSystem {
             EmulatorSystem::C64(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::GBA(sys) => sys.breakpoint_manager_mut(),
             EmulatorSystem::GameAndWatch(sys) => sys.breakpoint_manager_mut(),
-            EmulatorSystem::NDS(_) => return None,
-        })
+            EmulatorSystem::NDS(sys) => sys.breakpoint_manager_mut(processor),
+        }
     }
 
     /// Get the instruction tracer for dumping trace to file
@@ -1744,7 +1772,7 @@ impl EmulatorSystem {
             EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Saturn(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::GameAndWatch(_) => None,
-            EmulatorSystem::NDS(_) => None,
+            EmulatorSystem::NDS(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Atari800(sys) => Some(sys.get_instruction_tracer()),
             EmulatorSystem::Atari7800(sys) => Some(sys.get_instruction_tracer()),
@@ -1754,34 +1782,35 @@ impl EmulatorSystem {
         }
     }
 
-    /// Get mutable access to the instruction tracer
-    fn instruction_tracer_mut(
+    /// Get mutable access to the instruction tracers, one for each processor
+    fn instruction_tracers_mut(
         &mut self,
-    ) -> Option<&mut emu_core::instruction_tracer::InstructionTracer> {
-        match self {
-            EmulatorSystem::NES(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::GameBoy(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::GBA(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::Atari2600(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::PC(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::SNES(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::N64(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::SMS(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::Chip8(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::ColecoVision(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::SG1000(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::MSX(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::PS1(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::Saturn(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::GameAndWatch(_) => None,
-            EmulatorSystem::NDS(_) => None,
-            EmulatorSystem::Atari5200(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::Atari800(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::Atari7800(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::MegaDrive(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::PcEngine(sys) => Some(sys.get_instruction_tracer_mut()),
-            EmulatorSystem::C64(sys) => Some(sys.get_instruction_tracer_mut()),
-        }
+    ) -> Vec<&mut emu_core::instruction_tracer::InstructionTracer> {
+        let tracer = match self {
+            EmulatorSystem::NES(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::GameBoy(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::GBA(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::Atari2600(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::PC(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::SNES(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::N64(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::SMS(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::Chip8(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::ColecoVision(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::SG1000(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::MSX(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::PS1(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::Saturn(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::GameAndWatch(_) => return Vec::new(),
+            EmulatorSystem::NDS(sys) => return sys.instruction_tracers_mut().into(),
+            EmulatorSystem::Atari5200(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::Atari800(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::Atari7800(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::MegaDrive(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::PcEngine(sys) => sys.get_instruction_tracer_mut(),
+            EmulatorSystem::C64(sys) => sys.get_instruction_tracer_mut(),
+        };
+        vec![tracer]
     }
 }
 
@@ -2088,9 +2117,56 @@ struct CliArgs {
     trace_limit: Option<usize>,      // Max instructions to keep in trace buffer
     trace_dump_file: Option<String>, // File to dump trace on breakpoint/exit
     // Breakpoint configuration
-    breakpoints: Vec<u32>,       // List of execution breakpoint addresses
-    read_breakpoints: Vec<u32>,  // List of read breakpoint addresses
-    write_breakpoints: Vec<u32>, // List of write breakpoint addresses
+    breakpoints: Vec<Place>,       // List of execution breakpoint addresses
+    read_breakpoints: Vec<Place>,  // List of read breakpoint addresses
+    write_breakpoints: Vec<Place>, // List of write breakpoint addresses
+}
+
+/// Where a breakpoint is: an address, and the processor if it was named
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Place {
+    processor: Option<String>,
+    address: u32,
+}
+
+impl Place {
+    /// Parse the value after the option `name`: 0x8000, or arm7:0x8000 on a system
+    /// with several processors
+    fn parse(name: &str, value: &str) -> Result<Self, String> {
+        let (processor, value) = match value.split_once(':') {
+            Some((processor, value)) => (Some(processor.to_string()), value),
+            None => (None, value),
+        };
+        let address = address(name, value)?;
+        Ok(Self { processor, address })
+    }
+
+    /// The processor's place among the `names` of a system. Without a name it is
+    /// the first one.
+    fn find_processor(&self, names: &[&str]) -> Result<usize, String> {
+        let Some(wanted) = &self.processor else {
+            return Ok(0);
+        };
+        let place = names.iter().position(|n| n.eq_ignore_ascii_case(wanted));
+        place.ok_or_else(|| {
+            if names.is_empty() {
+                format!("This system has only one processor to debug. Leave out {wanted}:")
+            } else {
+                let names = names.join(", ");
+                format!("There is no processor {wanted}. This system has {names}")
+            }
+        })
+    }
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "${:06X}", self.address)?;
+        match &self.processor {
+            Some(processor) => write!(f, " on the {}", processor.to_uppercase()),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A number after the option `name`
@@ -2159,12 +2235,12 @@ impl CliArgs {
                 "--trace-instructions" => args.trace_instructions = true,
                 "--trace-limit" => args.trace_limit = Some(number(&arg, &value()?)?),
                 "--trace-dump-file" => args.trace_dump_file = Some(value()?),
-                "--breakpoint" | "-b" => args.breakpoints.push(address(&arg, &value()?)?),
+                "--breakpoint" | "-b" => args.breakpoints.push(Place::parse(&arg, &value()?)?),
                 "--read-breakpoint" | "-r" => {
-                    args.read_breakpoints.push(address(&arg, &value()?)?);
+                    args.read_breakpoints.push(Place::parse(&arg, &value()?)?);
                 }
                 "--write-breakpoint" | "-w" => {
-                    args.write_breakpoints.push(address(&arg, &value()?)?);
+                    args.write_breakpoints.push(Place::parse(&arg, &value()?)?);
                 }
                 _ if arg.starts_with('-') => return Err(format!("Unknown option {arg}")),
                 _ if args.rom_path.is_none() => args.rom_path = Some(arg),
@@ -2172,7 +2248,11 @@ impl CliArgs {
             }
         }
         // The emulation stops there, and not only at the end of a frame.
-        args.breakpoints.extend(args.debug_dump_pc);
+        let dump_pc = args.debug_dump_pc.map(|address| Place {
+            processor: None,
+            address,
+        });
+        args.breakpoints.extend(dump_pc);
         Ok(args)
     }
 
@@ -2243,7 +2323,8 @@ impl CliArgs {
         eprintln!(
             "  -b, --breakpoint <ADDR>  Set execution breakpoint at address (can be used multiple times)"
         );
-        eprintln!("                           Supported for all systems except GBA. Stops execution and dumps trace when hit.");
+        eprintln!("                           Stops execution and dumps trace when hit. On the Nintendo DS, arm7:<ADDR>");
+        eprintln!("                           is for the ARM7 instead of the ARM9, also for the options below.");
         eprintln!(
             "  -r, --read-breakpoint <ADDR>  Set read breakpoint at address (can be used multiple times)"
         );
@@ -2860,153 +2941,38 @@ fn create_enhanced_debug_state(
     enhanced_state.disassembly = disassembly;
     enhanced_state.current_pc = pc;
     enhanced_state.breakpoints = system.get_breakpoints();
+    enhanced_state.processors = debugger.processors();
+    enhanced_state.processor = debugger.processor();
 
     enhanced_state
 }
 
 /// Apply CLI debugging options to a system
-fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) {
-    // Enable instruction tracing if requested
+fn apply_debug_options(sys: &mut EmulatorSystem, cli_args: &CliArgs) -> Result<(), String> {
     if cli_args.trace_instructions {
-        match sys {
-            EmulatorSystem::NES(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::GameBoy(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::GBA(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::Atari2600(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::Chip8(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::SMS(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::SNES(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::N64(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::PC(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::ColecoVision(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::SG1000(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::MSX(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::PS1(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::Saturn(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::GameAndWatch(_) => {
-                // Game & Watch instruction tracing not yet implemented
-            }
-            EmulatorSystem::NDS(_) => {}
-            EmulatorSystem::Atari5200(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::Atari800(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::Atari7800(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::MegaDrive(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::PcEngine(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
-            }
-            EmulatorSystem::C64(s) => {
-                s.set_instruction_tracing(true);
-                if let Some(limit) = cli_args.trace_limit {
-                    s.get_instruction_tracer_mut().set_max_history(limit);
-                }
+        for tracer in sys.instruction_tracers_mut() {
+            tracer.set_enabled(true);
+            if let Some(limit) = cli_args.trace_limit {
+                tracer.set_max_history(limit);
             }
         }
     }
 
-    if let Some(manager) = sys.breakpoint_manager_mut() {
-        for &address in &cli_args.breakpoints {
-            manager.add_execute(address);
-        }
-        for &address in &cli_args.read_breakpoints {
-            manager.add_read(address);
-        }
-        for &address in &cli_args.write_breakpoints {
-            manager.add_write(address);
+    use emu_core::breakpoints::{Breakpoint, BreakpointType};
+    for (places, breakpoint_type) in [
+        (&cli_args.breakpoints, BreakpointType::Execute),
+        (&cli_args.read_breakpoints, BreakpointType::Read),
+        (&cli_args.write_breakpoints, BreakpointType::Write),
+    ] {
+        for place in places {
+            let processor = place.find_processor(sys.processors())?;
+            sys.breakpoint_manager_mut(processor).add(Breakpoint {
+                address: place.address,
+                breakpoint_type,
+            });
         }
     }
+    Ok(())
 }
 
 /// Generate a comprehensive debug dump with disassembly and memory contents
@@ -3058,6 +3024,9 @@ fn generate_debug_dump(
         writeln!(file, "       CPU STATE")?;
         writeln!(file, "===============================================")?;
         writeln!(file)?;
+        if let Some(name) = debugger.processors().get(debugger.processor()) {
+            writeln!(file, "Processor: {name}")?;
+        }
         writeln!(file, "Program Counter: ${:04X}", cpu_state.pc)?;
         writeln!(file)?;
 
@@ -3466,8 +3435,14 @@ fn main() {
     }
 
     // Apply debug options after ROM loading
+    let apply_debug_options = |sys: &mut EmulatorSystem| {
+        if let Err(error) = apply_debug_options(sys, &cli_args) {
+            eprintln!("Error: {error}");
+            std::process::exit(1);
+        }
+    };
     if rom_loaded {
-        apply_debug_options(&mut sys, &cli_args);
+        apply_debug_options(&mut sys);
     }
 
     // Handle slot-based loading (primarily for PC system)
@@ -3524,7 +3499,7 @@ fn main() {
 
     // Apply debug options after slot loading
     if has_slot_args {
-        apply_debug_options(&mut sys, &cli_args);
+        apply_debug_options(&mut sys);
     }
 
     // Get resolution from the system
@@ -3572,13 +3547,13 @@ fn main() {
         }
         if cli_args.has_breakpoints() {
             eprintln!("  - When any breakpoint is hit:");
-            for (kind, addresses) in [
+            for (kind, places) in [
                 ("", &cli_args.breakpoints),
                 ("read from ", &cli_args.read_breakpoints),
                 ("write to ", &cli_args.write_breakpoints),
             ] {
-                for address in addresses {
-                    eprintln!("    - {kind}${address:06X}");
+                for place in places {
+                    eprintln!("    - {kind}{place}");
                 }
             }
         }
@@ -3586,7 +3561,7 @@ fn main() {
         eprintln!();
 
         // Apply debug options (tracing, breakpoints) before starting emulation
-        apply_debug_options(&mut sys, &cli_args);
+        apply_debug_options(&mut sys);
 
         // Track the latest frame for screenshot on dump
         let mut latest_frame: Option<Frame> = None;
@@ -4143,7 +4118,7 @@ fn main() {
                         SystemDebugInfo::new("Game & Watch".to_string())
                     }
                 }
-                EmulatorSystem::NDS(_) => SystemDebugInfo::new("Nintendo DS".to_string()),
+                EmulatorSystem::NDS(s) => SystemDebugInfo::from_debugger("Nintendo DS", s.as_ref()),
                 EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
                 EmulatorSystem::Atari800(s) => {
                     SystemDebugInfo::from_debugger(sys.display_name(), s.as_ref())
@@ -4232,7 +4207,10 @@ fn main() {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Game & Watch", debugger, &sys))
                 }
-                EmulatorSystem::NDS(_) => None,
+                EmulatorSystem::NDS(s) => {
+                    let debugger: &dyn Debugger = s.as_ref();
+                    Some(create_enhanced_debug_state("Nintendo DS", debugger, &sys))
+                }
                 EmulatorSystem::Atari5200(s) => {
                     let debugger: &dyn Debugger = s.as_ref();
                     Some(create_enhanced_debug_state("Atari 5200", debugger, &sys))
@@ -4281,7 +4259,7 @@ fn main() {
                     EmulatorSystem::PS1(_) => None,
                     EmulatorSystem::Saturn(_) => None,
                     EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
-                    EmulatorSystem::NDS(_) => None,
+                    EmulatorSystem::NDS(s) => Some(s.as_ref()),
                     EmulatorSystem::Atari5200(s) => Some(s.as_ref()),
                     EmulatorSystem::Atari800(s) => Some(s.as_ref()),
                     EmulatorSystem::Atari7800(s) => Some(s.as_ref()),
@@ -5749,9 +5727,12 @@ fn main() {
                 }
                 DebugAction::StartTrace(filename) => {
                     if rom_loaded {
-                        if let Some(tracer) = sys.instruction_tracer_mut() {
-                            tracer.clear();
-                            tracer.set_enabled(true);
+                        let tracers = sys.instruction_tracers_mut();
+                        if !tracers.is_empty() {
+                            for tracer in tracers {
+                                tracer.clear();
+                                tracer.set_enabled(true);
+                            }
                             egui_app
                                 .status_bar
                                 .set_message(format!("Started trace: {}", filename));
@@ -5766,8 +5747,11 @@ fn main() {
                 }
                 DebugAction::StopTrace => {
                     if rom_loaded {
-                        if let Some(tracer) = sys.instruction_tracer_mut() {
+                        for tracer in sys.instruction_tracers_mut() {
                             tracer.set_enabled(false);
+                        }
+                        // Of the processor that the debugger shows
+                        if let Some(tracer) = sys.get_instruction_tracer() {
                             if let Some(filename) = &egui_app.tab_manager.trace_filename {
                                 match tracer.dump_to_file(filename) {
                                     Ok(_) => {
@@ -5805,58 +5789,30 @@ fn main() {
                         }
                     }
                 }
-                DebugAction::AddBreakpoint(address, bp_type) => {
-                    let manager = sys.breakpoint_manager_mut();
-                    if let (true, Some(manager)) = (rom_loaded, manager) {
-                        manager.add(emu_core::breakpoints::Breakpoint {
-                            address,
-                            breakpoint_type: bp_type,
-                        });
-                        let type_str = match bp_type {
-                            emu_core::breakpoints::BreakpointType::Execute => "execution",
-                            emu_core::breakpoints::BreakpointType::Read => "read",
-                            emu_core::breakpoints::BreakpointType::Write => "write",
-                        };
-                        egui_app.status_bar.set_message(format!(
-                            "Added {} breakpoint at ${:04X}",
-                            type_str, address
-                        ));
-                    } else {
-                        let message = if rom_loaded {
-                            "This system has no breakpoints"
-                        } else {
-                            "No ROM loaded"
-                        };
-                        egui_app.status_bar.set_message(message.to_string());
-                    }
+                DebugAction::SelectProcessor(processor) => {
+                    sys.select_processor(processor);
+                    // Show it at once, also when paused
+                    last_inspector_refresh = None;
                 }
-                DebugAction::RemoveBreakpoint(address, bp_type) => {
-                    if rom_loaded {
-                        let success = sys.breakpoint_manager_mut().is_some_and(|manager| {
-                            manager.remove(&emu_core::breakpoints::Breakpoint {
-                                address,
-                                breakpoint_type: bp_type,
-                            })
-                        });
-
-                        if success {
-                            let type_str = match bp_type {
-                                emu_core::breakpoints::BreakpointType::Execute => "execution",
-                                emu_core::breakpoints::BreakpointType::Read => "read",
-                                emu_core::breakpoints::BreakpointType::Write => "write",
-                            };
-                            egui_app.status_bar.set_message(format!(
-                                "Removed {} breakpoint at ${:04X}",
-                                type_str, address
-                            ));
-                        } else {
-                            egui_app
-                                .status_bar
-                                .set_message(format!("Breakpoint not found at ${:04X}", address));
-                        }
+                DebugAction::AddBreakpoint(processor, breakpoint) => {
+                    let message = if rom_loaded {
+                        let message = format!("Added {breakpoint}");
+                        sys.breakpoint_manager_mut(processor).add(breakpoint);
+                        message
                     } else {
-                        egui_app.status_bar.set_message("No ROM loaded".to_string());
-                    }
+                        "No ROM loaded".to_string()
+                    };
+                    egui_app.status_bar.set_message(message);
+                }
+                DebugAction::RemoveBreakpoint(processor, breakpoint) => {
+                    let message = if !rom_loaded {
+                        "No ROM loaded".to_string()
+                    } else if sys.breakpoint_manager_mut(processor).remove(&breakpoint) {
+                        format!("Removed {breakpoint}")
+                    } else {
+                        format!("There is no {breakpoint}")
+                    };
+                    egui_app.status_bar.set_message(message);
                 }
             }
         }
@@ -6320,9 +6276,35 @@ mod cli_tests {
         assert!(args.no_gui && args.fullscreen);
         assert_eq!(args.system.as_deref(), Some("pc"));
         assert_eq!(args.rom_path.as_deref(), Some("game.img"));
-        assert_eq!(args.breakpoints, [0x7C00, 0x8000]);
+        let addresses: Vec<_> = args.breakpoints.iter().map(|b| b.address).collect();
+        assert_eq!(addresses, [0x7C00, 0x8000]);
         let args = parse("--create-blank-disk a.img 360k").unwrap();
         assert_eq!(args.create_blank_disk.unwrap().1, "360k");
+    }
+
+    #[test]
+    fn breakpoints_can_name_a_processor() {
+        let args = parse("game.nds -b 0x2000000 -w arm7:0x4000180 -r ARM9:16").unwrap();
+        let mut sys = EmulatorSystem::NDS(Box::new(emu_nds::NdsSystem::new()));
+        apply_debug_options(&mut sys, &args).unwrap();
+        use emu_core::breakpoints::Breakpoint;
+        let mut breakpoints = sys.get_breakpoints();
+        breakpoints.sort_by_key(|(_, breakpoint)| breakpoint.address);
+        assert_eq!(
+            breakpoints,
+            [
+                (0, Breakpoint::new_read(16)),
+                (0, Breakpoint::new_execute(0x0200_0000)),
+                (1, Breakpoint::new_write(0x0400_0180)),
+            ]
+        );
+        // Names that the system does not have
+        let args = parse("-b z80:0").unwrap();
+        let error = apply_debug_options(&mut sys, &args).unwrap_err();
+        assert!(error.contains("ARM9, ARM7"), "{error}");
+        let mut sys = EmulatorSystem::NES(Box::default());
+        assert!(apply_debug_options(&mut sys, &args).is_err());
+        assert!(parse("-b arm7:").is_err());
     }
 
     #[test]

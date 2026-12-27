@@ -1,6 +1,8 @@
 //! ARM7TDMI disassembler
 //!
-//! Provides disassembly for both ARM (32-bit) and Thumb (16-bit) instruction sets.
+//! Provides disassembly for both ARM (32-bit) and Thumb (16-bit) instruction sets,
+//! with the instructions that ARMv5TE added (the ARM9 of the Nintendo DS). They are
+//! undefined on the ARM7TDMI.
 
 /// Condition code suffix strings
 const COND_NAMES: [&str; 16] = [
@@ -30,6 +32,10 @@ pub fn disassemble_arm(instr: u32, pc: u32) -> String {
 
     let bits_27_20 = (instr >> 20) & 0xFF;
     let bits_7_4 = (instr >> 4) & 0xF;
+
+    if let Some(text) = disassemble_armv5(instr, pc) {
+        return text;
+    }
 
     // Branch and Exchange (BX)
     if (instr & 0x0FFFFFF0) == 0x012FFF10 {
@@ -338,6 +344,80 @@ pub fn disassemble_arm(instr: u32, pc: u32) -> String {
     format!("DCD 0x{:08X}", instr)
 }
 
+/// The ARM instructions that ARMv5TE added, and the coprocessor transfers that only
+/// the ARM9 has a use for
+fn disassemble_armv5(instr: u32, pc: u32) -> Option<String> {
+    let cond = COND_NAMES[(instr >> 28) as usize];
+    let register = |shift: u32| REG_NAMES[(instr >> shift & 0xF) as usize];
+    let (rn, rd, rs, rm) = (register(16), register(12), register(8), register(0));
+    let sign = if instr & (1 << 23) != 0 { "" } else { "-" };
+
+    if instr >> 28 == 0xF {
+        if instr & 0x0E00_0000 == 0x0A00_0000 {
+            let offset = ((instr & 0x00FF_FFFF) as i32) << 8 >> 6;
+            let half = (instr >> 23) & 2;
+            let target = pc.wrapping_add(8).wrapping_add_signed(offset) + half;
+            return Some(format!("BLX 0x{target:08X}"));
+        }
+        if instr & 0x0D70_F000 == 0x0550_F000 {
+            let offset = if instr & (1 << 25) != 0 {
+                format!("{sign}{}", format_shifter_operand(instr & 0xFFF))
+            } else {
+                format!("#{sign}{}", instr & 0xFFF)
+            };
+            return Some(format!("PLD [{rn}, {offset}]"));
+        }
+        return None;
+    }
+    if instr & 0x0FFF_FFF0 == 0x012F_FF30 {
+        return Some(format!("BLX{cond} {rm}"));
+    }
+    if instr & 0x0FFF_0FF0 == 0x016F_0F10 {
+        return Some(format!("CLZ{cond} {rd}, {rm}"));
+    }
+    if instr & 0x0F90_0FF0 == 0x0100_0050 {
+        let name = ["QADD", "QSUB", "QDADD", "QDSUB"][(instr >> 21 & 3) as usize];
+        return Some(format!("{name}{cond} {rd}, {rm}, {rn}"));
+    }
+    if instr & 0x0F90_0090 == 0x0100_0080 {
+        // Rd and Rn have changed places here
+        let half = |bit: u32| if instr & (1 << bit) != 0 { "T" } else { "B" };
+        let (x, y) = (half(5), half(6));
+        return Some(match (instr >> 21 & 3, x) {
+            (0, _) => format!("SMLA{x}{y}{cond} {rn}, {rm}, {rs}, {rd}"),
+            (1, "B") => format!("SMLAW{y}{cond} {rn}, {rm}, {rs}, {rd}"),
+            (1, _) => format!("SMULW{y}{cond} {rn}, {rm}, {rs}"),
+            (2, _) => format!("SMLAL{x}{y}{cond} {rd}, {rn}, {rm}, {rs}"),
+            _ => format!("SMUL{x}{y}{cond} {rn}, {rm}, {rs}"),
+        });
+    }
+    if instr & 0x0E10_00D0 == 0x0000_00D0 {
+        let store = instr & (1 << 5) != 0;
+        let name = if store { "STR" } else { "LDR" };
+        let offset = if instr & (1 << 22) != 0 {
+            format!("#{sign}{}", instr >> 4 & 0xF0 | instr & 0xF)
+        } else {
+            format!("{sign}{rm}")
+        };
+        let write_back = if instr & (1 << 21) != 0 { "!" } else { "" };
+        let address = if instr & (1 << 24) != 0 {
+            format!("[{rn}, {offset}]{write_back}")
+        } else {
+            format!("[{rn}], {offset}")
+        };
+        return Some(format!("{name}{cond}D {rd}, {address}"));
+    }
+    if instr & 0x0F00_0010 == 0x0E00_0010 {
+        let name = if instr & (1 << 20) != 0 { "MRC" } else { "MCR" };
+        let (cp, op1, op2) = (instr >> 8 & 0xF, instr >> 21 & 7, instr >> 5 & 7);
+        let (crn, crm) = (instr >> 16 & 0xF, instr & 0xF);
+        return Some(format!(
+            "{name}{cond} P{cp}, {op1}, {rd}, C{crn}, C{crm}, {op2}"
+        ));
+    }
+    None
+}
+
 /// Disassemble a single Thumb (16-bit) instruction.
 pub fn disassemble_thumb(instr: u16, pc: u32) -> String {
     let instr = instr as u32;
@@ -433,6 +513,7 @@ pub fn disassemble_thumb(instr: u16, pc: u32) -> String {
             0 => return format!("ADD {}, {}", REG_NAMES[rd as usize], REG_NAMES[rs as usize]),
             1 => return format!("CMP {}, {}", REG_NAMES[rd as usize], REG_NAMES[rs as usize]),
             2 => return format!("MOV {}, {}", REG_NAMES[rd as usize], REG_NAMES[rs as usize]),
+            3 if h1 != 0 => return format!("BLX {}", REG_NAMES[rs as usize]),
             3 => return format!("BX {}", REG_NAMES[rs as usize]),
             _ => unreachable!(),
         }
@@ -600,6 +681,11 @@ pub fn disassemble_thumb(instr: u16, pc: u32) -> String {
         return format!("B 0x{:08X}", target);
     }
 
+    // BLX on ARMv5: the second half of a long branch, to ARM code
+    if (instr >> 11) & 0x1F == 0b11101 && instr & 1 == 0 {
+        return format!("BLX (branch) offset=0x{:X}", instr & 0x7FF);
+    }
+
     // Format 19: Long branch with link
     if (instr >> 12) & 0xF == 0b1111 {
         let h = (instr >> 11) & 1;
@@ -749,6 +835,39 @@ mod tests {
         // BX R0
         let dis = disassemble_thumb(0x4700, 0);
         assert!(dis.contains("BX"));
+    }
+
+    #[test]
+    fn armv5_instructions() {
+        // Encodings from the ARM Architecture Reference Manual
+        for (instr, text) in [
+            (0xE12F_FF33, "BLX R3"),
+            (0xFA00_0001, "BLX 0x0000100C"),
+            (0xFBFF_FFFE, "BLX 0x00001002"),
+            (0xE16F_0F12, "CLZ R0, R2"),
+            (0xE102_0051, "QADD R0, R1, R2"),
+            (0xE162_0051, "QDSUB R0, R1, R2"),
+            (0xE100_32C1, "SMLABT R0, R1, R2, R3"),
+            (0xE120_3281, "SMLAWB R0, R1, R2, R3"),
+            (0xE120_02E1, "SMULWT R0, R1, R2"),
+            (0xE141_03A2, "SMLALTB R0, R1, R2, R3"),
+            (0xE160_0281, "SMULBB R0, R1, R2"),
+            (0xE1C2_00D8, "LDRD R0, [R2, #8]"),
+            (0xE16D_40F8, "STRD R4, [SP, #-8]!"),
+            (0xE082_00D3, "LDRD R0, [R2], R3"),
+            (0xF5D1_F020, "PLD [R1, #32]"),
+            (0xEE11_0F10, "MRC P15, 0, R0, C1, C0, 0"),
+            (0xEE07_0F90, "MCR P15, 0, R0, C7, C0, 4"),
+            // The neighbours of old stay as they were
+            (0xE12F_FF13, "BX R3"),
+            (0xE1D1_00B2, "LDRH R0, [R1, #2]"),
+            (0xE1D1_00D2, "LDRSB R0, [R1, #2]"),
+            (0xE002_0190, "MUL R2, R0, R1"),
+        ] {
+            assert_eq!(disassemble_arm(instr, 0x1000), text, "{instr:08X}");
+        }
+        assert_eq!(disassemble_thumb(0x4798, 0), "BLX R3");
+        assert_eq!(disassemble_thumb(0xE802, 0), "BLX (branch) offset=0x2");
     }
 
     #[test]

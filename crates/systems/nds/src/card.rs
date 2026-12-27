@@ -104,15 +104,23 @@ impl Card {
 
     /// Read a word of the answer from $04100010
     pub fn read_data(&self) -> u32 {
-        let at = self.position.get();
-        let Some(word) = self.data.get(at..at + 4) else {
-            return 0xFFFF_FFFF;
-        };
-        self.position.set(at + 4);
-        if !self.busy() {
-            self.done.set(true);
+        let word = self.peek_data();
+        if self.busy() {
+            self.position.set(self.position.get() + 4);
+            if !self.busy() {
+                self.done.set(true);
+            }
         }
-        u32::from_le_bytes(word.try_into().unwrap())
+        word
+    }
+
+    /// The word that the next [`Card::read_data`] gives
+    pub fn peek_data(&self) -> u32 {
+        let at = self.position.get();
+        let word = self.data.get(at..at + 4);
+        word.map_or(0xFFFF_FFFF, |word| {
+            u32::from_le_bytes(word.try_into().unwrap())
+        })
     }
 
     /// Words of the answer wait to be read

@@ -131,7 +131,7 @@ fn main() {
 }
 ```
 
-Set `const ARMV5: bool = true` in the trait for an ARMv5TE. Between instructions R15 is the address of the next instruction. `disasm_arm7tdmi` has a disassembler.
+Set `const ARMV5: bool = true` in the trait for an ARMv5TE. Between instructions R15 is the address of the next instruction. `disasm_arm7tdmi` has a disassembler, which knows the ARMv5TE instructions too.
 
 ## References
 
