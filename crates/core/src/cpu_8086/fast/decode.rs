@@ -428,10 +428,18 @@ impl<M: Memory8086> Cpu8086<M> {
             for op in [ADD, OR, ADC, SBB, AND, SUB, XOR, CMP, TEST] {
                 add(alu!(op, w, alu_reg_mem), Kind::AluRegMem(op, w));
             }
-            for op in [CMP, TEST] {
+            for op in [ADD, OR, ADC, SBB, AND, SUB, XOR, CMP, TEST] {
                 add(alu!(op, w, alu_mem_reg), Kind::AluMemReg(op, w));
                 add(alu!(op, w, alu_mem_imm), Kind::AluMemImm(op, w));
             }
+            for op in [4, 5, 7] {
+                add(shifts!(op, w, shift_reg_imm), Kind::ShiftRegImm(op, w));
+                add(shifts!(op, w, shift_mem_imm), Kind::ShiftMemImm(op, w));
+            }
+            add(by_size!(w, unary_mem, INC), Kind::UnaryMem(INC, w));
+            add(by_size!(w, unary_mem, DEC), Kind::UnaryMem(DEC, w));
+            add(by_size!(w, unary_mem, NOT), Kind::UnaryMem(NOT, w));
+            add(by_size!(w, unary_mem, NEG), Kind::UnaryMem(NEG, w));
         }
         for w in [2, 4] {
             add(by_word!(w, lea), Kind::Lea(w));
@@ -440,6 +448,10 @@ impl<M: Memory8086> Cpu8086<M> {
             add(by_word!(w, pop_reg), Kind::PopReg(w));
             add(by_word!(w, call), Kind::CallNear(w));
             add(by_word!(w, ret), Kind::RetNear(w));
+            add(by_word!(w, jmp_reg), Kind::JmpReg(w));
+            add(by_word!(w, jmp_mem), Kind::JmpMem(w));
+            add(by_word!(w, call_reg), Kind::CallReg(w));
+            add(by_word!(w, call_mem), Kind::CallMem(w));
         }
         add(
             Self::extend_reg::<false, 1, 2>,
