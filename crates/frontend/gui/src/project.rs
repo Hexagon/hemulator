@@ -56,7 +56,8 @@ pub fn open(path: &Path, settings: &Settings) -> Result<Opened, String> {
     machine::model_of_project(&project, &sys)?;
     let mut values = machine::of_project(&project);
     if !settings.allows_local_network(&path) {
-        problems.extend(machine::close_local_network(&mut values));
+        let closed = &mut runtime_state.closed_local_network;
+        problems.extend(machine::close_local_network(&mut values, closed));
     }
     let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, values);
     let errors = errors.into_iter();
@@ -107,7 +108,9 @@ pub fn capture(
             project.mounts.insert(id.clone(), file);
         }
     }
-    let machine = machine::values(sys, runtime_state.c64_input).into_iter();
+    let mut machine = machine::values(sys, runtime_state.c64_input);
+    machine::keep_closed(&mut machine, &runtime_state.closed_local_network);
+    let machine = machine.into_iter();
     project.machine = machine.map(|(id, value)| (id, value.into())).collect();
     project
 }
@@ -230,6 +233,14 @@ mod tests {
         assert_eq!(value(&opened.sys, "network").as_deref(), Some("Nat"));
         assert_eq!(value(&opened.sys, "network_address"), Some(address));
         assert_eq!(fs::read(&file).unwrap(), saved);
+        // Saved again it still has what it had, until the user chooses
+        let mut state = RuntimeState::new();
+        state.closed_local_network = [("network_local_network", "on")]
+            .map(|(id, value)| (id.to_string(), value.to_string()))
+            .into();
+        let again = capture(&opened.sys, &state, &Settings::default(), (800, 600), &dir);
+        assert_eq!(again.machine["network_local_network"], "on");
+        assert_eq!(again.machine["internet_local_network"], "off");
 
         // The user turned it on for this project
         let mut settings = Settings::default();

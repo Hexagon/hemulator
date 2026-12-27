@@ -370,6 +370,9 @@ pub struct Settings {
     /// the permission, since it may come from someone else.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub local_network_projects: BTreeSet<String>,
+    /// Whether the projects from before the permission existed have got it
+    #[serde(default)]
+    pub local_network_checked: bool,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -413,6 +416,7 @@ impl Default for Settings {
             log_rate_limit: 60, // Default: 60 logs per second
             machine: BTreeMap::new(),
             local_network_projects: BTreeSet::new(),
+            local_network_checked: false,
             extra: HashMap::new(),
         }
     }
@@ -448,9 +452,23 @@ impl Settings {
         let path = Self::config_path();
         // Older versions kept the file in the current directory.
         let old = storage::working_dir().join("config.json");
-        match Self::import(&path, &old) {
+        let (mut settings, problem) = match Self::import(&path, &old) {
             Some(settings) => (settings, None),
             None => Self::load_from(&path),
+        };
+        settings.keep_earlier_local_network();
+        (settings, problem)
+    }
+
+    /// Before the permission existed, a project reached the local network if
+    /// it said so. The projects that the user had open here then keep that:
+    /// they ran that way already. Done once.
+    fn keep_earlier_local_network(&mut self) {
+        if !std::mem::replace(&mut self.local_network_checked, true) {
+            let recent = self.recent_files.clone();
+            for file in recent.iter().filter(|file| file.ends_with(".hemu")) {
+                self.allow_local_network(Path::new(file));
+            }
         }
     }
 
@@ -523,6 +541,21 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::input::PadInput;
+
+    #[test]
+    fn earlier_projects_keep_the_local_network() {
+        let mut settings = Settings {
+            recent_files: vec!["/games/a.hemu".into(), "/games/b.nes".into()],
+            ..Default::default()
+        };
+        settings.keep_earlier_local_network();
+        assert!(settings.allows_local_network(Path::new("/games/a.hemu")));
+        assert_eq!(settings.local_network_projects.len(), 1);
+        // Only once: what is opened later has to be allowed by the user
+        settings.recent_files.push("/games/c.hemu".into());
+        settings.keep_earlier_local_network();
+        assert!(!settings.allows_local_network(Path::new("/games/c.hemu")));
+    }
 
     #[test]
     fn test_resolve_layers() {

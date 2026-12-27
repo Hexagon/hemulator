@@ -66,24 +66,38 @@ pub fn reaches_local_network(sys: &EmulatorSystem) -> bool {
 /// Turn off what would let the machine of a project reach the local network.
 /// The project may come from someone else, and an old system that is online
 /// with known holes must not be a way into the network of the user. Returns
-/// what to tell the user, if anything was on.
-pub fn close_local_network(values: &mut Values) -> Option<String> {
-    let mut closed = Vec::new();
+/// what to tell the user, if anything was on. `closed` gets what the project
+/// had, so that saving the project keeps it.
+pub fn close_local_network(values: &mut Values, closed: &mut Values) -> Option<String> {
+    let mut names = Vec::new();
     for (id, label) in LOCAL_NETWORK {
         if let Some(value) = values.get_mut(id) {
             if opens_local_network(id, value) {
-                *value = OFF.into();
-                closed.push(format!("\"{label}\""));
+                closed.insert(id.into(), std::mem::replace(value, OFF.into()));
+                names.push(format!("\"{label}\""));
             }
         }
     }
-    (!closed.is_empty()).then(|| {
+    (!names.is_empty()).then(|| {
         format!(
             "This project wants to reach your local network. That is off until you \
              turn on {} under View → Machine",
-            closed.join(" and ")
+            names.join(" and ")
         )
     })
+}
+
+/// What a project gets for the options that were turned off when it was
+/// opened: what it had, as long as they are still off. The permission belongs
+/// to this computer, the wish to the project.
+pub fn keep_closed(values: &mut Values, closed: &Values) {
+    for (id, wanted) in closed {
+        if let Some(value) = values.get_mut(id) {
+            if value.eq_ignore_ascii_case(OFF) {
+                value.clone_from(wanted);
+            }
+        }
+    }
 }
 
 /// Set several options, the model of the machine first: it decides what the
