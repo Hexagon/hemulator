@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/core",
   "crates/dialup",
+  "crates/nat",
   "crates/systems/nes",
   "crates/systems/gb",
   "crates/systems/gba",

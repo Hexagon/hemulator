@@ -1,6 +1,6 @@
 //! What the user can choose about the provider
 
-use crate::access::Access;
+use emu_nat::Access;
 use std::sync::{Arc, RwLock};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
