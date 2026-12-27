@@ -22,11 +22,11 @@ const BALL_SPEED: f32 = 4.0;
 const TRAKBALL_MOUSE_SPEED: f32 = 0.4;
 const MOUSE_SPEED: f32 = 0.8;
 
-/// Port and paddle of each player
+/// Port of each player, and which paddle or joystick there
 fn players(sys: &Atari2600System) -> impl Iterator<Item = (usize, usize)> + '_ {
     (0..2).flat_map(|port| {
         let count = match sys.controller_kind(port) {
-            ControllerKind::Paddles => 2,
+            ControllerKind::Paddles | ControllerKind::QuadTari => 2,
             _ => 1,
         };
         (0..count).map(move |paddle| (port, paddle))
@@ -113,6 +113,10 @@ pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
             c.roll([turn, down].map(|v| v * BALL_SPEED));
         }
         _ => {}
+    }
+    if kind == ControllerKind::QuadTari && paddle == 1 {
+        sys.set_second_controller(port, c);
+        return;
     }
     sys.set_controller(port, c);
 
@@ -218,6 +222,20 @@ mod tests {
         // The third player has the joystick in the other port
         apply(&mut sys, 2, &pad(&[V::Down]));
         assert!(sys.controller(1).down);
+    }
+
+    #[test]
+    fn four_players_with_two_quadtaris() {
+        let mut sys = Atari2600System::new();
+        for port in 0..2 {
+            sys.choose_controller(port, Some(ControllerKind::QuadTari));
+        }
+        assert_eq!(player_count(&sys), 4);
+        for (player, button) in [V::Up, V::Down, V::Left, V::Right].into_iter().enumerate() {
+            apply(&mut sys, player, &pad(&[button]));
+        }
+        assert!(sys.controller(0).up && !sys.controller(0).down);
+        assert!(sys.controller(1).left && !sys.controller(1).right);
     }
 
     #[test]

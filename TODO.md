@@ -4,7 +4,6 @@
 - [ ] **Commercial games**: the rewritten core has been checked with test ROMs, random programs and against Gambatte, but Tomb Raider (Game Boy Color) is the only commercial game compared so far. — `crates/systems/gb/`
 - [ ] **Link cable**: the serial port behaves as if nothing is connected; connect two instances. The infrared port could use the same connection. — `crates/systems/gb/src/serial.rs`
 - [ ] **MBC6 and TAMA5**: controllers of a few Japanese games. — `crates/systems/gb/src/cartridge/mod.rs`
-- [ ] **Rumble**: `GbSystem::is_rumbling()` is not sent to the gamepad. — `crates/frontend/gui/src/main.rs`
 - [ ] **Game Boy Camera picture**: the sensor sees a pattern; let the user mount a picture. — `crates/systems/gb/src/cartridge/camera.rs`
 - [ ] **More models**: Super Game Boy (borders, palettes), Game Boy Pocket, Game Boy Advance in Game Boy mode and the first revisions of each differ in start state and timing. — `crates/systems/gb/src/lib.rs`
 - [ ] **DMG window race**: LCDC writes that turn the window or the sprites off or on in the dot after the window starts differ from Gambatte. — `crates/systems/gb/src/ppu.rs`
@@ -23,11 +22,11 @@
 - [ ] **RDP unsupported TMEM loads**: LOAD_* with mismatched texture-image/tile sizes, 4bpp images or non-RGBA 32-bit tiles are ignored (hardware produces garbage). — `crates/systems/n64/src/rdp/texture.rs`
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **VI filters**: VI scanout implements geometry/scaling/interlace but not anti-aliasing, divot, dither filter or gamma. — `crates/systems/n64/src/vi.rs`
-- [ ] **Rumble Pak / Transfer Pak**: The accessory slot only has a Controller Pak variant; add `Accessory::RumblePak` (answer 0x80 at 0x8000, motor on writes to 0xC000, host rumble via SDL) and Transfer Pak. — `crates/systems/n64/src/accessory.rs`
+- [ ] **Transfer Pak**: The accessory slot has no variant for it. — `crates/systems/n64/src/accessory.rs`
 - [ ] **Large Controller Paks**: those with more than one bank (32 KB) are not supported. — `crates/systems/n64/src/accessory.rs`
 
 ### Low
-- [ ] **Games with a cartridge clock** (Animal Forest): the real-time clock on the joybus is not emulated. — `crates/systems/n64/src/pif.rs`
+- [ ] **Cartridge clock with Animal Forest**: only tested with our own commands. A time that a program sets is kept in save states and not in the save file. — `crates/core/src/rtc_joybus.rs`
 - [ ] **RDP thread count in the GUI**: the threaded RDP's worker count is only set by `HEMU_N64_RDP_THREADS` or `N64System::set_rdp_threads`; add a setting to `config.json`/the GUI. — `crates/systems/n64/src/bus.rs` (`default_rdp_threads`)
 - [ ] **Pictures are copied**: every field gets a new `Frame`, which costs 7 % of the emulation thread in a race of South Park Rally, mostly page faults of the new memory. Reusing the frontend's old one would avoid them. — `crates/systems/n64/src/vi.rs`, `crates/core/src/lib.rs` (`System::step_frame`)
 - [ ] **RDP without AVX2**: drawing eight pixels at a time is only fast with AVX2; `Portable` in `lanes.rs` is hardly faster than single pixels. NEON (AArch64) and SSE4.1 versions of `Lanes` would help other processors. — `crates/systems/n64/src/rdp/lanes.rs`
@@ -41,7 +40,7 @@
 
 ### Low
 - [ ] **Case artwork**: MAME's optional artwork archives (backdrop and case) are not used; panorama and tabletop games lack their colors. — `crates/systems/gameandwatch/src/mame.rs`
-- [ ] **Other LCD handhelds**: The chips also cover Tiger, Konami and Gakken games. They need entries in the game table. — `crates/systems/gameandwatch/src/games.rs`
+- [ ] **Other LCD handhelds**: The chips also cover Gakken games, two by Tiger with two sticks, and those by Konami with sampled sound. They need entries in the game table. — `crates/systems/gameandwatch/src/games.rs`
 - [ ] **Two special Elektronika models**: `elbaskb` (LED display) and `uchitari` (calculator keypad) are not in the game table. — `crates/systems/gameandwatch/src/games.rs`
 
 ## GBA
@@ -58,7 +57,6 @@
 ### Medium
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
 - [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
-- [ ] **RTC**: the clock on the ARM7 (Pokémon). — `crates/systems/nds/src/arm7.rs`
 - [ ] **Save states**. — `crates/systems/nds/src/lib.rs`
 
 ### Low
@@ -77,7 +75,7 @@
 ### Low
 - [ ] **CD-ROM seek model and sound map** — Seek time is linear in distance (0.1 s + 100 cycles/sector); the drive does not hover around the target while paused (GetlocP differs slightly from hardware); sound-map (ADPCM from RAM) registers are ignored. — `crates/systems/ps1/src/cdrom.rs`
 - [ ] **GUI reads whole disc images for hashing** — Opening a .bin loads the full file to compute the save-state hash before the disc is opened lazily. — `crates/frontend/common/src/loader.rs`
-- [ ] **SIO0 details** — JOY_STAT baud timer bits, RX/TX interrupt modes and DualShock rumble output to the frontend are not implemented; no multitap, mouse, Guncon or neGcon. — `crates/systems/ps1/src/sio.rs`, `crates/systems/ps1/src/pad.rs`
+- [ ] **SIO0 details** — JOY_STAT baud timer bits, and RX/TX interrupt modes are not implemented; no multitap, mouse or neGcon. — `crates/systems/ps1/src/sio.rs`, `crates/systems/ps1/src/pad.rs`
 - [ ] **Edges in the boot logo** — In the BIOS logo a few pixels on the right of the O and the left of the N in "SONY" are shifted by one compared with Beetle PSX, probably where two textured polygons meet. — `crates/systems/ps1/src/gpu/raster.rs`
 
 ## NES
@@ -85,19 +83,18 @@
 Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
-- [ ] **OAMDATA ($2004) reads during sprite evaluation**: $FF on dots 1–64 is implemented; dots 65–256 should return the OAM byte being evaluated and dots 257–340 $FF. — `crates/systems/nes/src/ppu.rs`
 - [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction and always takes 4 cycles, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and the shorter DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
 - [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
 - [ ] **Scanline rendering granularity**: background/sprite content is rendered per scanline at dot 0 (palette and mask are per dot), so mid-scanline scroll/bank changes take effect on the next line. — `crates/systems/nes/src/ppu.rs`
-- [ ] **Sound of the Sunsoft 5B** and the samples of the Jaleco boards 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
+- [ ] **Samples of the Jaleco boards** 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
 
 ## SNES
 
 ### High
+- [ ] **S-DD1: verify with games**: the decoder agrees with that of Snes9x, but Star Ocean and Street Fighter Alpha 2 have not been run yet. — `crates/systems/snes/src/coprocessors/sdd1.rs`
 - [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
 - [ ] **VRAM DMA under forced blank**: DMA to VRAM while an HDMA table blanks some lines loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
 - [ ] **Offset-per-tile in mode 6**: how the columns and offsets count in high resolution is a guess; the reference emulators do not agree. — `crates/systems/snes/src/ppu/render.rs`
-- [ ] **SA-1: waits for shared memory**: the SA-1 waits for the SNES CPU only when both use the ROM. When both use I-RAM or BW-RAM it runs a little too fast. — `crates/systems/snes/src/coprocessors/sa1/memory.rs`
 
 ### Medium
 - [ ] **SPC700 per-access timing**: The SPC700 core executes instructions atomically, so all I/O accesses of an instruction are treated as happening on its last cycle. Exact for the usual `MOV dp,A`/`MOV A,dp` patterns, but read-modify-write or multi-access instructions on $F0-$FF can be off by a cycle or two. — `crates/core/src/cpu_spc700.rs`, `crates/core/src/apu/spc700.rs`
@@ -107,8 +104,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Flash memory with two banks**: the LPC2104-2106 on DPC+/CDF cartridges with 128 KB read two banks of flash memory at the same time. The model has one bank, as in the LPC2103, so ARM code waits a few clocks too long after some branches there. — `crates/systems/atari2600/src/cartridge/flash.rs`
 - [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
-- [ ] **Light gun and what it sees**: the sensor reacts to the beam wherever it is, also where the picture is black. — `crates/systems/atari2600/src/controller.rs`
-- [ ] **More controllers**: the voice of the AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **More controllers**: the voice of the AtariVox, other controllers than joysticks on a QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
 
 ### Low
 - [ ] **Rare boards**: 4A50, CTY, TVBoy, ELF, BUS and MovieCart. — `crates/systems/atari2600/src/cartridge/mod.rs`
@@ -123,7 +119,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Protected disks**: `.atx` images, with the position of each sector, double and missing sectors. The drive then has to turn. — `crates/systems/atari800/src/disk.rs`
 - [ ] **Turbo tapes**: the chunks `pwms`, `pwmc`, `pwmd` and `pwml` are refused. — `crates/systems/atari800/src/tape.rs`
-- [ ] **PAL colors**: the palette is that of NTSC. — `crates/core/src/atari8/gtia.rs`
 
 ### Low
 - [ ] **Recording on tape**: the serial output goes nowhere while the motor runs. — `crates/systems/atari800/src/serial.rs`
@@ -135,7 +130,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Atari 7800
 
 ### Medium
-- [ ] **Controllers**: light gun, paddles, trackball, keypad, driving controller. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
+- [ ] **Controllers**: paddles, keypad, and other kinds than the joystick in the right port. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
 - [ ] **Boards of recent homebrew**: Banksets and HALT-banked RAM are refused, the YM2151 is silent, and Souper only has its ROM banks and fixed RAM (no RAM banks, own banks for MARIA or sound). — `crates/systems/atari7800/src/cartridge.rs`
 
 ### Low
@@ -151,17 +146,15 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ### Medium
 - [ ] **Volume**: `system_gain` is 1.4 from two games, which end at -19 and -22 LUFS; the target is -18. Measure more games, and raise it if their peaks allow. — `crates/frontend/gui/src/audio_out.rs`
 - [ ] **Time of seeking on a CD**: 0.2 to 0.8 seconds by distance, estimated. Measure a drive. — `crates/systems/pcengine/src/cd/drive.rs`
-- [ ] **Change the disc while a game runs**: a new disc turns the console off and on. — `crates/systems/pcengine/src/system.rs`
 - [ ] **Time of the raster interrupt**: it comes 14 dots before the end of the picture, and the one of the sprite table after 1024 dots. Other emulators are about 10 dots later; measure on a console. — `crates/systems/pcengine/src/vdc.rs`
 
 ### Low
 - [ ] **CD+G**: the subchannels with text and pictures (`$1807`). The images rarely have them. — `crates/systems/pcengine/src/cd/mod.rs`
-- [ ] **Games Express card**: the system card of unlicensed games has another layout. — `crates/systems/pcengine/src/card.rs`
+- [ ] **Games Express card**: the system card of unlicensed games is a ROM of 32 KB, which needs nothing special according to Mesen. Try it. — `crates/systems/pcengine/src/card.rs`
 
 ## SG-1000 / SC-3000
 
 ### Low
-- [ ] **Graphic board pen in the GUI**: `Sg1000System::set_pen` takes the pen position, but the frontend does not send the mouse position. `TabManager::emulator_pointer` has it. — `crates/frontend/gui/src/main.rs`
 - [ ] **SF-7000 disk station**: 64 KB RAM, a 765 floppy controller, a second 8255 in strobed mode and an 8251 UART. — `crates/systems/sg1000/src/bus.rs`
 - [ ] **Multi-game cartridges**: cartridges with their own bank registers (such as the Survivors multicart) are not recognized. — `crates/systems/sg1000/src/cartridge.rs`
 
@@ -172,13 +165,13 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
-- [ ] **Printer**: port 91h goes nowhere; it says that it is busy. — `crates/systems/msx/src/bus.rs`
+- [ ] **Characters of the printer**: letters beyond ASCII are printed as those of a PC, and graphics are left out. — `crates/core/src/printer.rs`
 
 ## Mega Drive / Genesis
 
 ### Medium
 - [ ] **Commercial games not tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX only. — `crates/systems/megadrive/src`
-- [ ] **EEPROM saves**: Cartridges with a serial EEPROM (type `$40` in the header, and those that do not declare it) cannot save. — `crates/systems/megadrive/src/cartridge.rs`
+- [ ] **EEPROM saves with real games**: the boards and chips are tested with generated programs only. — `crates/systems/megadrive/src/eeprom.rs`
 
 ### Low
 - [ ] **Mode 4**: The picture of the Master System mode is not drawn. — `crates/systems/megadrive/src/vdp/render.rs`
@@ -196,7 +189,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Medium
 - [ ] **Speed**: a frame takes up to 12 ms on a slow cloud computer with both CPUs busy. Skip idle loops, cache decoded instructions, and draw the VDP2 lines in another thread. — `crates/core/src/cpu_sh2.rs`, `crates/systems/saturn/src/vdp2.rs`
-- [ ] **Cartridges**: a 4 MB RAM cartridge is always inserted. Add the 1 MB one, backup memory and ROM cartridges, and a choice. — `crates/systems/saturn/src/bus.rs`
+- [ ] **Cartridges**: backup memory cartridge. — `crates/systems/saturn/src/bus.rs`
 - [ ] **Controllers**: mouse, racing wheel, Mission Stick, light gun, keyboard and multitap. — `crates/systems/saturn/src/smpc.rs`
 
 ### Low
@@ -210,8 +203,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Medium
 - [ ] **Few commercial games tested**: Besides the VICE project's test programs, only a handful of games (one tape with a turbo loader, one disk, two single programs) have been started and played for a while, none to the end. Fast loaders on disk are covered by about thirty demos, but games with copy protection, and games on cartridge, are untested. — `crates/systems/c64/src`
-- [ ] **Flash memory of the GMod2**: Tools that write games to the cartridge do not work. Saves in its EEPROM do. — `crates/systems/c64/src/cartridge/writable.rs`
-- [ ] **More cartridge types**: Dela EP64, Rex EP256, Silverrock, Kingsoft, StarDOS, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
+- [ ] **More cartridge types**: Kingsoft, StarDOS, MMC Replay and the clock port are missing. — `crates/systems/c64/src/cartridge/mod.rs`
 
 ### Low
 - [ ] **Mode changes within a character**: Changes of the graphics mode in $D011/$D016 differ from the real chip by a few pixels (VICII/videomode, modesplit). — `crates/systems/c64/src/vic.rs`

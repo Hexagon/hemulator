@@ -32,6 +32,9 @@ pub mod buttons {
     pub const P2_RIGHT: u32 = 1 << 18;
     pub const P2_DOWN: u32 = 1 << 19;
     pub const P2_A: u32 = 1 << 20;
+
+    /// A fourth action button, on some handhelds by Tiger
+    pub const D: u32 = 1 << 21;
 }
 
 /// One switch between a select line (or ground) and an input pin.

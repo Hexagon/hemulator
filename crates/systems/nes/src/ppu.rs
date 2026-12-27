@@ -913,12 +913,11 @@ impl Ppu {
                 status
             }
             4 => {
-                // OAMDATA read. During visible-line rendering, dots 1-64 clear
-                // secondary OAM and the bus reads $FF.
+                // OAMDATA read. While a line is drawn the PPU uses the memory
+                // itself, and the program sees what it reads.
                 let sl = self.scanline.get();
-                let dot = self.dot.get();
-                if sl < 240 && (self.mask & 0x18) != 0 && (1..=64).contains(&dot) {
-                    return 0xFF;
+                if sl < 240 && (self.mask & 0x18) != 0 {
+                    return self.evaluated_oam_byte(sl as u32, self.dot.get());
                 }
                 let addr = self.oam_addr.get() as usize;
                 let v = self.oam[addr];
@@ -1304,6 +1303,71 @@ impl Ppu {
             t += 2;
         }
         None
+    }
+
+    /// What the PPU reads from the sprite memory at a dot of a visible line.
+    ///
+    /// - Dots 1-64 clear the secondary memory, which looks like reading $FF
+    /// - Dots 65-256 look for the sprites of the next line and copy them
+    /// - Dots 257-320 get the eight sprites from the secondary memory, eight dots
+    ///   for each: Y, tile, attributes, and X for the rest
+    /// - After that the first byte of the secondary memory stays
+    fn evaluated_oam_byte(&self, scanline: u32, dot: u16) -> u8 {
+        let height: i16 = if (self.ctrl & 0x20) != 0 { 16 } else { 8 };
+        let in_range = |y: u8| (0..height).contains(&(scanline as i16 - y as i16));
+        let oam = |sprite: usize, byte: usize| {
+            let value = self.oam[(sprite & 63) * 4 + byte];
+            if byte == 2 {
+                value & 0xE3
+            } else {
+                value
+            }
+        };
+        let mut found = (0..64).filter(|&sprite| in_range(oam(sprite, 0)));
+
+        if (1..=64).contains(&dot) {
+            return 0xFF;
+        }
+        if (65..=256).contains(&dot) {
+            // Two dots for each byte: Y of all, and the rest of those in range
+            let mut steps = (dot - 65) / 2;
+            let mut count = 0;
+            for sprite in 0..64 {
+                if steps == 0 {
+                    return oam(sprite, 0);
+                }
+                if !in_range(oam(sprite, 0)) {
+                    steps -= 1;
+                    continue;
+                }
+                if steps < 4 {
+                    return oam(sprite, steps as usize);
+                }
+                steps -= 4;
+                count += 1;
+                if count == 8 {
+                    // The search for a ninth one also moves through the bytes
+                    let step = steps as usize;
+                    return oam(sprite + 1 + step, step & 3);
+                }
+            }
+            // All have been looked at: their Y again
+            return oam(steps as usize, 0);
+        }
+        let (slot, byte) = match dot {
+            257..=320 => ((dot - 257) / 8, ((dot - 257) % 8).min(3)),
+            _ => (0, 0),
+        };
+        match found.nth(slot as usize) {
+            Some(sprite) => oam(sprite, byte as usize),
+            // The Y of the last sprite was written to the first free place
+            None if byte == 0
+                && (0..64).filter(|&s| in_range(oam(s, 0))).count() == slot as usize =>
+            {
+                oam(63, 0)
+            }
+            None => 0xFF,
+        }
     }
 
     fn read_vram(&self, addr: u16) -> u8 {
@@ -2974,6 +3038,31 @@ mod tests {
         ppu.write_register(5, 0x30);
         assert!(!ppu.addr_latch.get());
         assert_eq!(ppu.scroll_y(), 0x30, "Y scroll should be set");
+    }
+
+    #[test]
+    fn oamdata_shows_the_sprite_evaluation() {
+        let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
+        ppu.clear_first_frame_lock();
+        ppu.oam.fill(0xF0);
+        ppu.oam[4..8].copy_from_slice(&[48, 0x11, 0xFF, 0x33]);
+        ppu.oam[12..16].copy_from_slice(&[50, 0x44, 0x01, 0x66]);
+        ppu.oam[252] = 0xF7;
+        ppu.scanline.set(50);
+        let at = |ppu: &Ppu, dot: u16| {
+            ppu.dot.set(dot);
+            ppu.read_register(4)
+        };
+        // Not drawing: the byte at the address
+        assert_eq!(at(&ppu, 70), 0xF0);
+        ppu.mask = 0x18;
+        assert_eq!(at(&ppu, 30), 0xFF);
+        let search = [65, 67, 69, 71, 73, 75, 77, 79].map(|dot| at(&ppu, dot));
+        assert_eq!(search, [0xF0, 48, 0x11, 0xE3, 0x33, 0xF0, 50, 0x44]);
+        let sprites = [257, 258, 259, 260, 264, 265, 268].map(|dot| at(&ppu, dot));
+        assert_eq!(sprites, [48, 0x11, 0xE3, 0x33, 0x33, 50, 0x66]);
+        assert_eq!([273, 274, 281].map(|dot| at(&ppu, dot)), [0xF7, 0xFF, 0xFF]);
+        assert_eq!(at(&ppu, 330), 48);
     }
 
     #[test]

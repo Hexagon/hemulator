@@ -28,8 +28,9 @@ use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
 use crate::cartridge::Cartridge;
-use crate::controller::{Controller, Switches};
+use crate::controller::{Controller, ControllerKind, LightGun, Roller, Switches};
 use crate::high_score::HighScoreCart;
+use crate::maria::LINE_WIDTH;
 use crate::maria::{Maria, Standard};
 
 const RAM_START: u16 = 0x1800;
@@ -120,6 +121,13 @@ pub struct Hardware {
     controllers: [Controller; 2],
     #[serde(skip)]
     switches: Switches,
+    /// In the left port, if the game wants it or the user chose it
+    #[serde(skip)]
+    light_gun: LightGun,
+    #[serde(skip)]
+    roller: Roller,
+    #[serde(skip)]
+    chosen_kind: Option<ControllerKind>,
     /// In the right port, together with a joystick. Not in states of version 0.0.46
     /// and older.
     #[serde(default)]
@@ -190,6 +198,9 @@ impl Hardware {
             memory,
             controllers,
             switches,
+            light_gun: LightGun::default(),
+            roller: Roller::default(),
+            chosen_kind: None,
             save_key: SaveKey::default(),
             tia_clock: 0,
             slow_cycle: false,
@@ -216,15 +227,71 @@ impl Hardware {
         memory.ram.resize(RAM_SIZE, 0);
         let mut save_key = std::mem::take(&mut self.save_key);
         save_key.power_cycle();
+        let (light_gun, chosen_kind) = (self.light_gun, self.chosen_kind);
+        let roller = self.roller;
         *self = Self::power_on(memory, self.controllers, self.switches);
         self.save_key = save_key;
+        self.light_gun = light_gun;
+        self.roller = roller;
+        self.set_left_controller(chosen_kind);
     }
 
     fn update_inputs(&mut self) {
-        let [left, right] = self.controllers.map(|c| c.directions());
+        let [mut left, right] = self.controllers.map(|c| c.directions());
+        match self.left_controller() {
+            ControllerKind::LightGun => left = self.light_gun.lines(),
+            kind if kind.rolls() => left = self.roller.lines(kind),
+            _ => {}
+        }
         let right = self.save_key.lines(right);
         self.riot.set_port_a(left << 4 | right);
         self.riot.set_port_b(self.switches.lines());
+    }
+
+    /// What the cartridge asks for in the left port
+    pub fn detected_controller(&self) -> ControllerKind {
+        match &self.memory.cartridge {
+            Some(cartridge) => cartridge.controller(),
+            None => ControllerKind::Joystick,
+        }
+    }
+
+    pub fn chosen_controller(&self) -> Option<ControllerKind> {
+        self.chosen_kind
+    }
+
+    pub fn left_controller(&self) -> ControllerKind {
+        self.chosen_kind
+            .unwrap_or_else(|| self.detected_controller())
+    }
+
+    /// Choose what is in the left port, or let the cartridge decide.
+    pub fn set_left_controller(&mut self, kind: Option<ControllerKind>) {
+        self.chosen_kind = kind;
+        self.update_inputs();
+    }
+
+    pub fn set_light_gun(&mut self, light_gun: LightGun) {
+        self.light_gun = light_gun;
+        self.update_inputs();
+    }
+
+    /// Roll the ball or turn the dial in the left port during the next frame.
+    pub fn roll(&mut self, steps: [f32; 2], button: bool) {
+        self.roller.button = button;
+        self.roller
+            .roll(steps, self.maria.standard().lines().into());
+        self.update_inputs();
+    }
+
+    /// The light gun's sensor pulls down the button line of the 2600's joystick.
+    fn sees_light(&self) -> bool {
+        let (line, clock) = self.maria.beam();
+        let size = [
+            LINE_WIDTH as f32 / 2.0,
+            self.maria.standard().height() as f32,
+        ];
+        self.light_gun.sees_beam(line, clock, size)
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Controller) {
@@ -259,7 +326,16 @@ impl Hardware {
             let one_button = self.riot.port_b_output() & pin != 0;
             level(!(one_button && self.controllers[port].buttons.contains(&true)))
         };
+        let has_gun = self.left_controller() == ControllerKind::LightGun;
+        let rolls = self.left_controller().rolls();
         match addr & 0x0F {
+            0x08 | 0x09 if has_gun => 0,
+            0x0C if has_gun => level(!self.sees_light()),
+            // These controllers are of the Atari 2600, with one button
+            0x08 | 0x09 if rolls => 0,
+            0x0C if rolls => {
+                level(!(self.roller.button || self.controllers[0].buttons.contains(&true)))
+            }
             0x08 => button(0, 1),
             0x09 => button(0, 0),
             0x0A => button(1, 1),
@@ -359,6 +435,9 @@ impl Hardware {
             self.tia_clock += 1;
             if self.tia_clock == TIA_LINE_CLOCKS {
                 self.tia_clock = 0;
+                if self.roller.advance() && self.left_controller().rolls() {
+                    self.update_inputs();
+                }
             }
             self.half_cycle = !self.half_cycle;
             if !self.half_cycle {
@@ -456,6 +535,9 @@ impl Hardware {
         }
         self.controllers = old.controllers;
         self.switches = old.switches;
+        self.light_gun = old.light_gun;
+        self.roller = old.roller;
+        self.chosen_kind = old.chosen_kind;
         self.update_inputs();
     }
 }
@@ -623,6 +705,43 @@ mod tests {
         b.write(0x0283, 0x14);
         b.write(0x0282, 0x00);
         assert_eq!(read(&b), [0, 1, 0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn light_gun() {
+        let mut b = Atari7800Bus::new();
+        let gun = LightGun {
+            aim: Some([0.5, 0.5]),
+            trigger: true,
+        };
+        b.hardware_mut().set_light_gun(gun);
+        assert_eq!(b.read(0x0280), 0xFF, "not plugged in");
+        b.hardware_mut()
+            .set_left_controller(Some(ControllerKind::LightGun));
+        assert_eq!(b.read(0x0280), 0xEF);
+        // The beam position at which the light comes
+        while b.read(0x0C) & 0x80 != 0 {}
+        let (line, clock) = b.hardware().maria.beam();
+        assert_eq!(line, 120.0);
+        assert!((106.0..120.0).contains(&clock), "{clock}");
+        b.hardware_mut().set_light_gun(LightGun::default());
+        for _ in 0..40_000 {
+            assert!(b.read(0x0C) & 0x80 != 0);
+        }
+    }
+
+    #[test]
+    fn trackball_rolls_during_the_frame() {
+        let mut b = Atari7800Bus::new();
+        b.hardware_mut()
+            .set_left_controller(Some(ControllerKind::TrakBall));
+        assert_eq!(b.read(0x0C) & 0x80, 0x80);
+        b.hardware_mut().roll([10.0, 0.0], true);
+        let motion: Vec<u8> = (0..40_000).map(|_| b.read(0x0280) >> 5 & 1).collect();
+        let steps = motion.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!(steps, 10);
+        assert_eq!(b.read(0x0280) & 0x10, 0x10, "to the right");
+        assert_eq!(b.read(0x0C) & 0x80, 0);
     }
 
     #[test]

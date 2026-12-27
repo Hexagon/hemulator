@@ -414,9 +414,17 @@ impl Atari800System {
         }
     }
 
+    fn update_palette(&mut self) {
+        self.palette = match self.region {
+            Region::Ntsc => gtia::palette(),
+            Region::Pal => gtia::pal_palette(),
+        };
+    }
+
     /// Make the machine again after a change of model or region, with the same
     /// media.
     fn rebuild(&mut self) {
+        self.update_palette();
         let new = bus::hardware(self.model, self.region == Region::Pal);
         let old = std::mem::replace(self.hardware_mut(), new).board;
         let board = &mut self.hardware_mut().board;
@@ -667,6 +675,7 @@ impl System for Atari800System {
         let is_pal = hardware.board.is_pal();
         self.model = hardware.board.model();
         self.region = if is_pal { Region::Pal } else { Region::Ntsc };
+        self.update_palette();
         bus::restore(self.hardware_mut(), hardware);
         self.loader.set_position(loader);
         (self.autostart, self.start_frame) = autostart.unwrap_or((Autostart::Done, 0));

@@ -1,9 +1,34 @@
-//! Atari 5200 controller (CX52): analog stick, keypad and two fire buttons.
+//! Atari 5200 controllers: the CX52 with an analog stick, a keypad and two fire
+//! buttons, and the CX53 with a trackball in place of the stick.
 
+use emu_core::options::OptionValue;
+
+/// Pot count of a stick without power (CONSOL bit 2 off)
+pub(crate) const UNPOWERED: u8 = 228;
 /// Pot count with the stick centered
 const CENTER: f32 = 114.0;
 /// Counts from the center to the end of the travel
 const TRAVEL: f32 = 106.0;
+/// How far the counts move for each step of the trackball in a frame. An estimate.
+const COUNTS_PER_STEP: f32 = 3.0;
+
+/// What is plugged into the first port
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ControllerKind {
+    #[default]
+    Joystick,
+    Trackball,
+}
+
+impl OptionValue for ControllerKind {
+    fn choices() -> Vec<Self> {
+        vec![Self::Joystick, Self::Trackball]
+    }
+
+    fn label(self) -> String {
+        self.value()
+    }
+}
 
 /// Keypad and console keys. The value is what POKEY's key scan finds in bits
 /// 1-4 of KBCODE.
@@ -53,6 +78,9 @@ pub struct Controller {
     pub fire: bool,
     /// Top fire button
     pub top_fire: bool,
+    /// Trackballs have their own power, so games find them by the counts when the
+    /// console turns the sticks off.
+    pub(crate) kind: ControllerKind,
     keys: u16,
 }
 
@@ -63,6 +91,7 @@ impl Default for Controller {
             y: CENTER as u8,
             fire: false,
             top_fire: false,
+            kind: ControllerKind::default(),
             keys: 0,
         }
     }
@@ -74,6 +103,22 @@ impl Controller {
         let count = |v: f32| (CENTER + v.clamp(-1.0, 1.0) * TRAVEL).round() as u8;
         self.x = count(x);
         self.y = count(y);
+    }
+
+    /// Roll the trackball by a number of steps in a frame. It shows the speed as a
+    /// stick shows its position.
+    pub fn roll(&mut self, right: f32, down: f32) {
+        let axis = |steps: f32| steps * COUNTS_PER_STEP / TRAVEL;
+        self.set_stick(axis(right), axis(down));
+    }
+
+    /// Counts of both axes while the console powers the sticks, or does not
+    pub(crate) fn counts(&self, powered: bool) -> (u8, u8) {
+        match self.kind {
+            _ if powered => (self.x, self.y),
+            ControllerKind::Joystick => (UNPOWERED, UNPOWERED),
+            ControllerKind::Trackball => (CENTER as u8, CENTER as u8),
+        }
     }
 
     pub fn set_key(&mut self, key: Key, pressed: bool) {

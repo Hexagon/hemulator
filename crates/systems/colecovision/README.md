@@ -41,6 +41,7 @@ The ColecoVision (1982) is a second-generation home video game console.
 ```
 0x0000-0x1FFF  BIOS ROM (8 KB)
 0x2000-0x5FFF  Expansion port (open bus)
+0x0000-0x7FFF  RAM of the Super Game Module (32 KB), when a program turns it on
 0x6000-0x7FFF  RAM (1 KB, mirrored 8 times)
 0x8000-0xFFFF  Cartridge ROM (32 KB; larger ROMs use the MegaCart mapper)
 ```
@@ -53,6 +54,8 @@ MegaCart (ROMs > 32 KB): the last 16 KB bank is fixed at 0x8000-0xBFFF and
 Ports are decoded on A7-A5 only, so each function is mirrored across 32 ports:
 
 ```
+0x50-0x53  Super Game Module: AY-3-8910 (select, write, read) and RAM at 0x2000
+0x7F       write: Super Game Module RAM in place of the BIOS (bit 1 off)
 0x80-0x9F  write: select keypad mode (both controllers)
 0xA0-0xBF  TMS9918A VDP (even = data, odd = control/status)
 0xC0-0xDF  write: select joystick mode (both controllers)
@@ -135,9 +138,9 @@ button. Several pressed keys wire-AND their codes like the real hardware.
 
 ## Known Limitations
 
-- No expansion module support (e.g., Super Game Module)
+- No expansion modules besides the Super Game Module (`super_game_module.rs`)
 - No tape/disk drive support
-- Controllers limited to standard joystick (no Super Action Controllers, spinners, etc.)
+- No Super Action Controllers. The steering wheel and the Roller Controller (`spinner.rs`) have not been tried with their games yet
 - Player 2 keypad is not mapped in the frontend
 
 ## Recent Improvements

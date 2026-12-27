@@ -15,6 +15,8 @@
 pub mod bios;
 mod bus;
 mod debugger;
+pub mod light_phaser;
+mod paddle;
 mod psg;
 #[cfg(test)]
 mod smoke_tests;

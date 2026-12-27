@@ -80,5 +80,10 @@ impl Machine for Ps1System {
         AnySystem::mount(self, mount_point_id, data)
     }
 
+    fn rumble(&self, port: usize) -> [u16; 2] {
+        let (small, large) = self.pad(port).map_or((false, 0), |pad| pad.rumble);
+        [u16::from(large) * 0x101, if small { 0xFFFF } else { 0 }]
+    }
+
     common_parts!();
 }

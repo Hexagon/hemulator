@@ -26,5 +26,13 @@ impl Machine for GbaSystem {
         }
     }
 
+    fn rumble(&self, port: usize) -> [u16; 2] {
+        [if port == 0 && self.has_rumbled() {
+            0xC000
+        } else {
+            0
+        }; 2]
+    }
+
     common_parts!();
 }

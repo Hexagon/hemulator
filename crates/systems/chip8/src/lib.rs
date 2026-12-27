@@ -199,6 +199,7 @@ impl Chip8System {
         system.memory[..FONT_DATA.len()].copy_from_slice(&FONT_DATA);
         let big_font = BIG_FONT.as_flattened();
         system.memory[BIG_FONT_START..][..big_font.len()].copy_from_slice(big_font);
+        system.fit_display();
         system
     }
 
@@ -241,6 +242,7 @@ impl Chip8System {
         machine.memory.resize(profile.mode.memory_size(), 0);
         machine.memory[PROGRAM_START..][..program.len()].copy_from_slice(&program);
         machine.display = Display::new(profile.mode.display_size());
+        machine.fit_display();
         machine.program = program;
         self.replace_machine(machine);
         Ok(())
@@ -274,6 +276,14 @@ impl Chip8System {
         if self.display.size() == Chip8Mode::Chip8Hires.display_size() {
             self.display = Display::new(mode.display_size());
         }
+        self.fit_display();
+    }
+
+    /// SUPER-CHIP 1.1 has one picture for both resolutions.
+    fn fit_display(&mut self) {
+        if self.mode == Chip8Mode::SuperChip11 && self.display.size() == LOW_RES {
+            self.display.double();
+        }
     }
 
     fn is_loaded(&self) -> bool {
@@ -281,11 +291,15 @@ impl Chip8System {
     }
 
     fn is_high_res(&self) -> bool {
-        self.display.size() == HIGH_RES
+        self.display.size() == HIGH_RES && self.display.pixel_size() == 1
     }
 
     fn set_high_res(&mut self, on: bool) {
-        self.display = Display::new(if on { HIGH_RES } else { LOW_RES });
+        if self.mode == Chip8Mode::SuperChip11 {
+            self.display.set_pixel_size(if on { 1 } else { 2 });
+        } else {
+            self.display = Display::new(if on { HIGH_RES } else { LOW_RES });
+        }
     }
 
     /// The interpreter that runs the program
@@ -539,7 +553,7 @@ impl System for Chip8System {
                 "not a CHIP-8 save state of version {SAVE_STATE_VERSION}"
             )));
         }
-        let machine = Self::deserialize(&v["machine"])?;
+        let mut machine = Self::deserialize(&v["machine"])?;
         if machine.memory.len() != machine.mode.memory_size()
             || machine.program.len() > machine.memory.len() - PROGRAM_START
             || machine.sp as usize > STACK_SIZE
@@ -549,6 +563,8 @@ impl System for Chip8System {
         {
             return Err(serde_json::Error::custom("the save state is damaged"));
         }
+        // Older versions had a small picture for SUPER-CHIP 1.1
+        machine.fit_display();
         self.replace_machine(machine);
         Ok(())
     }

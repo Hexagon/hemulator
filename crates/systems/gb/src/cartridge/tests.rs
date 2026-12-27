@@ -40,7 +40,11 @@ fn mbc5_has_a_bank_0_and_nine_bits() {
     cart.write_rom(0x3000, 1);
     assert_eq!(bank(&cart, 0x4000), 0x123);
     cart.write_rom(0x4000, 0x08);
-    assert!(cart.is_rumbling());
+    assert!(cart.has_rumbled());
+    cart.write_rom(0x4000, 0);
+    assert!(cart.has_rumbled(), "earlier in the frame");
+    cart.start_frame();
+    assert!(!cart.has_rumbled());
 }
 
 #[test]

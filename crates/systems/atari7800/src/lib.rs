@@ -137,6 +137,23 @@ impl Atari7800System {
         self.hardware_mut().set_controller(port, controller);
     }
 
+    /// Aim the light gun, which is only there if the game wants it or the user chose
+    /// it: a position in the picture from 0.0 to 1.0, or `None` beside it.
+    pub fn set_light_gun(&mut self, aim: Option<[f32; 2]>, trigger: bool) {
+        self.hardware_mut()
+            .set_light_gun(controller::LightGun { aim, trigger });
+    }
+
+    /// Whether the left controller is one that the mouse turns or rolls
+    pub fn uses_mouse(&self) -> bool {
+        self.cpu.memory.hardware().left_controller().rolls()
+    }
+
+    /// Roll the ball or turn the dial by a number of steps to the right and down.
+    pub fn roll(&mut self, steps: [f32; 2], button: bool) {
+        self.hardware_mut().roll(steps, button);
+    }
+
     /// Set the switches on the console.
     pub fn set_switches(&mut self, switches: Switches) {
         self.hardware_mut().set_switches(switches);
@@ -301,7 +318,15 @@ impl System for Atari7800System {
 
     fn machine_options(&self) -> Vec<MachineOption> {
         let [left, right] = self.switches().difficulty;
+        let hardware = self.cpu.memory.hardware();
         vec![
+            MachineOption::new(
+                "controllers1",
+                "Left controller",
+                hardware.chosen_controller(),
+            )
+            .automatic_is(hardware.detected_controller())
+            .per_game(),
             MachineOption::new("difficulty_a1", "Left difficulty A (hard)", left),
             MachineOption::new("difficulty_a2", "Right difficulty A (hard)", right),
         ]
@@ -310,6 +335,11 @@ impl System for Atari7800System {
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
         let mut switches = self.switches();
         match id {
+            "controllers1" => {
+                let kind = parse(id, value)?;
+                self.hardware_mut().set_left_controller(kind);
+                return Ok(());
+            }
             "difficulty_a1" => switches.difficulty[0] = parse(id, value)?,
             "difficulty_a2" => switches.difficulty[1] = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),

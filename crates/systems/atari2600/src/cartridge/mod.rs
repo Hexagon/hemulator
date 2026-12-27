@@ -308,6 +308,9 @@ impl Cartridge {
 
     /// Controller that the program needs in a port, as far as its code tells
     pub fn controller(&self, port: usize) -> Option<ControllerKind> {
+        if detect::wants_quadtari(&self.rom, port) {
+            return Some(ControllerKind::QuadTari);
+        }
         detect::reads_light_gun(&self.rom, port).then_some(ControllerKind::LightGun)
     }
 

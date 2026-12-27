@@ -64,7 +64,7 @@ original 2 KB ROM can be mounted at the `BIOS` mount point.
 
 ## Known Limitations
 
-- Trackball: not emulated as such, only as a stick
+- Trackball: how far the counts move with its speed is an estimate
 - Expansion port (serial input) and light pen: not emulated
 
 ## References

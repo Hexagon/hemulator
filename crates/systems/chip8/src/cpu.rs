@@ -220,8 +220,7 @@ impl Chip8System {
     fn execute_system(&mut self, opcode: u16) {
         // Half as far in the low resolution of SUPER-CHIP 1.1, which counted
         // the pixels of the high resolution
-        let halved = self.mode == Chip8Mode::SuperChip11 && !self.is_high_res();
-        let distance = |n: u16| (if halved { n / 2 } else { n }) as isize;
+        let distance = |n: u16| n as isize;
         let planes = self.planes;
         match opcode {
             0x00C0..=0x00CF => self.display.scroll(planes, 0, distance(opcode & 0xF)),

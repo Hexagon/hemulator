@@ -2,9 +2,11 @@
 
 use crate::bus::ColecoVisionMemory;
 use crate::psg::{ColecoVisionPsg, CPU_HZ};
+use crate::spinner::ControllerKind;
 use emu_core::cpu_z80::CpuZ80;
 use emu_core::debug::Debugger;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::renderer::Renderer;
 use emu_core::tms9918a::Tms9918a;
 use emu_core::types::Frame;
@@ -103,7 +105,8 @@ impl ColecoVisionSystem {
 
         let vdp = std::mem::replace(&mut self.cpu.memory.vdp, Tms9918a::new());
         let psg = std::mem::take(&mut self.cpu.memory.psg);
-        let memory = ColecoVisionMemory::new(bios_data, rom, vdp, psg);
+        let mut memory = ColecoVisionMemory::new(bios_data, rom, vdp, psg);
+        memory.controller_kind = self.cpu.memory.controller_kind;
         self.cpu = CpuZ80::new(memory);
         self.reset();
     }
@@ -126,15 +129,21 @@ impl ColecoVisionSystem {
 
         let vdp = std::mem::replace(&mut self.cpu.memory.vdp, Tms9918a::new());
         let psg = std::mem::take(&mut self.cpu.memory.psg);
-        let memory = ColecoVisionMemory::new(bios, rom_data, vdp, psg);
+        let mut memory = ColecoVisionMemory::new(bios, rom_data, vdp, psg);
+        memory.controller_kind = self.cpu.memory.controller_kind;
         self.cpu = CpuZ80::new(memory);
         self.reset();
     }
 
-    /// Get audio samples from the PSG
-    ///
-    /// This method generates the requested number of audio samples by clocking
-    /// the SN76489 PSG audio chip.
+    /// Both sound chips run along with the CPU.
+    fn run_sound(&mut self, cycles: u32) {
+        let memory = &mut self.cpu.memory;
+        let module = &mut memory.module;
+        memory.psg.run(cycles, |clocks| module.run_sound(clocks));
+    }
+
+    /// Get audio samples from the SN76489, and from the sound chip of the Super Game
+    /// Module if the game uses it.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
         self.cpu.memory.psg.generate_samples(count)
     }
@@ -158,6 +167,18 @@ impl ColecoVisionSystem {
                 .memory
                 .set_controller(controller as usize - 1, state);
         }
+    }
+
+    /// A wheel or ball is connected, which the frontend turns with the mouse.
+    pub fn uses_mouse(&self) -> bool {
+        self.cpu.memory.controller_kind != ControllerKind::HandController
+    }
+
+    /// Turn the steering wheel, or roll the ball, by a number of steps to the right and
+    /// down. The buttons are the left and right fire button of controller 1. Call it
+    /// after [`Self::set_controller`].
+    pub fn turn(&mut self, steps: [f32; 2], buttons: [bool; 2]) {
+        self.cpu.memory.turn(steps, buttons);
     }
 
     /// Set pressed keypad keys for controller 1 or 2
@@ -226,6 +247,7 @@ impl System for ColecoVisionSystem {
     }
 
     fn reset(&mut self) {
+        self.cpu.memory.module = Default::default();
         self.cpu.reset();
         self.cpu.memory.vdp.reset();
         self.cpu.memory.psg.reset(); // Reset PSG without replacing the shared reference
@@ -247,7 +269,14 @@ impl System for ColecoVisionSystem {
             let pc_before = self.cpu.pc as u32;
             let cpu_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
             self.cycles += cpu_cycles as u64;
-            self.cpu.memory.psg.run(cpu_cycles);
+            self.run_sound(cpu_cycles);
+            if self.cpu.memory.run_spinners(cpu_cycles) {
+                // Their line stays for a moment, until the CPU allows interrupts.
+                let cycles =
+                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
+                self.cycles += cycles as u64;
+                self.run_sound(cycles);
+            }
 
             if self.instruction_tracer.is_enabled() {
                 if let Some(instr) = self.disassemble_instruction(pc_before) {
@@ -268,12 +297,25 @@ impl System for ColecoVisionSystem {
             if int_line && !self.vdp_int_prev {
                 let nmi_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.cycles += nmi_cycles as u64;
-                self.cpu.memory.psg.run(nmi_cycles);
+                self.run_sound(nmi_cycles);
             }
             self.vdp_int_prev = int_line;
         }
 
         Ok(self.cpu.memory.vdp.get_frame().clone())
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let kind = self.cpu.memory.controller_kind;
+        vec![MachineOption::new("controller1", "Controller 1", kind).per_game()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        match id {
+            "controller1" => self.cpu.memory.controller_kind = parse(id, value)?,
+            _ => return Err(OptionError::unknown_option(id)),
+        }
+        Ok(())
     }
 
     fn save_state(&self) -> Value {

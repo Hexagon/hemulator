@@ -73,10 +73,13 @@ Keys are mapped by position. These have other names:
 | BS | Backspace |
 | Dead key | The key between left Shift and Z |
 
+## Printing
+
+A printer is always connected. Print with `LPRINT` or `LLIST` in BASIC, or from any program that prints text. A few seconds after the last character, the document is saved as a text file in `printouts/msx/` in the data folder, which **Help → Open Data Folder** shows. The log has the name of the file. Pictures are left out, and letters beyond ASCII are those of a PC.
+
 ## Known Limitations
 
 - Copy-protected disks with unusual tracks do not work, as `.dsk` files do not have them
-- No printer
 - No MSX2+ or turbo R
 
 For technical details, see [crates/systems/msx/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md).

@@ -32,7 +32,7 @@ None is needed. The free AltirraOS and Altirra BASIC are built in. If a program 
 In **View → Machine**:
 
 - **Model**: 400/800 with 48 KB, 800XL with 64 KB (the default), 130XE with 128 KB, or an XE with 320 KB. Some early games only run on the 800.
-- **Region**: NTSC or PAL. Many European games and demos need PAL.
+- **Region**: NTSC or PAL, each with its own colors. Many European games and demos need PAL.
 - **BASIC**: off when a game is started, as games need the memory, and on when nothing is. Turn it on for programs written in BASIC.
 - **Fast disk drives**: disks load at once. Turn it off if a disk does not work.
 - **Controllers**: joysticks or paddles.

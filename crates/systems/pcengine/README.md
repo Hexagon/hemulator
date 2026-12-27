@@ -177,6 +177,7 @@ from the system card, and can use the unit.
 | Console | Automatic, PC Engine or SuperGrafx. Automatic is the SuperGrafx for files with the extension `.sgx`; nothing inside a card tells |
 | Region | America or Japan. Only a bit of the pad port differs, which some American games check |
 | Pads | 2, 3 or 6 buttons, for all pads. The third button is Select or Run, as with the switch on the Avenue Pad 3 |
+| Turbo for button I, II | Off, slow (8 reads of the pad for a shot) or fast (4), as with the switches of the Turbo Pad, for all pads |
 | Multitap | On for games with more than one player. Off, all ports read the first pad |
 | Mouse | None, or in the place of the first or second pad. Not remembered for the next game |
 | Backup memory | Some games save there. It is new and formatted for each game |
@@ -187,8 +188,8 @@ from the system card, and can use the unit.
 ## Known Limitations
 
 - CD-ROM²: no system card and no commercial disc tried, times of seeking are estimated, no
-  subchannels with text and pictures (CD+G), no change of the disc while a game runs, no
-  Games Express card
+  subchannels with text and pictures (CD+G), and
+  the Games Express card, which should work as a system card, has not been tried
 - Composite output: only its colors, not the blur between dots
 - The same kind of pad in all five places, and one mouse at a time
 

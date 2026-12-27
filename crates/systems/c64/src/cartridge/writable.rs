@@ -6,6 +6,9 @@ use emu_core::flash_29f0x0::{Flash, Model};
 use emu_core::serde_state::blob;
 use serde::{Deserialize, Serialize};
 
+/// Size of a flash memory
+const FLASH_SIZE: usize = 0x8_0000;
+
 /// EasyFlash: two flash memories of 512 KB and 256 bytes of RAM
 ///
 /// Registers: bank at $DE00 and mode at $DE02 (bit 0 GAME, bit 1 EXROM, both
@@ -35,6 +38,21 @@ impl EasyFlash {
     #[inline]
     fn location(&self, addr: u16) -> usize {
         (self.bank as usize * BANK_SIZE) | (addr as usize & (BANK_SIZE - 1))
+    }
+
+    /// Contents of both memories, which games keep their saves in. Before a program
+    /// has changed them there is nothing to save.
+    pub fn save_data(&self) -> Vec<u8> {
+        if !self.low.is_modified() && !self.high.is_modified() {
+            return Vec::new();
+        }
+        [self.low.data(), self.high.data()].concat()
+    }
+
+    pub fn load_save_data(&mut self, data: &[u8]) {
+        let (low, high) = data.split_at(data.len().min(FLASH_SIZE));
+        self.low.load(low);
+        self.high.load(high);
     }
 }
 
@@ -193,20 +211,41 @@ impl Board for Pagefox {
 ///
 /// Register at $DE00: bit 0-5 bank, bit 6 switches the ROM off and selects the
 /// EEPROM, whose data and clock inputs are bit 4 and 5. Its output is bit 7 of
-/// reads. Bit 7 allows writes to the flash memory, which only tools for the
-/// cartridge do. They are not supported.
+/// reads. With bit 6 and 7 the computer is in Ultimax mode, and writes to
+/// $E000-$FFFF go to the flash memory.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(from = "SavedGmod2")]
 pub struct Gmod2 {
-    #[serde(with = "blob")]
-    rom: Vec<u8>,
+    flash: Flash,
     eeprom: Eeprom93c,
     register: u8,
+}
+
+/// The cartridge in a save state. Version 0.0.47 and older had a ROM.
+#[derive(Deserialize)]
+struct SavedGmod2 {
+    #[serde(with = "blob", default)]
+    rom: Vec<u8>,
+    flash: Option<Flash>,
+    eeprom: Eeprom93c,
+    register: u8,
+}
+
+impl From<SavedGmod2> for Gmod2 {
+    fn from(saved: SavedGmod2) -> Self {
+        let flash = saved.flash;
+        Self {
+            flash: flash.unwrap_or_else(|| Flash::new(Model::Am29F040, &saved.rom)),
+            eeprom: saved.eeprom,
+            register: saved.register,
+        }
+    }
 }
 
 impl Gmod2 {
     pub fn new(images: Images) -> Self {
         Self {
-            rom: images.low,
+            flash: Flash::new(Model::Am29F040, &images.low),
             eeprom: Eeprom93c::new_93c86(),
             register: 0,
         }
@@ -216,36 +255,57 @@ impl Gmod2 {
         self.register & 0x40 != 0
     }
 
-    /// Contents of the EEPROM
+    #[inline]
+    fn location(&self, addr: u16) -> usize {
+        (self.register as usize & 0x3F) * BANK_SIZE + (addr as usize & (BANK_SIZE - 1))
+    }
+
+    /// Contents of the EEPROM, and of the flash memory if a program has changed it
     pub fn save_data(&self) -> Vec<u8> {
-        self.eeprom.save().collect()
+        let flash = self.flash.is_modified().then(|| self.flash.data());
+        let flash = flash.into_iter().flatten().copied();
+        self.eeprom.save().chain(flash).collect()
     }
 
     pub fn load_save_data(&mut self, data: &[u8]) {
-        self.eeprom.load(data);
+        let (eeprom, flash) = data.split_at(data.len().min(self.eeprom.save().count()));
+        self.eeprom.load(eeprom);
+        self.flash.load(flash);
     }
 }
 
 impl Board for Gmod2 {
     fn mapping(&self) -> Mapping {
-        if self.is_eeprom_selected() {
-            Mapping::OFF
-        } else {
-            Mapping::ROM_8K
+        match self.register & 0xC0 {
+            0xC0 => Mapping::ULTIMAX,
+            0x40 => Mapping::OFF,
+            _ => Mapping::ROM_8K,
         }
     }
 
     fn reset(&mut self, now: u64) {
         self.io_write(0xDE00, 0, now);
+        self.flash.reset();
     }
 
     #[inline]
     fn low(&self, addr: u16) -> Option<u8> {
-        Some(read_bank(&self.rom, self.register as usize & 0x3F, addr))
+        (!self.is_eeprom_selected()).then(|| self.flash.peek(self.location(addr)))
     }
 
     fn high(&self, _addr: u16) -> Option<u8> {
         None
+    }
+
+    fn low_accessed(&mut self, _addr: u16, now: u64) {
+        self.flash.accessed(now);
+    }
+
+    fn high_write(&mut self, addr: u16, val: u8, now: u64) -> bool {
+        if self.mapping() == Mapping::ULTIMAX {
+            self.flash.write(self.location(addr), val, now);
+        }
+        false
     }
 
     fn io_peek(&self, addr: u16) -> Option<u8> {

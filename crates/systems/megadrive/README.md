@@ -47,7 +47,7 @@ Verified against other emulators and test data:
 `cargo run --release -p emu_megadrive --example run` saves pictures and sound for such comparisons. The
 smoke test is `test_roms/megadrive/test.md`.
 
-Missing: serial EEPROM, Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, Mega-CD, 32X.
+Missing: Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, Mega-CD, 32X.
 
 ## Architecture
 
@@ -60,8 +60,9 @@ Missing: serial EEPROM, Mode 4, other controllers than pads, lock-on and SVP car
 | Bus | `bus.rs` | The clock: the 68000 leads, and the others catch up when it looks at them |
 | VDP | `vdp/` | `slots` has the schedule of a line, `render` what each access does for the picture, `ports` the FIFO, DMA and registers |
 | Sound output | `audio.rs` | Mix and the console's filters |
-| Cartridges | `cartridge.rs` | Region, save RAM, bank switching, SMD files |
+| Cartridges | `cartridge.rs`, `eeprom.rs` | Region, save RAM, serial EEPROM, bank switching, SMD files |
 | Pads | `pad.rs` | Three and six buttons |
+| J-Cart | `j_cart.rs` | Sockets for players 3 and 4 on Codemasters cartridges. Not tried with a game yet |
 | Debugger | `debugger.rs` | |
 
 ## References

@@ -23,13 +23,13 @@ Nearly all cartridge types work. The Mooneye and blargg test ROMs pass.
 - **Game Boy Color**: double speed, HDMA, 32 KB work RAM, 16 KB video RAM, 8 + 8 palettes
 - **Cartridges**: without controller, MBC1 (also multicarts), MBC2, MBC3 with clock, MBC5, MBC7 with tilt sensor, MMM01, HuC1, HuC3, Game Boy Camera (sees a test pattern)
 - **Saves**: save RAM and clock are kept in `saves/<rom_hash>/saveram.srm`, and the clock goes on while the emulator is closed. Another file (`.sav`, `.srm`) can be mounted
+- **Rumble**: the gamepad shakes with cartridges that have a motor
 - **Boot ROM** (optional): mount one to see the logo; not needed
 - Save states
 
 ## Known Limitations
 
 - No link cable, infrared port or printer, so no trading or games for two
-- Rumble cartridges work, but the gamepad does not shake
 - MBC6 and TAMA5 cartridges do not work
 - No Super Game Boy borders or colours
 

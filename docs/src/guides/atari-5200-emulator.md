@@ -39,7 +39,7 @@ Games read how far the stick is moved, so a gamepad with an analog stick is clos
 - All 47 tests in the Acid5200 hardware test suite pass.
 - The CPU, ANTIC, GTIA and POKEY are emulated cycle by cycle, so effects that change colors or graphics in the middle of a line work.
 
-The trackball is not emulated; games that use it can be played with an analog stick.
+For games that support the trackball, choose it as controller 1 in the Machine section of the property pane, and click the picture to roll it with the mouse.
 
 ## Questions
 

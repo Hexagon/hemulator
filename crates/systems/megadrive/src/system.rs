@@ -171,9 +171,23 @@ impl MegaDriveSystem {
         }
     }
 
-    /// Set the pressed buttons of the pad on port 0 or 1, see
-    /// [`crate::buttons`].
+    /// Pads that can be connected: two more if the cartridge has sockets (J-Cart)
+    pub fn pad_count(&self) -> usize {
+        match &self.hardware().cartridge {
+            Some(cartridge) if cartridge.has_j_cart() => 4,
+            _ => 2,
+        }
+    }
+
+    /// Set the pressed buttons of the pad on port 0 or 1, or of one in the cartridge
+    /// (2 or 3), see [`crate::buttons`].
     pub fn set_buttons(&mut self, port: usize, pressed: u16) {
+        if let 2 | 3 = port {
+            let cartridge = self.hardware_mut().cartridge.as_mut();
+            if let Some(pads) = cartridge.and_then(Cartridge::j_cart_mut) {
+                pads.buttons[port - 2] = pressed;
+            }
+        }
         if let Some(port) = self.hardware_mut().ports[..2].get_mut(port) {
             port.buttons = pressed;
         }

@@ -12,7 +12,7 @@ use zip::ZipArchive;
 
 use crate::artwork::{blend, Artwork, Segment};
 use crate::cpu::{BuzzerSource, Model, MAX_SEGMENTS};
-use crate::games::{Game, Layout, RomFile, GAMES};
+use crate::games::{Buzzer, Game, Layout, RomFile, GAMES};
 use crate::handheld::{Handheld, LoadError, Piezo};
 use crate::input::Matrix;
 
@@ -145,14 +145,13 @@ pub fn load(data: &[u8]) -> Result<Handheld, LoadError> {
     Ok(Handheld {
         title: game.title.to_string(),
         model: game.model,
-        buzzer: if game.model == Model::Sm510 {
-            BuzzerSource::Divider(2)
-        } else {
-            BuzzerSource::Direct
+        buzzer: match (game.model, game.buzzer) {
+            (Model::Sm510, Buzzer::Usual) => BuzzerSource::Divider(2),
+            _ => BuzzerSource::Direct,
         },
         piezo: Piezo {
             r_mask: 1 << game.piezo_pin,
-            s_mask: 0,
+            s_mask: u8::from(game.buzzer == Buzzer::WithS1),
         },
         program,
         melody,
@@ -164,7 +163,7 @@ pub fn load(data: &[u8]) -> Result<Handheld, LoadError> {
                 .then(|| game.inputs.rows.len() - 1),
             ba: game.inputs.ba,
             b: game.inputs.b,
-            select_shift: u8::from(is_sm500),
+            select_shift: u8::from(is_sm500 || game.buzzer == Buzzer::WithS1),
         },
         response: game.response,
         artwork: compose(&panels, game.layout, is_sm500)?,

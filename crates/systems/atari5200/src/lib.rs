@@ -33,9 +33,10 @@ mod debugger;
 
 use bus::{Atari5200Bus, Hardware, BIOS_SIZE};
 use cartridge::{Cartridge, CartridgeError};
-use controller::{Controller, Key};
+use controller::{Controller, ControllerKind, Key};
 use emu_core::atari8::{antic, gtia, machine};
 use emu_core::cpu_6502::Cpu6502;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -111,6 +112,23 @@ impl Atari5200System {
     /// Set the state of a controller (port 0-3)
     pub fn set_controller(&mut self, port: usize, controller: Controller) {
         bus::set_controller(self.hardware_mut(), port, controller);
+    }
+
+    /// A trackball is connected, which a mouse can roll.
+    pub fn uses_mouse(&self) -> bool {
+        self.cpu.memory.hardware().board.controllers[0].kind == ControllerKind::Trackball
+    }
+
+    /// Roll the trackball during the next frame, and press its fire buttons, until
+    /// the next [`Self::set_controller`].
+    pub fn roll_trackball(&mut self, [right, down]: [f32; 2], [fire, top_fire]: [bool; 2]) {
+        let mut controller = self.cpu.memory.hardware().board.controllers[0].clone();
+        if right != 0.0 || down != 0.0 {
+            controller.roll(right, down);
+        }
+        controller.fire |= fire;
+        controller.top_fire |= top_fire;
+        self.set_controller(0, controller);
     }
 
     /// Set a controller from a digital pad: bit 0 bottom fire, 1 top fire,
@@ -189,6 +207,25 @@ impl System for Atari5200System {
             width: DISPLAY_WIDTH as u32,
             height: DISPLAY_HEIGHT as u32,
         })
+    }
+
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let kind = self.cpu.memory.hardware().board.controllers[0].kind;
+        vec![MachineOption::new("controller1", "Controller 1", kind).per_game()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        if id != "controller1" {
+            return Err(OptionError::unknown_option(id));
+        }
+        let kind = parse(id, value)?;
+        let mut controller = Controller::default();
+        self.hardware_mut().board.controllers[0].kind = kind;
+        // Another position, so that the chips get it
+        controller.set_stick(1.0, 1.0);
+        self.set_controller(0, controller);
+        self.set_controller(0, Controller::default());
+        Ok(())
     }
 
     fn save_state(&self) -> Value {

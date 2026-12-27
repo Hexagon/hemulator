@@ -27,7 +27,7 @@ The NTSC BIOS has been tried; the PAL BIOS has not.
 | POKEY | `emu_core::apu::pokey` | On some cartridges |
 | Bus | `bus.rs` | Memory map, INPTCTRL, and the clock: a CPU access advances all chips |
 | Cartridges | `cartridge.rs` | `.a78` header and bank switching |
-| Controllers | `controller.rs` | Two-button joysticks and switches |
+| Controllers | `controller.rs` | Two-button joysticks, the light gun, Trak-Ball, mice, driving controller and switches |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
 ### Timing
@@ -121,7 +121,7 @@ stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 - No Atari 2600 mode
 - No expansion module
 - The High Score Cart is only tested with a program made for it, not with the original ROM
-- Only joysticks; no light gun, paddles, trackball, keypad or driving controller
+- No paddles or keypad, and only a joystick in the right port
 - No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
 - The value of a RIOT register is read after DMA if DMA delays the read. The MiSTer core returns the last byte on the bus; which one is right is not known
 - The border at the sides of the picture, and its color (CTRL bit 3), are not shown

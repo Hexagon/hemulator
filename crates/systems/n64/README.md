@@ -237,7 +237,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/n64/) for the complete
 
 **Main limitations preventing full game compatibility**:
 1. **Timing** - the VI works in whole lines; memory stalls and RDP drawing times are estimates, and interrupts from the RSP can be up to 11 µs late
-2. **Accessories** - only the Controller Pak; no Rumble Pak / Transfer Pak
+2. **Accessories** - only the Controller Pak and the Rumble Pak; no Transfer Pak
 3. **Speed** - slow computers, power saving modes and processors without AVX2 can fall below full speed in heavy 3D scenes (the GUI then runs slower than real time but presents every frame). Hosts other than x86-64 and AArch64 have no recompilers
 
 ## Future Development
@@ -247,7 +247,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/n64/) for the complete
 
 ### Nice to Have
 1. RSP single-step mode
-2. Extended controller features (rumble, accessory support)
+2. Transfer Pak
 
 ### Long Term
 1. Game compatibility improvements

@@ -113,9 +113,11 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 | Left Shift / Enter | Back / Start | Select / Start |
 | - | Left / right stick (click) | Left / right stick (L3 / R3) |
 
+**Light gun**: choose **Light gun (GunCon)** under **View → Machine → Controller 1**, and only for games made for it. Point at the picture with the mouse and shoot with the left button. L1 shoots beside the screen, which loads the gun in most games. Start and Cross are its two side buttons.
+
 In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, and the Atari 800 with paddles; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, the Atari 800 with paddles, the Atari 5200 with a trackball, the Atari 7800 with a trackball, a driving controller or a mouse, the ColecoVision with a steering wheel or a Roller Controller, and the Master System with a paddle; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement.
 
 ### PC/DOS Keyboard Input
 
@@ -227,6 +229,8 @@ move them with your mouse, and press Ctrl+F10 to release it:
 
 A press on **Game A** or **Game B** starts a game. The right side of a Micro Vs. System is played by player 2.
 
+On the handhelds by Konami and Tiger, **Game A** is Start, **Game B** is Select or Pause, **Time** turns the power off and **Alarm** the sound. Where those by Konami have two sticks, the action buttons are the right one. Some by Tiger have a fourth action button, the one of a pad that is Y.
+
 ### Mega Drive Input
 
 Both ports have a pad with six buttons. Older games only see the first three.
@@ -268,6 +272,7 @@ Port 1 has a control pad with digital buttons. The first time you move the left 
 
 - **Paddles**: click the picture to turn the first paddle with the mouse, with the left button to fire. Ctrl+F10 releases the mouse. Keys and sticks turn it at a speed that depends on how far the stick is moved. A pair of paddles belongs to players 1 and 2.
 - **Trackball and mouse** (Trak-Ball, Atari ST mouse, Amiga mouse): choose it in the Machine section of the property pane, then click the picture to roll it with the mouse. The left button fires.
+- **QuadTari**: an adapter for two joysticks in a port, for homebrew games with up to four players. Players 1 and 2 are on the left one. Games that name it are recognized; choose it in the Machine section for others.
 - **Light gun**: point at the picture with the mouse and shoot with the left button. The mouse is not captured. Light gun games are recognized automatically. If shots land beside the pointer, use the game's own calibration, if it has one.
 - **Keypad**: in games with a joystick to the left and a keypad to the right (Star Raiders), both belong to player 1.
 - The difficulty and black and white switches, and the kind of controller, are in the Machine section of the property pane.

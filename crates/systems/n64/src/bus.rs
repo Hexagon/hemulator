@@ -311,6 +311,7 @@ impl N64Bus {
             format!("N64 Bus: Detected save type: {:?}", save_type)
         });
         self.configure_save_type(save_type);
+        self.pif.set_has_rtc(cart.has_rtc());
 
         // Get ROM data and extract entry point
         let rom_data = cart.read_range(0, cart.size());

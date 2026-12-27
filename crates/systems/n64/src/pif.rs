@@ -184,7 +184,11 @@ impl EepromType {
     }
 }
 
-use crate::accessory::{address_crc, data_crc, Accessory, ControllerPak, CONTROLLER_PAK_SIZE};
+use emu_core::rtc_joybus::{self, JoybusRtc};
+
+use crate::accessory::{
+    address_crc, data_crc, Accessory, AccessoryKind, ControllerPak, RumblePak, CONTROLLER_PAK_SIZE,
+};
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Pif {
@@ -218,9 +222,19 @@ pub struct Pif {
     /// one until the game uses a block that only the large one has.
     eeprom_grows: bool,
 
+    /// Clock of the cartridge. Not in states of version 0.0.47 and older.
+    #[serde(default)]
+    rtc: Option<JoybusRtc>,
+
     /// Accessory plugged into each controller's expansion slot (index 0 =
     /// controller 1). Each has a Controller Pak by default.
     paks: [Option<Accessory>; 4],
+
+    /// Rumble Paks, each in place of what is in `paks`. That stays there, so
+    /// that a Controller Pak keeps its saves.
+    /// Not in states of version 0.0.47 and older.
+    #[serde(default)]
+    rumble_paks: [Option<Accessory>; 4],
 
     /// Set when an accessory was inserted or removed; the next controller
     /// status reports "pak changed" (0x03) and pak transfers fail until then.
@@ -281,9 +295,11 @@ impl Pif {
             eeprom_data: Vec::new(),
             eeprom_dirty: false,
             eeprom_grows: false,
+            rtc: None,
             paks: std::array::from_fn(|_| {
                 Some(Accessory::ControllerPak(ControllerPak::formatted()))
             }),
+            rumble_paks: Default::default(),
             pak_detect_latched: [true; 4],
             controller_connected: [true, false, false, false],
             joy_address: [None; 5],
@@ -296,7 +312,10 @@ impl Pif {
     pub fn power_on(&mut self) {
         self.ram.fill(0);
         self.init_rom();
-        self.pak_detect_latched = std::array::from_fn(|i| self.paks[i].is_some());
+        for pak in self.rumble_paks.iter_mut().flatten() {
+            *pak = Accessory::RumblePak(RumblePak::default());
+        }
+        self.pak_detect_latched = std::array::from_fn(|i| self.pak(i).is_some());
         self.joy_address = [None; 5];
         self.joy_reset = [false; 5];
     }
@@ -321,6 +340,11 @@ impl Pif {
         self.eeprom_grows = grows;
         self.eeprom_dirty = false;
         self.eeprom_data = vec![0xFF; eeprom_type.size()];
+    }
+
+    /// Put a clock into the cartridge, or remove it.
+    pub fn set_has_rtc(&mut self, has_rtc: bool) {
+        self.rtc = has_rtc.then(JoybusRtc::new);
     }
 
     /// Fit an EEPROM holding `data` (512 or 2048 bytes) to the cartridge.
@@ -354,7 +378,11 @@ impl Pif {
     pub fn load_state(&mut self, state: Pif) {
         let mut old = std::mem::replace(self, state);
         self.controller_connected = old.controller_connected;
+        if self.rtc.is_none() {
+            self.rtc = old.rtc.take();
+        }
         for channel in 0..4 {
+            self.set_accessory(channel, old.accessory(channel));
             match (
                 self.controller_pak_mut(channel),
                 old.controller_pak_mut(channel),
@@ -607,7 +635,7 @@ impl Pif {
             0x00 | 0xFF if r >= 3 => {
                 self.ram[resp] = 0x05;
                 self.ram[resp + 1] = 0x00;
-                self.ram[resp + 2] = match (&self.paks[channel], self.pak_detect_latched[channel]) {
+                self.ram[resp + 2] = match (self.pak(channel), self.pak_detect_latched[channel]) {
                     (Some(_), true) => 0x03,  // pak inserted since last status
                     (Some(_), false) => 0x01, // pak present
                     (None, _) => 0x02,        // no pak
@@ -641,13 +669,38 @@ impl Pif {
         }
     }
 
-    /// Cartridge (channel 4) joybus command: EEPROM. Returns (valid, overrun).
+    /// Cartridge (channel 4) joybus command: EEPROM and clock. Returns (valid, overrun).
     fn cartridge_command(&mut self, t: usize, r: usize, data_start: usize) -> (bool, bool) {
-        if t == 0 || self.eeprom_type == EepromType::None {
+        if t == 0 {
             return (false, false);
         }
         let cmd = self.ram[data_start];
         let resp = data_start + t;
+        if let (Some(rtc), 0x06..=0x08) = (&mut self.rtc, cmd) {
+            let now = JoybusRtc::host_time();
+            let block_start = data_start + 1;
+            match cmd {
+                0x06 if r >= 3 => {
+                    self.ram[resp..resp + 2].copy_from_slice(&rtc_joybus::DEVICE);
+                    self.ram[resp + 2] = rtc.status();
+                }
+                0x07 if t >= 2 && r >= 9 => {
+                    let data = rtc.read(self.ram[block_start], now);
+                    self.ram[resp..resp + 8].copy_from_slice(&data);
+                    self.ram[resp + 8] = rtc.status();
+                }
+                0x08 if t >= 10 && r >= 1 => {
+                    let data = std::array::from_fn(|i| self.ram[block_start + 1 + i]);
+                    rtc.write(self.ram[block_start], data, now);
+                    self.ram[resp] = rtc.status();
+                }
+                _ => return (false, false),
+            }
+            return (true, false);
+        }
+        if self.eeprom_type == EepromType::None {
+            return (false, false);
+        }
         match cmd {
             // Status: 4 Kbit = 0x0080, 16 Kbit = 0x00C0; third byte = busy
             0x00 | 0xFF if r >= 3 => {
@@ -708,7 +761,7 @@ impl Pif {
         let hi = self.ram[data_start + 1];
         let lo = self.ram[data_start + 2];
         let address = (u16::from(hi) << 8 | u16::from(lo)) & !0x1F;
-        let ok = self.paks[channel].is_some()
+        let ok = self.pak(channel).is_some()
             && !self.pak_detect_latched[channel]
             && address_crc(address) == lo & 0x1F;
         (address, ok)
@@ -720,7 +773,7 @@ impl Pif {
         let mut buf = [0u8; 32];
         let len = r.min(32);
         if ok {
-            if let Some(pak) = self.paks[channel].as_mut() {
+            if let Some(pak) = self.pak_mut(channel) {
                 pak.read(address, &mut buf[..len]);
             }
         }
@@ -738,7 +791,7 @@ impl Pif {
         let mut buf = [0u8; 32];
         buf[..len].copy_from_slice(&self.ram[data_start + 3..data_start + 3 + len]);
         if ok {
-            if let Some(pak) = self.paks[channel].as_mut() {
+            if let Some(pak) = self.pak_mut(channel) {
                 pak.write(address, &buf[..len]);
             }
         }
@@ -748,7 +801,36 @@ impl Pif {
 
     /// The accessory in a controller slot, if any.
     pub fn pak(&self, channel: usize) -> Option<&Accessory> {
-        self.paks.get(channel).and_then(|p| p.as_ref())
+        let rumble_pak = self.rumble_paks.get(channel)?.as_ref();
+        rumble_pak.or(self.paks[channel].as_ref())
+    }
+
+    fn pak_mut(&mut self, channel: usize) -> Option<&mut Accessory> {
+        let rumble_pak = self.rumble_paks.get_mut(channel)?.as_mut();
+        rumble_pak.or(self.paks[channel].as_mut())
+    }
+
+    pub fn accessory(&self, channel: usize) -> AccessoryKind {
+        match self.rumble_paks.get(channel) {
+            Some(Some(_)) => AccessoryKind::RumblePak,
+            _ => AccessoryKind::ControllerPak,
+        }
+    }
+
+    /// Exchange the accessory while the machine runs. The game sees that.
+    pub fn set_accessory(&mut self, channel: usize, kind: AccessoryKind) {
+        if channel < 4 && self.accessory(channel) != kind {
+            self.rumble_paks[channel] = match kind {
+                AccessoryKind::ControllerPak => None,
+                AccessoryKind::RumblePak => Some(Accessory::RumblePak(RumblePak::default())),
+            };
+            self.pak_detect_latched[channel] = true;
+        }
+    }
+
+    /// The motor of a Rumble Pak is on.
+    pub fn is_rumbling(&self, channel: usize) -> bool {
+        matches!(self.pak(channel), Some(Accessory::RumblePak(pak)) if pak.is_on())
     }
 
     /// Insert (or with `None` remove) an accessory in a controller slot.
@@ -761,8 +843,8 @@ impl Pif {
 
     /// Controller Pak in a slot, if that slot holds one.
     pub fn controller_pak(&self, channel: usize) -> Option<&ControllerPak> {
-        match self.pak(channel) {
-            Some(Accessory::ControllerPak(p)) => Some(p),
+        match self.paks.get(channel) {
+            Some(Some(Accessory::ControllerPak(p))) => Some(p),
             _ => None,
         }
     }
@@ -1364,6 +1446,37 @@ mod tests {
     }
 
     #[test]
+    fn test_cartridge_clock() {
+        let mut pif = Pif::new();
+        let send = |pif: &mut Pif, bytes: &[u8]| {
+            // Skip the four controllers
+            let list = [&[0; 4], bytes, &[0xFE]].concat();
+            for (i, &byte) in list.iter().enumerate() {
+                pif.write_ram(0x7C0 + i as u32, byte);
+            }
+            exec(pif);
+        };
+        let status = [1, 3, 0x06, 0xFF, 0xFF, 0xFF];
+        send(&mut pif, &status);
+        assert_eq!(pif.read_ram(0x7C5), 0x83, "no clock");
+
+        pif.set_has_rtc(true);
+        send(&mut pif, &status);
+        assert_eq!(
+            [5, 7, 8, 9].map(|i| pif.read_ram(0x7C0 + i)),
+            [3, 0, 0x10, 0]
+        );
+        // Stop it, set a time and read that back.
+        send(&mut pif, &[10, 1, 0x08, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0xFF]);
+        assert_eq!(pif.read_ram(0x7D0), 0x80);
+        let time = [0x12, 0x34, 0x85, 0x24, 1, 0x12, 0x01, 0x01];
+        send(&mut pif, &[&[10, 1, 0x08, 2][..], &time, &[0xFF]].concat());
+        send(&mut pif, &[&[2, 9, 0x07, 2][..], &[0xFF; 9]].concat());
+        let answer: Vec<u8> = (8..16).map(|i| pif.read_ram(0x7C0 + i)).collect();
+        assert_eq!(answer, time);
+    }
+
+    #[test]
     fn test_eeprom_load_save() {
         let mut pif = Pif::new();
         pif.set_eeprom_type(EepromType::Eeprom4K, false);
@@ -1528,6 +1641,33 @@ mod tests {
         let (out, _) = pak_read_cmd(&mut pif, 0x8000);
         assert_ne!(out[31], 0x80);
         assert_eq!(pif.save_mempak(0).unwrap(), before);
+    }
+
+    #[test]
+    fn test_rumble_pak() {
+        let mut pif = Pif::new();
+        let saves = pif.save_mempak(0).unwrap();
+        clear_latch(&mut pif);
+        pif.set_accessory(0, AccessoryKind::RumblePak);
+        // The game has to notice the exchange first
+        let crc = pak_write_cmd(&mut pif, 0xC000, &[1; 32]);
+        assert_eq!(crc, data_crc(&[1; 32]) ^ 0xFF);
+        clear_latch(&mut pif);
+
+        pak_write_cmd(&mut pif, 0x8000, &[0x80; 32]);
+        assert_eq!(pak_read_cmd(&mut pif, 0x8000).0, [0x80; 32]);
+        assert!(!pif.is_rumbling(0));
+        let crc = pak_write_cmd(&mut pif, 0xC000, &[1; 32]);
+        assert_eq!(crc, data_crc(&[1; 32]));
+        assert!(pif.is_rumbling(0) && !pif.is_rumbling(1));
+        pak_write_cmd(&mut pif, 0xC000, &[0; 32]);
+        assert!(!pif.is_rumbling(0));
+
+        // The Controller Pak still has its data
+        pak_write_cmd(&mut pif, 0, &[0x55; 32]);
+        assert_eq!(pif.save_mempak(0).unwrap(), saves);
+        pif.set_accessory(0, AccessoryKind::ControllerPak);
+        assert!(matches!(pif.pak(0), Some(Accessory::ControllerPak(_))));
     }
 
     #[test]

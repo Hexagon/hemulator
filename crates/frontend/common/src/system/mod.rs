@@ -200,6 +200,11 @@ pub trait Machine: AnySystem {
     /// controller is plugged into that port.
     fn set_pad(&mut self, port: usize, pad: &PadState, connected: bool);
 
+    /// How strongly the controller in `port` shakes now: its slow and its fast motor
+    fn rumble(&self, _port: usize) -> [u16; 2] {
+        [0; 2]
+    }
+
     fn audio_samples(&mut self, count: usize) -> Vec<i16>;
 
     /// The breakpoints of a processor, by its place in `processors`

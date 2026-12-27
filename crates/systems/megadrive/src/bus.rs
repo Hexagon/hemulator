@@ -192,6 +192,17 @@ impl Hardware {
         memory.read(addr)
     }
 
+    /// Write a word at an even address. Some cartridges tell it from two bytes.
+    fn write_memory_word(&mut self, addr: u32, val: u16) {
+        if addr >> 23 != 0 {
+            let [high, low] = val.to_be_bytes();
+            self.write_memory(addr, high);
+            self.write_memory(addr | 1, low);
+        } else if let Some(cartridge) = &mut self.cartridge {
+            cartridge.write_word(addr, val);
+        }
+    }
+
     fn write_memory(&mut self, addr: u32, val: u8) {
         match addr >> 20 & 0xF {
             0x0..=0x7 => {
@@ -522,9 +533,7 @@ impl Bus68000 for MainBus {
         let addr = addr & 0xFF_FFFE;
         self.begin_access(addr);
         if self.hardware().peek_word(addr).is_some() {
-            let [high, low] = val.to_be_bytes();
-            self.hardware_mut().write_memory(addr, high);
-            self.hardware_mut().write_memory(addr | 1, low);
+            self.hardware_mut().write_memory_word(addr, val);
         } else {
             self.write_device(addr, val, false);
         }

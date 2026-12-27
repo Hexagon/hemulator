@@ -165,6 +165,11 @@ impl Atari2600System {
         self.hardware_mut().set_controller(port, controller);
     }
 
+    /// Set the state of the second joystick of a QuadTari.
+    pub fn set_second_controller(&mut self, port: usize, controller: Controller) {
+        self.hardware_mut().set_second_controller(port, controller);
+    }
+
     /// State of the controller in a port
     pub fn controller(&self, port: usize) -> Controller {
         self.cpu.memory.hardware().controller(port)

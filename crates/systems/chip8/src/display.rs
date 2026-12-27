@@ -9,6 +9,15 @@ pub(crate) struct Display {
     planes: [Vec<bool>; 2],
     width: usize,
     height: usize,
+    /// Width and height of what the program sees as a pixel. SUPER-CHIP 1.1 has the
+    /// same picture for both resolutions and draws larger pixels in the low one.
+    /// Not in states of version 0.0.47 and older.
+    #[serde(default = "small")]
+    pixel_size: usize,
+}
+
+fn small() -> usize {
+    1
 }
 
 fn save_planes<S: Serializer>(planes: &[Vec<bool>; 2], s: S) -> Result<S::Ok, S::Error> {
@@ -30,7 +39,29 @@ impl Display {
             planes: [vec![false; pixels], vec![false; pixels]],
             width,
             height,
+            pixel_size: small(),
         }
+    }
+
+    pub fn pixel_size(&self) -> usize {
+        self.pixel_size
+    }
+
+    /// Change the size of the pixels that sprites are drawn with. The picture stays.
+    pub fn set_pixel_size(&mut self, size: usize) {
+        self.pixel_size = size;
+    }
+
+    /// Show the same picture with twice the width and height.
+    pub fn double(&mut self) {
+        let width = self.width;
+        for plane in &mut self.planes {
+            let rows = plane.chunks(width).flat_map(|row| [row, row]);
+            *plane = rows.flatten().flat_map(|&lit| [lit, lit]).collect();
+        }
+        self.width *= 2;
+        self.height *= 2;
+        self.pixel_size *= 2;
     }
 
     pub fn size(&self) -> (usize, usize) {
@@ -43,7 +74,11 @@ impl Display {
 
     /// Whether a display from a save state can be used
     pub fn is_valid(&self) -> bool {
-        matches!((self.width, self.height), (64, 32) | (64, 64) | (128, 64))
+        let kinds = matches!(
+            (self.width, self.height, self.pixel_size),
+            (64, 32, 1) | (64, 64, 1) | (128, 64, 1 | 2)
+        );
+        kinds
             && self
                 .planes
                 .iter()
@@ -63,7 +98,7 @@ impl Display {
         self.selected(planes).for_each(|plane| plane.fill(false));
     }
 
-    /// Move the picture. Pixels that leave it are lost.
+    /// Move the picture, always by the smallest pixels. Those that leave it are lost.
     pub fn scroll(&mut self, planes: u8, right: isize, down: isize) {
         let (width, height) = (self.width as isize, self.height as isize);
         for plane in self.selected(planes) {
@@ -91,7 +126,9 @@ impl Display {
         rows: impl Iterator<Item = u16>,
         wrap: bool,
     ) -> u8 {
-        let (left, top) = (x as usize % self.width, y as usize % self.height);
+        let size = self.pixel_size;
+        let (width, height) = (self.width / size, self.height / size);
+        let (left, top) = (x as usize % width, y as usize % height);
         let mut rows_hit = 0;
         for (row, bits) in rows.enumerate() {
             let mut hit = false;
@@ -101,14 +138,17 @@ impl Display {
                 }
                 let (mut x, mut y) = (left + column, top + row);
                 if wrap {
-                    x %= self.width;
-                    y %= self.height;
-                } else if x >= self.width || y >= self.height {
+                    x %= width;
+                    y %= height;
+                } else if x >= width || y >= height {
                     continue;
                 }
-                let pixel = &mut self.planes[plane][y * self.width + x];
-                hit |= *pixel;
-                *pixel = !*pixel;
+                for part in 0..size * size {
+                    let (x, y) = (x * size + part % size, y * size + part / size);
+                    let pixel = &mut self.planes[plane][y * self.width + x];
+                    hit |= *pixel;
+                    *pixel = !*pixel;
+                }
             }
             rows_hit += hit as u8;
         }

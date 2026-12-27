@@ -221,6 +221,16 @@ impl Cartridge {
             SaveType::Unknown
         }
     }
+
+    /// Whether the cartridge has a clock: Animal Forest, and homebrew that says so
+    /// in the header
+    pub fn has_rtc(&self) -> bool {
+        let id = self.game_id();
+        match &id[1..3] {
+            b"ED" => self.read(0x3F) & 1 != 0,
+            code => code == b"AF",
+        }
+    }
 }
 
 /// Game codes (cartridge ID without media type and region) of the cartridges

@@ -43,13 +43,7 @@ impl Debugger for SaturnSystem {
                 "32 KB on odd addresses",
                 true,
             ),
-            region(
-                "Cartridge",
-                0x0240_0000,
-                0x40_0000,
-                "4 MB RAM cartridge",
-                true,
-            ),
+            region("Cartridge", 0x0240_0000, 0x40_0000, "RAM cartridge", true),
             region(
                 "Sound RAM",
                 0x05A0_0000,

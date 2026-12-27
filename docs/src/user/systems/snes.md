@@ -10,7 +10,7 @@ nav_order: 2
 
 **Status**: ✅ Functional
 
-Most SNES games run, with sound. Games that need an enhancement chip other than Super FX and SA-1 may not, see below.
+Most SNES games run, with sound. Games that need an enhancement chip other than those below may not.
 
 ## Files
 
@@ -25,13 +25,14 @@ Most SNES games run, with sound. Games that need an enhancement chip other than 
 - **Super FX** (Mario Chip 1, GSU-1 and GSU-2): complete
 - **DSP-1**: the math chip of Super Mario Kart, Pilotwings and others
 - **SA-1**: the second processor of the cartridge, with its memory, DMA, arithmetic and timer
+- **S-DD1**: unpacks the pictures of Star Ocean and Street Fighter Alpha 2
 - **NTSC and PAL**: European cartridges run at 50 Hz, with 224 or 239 lines
 - **Battery saves**, also on Super FX and SA-1 boards, kept in `saves/<rom_hash>/saveram.srm`
 - Save states
 
 ## Known Limitations
 
-- **S-DD1, CX4, DSP-2 to DSP-4** and other enhancement chips are not emulated, so their games do not run
+- **CX4, DSP-2 to DSP-4** and other enhancement chips are not emulated, so their games do not run
 - A line is drawn at once, so changes in the middle of a line are seen from the next one
 - Forced blank set through HDMA: a DMA to video RAM under such a table loses writes
 

@@ -10,7 +10,7 @@ Bros. reaches its title screen and menu. `emu_nds` draws both screens in a
 frame with a hinge between them. Both CPUs run on the GBA's CPU core
 (`emu_core::cpu_arm7tdmi`): the ARM7TDMI as it is, and the ARM946E-S with the
 core's ARMv5TE instructions turned on. Not there yet: 3D, sound
-capture, the RTC, windows and blending, save states.
+capture, windows and blending, save states.
 
 | Part | Where | Done |
 |------|-------|------|

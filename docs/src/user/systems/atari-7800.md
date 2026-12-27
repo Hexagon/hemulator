@@ -28,7 +28,7 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 - **MARIA**: Display lists, 160A/B and 320A/B/C/D modes, indirect mode, holey DMA, kangaroo mode, display list interrupts, WSYNC, and the time that DMA takes from the CPU
 - **Sound**: TIA, and POKEY on cartridges
 - **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
-- **Controllers**: Two joysticks with two buttons, and the console's Reset, Select and Pause
+- **Controllers**: Two joysticks with two buttons, a light gun (point and shoot with the mouse), a trackball, driving controller, Atari ST or Amiga mouse in the left port (click the picture and move the mouse), and the console's Reset, Select and Pause
 - **NTSC and PAL**, chosen by the cartridge
 - **High scores**: The SaveKey, which many homebrew games use, is always connected on the right. For the High Score Cart, mount its ROM (4 KB) under **Mount Points > High Score Cart ROM**; its scores are shared by all games
 - Difficulty switches, in **View → Machine**
@@ -39,7 +39,7 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 
 - Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
 - The High Score Cart has not been tried with its original ROM
-- Light gun, paddles, trackball, keypad and driving controller are not emulated
+- Paddles and keypad are not emulated
 - No YM2151 sound, and no Banksets or HALT-banked RAM cartridges (recent homebrew). Souper cartridges work if they only use its ROM banks and 16 KB of RAM
 
 ## Controls

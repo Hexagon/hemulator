@@ -40,7 +40,7 @@ GbSystem (system.rs)            mounts, input, save states, debugger
 | Controller | Remarks |
 |------------|---------|
 | None, MBC1, MBC2, MBC3, MBC5 | MBC1 also as a multicart, MBC3 with clock |
-| MBC5 with rumble | The motor's state is available, but no gamepad shakes yet |
+| MBC5 with rumble | The gamepad shakes |
 | MBC7 | Tilt sensor and EEPROM |
 | MMM01, HuC1, HuC3 | HuC3 with clock; no infrared light arrives |
 | Game Boy Camera | The sensor sees a pattern |

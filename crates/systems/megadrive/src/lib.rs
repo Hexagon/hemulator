@@ -12,6 +12,8 @@ mod audio;
 mod bus;
 mod cartridge;
 mod debugger;
+mod eeprom;
+mod j_cart;
 mod pad;
 mod system;
 #[cfg(test)]

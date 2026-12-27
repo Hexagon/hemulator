@@ -6,6 +6,8 @@ default atari2600 controllers2 Automatic
 default atari2600 difficulty_a1 off
 default atari2600 difficulty_a2 off
 default atari2600 standard Automatic
+default atari5200 controller1 Joystick
+default atari7800 controllers1 Automatic
 default atari7800 difficulty_a1 off
 default atari7800 difficulty_a2 off
 default atari800 artifacts Off
@@ -21,7 +23,9 @@ default c64 joysticks_swapped off
 default c64 model C64Pal
 default c64 port1 Joystick
 default c64 port2 Joystick
+default colecovision controller1 HandController
 default gameboy model Automatic
+default gba sunlight 5
 default megadrive pad1 SixButtons
 default megadrive pad2 SixButtons
 default megadrive region Automatic
@@ -38,6 +42,10 @@ default msx2 mapper2 Automatic
 default msx2 mouse None
 default msx2 region International
 default msx2 slot2 Empty
+default n64 accessory1 ControllerPak
+default n64 accessory2 ControllerPak
+default n64 accessory3 ControllerPak
+default n64 accessory4 ControllerPak
 default nes audio_filter Off
 default pc accelerator None
 default pc boot_priority FloppyFirst
@@ -66,8 +74,13 @@ default pcengine mouse None
 default pcengine multitap on
 default pcengine pads TwoButtons
 default pcengine region America
+default pcengine turbo_1 Off
+default pcengine turbo_2 Off
+default ps1 controller1 DualShock
+default saturn cartridge Ram4M
 default sc3000 pal off
 default sg1000 pal off
+default sms controller1 ControlPad
 default sms fm_sound on
 filter Commodore1702
 filter Ibm5151
@@ -163,6 +176,7 @@ mount ps1 disc
 mount ps1 memcard1
 mount ps1 memcard2
 mount saturn bios
+mount saturn cartridge
 mount saturn disc
 mount saturn saveram
 mount sc3000 Cartridge
@@ -185,6 +199,7 @@ option atari2600 controllers1 Joystick
 option atari2600 controllers1 Keypad
 option atari2600 controllers1 LightGun
 option atari2600 controllers1 Paddles
+option atari2600 controllers1 QuadTari
 option atari2600 controllers1 TrakBall
 option atari2600 controllers2 AmigaMouse
 option atari2600 controllers2 AtariMouse
@@ -196,6 +211,7 @@ option atari2600 controllers2 Joystick
 option atari2600 controllers2 Keypad
 option atari2600 controllers2 LightGun
 option atari2600 controllers2 Paddles
+option atari2600 controllers2 QuadTari
 option atari2600 controllers2 TrakBall
 option atari2600 difficulty_a1 off
 option atari2600 difficulty_a1 on
@@ -204,6 +220,15 @@ option atari2600 difficulty_a2 on
 option atari2600 standard Automatic
 option atari2600 standard Ntsc
 option atari2600 standard Pal
+option atari5200 controller1 Joystick
+option atari5200 controller1 Trackball
+option atari7800 controllers1 AmigaMouse
+option atari7800 controllers1 AtariMouse
+option atari7800 controllers1 Automatic
+option atari7800 controllers1 Driving
+option atari7800 controllers1 Joystick
+option atari7800 controllers1 LightGun
+option atari7800 controllers1 TrakBall
 option atari7800 difficulty_a1 off
 option atari7800 difficulty_a1 on
 option atari7800 difficulty_a2 off
@@ -272,9 +297,23 @@ option c64 port1 Paddles
 option c64 port2 Joystick
 option c64 port2 Mouse
 option c64 port2 Paddles
+option colecovision controller1 HandController
+option colecovision controller1 RollerController
+option colecovision controller1 SteeringWheel
 option gameboy model Automatic
 option gameboy model Cgb
 option gameboy model Dmg
+option gba sunlight 0
+option gba sunlight 1
+option gba sunlight 10
+option gba sunlight 2
+option gba sunlight 3
+option gba sunlight 4
+option gba sunlight 5
+option gba sunlight 6
+option gba sunlight 7
+option gba sunlight 8
+option gba sunlight 9
 option megadrive pad1 None
 option megadrive pad1 SixButtons
 option megadrive pad1 ThreeButtons
@@ -398,6 +437,14 @@ option msx2 region Japan
 option msx2 slot2 Empty
 option msx2 slot2 FmPac
 option msx2 slot2 SoundCartridge
+option n64 accessory1 ControllerPak
+option n64 accessory1 RumblePak
+option n64 accessory2 ControllerPak
+option n64 accessory2 RumblePak
+option n64 accessory3 ControllerPak
+option n64 accessory3 RumblePak
+option n64 accessory4 ControllerPak
+option n64 accessory4 RumblePak
 option nes audio_filter Famicom
 option nes audio_filter Nes
 option nes audio_filter Off
@@ -498,10 +545,25 @@ option pcengine pads ThreeButtonsSelect
 option pcengine pads TwoButtons
 option pcengine region America
 option pcengine region Japan
+option pcengine turbo_1 Fast
+option pcengine turbo_1 Off
+option pcengine turbo_1 Slow
+option pcengine turbo_2 Fast
+option pcengine turbo_2 Off
+option pcengine turbo_2 Slow
+option ps1 controller1 Digital
+option ps1 controller1 DualShock
+option ps1 controller1 LightGun
+option saturn cartridge None
+option saturn cartridge Ram1M
+option saturn cartridge Ram4M
 option sc3000 pal off
 option sc3000 pal on
 option sg1000 pal off
 option sg1000 pal on
+option sms controller1 ControlPad
+option sms controller1 LightPhaser
+option sms controller1 Paddle
 option sms fm_sound off
 option sms fm_sound on
 system atari2600 atari2600

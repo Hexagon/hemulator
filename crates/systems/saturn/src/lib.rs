@@ -19,6 +19,7 @@ mod vdp1;
 mod vdp2;
 
 use bus::Hardware;
+pub use bus::MemoryCartridge;
 use emu_core::apu::TimingMode;
 use emu_core::breakpoints::BreakpointManager;
 use emu_core::cpu_sh2::Sh2;
@@ -28,6 +29,7 @@ use emu_core::emulation::EmulationInfo;
 use emu_core::instruction_tracer::InstructionTracer;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::optical::Disc;
+use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
 use serde::Deserialize;
@@ -40,6 +42,7 @@ use thiserror::Error;
 pub const BIOS: &str = "bios";
 pub const DISC: &str = "disc";
 pub const SAVE_RAM: &str = "saveram";
+pub const CARTRIDGE: &str = "cartridge";
 
 pub(crate) const ROM_SIZE: usize = 0x8_0000;
 const SAVE_STATE_VERSION: u64 = 1;
@@ -56,6 +59,8 @@ pub enum SaturnError {
     InvalidBackup(usize),
     #[error("unknown mount point")]
     InvalidMountPoint,
+    #[error("a ROM cartridge cannot have {0} bytes")]
+    InvalidCartridge(usize),
 }
 
 pub struct SaturnSystem {
@@ -421,8 +426,27 @@ impl System for SaturnSystem {
         true
     }
 
+    fn machine_options(&self) -> Vec<MachineOption> {
+        let cartridge = self.hw.memory_cartridge();
+        vec![MachineOption::new("cartridge", "Cartridge", cartridge)
+            .restarts()
+            .per_game()]
+    }
+
+    fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        if id != "cartridge" {
+            return Err(OptionError::unknown_option(id));
+        }
+        let cartridge = parse(id, value)?;
+        if cartridge != self.hw.memory_cartridge() {
+            self.hw.insert_memory_cartridge(cartridge);
+            System::reset(self);
+        }
+        Ok(())
+    }
+
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        use MountKind::{Disc, Firmware, Save};
+        use MountKind::{Disc, Firmware, Game, Save};
         let mount = |id: &str, name: &str, extensions: &[&str], required, kind| MountPointInfo {
             id: id.to_string(),
             name: name.to_string(),
@@ -438,6 +462,13 @@ impl System for SaturnSystem {
                 &["cue", "bin", "img", "iso"],
                 true,
                 Disc,
+            ),
+            mount(
+                CARTRIDGE,
+                "ROM Cartridge",
+                &["bin", "rom", "ic1"],
+                false,
+                Game,
             ),
             mount(
                 SAVE_RAM,
@@ -466,6 +497,15 @@ impl System for SaturnSystem {
                 self.insert_disc(disc);
                 Ok(())
             }
+            CARTRIDGE => {
+                if data.is_empty() || !self.hw.insert_cartridge_rom(data) {
+                    return Err(SaturnError::InvalidCartridge(data.len()));
+                }
+                if self.started {
+                    self.reset();
+                }
+                Ok(())
+            }
             SAVE_RAM => {
                 // Without data there is no save file yet, and the memory stays
                 if !data.is_empty() && !self.hw.backup.load(data) {
@@ -486,6 +526,9 @@ impl System for SaturnSystem {
                 self.reset();
             }
             DISC => self.hw.cd.set_disc(None),
+            CARTRIDGE => {
+                self.hw.insert_cartridge_rom(&[]);
+            }
             SAVE_RAM => self.has_save_file = false,
             _ => return Err(SaturnError::InvalidMountPoint),
         }
@@ -496,6 +539,7 @@ impl System for SaturnSystem {
         match mount_point_id {
             BIOS => self.hw.has_bios,
             DISC => self.hw.cd.disc().is_some(),
+            CARTRIDGE => self.hw.has_cartridge_rom(),
             SAVE_RAM => self.has_save_file,
             _ => false,
         }
@@ -641,6 +685,21 @@ mod tests {
     }
 
     #[test]
+    fn a_state_brings_its_cartridge() {
+        let mut sys = with_test_disc();
+        sys.set_machine_option("cartridge", "Ram1M").unwrap();
+        run(&mut sys, 5);
+        let state = sys.save_state();
+        let mut other = with_test_disc();
+        assert_eq!(other.machine_options()[0].value, "Ram4M");
+        other.load_state(&state).unwrap();
+        assert_eq!(other.machine_options()[0].value, "Ram1M");
+        System::reset(&mut other);
+        assert_eq!(other.machine_options()[0].value, "Ram1M");
+        assert!(other.set_machine_option("cartridge", "Ram8M").is_err());
+    }
+
+    #[test]
     fn sound_goes_on_after_loading_a_state() {
         let listen = |sys: &mut SaturnSystem, _| sys.get_audio_samples(735);
         let mut sys = with_test_disc();
@@ -683,7 +742,8 @@ mod tests {
         let mut sys = SaturnSystem::new();
         assert!(matches!(sys.step_frame(), Err(SaturnError::NoProgram)));
         assert!(sys.mount(BIOS, &[0; 100]).is_err());
-        assert!(sys.mount("cartridge", &[]).is_err());
+        assert!(sys.mount(CARTRIDGE, &[]).is_err());
+        assert!(sys.mount("floppy", &[]).is_err());
     }
 
     #[test]

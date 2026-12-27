@@ -11,6 +11,8 @@
 //! 8. **FourPak** – 4PAK All Action multicart ($3FFE/$7FFE/$BFFE)
 //! 9. **Janggun** – Janggun-ui Adeul extended Korean mapper
 
+use crate::light_phaser::LightPhaser;
+use crate::paddle::Paddle;
 use crate::psg::SmsPsg;
 use crate::vdp::Vdp;
 use emu_core::cpu_z80::MemoryZ80;
@@ -363,6 +365,13 @@ pub struct SmsMemory {
     /// Game Gear Start button state (active low: bit 7 = 0 when pressed)
     gg_start_button: u8,
 
+    /// The light gun in the first port, in place of the control pad
+    #[serde(skip)]
+    pub light_phaser: Option<LightPhaser>,
+    /// In the first port
+    #[serde(skip)]
+    pub paddle: Option<Paddle>,
+
     #[serde(default)]
     link_port: LinkPort,
 
@@ -422,6 +431,8 @@ impl SmsMemory {
             is_game_gear: false,
             link_port: LinkPort::default(),
             gg_start_button: 0x80, // Not pressed (active low)
+            light_phaser: None,
+            paddle: None,
             cycle_in_scanline: 0,
         }
     }
@@ -542,6 +553,36 @@ impl SmsMemory {
     pub fn set_controller_1(&mut self, state: u8) {
         self.controller_1 = state;
     }
+
+    /// Buttons of what is in the first port
+    fn port_1(&self) -> u8 {
+        if let Some(paddle) = &self.paddle {
+            return paddle.lines(Self::driven_level(self.io_control, 1));
+        }
+        match self.light_phaser {
+            Some(phaser) if phaser.trigger => !0x10,
+            Some(_) => 0xFF,
+            None => self.controller_1,
+        }
+    }
+
+    /// Tell the paddle the time, and show the beam to the Light Phaser.
+    pub fn run_controllers(&mut self, line: i32) {
+        if let Some(paddle) = &mut self.paddle {
+            paddle.run_to(
+                line as u32 * crate::system::CYCLES_PER_LINE as u32 + self.cycle_in_scanline,
+            );
+        }
+        let Some(phaser) = &mut self.light_phaser else {
+            return;
+        };
+        let dot = self.cycle_in_scanline * 3 / 2;
+        if let Some(column) = phaser.look(line, dot as i32) {
+            let cycle = column as u32 * 2 / 3;
+            self.vdp.latch_h_counter(cycle);
+        }
+    }
+
     pub fn set_controller_2(&mut self, state: u8) {
         self.controller_2 = state;
     }
@@ -619,6 +660,8 @@ impl SmsMemory {
         state.bios = std::mem::take(&mut self.bios);
         state.vdp = std::mem::take(&mut self.vdp);
         state.psg = std::mem::take(&mut self.psg);
+        state.light_phaser = self.light_phaser;
+        state.paddle = self.paddle;
         *self = state;
     }
 
@@ -1095,7 +1138,7 @@ impl MemoryZ80 for SmsMemory {
             p if (0xC0..=0xFF).contains(&p) && self.memory_control & 0x04 == 0 => {
                 if p & 0x01 == 0 {
                     // Port $DC: P1 buttons + P2 Up/Down
-                    let value = (self.controller_1 & 0x3F) | (self.controller_2 << 6);
+                    let value = (self.port_1() & 0x3F) | (self.controller_2 << 6);
                     self.with_pin(value, 5, 0)
                 } else {
                     // Port $DD: P2 Left/Right/TL/TR + Reset + TH pins
@@ -1103,7 +1146,9 @@ impl MemoryZ80 for SmsMemory {
                     // Bit 4: RESET button (active low, always 1 = not pressed)
                     // Bit 5: unused (always 1)
                     // Bits 6-7: TH of port A and B, high unless something pulls them down
-                    let value = ((self.controller_2 >> 2) & 0x0F) | 0xF0;
+                    let sees_beam = self.light_phaser.is_some_and(|phaser| phaser.sees_beam);
+                    let levels = if sees_beam { 0xB0 } else { 0xF0 };
+                    let value = ((self.controller_2 >> 2) & 0x0F) | levels;
                     let value = self.with_pin(value, 3, 2);
                     let value = self.with_pin(value, 6, 1);
                     self.with_pin(value, 7, 3)
@@ -1570,6 +1615,28 @@ mod tests {
         assert_eq!(mem.io_read(0x7F), 0);
         mem.io_write(0x3F, 0x55);
         assert_ne!(mem.io_read(0x7F), 0);
+    }
+
+    #[test]
+    fn the_light_phaser_answers_at_the_beam() {
+        let mut mem = make_mem(vec![0; 0x8000]);
+        mem.light_phaser = Some(LightPhaser {
+            aim: Some((100, 50)),
+            trigger: true,
+            ..LightPhaser::default()
+        });
+        assert_eq!(mem.io_read(0xDC) & 0x3F, 0x2F);
+        mem.set_cycle_in_scanline(70);
+        mem.run_controllers(50);
+        assert_eq!(mem.io_read(0xDD) & 0x40, 0x40);
+        mem.set_cycle_in_scanline(90);
+        mem.run_controllers(50);
+        assert_eq!(mem.io_read(0xDD) & 0x40, 0);
+        // Column 120, wherever the CPU was when it was seen
+        assert_eq!(mem.io_read(0x7F), 60);
+        mem.set_cycle_in_scanline(200);
+        mem.run_controllers(50);
+        assert_eq!(mem.io_read(0xDD) & 0x40, 0x40);
     }
 
     #[test]

@@ -23,9 +23,6 @@ pub const BIOS_SIZE: usize = 0x800;
 /// Built-in OS: Altirra's 5200 OS ROM replacement (see `assets/README.md`)
 const BUILT_IN_BIOS: &[u8; BIOS_SIZE] = include_bytes!("../assets/altirra_5200_os.rom");
 
-/// Pot count with the controllers unpowered (CONSOL bit 2 off)
-const POT_UNPOWERED: u8 = 228;
-
 pub type Hardware = machine::Hardware<Console>;
 pub type Atari5200Bus = machine::Bus<Console>;
 
@@ -75,8 +72,10 @@ pub fn restore(hardware: &mut Hardware, state: Hardware) {
     console.update_inputs(&mut hardware.chips);
 }
 
-pub fn set_controller(hardware: &mut Hardware, port: usize, controller: Controller) {
+/// Set the buttons and the stick of the controller that is in a port.
+pub fn set_controller(hardware: &mut Hardware, port: usize, mut controller: Controller) {
     if let Some(slot) = hardware.board.controllers.get_mut(port) {
+        controller.kind = slot.kind;
         if *slot != controller {
             *slot = controller;
             hardware.board.update_inputs(&mut hardware.chips);
@@ -92,11 +91,7 @@ impl Console {
         let powered = output & 0x04 != 0;
         for (i, c) in self.controllers.iter().enumerate() {
             chips.gtia.set_trigger(i, c.fire);
-            let (x, y) = if powered {
-                (c.x, c.y)
-            } else {
-                (POT_UNPOWERED, POT_UNPOWERED)
-            };
+            let (x, y) = c.counts(powered);
             chips.pokey.set_pot(2 * i, x);
             chips.pokey.set_pot(2 * i + 1, y);
         }
@@ -165,6 +160,7 @@ impl Board for Console {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::controller::{ControllerKind, UNPOWERED};
     use emu_core::cpu_6502::Memory6502;
 
     fn bus() -> Atari5200Bus {
@@ -231,12 +227,34 @@ mod tests {
         c.fire = true;
         set_controller(b.hardware_mut(), 1, c);
         run_scan(&mut b);
-        assert_eq!(b.read(0xE802), POT_UNPOWERED);
+        assert_eq!(b.read(0xE802), UNPOWERED);
         b.write(0xC01F, 0x04);
         run_scan(&mut b);
         assert!(b.read(0xE802) < 20);
         assert!(b.read(0xE803) > 200);
         assert_eq!(b.read(0xC010), 1);
         assert_eq!(b.read(0xC011), 0);
+    }
+
+    #[test]
+    fn games_can_find_the_trackball() {
+        let mut b = bus();
+        let mut counts = |power: u8, ball: [f32; 2]| {
+            b.hardware_mut().board.controllers[0].kind = ControllerKind::Trackball;
+            let mut c = Controller::default();
+            c.roll(ball[0], ball[1]);
+            set_controller(b.hardware_mut(), 0, c);
+            b.write(0xC01F, power);
+            b.write(0xE80F, 0x03);
+            b.write(0xE80B, 0);
+            for _ in 0..262 * 105 {
+                b.read(0);
+            }
+            [b.read(0xE800), b.read(0xE801)]
+        };
+        let still = counts(0, [0.0; 2]);
+        assert!(still[0] < UNPOWERED);
+        assert_eq!(counts(4, [0.0; 2]), still);
+        assert_eq!(counts(4, [2.0, -5.0]), [still[0] + 6, still[1] - 15]);
     }
 }

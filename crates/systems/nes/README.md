@@ -42,7 +42,7 @@ The NES emulator is **fully working** with 58 mappers. 84 of 92 text-reporting t
 | 30 | UNROM 512 (homebrew), which can save to its flash memory |
 | 34 | BNROM |
 | 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
-| 69 | Sunsoft FME-7 (the sound of the 5B is missing) |
+| 69 | Sunsoft FME-7 and 5B, with its sound |
 | 70, 152 | Bandai 74161/32 |
 | 71, 232 | Camerica, Quattro |
 | 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |
@@ -371,7 +371,7 @@ The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the det
 
 ## Future Improvements
 
-- Expansion audio of Sunsoft 5B and VRC7
+- Expansion audio of VRC7
 - More boards: VRC7, Namco 175/340 (210), Bandai Datach (157), Taito, Irem G-101/H3001
 
 ## Contributing

@@ -18,8 +18,8 @@ microcomputers with a hexadecimal keypad, and the interpreters that followed it.
 Not supported: Mega-CHIP (`mount` returns an error), CHIP-8X, and machine code
 in programs (0NNN).
 
-Of what SUPER-CHIP 1.1 did only on the calculator, scrolling by half a pixel in
-the low resolution is rounded down.
+SUPER-CHIP 1.1 draws both resolutions in one picture, as on the calculator. In the
+low one it scrolls by half pixels, and the picture stays when the resolution changes.
 
 ## Which interpreter?
 

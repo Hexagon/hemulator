@@ -63,7 +63,8 @@ $00100000-$0010007F: SMPC
 $00180000-$0018FFFF: Backup memory, 32 KB on odd addresses
 $00200000-$002FFFFF: Low work RAM, 1 MB
 $01000000, $01800000: Signals to the other CPU
-$02400000-$027FFFFF: RAM cartridge, 4 MB
+$02400000-$027FFFFF: RAM cartridge, 4 MB, or two halves of 512 KB at $02400000 and $02600000
+$02000000-$03FFFFFF: ROM cartridge, repeated
 $05800000-$058FFFFF: CD block
 $05A00000-$05AFFFFF: Sound memory, 512 KB
 $05B00000-$05B00FFF: SCSP
@@ -94,6 +95,7 @@ Region and television standard come from the disc header.
 |----|---------|
 | `bios` | 512 KB BIOS (optional) |
 | `disc` | CUE/BIN or ISO |
+| `cartridge` | ROM cartridge (optional), takes the slot from the RAM cartridge |
 | `saveram` | Backup memory, 32 KB |
 
 ## Known Limitations
@@ -106,7 +108,9 @@ Region and television standard come from the disc header.
 - No R-W subcode, no MPEG card.
 - The replacement BIOS does not leave a font in the VDP2 memory, which a few
   homebrew programs rely on.
-- One fixed 4 MB RAM cartridge (ID `$5C`), no backup cartridge.
+- RAM cartridges of 4 MB (ID `$5C`) and 1 MB (`$5A`), no backup memory cartridge.
+- The ROM cartridges of The King of Fighters '95 and Ultraman have not been tried
+  with their games.
 - Only the control pad and the 3D Control Pad.
 - SCSP slots are all computed at once for a sample. MIDI output goes nowhere.
 

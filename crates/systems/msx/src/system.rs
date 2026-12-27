@@ -283,6 +283,16 @@ impl MsxSystem {
         self.cpu.memory.clock_ram()
     }
 
+    /// What the printer has printed since the last call. A document ends when
+    /// nothing comes for a few seconds; `all` ends the current one now.
+    pub fn take_printed(&mut self, all: bool) -> Vec<emu_core::printer::Document> {
+        let printer = &mut self.bus().printer;
+        if all {
+            printer.finish_document();
+        }
+        printer.take_documents()
+    }
+
     /// The mapper of a cartridge
     pub fn mapper(&self, slot: usize) -> Option<Mapper> {
         let cartridge = self.cpu.memory.cartridges.get(slot)?.as_ref()?;
@@ -515,6 +525,7 @@ impl System for MsxSystem {
             }
         }
         self.cpu.memory.run_disk();
+        self.cpu.memory.run_printer();
         Ok(self.cpu.memory.video.picture().clone())
     }
 

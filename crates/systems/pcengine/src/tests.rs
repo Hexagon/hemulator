@@ -611,6 +611,31 @@ fn reset_with_a_disc() {
 }
 
 #[test]
+fn a_disc_is_changed_while_the_console_is_on() {
+    let mut system = cd_system();
+    assert_eq!(color(&mut system, 120), FULL_GREEN);
+    system.cpu.bus.write(0x68 << 13, 0x5A);
+    let cycles = system.get_total_cycles();
+    system.unmount("disc").unwrap();
+    assert!(!system.is_mounted("disc"));
+    assert!(system.mount_points().iter().all(|mount| !mount.required));
+    assert_eq!(color(&mut system, 10), FULL_GREEN);
+    system.insert_disc(crate::cd::tests::disc());
+    assert_eq!(system.cpu.bus.read(0x68 << 13), 0x5A);
+    assert!(system.get_total_cycles() > cycles);
+
+    // The new one plays
+    system.set_buttons(0, buttons::I);
+    run(&mut system, 20);
+    system.set_buttons(0, 0);
+    assert_eq!(color(&mut system, 10), FULL_BLUE);
+
+    // Another disc in its place is another game
+    system.insert_disc(crate::cd::tests::disc());
+    assert_ne!(system.cpu.bus.read(0x68 << 13), 0x5A);
+}
+
+#[test]
 fn save_files_of_discs() {
     check_save_file(cd_system, |system, val| {
         let bus = &mut system.cpu.bus;
