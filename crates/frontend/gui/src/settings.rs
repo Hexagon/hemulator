@@ -4,8 +4,8 @@ use crate::storage;
 use crate::window_backend::{key_to_string, Key};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -365,6 +365,14 @@ pub struct Settings {
     /// Settings of the machines by system, for the games to come
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub machine: BTreeMap<String, BTreeMap<String, String>>,
+    /// Projects whose machines may reach this computer and its local network:
+    /// those where the user turned that on here. A project cannot give itself
+    /// the permission, since it may come from someone else.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub local_network_projects: BTreeSet<String>,
+    /// Whether the projects from before the permission existed have got it
+    #[serde(default)]
+    pub local_network_checked: bool,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
     pub extra: HashMap<String, Value>,
 }
@@ -407,12 +415,32 @@ impl Default for Settings {
             fullscreen_with_gui: false,
             log_rate_limit: 60, // Default: 60 logs per second
             machine: BTreeMap::new(),
+            local_network_projects: BTreeSet::new(),
+            local_network_checked: false,
             extra: HashMap::new(),
         }
     }
 }
 
+/// A project file as it is named in the list of permissions: the file itself,
+/// whichever way leads to it
+fn project_key(project: &Path) -> String {
+    let path = fs::canonicalize(project).unwrap_or_else(|_| project.to_path_buf());
+    path.to_string_lossy().into_owned()
+}
+
 impl Settings {
+    /// Whether the user has let the machine of the project reach the local
+    /// network
+    pub fn allows_local_network(&self, project: &Path) -> bool {
+        self.local_network_projects.contains(&project_key(project))
+    }
+
+    /// The user turned the local network on for the machine of the project.
+    pub fn allow_local_network(&mut self, project: &Path) {
+        self.local_network_projects.insert(project_key(project));
+    }
+
     /// config.json next to the saves
     pub fn config_path() -> PathBuf {
         storage::data_dir().join("config.json")
@@ -424,9 +452,23 @@ impl Settings {
         let path = Self::config_path();
         // Older versions kept the file in the current directory.
         let old = storage::working_dir().join("config.json");
-        match Self::import(&path, &old) {
+        let (mut settings, problem) = match Self::import(&path, &old) {
             Some(settings) => (settings, None),
             None => Self::load_from(&path),
+        };
+        settings.keep_earlier_local_network();
+        (settings, problem)
+    }
+
+    /// Before the permission existed, a project reached the local network if
+    /// it said so. The projects that the user had open here then keep that:
+    /// they ran that way already. Done once.
+    fn keep_earlier_local_network(&mut self) {
+        if !std::mem::replace(&mut self.local_network_checked, true) {
+            let recent = self.recent_files.clone();
+            for file in recent.iter().filter(|file| file.ends_with(".hemu")) {
+                self.allow_local_network(Path::new(file));
+            }
         }
     }
 
@@ -499,6 +541,21 @@ impl Settings {
 mod tests {
     use super::*;
     use crate::input::PadInput;
+
+    #[test]
+    fn earlier_projects_keep_the_local_network() {
+        let mut settings = Settings {
+            recent_files: vec!["/games/a.hemu".into(), "/games/b.nes".into()],
+            ..Default::default()
+        };
+        settings.keep_earlier_local_network();
+        assert!(settings.allows_local_network(Path::new("/games/a.hemu")));
+        assert_eq!(settings.local_network_projects.len(), 1);
+        // Only once: what is opened later has to be allowed by the user
+        settings.recent_files.push("/games/c.hemu".into());
+        settings.keep_earlier_local_network();
+        assert!(!settings.allows_local_network(Path::new("/games/c.hemu")));
+    }
 
     #[test]
     fn test_resolve_layers() {

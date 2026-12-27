@@ -70,6 +70,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ⏳ **Parallel**: No LPT port support
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
+- ✅ **Network card**: the `network_card` option puts an NE2000 compatible card (`emu_core::ne2000`, DP8390) at ports 300h-31Fh with IRQ 10, behind a router with address translation (`emu_nat::Router`). Verified with the Crynwr packet driver and mTCP in FreeDOS, and with the `ne` driver of Linux. Not yet tried in Windows
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
 - ⏳ **INT 21h**: DOS API functions are mostly stubs
 
@@ -172,6 +173,17 @@ encrypted pages for old browsers. The machine options `internet_*` are
 `emu_dialup::Settings`, which the proxy and the gateway read for every new
 connection: safe mode, HTTPS helper, smaller pictures, simpler pages, and access
 to private addresses.
+
+A network card (`emu_core::ne2000::Ne2000`) can be put in with the machine option
+`network_card`. `network.rs` maps it to ports 300h-31Fh and IRQ 10, and plugs
+its cable into `emu_nat::Router` (option `network`), which gives the PC an
+address with DHCP and passes TCP, UDP, name lookups and ping on through ordinary
+sockets of the host. A machine without the card has nothing at these ports. With
+the card in a machine with PCI, the BIOS takes IRQ 10 out of what the PCI slots
+can have: in the routing table, in INT 1Ah function B10Fh and in the DSDT. The
+address of the card is the option `network_address`, made when the first card is
+put in. `network_local_network` is shared with the router and takes effect
+without a restart; the modem's `internet_*` options do not apply to the card.
 
 INT 14h is implemented on top of the UART (init with divisor and line
 format, transmit/receive with the DSR/CTS handshake and the BDA timeout at
@@ -408,7 +420,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 - INT 21h (DOS API) is partially implemented (character I/O works; file operations are stubs)
 - Frame-based timing (not cycle-accurate)
 - No parallel ports. Serial ports have no parity/framing error injection
-- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Segment limits and access rights are checked on all operands. Not yet: Pentium VME, LOADALL. The [8086 reference page](https://hemulator.56k.guru/references/8086/) lists what each CPU model does and lacks
+- Protected mode (80286/80386): descriptor tables, segment loads with protection checks, interrupt/trap/call gates, privilege changes with TSS stack switch, exceptions with error codes, double/triple fault, LAR/LSL/VERR/VERW/ARPL/LLDT/LTR, hardware task switching (286/386 TSS, task gates), 32-bit code/stack segments (D/B bit) and 386 paging (TLB, #PF, CR0.WP, INVLPG). Small Linux 0.8.1 (Linux 2.0) boots to a shell. Virtual-8086 mode (IRETD/task switch entry, IOPL-sensitive instructions, interrupts to ring 0 with the V86 segment frame) and the TSS I/O permission bitmap; BIOS services also work when a V86 monitor reflects them (EMM386 4.49 runs DOS 6.22 with EMS and UMBs). A BIOS service or BIOS interrupt handler that uses a page that is not present, its stack included, is undone and gets the page fault, so it runs again when the monitor has mapped the page (Windows 95 takes pages of DOS away when it changes DOS window). INT 10h called from V86 records its VGA port accesses and the display memory accesses that depend on them (clearing memory after a mode set, font loads into plane 2); when the TSS I/O bitmap traps any of those ports, the register changes are undone and a small 8086 runner in the BIOS ROM (`bios_io.rs`, F000:1880) performs them as IN/OUT and memory instructions, reading mode tables and palettes from ROM (F000:D000-DDFF). Windows 3.1's VDDVGA learns the text mode registers this way; without it `WIN /3` stopped with "Video initialization failed". Segment limits and access rights are checked on all operands. Not yet: Pentium VME, LOADALL. The [8086 reference page](https://hemulator.56k.guru/references/8086/) lists what each CPU model does and lacks
 - Hard disk CHS geometry is derived from the image (FAT BPB, partition table, else 63 sectors/16 heads, up to 1024 cylinders). Disks created by hemulator use LBA-assisted translation (63 sectors, 16-255 heads), so CHS reaches 8 GB; above that, programs use the INT 13h extensions and LBA, up to 127 GB (28-bit LBA). Images of 2 GB or more are not read into memory: `emu_core::disk_storage::DiskFile` reads the file as needed and keeps changed 64 KB blocks until they are saved; CMOS reports them as drive types 47 and 48. INT 19h loads the boot sector from A: then C:
 - 80386 operand/address-size forms (0x66/0x67) and the 386 0F integer instructions are implemented (`emu_core` `cpu_8086/op386.rs`); real mode keeps the limits loaded in protected mode ("unreal mode")
 - INT 10h calls from V86 mode are only replayed as port accesses for the VGA, not the EGA

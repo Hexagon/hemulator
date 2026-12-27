@@ -340,7 +340,22 @@ For implementation examples, see:
 
 ## Router with Address Translation (`crates/nat/`)
 
-`emu_nat::Nat` takes and gives IP packets of an emulated machine. Its TCP connections end here (`smoltcp`) and go on through ordinary sockets, as does UDP, so no special rights are needed on the host. It knows nothing of PPP, Ethernet or web pages. The `Rules` trait decides which connections pass, and can answer one itself: the provider of the modem uses that for its web proxy, safe mode and name server. `Params` holds what differs between a slow line and a fast card.
+`emu_nat::Nat` takes and gives IP packets of an emulated machine. Its TCP connections end here (`smoltcp`) and go on through ordinary sockets, as do UDP and ping, so no special rights are needed on the host. It knows nothing of PPP, Ethernet or web pages. The `Rules` trait decides which connections pass, and can answer one itself or send it elsewhere: the provider of the modem uses that for its web proxy, safe mode and name server. `Params` holds what differs between a slow line and a fast card.
+
+`emu_nat::Router` is the same router for a network card: an `emu_core::net::NetworkLink` that takes Ethernet frames, answers ARP, gives the guest its address with DHCP, and uses the `Open` rules. Those let every port through unchanged, send questions about names on to the name server of the host, and only look at the address: the local network is reached if `SharedAccess` says so, which can change while the machine runs.
+
+## Network Chips and Links (`crates/core/`)
+
+A network chip never knows its bus, its system or what its cable leads to:
+
+| Layer | Where | |
+| --- | --- | --- |
+| System | the system crate | maps the card to ports or memory and to an interrupt line, and lets time pass |
+| Card | `emu_core::ne2000` | a chip with what its bus needs: packet memory, address ROM, data and reset ports |
+| Chip | `emu_core::dp8390` | registers and the receive ring. It reaches packet memory through the `PacketMemory` trait and returns the frames it sends |
+| Link | `emu_core::net::NetworkLink` | whole Ethernet frames in both directions: `emu_nat::Router`, `MemoryLink` (a cable in memory, for tests and between two machines), `Unplugged` |
+
+A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. A card for PCI reuses the chip and adds its PCI function; a bridge to a network of the host is another `NetworkLink`.
 
 ## System Implementations (`crates/systems/`)
 

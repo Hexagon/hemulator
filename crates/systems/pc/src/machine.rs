@@ -14,6 +14,7 @@
 //! - IBM Personal Computer AT Technical Reference (6139362), September 1985
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
+use crate::network::NetworkCardType;
 use emu_core::cpu_8086::CpuModel;
 use emu_core::options::OptionValue;
 
@@ -207,6 +208,12 @@ impl MachineType {
     pub fn fits_mouse(self, mouse: MouseType) -> bool {
         // The BIOS functions for a PS/2 mouse need the extended data area.
         mouse == MouseType::Serial || !matches!(self, Self::Unrestricted | Self::Xt | Self::At)
+    }
+
+    pub fn fits_network_card(self, card: NetworkCardType) -> bool {
+        // The card needs a slot with 16 bits and an interrupt of the second
+        // controller.
+        card == NetworkCardType::None || self != Self::Xt
     }
 
     pub fn fits_sound_card(self, card: SoundCardType) -> bool {

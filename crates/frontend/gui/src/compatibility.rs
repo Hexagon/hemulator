@@ -56,7 +56,19 @@ fn names_in_projects_are_kept() {
         for point in sys.mount_points() {
             now.insert(format!("mount {id} {}", point.id));
         }
-        for option in machine::options(&sys, c64::InputConfig::default()) {
+        let mut options = machine::options(&sys, c64::InputConfig::default());
+        if system == SystemType::PC {
+            // Those that are only listed with a modem or a network card
+            let mut sys = create_system(system, &Settings::default());
+            sys.set_machine_option("modem", "Sportster28800").unwrap();
+            sys.set_machine_option("network_card", "Ne2000").unwrap();
+            let listed: Vec<&str> = options.iter().map(|option| option.id).collect();
+            let more = machine::options(&sys, c64::InputConfig::default()).into_iter();
+            // The address is different in every machine.
+            let more = more.filter(|o| !listed.contains(&o.id) && o.id != "network_address");
+            options.extend(more);
+        }
+        for option in options {
             now.insert(format!("default {id} {} {}", option.id, option.value));
             for choice in option.choices {
                 now.insert(format!("option {id} {} {}", option.id, choice.value));

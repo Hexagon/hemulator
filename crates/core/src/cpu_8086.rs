@@ -329,6 +329,7 @@ mod segmentation;
 mod string_ops;
 mod task;
 use division::DivisionStep;
+pub use paging::FirmwareCall;
 pub use pmode::SegmentCache;
 use pmode::{Fault, IntSource, SEG_CS, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
 
