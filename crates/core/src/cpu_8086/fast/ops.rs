@@ -1251,11 +1251,23 @@ impl<M: Memory8086> Cpu8086<M> {
         let mut left = self.index::<A32>(CX);
         let mut rounds = 0;
         let mut result = NEXT;
+        let mut flow = NEXT;
         if OP < 2 && left >= 4 && self.flags & FLAG_DF == 0 {
-            rounds = self.string_run::<OP, W, A32>(op, left.min(ROUNDS));
-            left -= rounds;
+            // Page by page
+            while rounds < ROUNDS && left != 0 && flow != EXIT {
+                let n;
+                (n, flow) = self.string_run::<OP, W, A32>(op, left.min(ROUNDS - rounds));
+                if n == 0 {
+                    break;
+                }
+                rounds += n;
+                left -= n;
+            }
+            if flow == EXIT {
+                result = if left == 0 { EXIT } else { AGAIN };
+            }
         }
-        while left != 0 {
+        while left != 0 && flow != EXIT {
             if rounds >= ROUNDS {
                 result = AGAIN;
                 break;
@@ -1288,12 +1300,14 @@ impl<M: Memory8086> Cpu8086<M> {
         result
     }
 
-    /// MOVS or STOS upwards within pages of RAM. Returns the rounds done.
+    /// MOVS or STOS upwards within a page, to RAM or as a block to a device.
+    /// Returns the rounds done, and EXIT when the writes changed decoded
+    /// instructions.
     fn string_run<const OP: u32, const W: u32, const A32: bool>(
         &mut self,
         op: &Op,
         rounds: u32,
-    ) -> u32 {
+    ) -> (u32, Flow) {
         let (from, to) = (self.source::<A32>(op), self.target::<A32>());
         let left = |offsets: &[Offsets; 8], at: Place| {
             let allowed = &offsets[at.segment];
@@ -1316,19 +1330,49 @@ impl<M: Memory8086> Cpu8086<M> {
         let n = rounds.min(room / W);
         let bytes = (n * W) as usize;
         let page = self.fast.pages.pages[self.page_index(to)];
-        if n == 0 || page.write != to & 0xFFFF_F000 {
-            return 0;
+        if n == 0 {
+            return (0, NEXT);
+        }
+        if page.write != to & 0xFFFF_F000 {
+            if page.device & !DEVICE_READ != to & 0xFFFF_F000 | DEVICE_WRITE {
+                return (0, NEXT);
+            }
+            // A device, such as display memory, gets the bytes as one block
+            let to = to.wrapping_add(page.add);
+            let mut block = [0u8; 0x1000];
+            let block = &mut block[..bytes];
+            if OP == 0 {
+                let page = self.fast.pages.pages[self.page_index(from)];
+                if page.read != from & 0xFFFF_F000 {
+                    return (0, NEXT);
+                }
+                let from = from.wrapping_add(page.add) as usize;
+                block.copy_from_slice(&self.memory.ram()[from..from + bytes]);
+            } else {
+                let v = self.reg::<W>(0).to_le_bytes();
+                for part in block.chunks_exact_mut(W as usize) {
+                    part.copy_from_slice(&v[..W as usize]);
+                }
+            }
+            if !self.memory.write_block(to, block) {
+                return (0, NEXT);
+            }
+            if OP == 0 {
+                self.add_index::<A32>(SI, bytes as u32);
+            }
+            self.add_index::<A32>(DI, bytes as u32);
+            return (n, self.after_slow_store());
         }
         let to = to.wrapping_add(page.add) as usize;
         if OP == 0 {
             let page = self.fast.pages.pages[self.page_index(from)];
             if page.read != from & 0xFFFF_F000 {
-                return 0;
+                return (0, NEXT);
             }
             let from = from.wrapping_add(page.add) as usize;
             if to > from && to < from + bytes {
                 // Overlapping: the copied bytes are copied again
-                return 0;
+                return (0, NEXT);
             }
             self.memory.ram_mut().copy_within(from..from + bytes, to);
             self.add_index::<A32>(SI, bytes as u32);
@@ -1340,7 +1384,7 @@ impl<M: Memory8086> Cpu8086<M> {
             }
         }
         self.add_index::<A32>(DI, bytes as u32);
-        n
+        (n, NEXT)
     }
 }
 

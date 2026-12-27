@@ -19,6 +19,8 @@ struct Ram {
     device: Vec<(u32, u8)>,
     /// Ports read through `io_read_in_run`, with the time
     read_in_run: Vec<(u16, u32)>,
+    /// Calls of `write_block` that were taken
+    blocks: u32,
 }
 
 impl Memory8086 for Ram {
@@ -31,6 +33,18 @@ impl Memory8086 for Ram {
         if DEVICE.contains(&addr) {
             self.device.push((addr, val));
         }
+    }
+    /// The upper half of the device takes blocks
+    fn write_block(&mut self, addr: u32, data: &[u8]) -> bool {
+        let last = addr + data.len() as u32 - 1;
+        if addr < 0xB0000 || !DEVICE.contains(&last) {
+            return false;
+        }
+        self.blocks += 1;
+        for (i, &v) in data.iter().enumerate() {
+            self.write(addr + i as u32, v);
+        }
+        true
     }
     fn ram(&self) -> &[u8] {
         if self.fast {
@@ -95,6 +109,7 @@ fn cpu(fast: bool, model: CpuModel) -> Cpu {
             fast,
             device: Vec::new(),
             read_in_run: Vec::new(),
+            blocks: 0,
         },
         model,
     )
@@ -837,6 +852,35 @@ fn a_device_gets_its_reads_and_writes() {
     assert_eq!((cpu.ax, cpu.bx, cpu.cx), (0x78675645, 0x12, 0x56452212));
     assert_eq!(cpu.memory.device.len(), 1 + 2 + 4 + 4 + 1);
     assert_eq!(cpu.memory.device[3], (0xA0FFE, 0x44));
+}
+
+/// `REP MOVS` and `REP STOS` hand a device that takes blocks its bytes in
+/// blocks, with the same bytes in the same order as one at a time
+#[test]
+fn a_device_gets_repeated_writes_in_blocks() {
+    // nop / cld / mov esi, 0x20000 / mov edi, 0xAFFF0 (the lower half takes
+    // no blocks) / mov ecx, 0x20 / rep movsd / mov eax, 0x11223344 /
+    // mov ecx, 0x403 / rep stosd (into the next page) / mov ecx, 5 /
+    // rep stosb / mov ecx, 7 / rep movsw / mov ecx, 0x10 / rep movsd / hlt
+    let code = [
+        0x90, 0xFC, 0xBE, 0, 0, 2, 0, 0xBF, 0xF0, 0xFF, 0x0A, 0, 0xB9, 0x20, 0, 0, 0, 0xF3, 0xA5,
+        0xB8, 0x44, 0x33, 0x22, 0x11, 0xB9, 3, 4, 0, 0, 0xF3, 0xAB, 0xB9, 5, 0, 0, 0, 0xF3, 0xAA,
+        0xB9, 7, 0, 0, 0, 0x66, 0xF3, 0xA5, 0xB9, 0x10, 0, 0, 0, 0xF3, 0xA5, 0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |cpu| {
+        for i in 0..0x200 {
+            cpu.memory.write(0x20000 + i, (i * 7 + 3) as u8);
+        }
+    });
+    let bytes = 0x80 + 0x100C + 5 + 14 + 0x40;
+    assert_eq!(cpu.memory.device.len(), bytes);
+    assert_eq!(cpu.di, 0xAFFF0 + bytes as u32);
+    assert_eq!(cpu.memory.device[0x80], (0xB0070, 0x44));
+    assert_eq!(
+        cpu.memory.device[bytes - 1],
+        (0xB10CE, (0xCD * 7 + 3) as u8)
+    );
+    assert!(cpu.memory.blocks >= 3, "{}", cpu.memory.blocks);
 }
 
 /// What is remembered of a device page is forgotten with the page tables

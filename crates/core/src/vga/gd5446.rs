@@ -430,6 +430,17 @@ impl Vga {
         self.is_packed() && self.seq[4] & 0x08 != 0
     }
 
+    /// Whether a CPU write somewhere in `address` to `address + last` goes
+    /// to [`Self::packed_write`] and not to the planes
+    pub(super) fn packed_takes(&self, address: u32, last: u32) -> bool {
+        self.gd.is_some()
+            && (self.mapped_register(address).is_some()
+                || self.mapped_register(address + last).is_some()
+                || (address < 0xB8000 && address + last >= 0xB8100)
+                || self.takes_blit_data()
+                || self.is_consecutive())
+    }
+
     /// CPU read of packed pixels or memory-mapped registers
     pub(super) fn packed_read(&self, address: u32) -> Option<u8> {
         if let Some(register) = self.mapped_register(address) {

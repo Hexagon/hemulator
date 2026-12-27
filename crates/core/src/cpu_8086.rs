@@ -288,6 +288,15 @@ pub trait Memory8086 {
     // For `Cpu8086::run`, which works on RAM directly. Without these the CPU
     // uses `step` for everything.
 
+    /// Write `data` at `addr` and up, with the same result as [`Self::write`]
+    /// of each byte in turn. Returns false when the bytes have to be written
+    /// one at a time, and then nothing was written. For memory that is not
+    /// in [`Self::ram`], such as display memory, where a call for each byte
+    /// of a `REP MOVS` costs much.
+    fn write_block(&mut self, _addr: u32, _data: &[u8]) -> bool {
+        false
+    }
+
     /// All RAM as one array, whatever addresses it has
     fn ram(&self) -> &[u8] {
         &[]

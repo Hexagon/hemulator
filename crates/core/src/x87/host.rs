@@ -14,13 +14,20 @@
 //!   is double rounding innocuous?, 1995).
 //! - At 64 bits only exact results are taken.
 //!
+//! Numbers that do not fit a double, which is most of them in a program that
+//! leaves precision control at 64 bits, go to the integer arithmetic directly
+//! (the functions named `wide`), under the same conditions.
+//!
 //! That a result was rounded is not known here, so the precision exception
 //! must have been recorded before and be masked. Which way it was rounded (C1)
 //! is worked out when a program reads the status word.
 //!
 //! The host is expected in its default mode: to the nearest, with denormals.
 
-use super::f80::{add, div, from_normal_f64, mul, sqrt, to_f32, to_normal_f64};
+use super::f80::{
+    add, compare, div, from_normal_f64, mul, sqrt, sub, to_f32, to_f64, to_int, to_normal_f64,
+    Class,
+};
 use super::*;
 
 /// The arithmetic instructions by their number in the opcode
@@ -88,6 +95,12 @@ impl Rounded {
             0
         }
     }
+}
+
+/// Zero or a normal number
+#[inline(always)]
+fn is_ordinary(v: F80) -> bool {
+    matches!(v.class(), Class::Zero | Class::Normal)
 }
 
 /// Whether a value is above the smallest normal number and finite. The
@@ -255,6 +268,114 @@ impl X87 {
         Some(r)
     }
 
+    /// `ST(i)` as it is, if it holds zero or a normal number
+    #[inline(always)]
+    fn wide(&self, i: u8) -> Option<F80> {
+        self.st(i).filter(|v| is_ordinary(*v))
+    }
+
+    /// What [`X87::finish`] does when an operation raised nothing, or only
+    /// a precision exception that is neither new nor a trap. Returns false,
+    /// with nothing changed, for everything else.
+    #[inline(always)]
+    fn finish_wide(&mut self, ctx: &Ctx) -> bool {
+        if ctx.flags & !EX_PRECISION != 0
+            || ctx.flags != 0 && self.status & self.control & EX_PRECISION == 0
+        {
+            return false;
+        }
+        self.clear_c1();
+        if ctx.rounded_up {
+            self.status |= C1;
+        }
+        true
+    }
+
+    /// [`Self::calculate`] with the integer arithmetic, for numbers with
+    /// more bits than a double: only at 64 bits, where nothing else gives
+    /// them
+    #[inline(never)]
+    fn calculate_wide<const OP: u8>(&mut self, a: F80, b: F80) -> Option<F80> {
+        if self.control & 0x0300 != 0x0300 {
+            return None;
+        }
+        let mut ctx = self.ctx();
+        let c = &mut ctx;
+        let r = match OP {
+            ADD => add(c, a, b),
+            MUL => mul(c, a, b),
+            SUB => sub(c, a, b),
+            SUBR => sub(c, b, a),
+            DIV => div(c, a, b),
+            _ => div(c, b, a),
+        };
+        self.finish_wide(&ctx).then_some(r)
+    }
+
+    #[inline(never)]
+    fn arithmetic_wide<const OP: u8>(&mut self, i: u8, b: F80, reverse: bool, pop: bool) -> bool {
+        let Some(a) = self.wide(0) else {
+            return false;
+        };
+        let Some(r) = self.calculate_wide::<OP>(a, b) else {
+            return false;
+        };
+        self.set(if reverse { i } else { 0 }, r);
+        if pop {
+            self.pop();
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn compare_wide(&mut self, b: F80, pops: u8) -> bool {
+        let Some(a) = self.wide(0) else {
+            return false;
+        };
+        let mut ctx = self.ctx();
+        let order = compare(&mut ctx, a, b, false);
+        if ctx.flags != 0 {
+            return false;
+        }
+        self.set_condition(order);
+        for _ in 0..pops {
+            self.pop();
+        }
+        true
+    }
+
+    #[inline(never)]
+    fn square_root_wide(&mut self) -> bool {
+        let Some(a) = self.wide(0) else {
+            return false;
+        };
+        let mut ctx = self.ctx();
+        let r = sqrt(&mut ctx, a);
+        if !self.finish_wide(&ctx) {
+            return false;
+        }
+        self.set(0, r);
+        true
+    }
+
+    /// `ST(0)` for a store with `f`, when it is not a double
+    #[inline(never)]
+    fn store_wide<T>(&mut self, f: impl FnOnce(&mut Ctx, F80) -> T) -> Option<Stored<T>> {
+        let a = self.wide(0)?;
+        let mut ctx = self.ctx();
+        let value = f(&mut ctx, a);
+        if ctx.flags & !EX_PRECISION != 0
+            || ctx.flags != 0 && self.status & self.control & EX_PRECISION == 0
+        {
+            return None;
+        }
+        Some(Stored {
+            value,
+            status: if ctx.rounded_up { C1 } else { 0 },
+            rounded: Rounded::NONE,
+        })
+    }
+
     /// Push a number that is loaded from memory
     #[inline(always)]
     pub fn push_f64(&mut self, v: f64) -> bool {
@@ -280,31 +401,32 @@ impl X87 {
         if !operand.is_normal() && operand != 0.0 {
             return false;
         }
-        let Some(a) = self.double(0) else {
-            return false;
-        };
-        let Some(r) = self.calculate::<OP>(a, operand) else {
-            return false;
-        };
-        self.set_double(self.top as usize, r);
-        true
+        if let Some(a) = self.double(0) {
+            if let Some(r) = self.calculate::<OP>(a, operand) {
+                self.set_double(self.top as usize, r);
+                return true;
+            }
+        }
+        self.arithmetic_wide::<OP>(0, from_normal_f64(operand), false, false)
     }
 
     /// The same of `ST(0)` and `ST(i)`, to `ST(i)` if `reverse` is set
     #[inline(always)]
     pub fn arithmetic_registers<const OP: u8>(&mut self, i: u8, reverse: bool, pop: bool) -> bool {
-        let (Some(a), Some(b)) = (self.double(0), self.double(i)) else {
-            return false;
-        };
-        let Some(r) = self.calculate::<OP>(a, b) else {
-            return false;
-        };
-        let n = self.physical(if reverse { i } else { 0 });
-        self.set_double(n, r);
-        if pop {
-            self.pop();
+        if let (Some(a), Some(b)) = (self.double(0), self.double(i)) {
+            if let Some(r) = self.calculate::<OP>(a, b) {
+                let n = self.physical(if reverse { i } else { 0 });
+                self.set_double(n, r);
+                if pop {
+                    self.pop();
+                }
+                return true;
+            }
         }
-        true
+        match self.wide(i) {
+            Some(b) => self.arithmetic_wide::<OP>(i, b, reverse, pop),
+            None => false,
+        }
     }
 
     /// FCOM with an operand from memory, which must not be a single precision
@@ -315,7 +437,7 @@ impl X87 {
             return false;
         }
         let Some(a) = self.double(0) else {
-            return false;
+            return self.compare_wide(from_normal_f64(operand), pops);
         };
         self.set_condition(a.partial_cmp(&operand));
         for _ in 0..pops {
@@ -327,17 +449,20 @@ impl X87 {
     /// FCOM and FUCOM with `ST(i)`
     #[inline(always)]
     pub fn compare_registers(&mut self, i: u8, pops: u8) -> bool {
-        let Some(b) = self.double(i) else {
-            return false;
-        };
-        self.compare_f64(b, pops)
+        if let Some(b) = self.double(i) {
+            return self.compare_f64(b, pops);
+        }
+        match self.wide(i) {
+            Some(b) => self.compare_wide(b, pops),
+            None => false,
+        }
     }
 
     /// FSQRT
     #[inline(always)]
     pub fn square_root(&mut self) -> bool {
         let Some(a) = self.double(0) else {
-            return false;
+            return self.square_root_wide();
         };
         if a <= 0.0 || !self.may_round() {
             return false;
@@ -362,7 +487,12 @@ impl X87 {
     #[inline(always)]
     pub fn change_sign(&mut self, absolute: bool) -> bool {
         let Some(a) = self.double(0) else {
-            return false;
+            let Some(a) = self.wide(0) else {
+                return false;
+            };
+            self.clear_c1();
+            self.set(0, if absolute { a.abs() } else { a.negate() });
+            return true;
         };
         self.clear_c1();
         self.set_double(self.top as usize, if absolute { a.abs() } else { -a });
@@ -423,7 +553,16 @@ impl X87 {
     #[inline(always)]
     pub fn push_register(&mut self, i: u8) -> bool {
         let Some(v) = self.double(i) else {
-            return false;
+            let Some(v) = self.wide(i) else {
+                return false;
+            };
+            if !self.empty(7) {
+                return false;
+            }
+            self.clear_c1();
+            self.top = (self.top + 7) & 7;
+            self.set(0, v);
+            return true;
         };
         self.push_f64(v)
     }
@@ -432,7 +571,15 @@ impl X87 {
     #[inline(always)]
     pub fn copy_top(&mut self, i: u8, pop: bool) -> bool {
         let Some(v) = self.double(0) else {
-            return false;
+            let Some(v) = self.wide(0) else {
+                return false;
+            };
+            self.clear_c1();
+            self.set(i, v);
+            if pop {
+                self.pop();
+            }
+            return true;
         };
         self.clear_c1();
         self.set_double(self.physical(i), v);
@@ -445,8 +592,11 @@ impl X87 {
     /// `ST(0)` for FST m64
     #[inline(always)]
     pub fn top_as_f64(&mut self) -> Option<Stored<u64>> {
+        let Some(a) = self.double(0) else {
+            return self.store_wide(to_f64);
+        };
         Some(Stored {
-            value: self.double(0)?.to_bits(),
+            value: a.to_bits(),
             status: 0,
             rounded: Rounded::NONE,
         })
@@ -455,7 +605,9 @@ impl X87 {
     /// `ST(0)` for FST m32
     #[inline(always)]
     pub fn top_as_f32(&mut self) -> Option<Stored<u32>> {
-        let a = self.double(0)?;
+        let Some(a) = self.double(0) else {
+            return self.store_wide(to_f32);
+        };
         let r = a as f32;
         let mut rounded = Rounded::NONE;
         if r as f64 != a {
@@ -482,7 +634,9 @@ impl X87 {
     /// `ST(0)` for FIST with an operand of `bits` bits
     #[inline(always)]
     pub fn top_as_integer(&mut self, bits: u32) -> Option<Stored<i64>> {
-        let a = self.double(0)?;
+        let Some(a) = self.double(0) else {
+            return self.store_wide(|ctx, a| to_int(ctx, a, bits));
+        };
         if a.abs() >= (1u64 << 62) as f64 {
             return None;
         }
