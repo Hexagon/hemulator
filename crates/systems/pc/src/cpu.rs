@@ -4373,10 +4373,15 @@ impl PcCpu {
         let interval = (self.cpu.cx as u64 & 0xFFFF) << 16 | self.cpu.dx as u64 & 0xFFFF;
         let end = *self.wait_until.get_or_insert(now + interval * 1000);
         if self.hle_from_stub && now < end {
-            // Again, with interrupts on
+            // Again, with interrupts on. Each round takes as long as the
+            // devices and interrupts wait at most, or what is left: a
+            // program that sleeps between its pictures would otherwise
+            // come here hundreds of thousands of times a second.
             self.cpu.ip = self.cpu.ip.wrapping_sub(2);
             self.cpu.flags |= 0x0200;
-            return 51;
+            const ROUND_NS: u64 = 10_000;
+            let cycles = (end - now).min(ROUND_NS) * self.cpu.memory.cpu_hz() / 1_000_000_000;
+            return (cycles as u32).max(51);
         }
         self.wait_until = None;
         self.set_carry_flag(false);

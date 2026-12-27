@@ -154,3 +154,27 @@ fn stops_at_breakpoints() {
     run(&mut system, 1);
     assert_eq!(system.check_breakpoint(), None);
 }
+
+/// A program that sleeps in the BIOS (INT 15h AH=86h) wakes on time, and
+/// the timer interrupt is served while it waits
+#[test]
+fn bios_wait_takes_the_time_asked_for() {
+    let mut system = boot(&[
+        0xFB, 0x31, 0xC0, 0x8E, 0xD8, // STI; XOR AX,AX; MOV DS,AX
+        0xB4, 0x86, 0x31, 0xC9, 0xBA, 0x50, 0xC3, // AH=86h, CX:DX = 50,000 us
+        0xCD, 0x15, // INT 15h
+        0xFF, 0x06, 0x00, 0x06, // INC word [0600h]
+        0xEB, 0xF1, // JMP to the MOV AH
+    ]);
+    let word = |system: &PcSystem, at| {
+        system.cpu.bus().read(at) as u32 | (system.cpu.bus().read(at + 1) as u32) << 8
+    };
+    run(&mut system, 2);
+    let (waits, ticks) = (word(&system, 0x600), word(&system, 0x46C));
+    run(&mut system, 60);
+    // One second: 20 waits of 50 ms and 18.2 timer ticks
+    let waits = word(&system, 0x600) - waits;
+    let ticks = word(&system, 0x46C) - ticks;
+    assert!((19..=20).contains(&waits), "{waits} waits");
+    assert!((18..=19).contains(&ticks), "{ticks} ticks");
+}
