@@ -82,6 +82,10 @@ fn every_inspector_tab_of_every_system_is_drawn() {
             dock.set_active_tab(place).unwrap();
             let texts = draw(&ctx, &mut app);
             assert!(texts.contains(tab.title()), "{system:?}: {texts}");
+            let has_sprite_colors = matches!(system, SystemType::NES | SystemType::SMS);
+            if tab.title() == "Palettes" && has_sprite_colors {
+                assert!(texts.contains("Sprites"), "{system:?}: {texts}");
+            }
         }
     }
 }

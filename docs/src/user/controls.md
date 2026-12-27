@@ -373,8 +373,9 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Filters - Look of an old screen (F11 for the next one)
 - Fullscreen, with or without the menus. Without them only the picture is shown; move the mouse to the top of the screen to reach the menus
 - Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
-- Side Panel - The panel to the left of the picture
-- Inspector - Panel at the bottom with debugging tools
+- Side Panel (Ctrl+B) - The panel to the left of the picture
+- Inspector (Ctrl+J) - Panel with debugging tools
+- Inspector Beside the Picture - Put it to the right of the picture instead of below
 - Mount Points, Machine, Controller Settings and Metrics - Parts of the side panel. A mark shows the open ones
 - Input Configuration... - Keys and gamepad buttons
 - Screenshot (F4) - Save the picture as PNG
@@ -397,6 +398,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+P | Pause or resume |
 | Ctrl+M | Mute |
 | Ctrl+Shift+P | Command palette |
+| Ctrl+B | Show or hide the side panel |
+| Ctrl+J | Show or hide the inspector |
 | Ctrl+, | Settings |
 | Ctrl+L | Library |
 | Ctrl+T | New tab |

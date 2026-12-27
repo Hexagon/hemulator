@@ -24,6 +24,52 @@ pub enum Tab {
     About,
 }
 
+/// A name and its value, which stay on one line
+fn pair(ui: &mut Ui, name: &str, value: &str, color: egui::Color32) {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let mut add = |text: &str, color| {
+        let format = egui::TextFormat::simple(font.clone(), color);
+        job.append(text, 0.0, format);
+    };
+    add(&format!("{name} "), theme::DIM);
+    add(value, color);
+    ui.add(egui::Label::new(job).extend());
+    ui.add_space(8.0);
+}
+
+/// Rows of colors with their values. They are 0xRRGGBB, with or without alpha.
+pub(super) fn swatches(ui: &mut Ui, title: &str, colors: &[u32], per_row: usize) {
+    if !title.is_empty() {
+        ui.strong(title);
+    }
+    egui::Grid::new(("swatches", title))
+        .spacing([2.0, 2.0])
+        .show(ui, |ui| {
+            for (row, colors) in colors.chunks(per_row).enumerate() {
+                ui.label(egui::RichText::new(format!("{:02X} ", row * per_row)).monospace());
+                for (i, color) in colors.iter().enumerate() {
+                    let size = egui::vec2(20.0, 20.0);
+                    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+                    let [_, r, g, b] = color.to_be_bytes();
+                    ui.painter().rect(
+                        rect,
+                        2.0,
+                        egui::Color32::from_rgb(r, g, b),
+                        egui::Stroke::new(1.0, theme::BORDER),
+                        egui::StrokeKind::Inside,
+                    );
+                    let place = row * per_row + i;
+                    response.on_hover_text(format!(
+                        "Color {place} (${place:02X}): #{r:02X}{g:02X}{b:02X}"
+                    ));
+                }
+                ui.end_row();
+            }
+        });
+    ui.add_space(8.0);
+}
+
 /// System-specific tile viewer data
 #[derive(Clone)]
 pub enum SystemTileData {
@@ -765,148 +811,115 @@ impl TabManager {
     }
 
     pub fn render_memory_tab(&mut self, ui: &mut Ui) {
-        // If we have enhanced debug state, show memory explorer
-        if let Some(state) = self.enhanced_debug_state.clone() {
-            if state.memory_regions.is_empty() {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.add_space(10.0);
-                    ui.heading("Memory Inspector");
-                    ui.add_space(10.0);
-                    ui.label("No memory regions defined for this system");
-                });
-                return;
+        let Some(state) = self.enhanced_debug_state.clone() else {
+            ui.weak("Open a game or a machine to see its memory.");
+            return;
+        };
+        if state.memory_regions.is_empty() {
+            ui.weak("This system does not say what is in its memory.");
+            return;
+        }
+
+        let chosen = self
+            .selected_memory_region_index
+            .min(state.memory_regions.len() - 1);
+        let region = &state.memory_regions[chosen];
+        // The first region of a system does not have to begin at 0
+        if !region.contains(self.memory_view_address) {
+            self.memory_view_address = region.start;
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            if let Some(name) = state.processors.get(state.processor) {
+                ui.strong(*name);
+            }
+            let label = ui.label("Region");
+            egui::ComboBox::from_id_salt(("memory_region", &state.system_type))
+                .selected_text(&region.name)
+                .show_ui(ui, |ui| {
+                    for (i, region) in state.memory_regions.iter().enumerate() {
+                        if ui.selectable_label(i == chosen, &region.name).clicked() {
+                            self.selected_memory_region_index = i;
+                            self.memory_view_address = region.start;
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id);
+
+            let label = ui.label("Address");
+            // What is typed stays as it is until the field is left.
+            let id = ui.scope_id().with("memory_address");
+            let typed: Option<String> = ui.data(|data| data.get_temp(id));
+            let mut text = typed.unwrap_or_else(|| format!("{:04X}", self.memory_view_address));
+            let field = egui::TextEdit::singleline(&mut text)
+                .desired_width(72.0)
+                .font(egui::TextStyle::Monospace);
+            let field = ui.add(field).labelled_by(label.id);
+            if field.changed() {
+                let digits = text.trim().trim_start_matches(['$', 'x', 'X']);
+                let digits = digits.trim_start_matches("0x").trim_start_matches("0X");
+                if let Ok(address) = u32::from_str_radix(digits, 16) {
+                    self.memory_view_address = address.clamp(region.start, region.end);
+                }
+            }
+            if field.has_focus() {
+                ui.data_mut(|data| data.insert_temp(id, text));
+            } else {
+                ui.data_mut(|data| data.remove::<String>(id));
             }
 
-            ui.vertical(|ui| {
-                ui.heading(match state.processors.get(state.processor) {
-                    Some(name) => format!("Memory Inspector: {name}"),
-                    None => "Memory Inspector".to_string(),
-                });
-                ui.separator();
-                ui.add_space(5.0);
-
-                // Dropdown for memory region selection
-                ui.horizontal(|ui| {
-                    ui.label("Region:");
-                    egui::ComboBox::from_id_salt(format!(
-                        "memory_inspector_region_selector_{}",
-                        state.system_type
-                    ))
-                    .selected_text(
-                        state
-                            .memory_regions
-                            .get(self.selected_memory_region_index)
-                            .map(|r| r.name.as_str())
-                            .unwrap_or("Select region"),
-                    )
-                    .show_ui(ui, |ui| {
-                        for (idx, region) in state.memory_regions.iter().enumerate() {
-                            if ui
-                                .selectable_value(
-                                    &mut self.selected_memory_region_index,
-                                    idx,
-                                    &region.name,
-                                )
-                                .clicked()
-                            {
-                                // Reset view address to region start when changing regions
-                                self.memory_view_address = region.start;
-                            }
-                        }
-                    });
-                });
-
-                ui.separator();
-                ui.add_space(5.0);
-
-                // Show selected region info and hex viewer
-                if let Some(region) = state.memory_regions.get(self.selected_memory_region_index) {
-                    // The first region of a system does not have to begin at 0
-                    if !region.contains(self.memory_view_address) {
-                        self.memory_view_address = region.start;
-                    }
-                    // Region info
-                    ui.horizontal(|ui| {
-                        ui.label("Range:");
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "${:04X} - ${:04X}",
-                                region.start, region.end
-                            ))
-                            .monospace(),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Size:");
-                        ui.label(
-                            egui::RichText::new(format!("{} bytes", region.size())).monospace(),
-                        );
-                    });
-                    ui.horizontal(|ui| {
-                        ui.label("Access:");
-                        let access = match (region.readable, region.writable) {
-                            (true, true) => "Read/Write",
-                            (true, false) => "Read-only",
-                            (false, true) => "Write-only",
-                            (false, false) => "No access",
-                        };
-                        ui.label(egui::RichText::new(access).monospace());
-                    });
-
-                    ui.add_space(5.0);
-                    ui.separator();
-
-                    // Address navigation
-                    ui.horizontal(|ui| {
-                        ui.label("Address:");
-                        let mut addr_input = format!("{:04X}", self.memory_view_address);
-                        if ui.text_edit_singleline(&mut addr_input).changed() {
-                            if let Ok(addr) = u32::from_str_radix(&addr_input, 16) {
-                                self.memory_view_address = addr.clamp(region.start, region.end);
-                            }
-                        }
-                        if ui.button("⬆").clicked() && self.memory_view_address >= region.start + 16
-                        {
-                            self.memory_view_address -= 16;
-                        }
-                        if ui.button("⬇").clicked() && self.memory_view_address + 16 <= region.end
-                        {
-                            self.memory_view_address += 16;
-                        }
-                        if ui.button("Page ⬆").clicked()
-                            && self.memory_view_address >= region.start + 256
-                        {
-                            self.memory_view_address -= 256;
-                        }
-                        if ui.button("Page ⬇").clicked()
-                            && self.memory_view_address + 256 <= region.end
-                        {
-                            self.memory_view_address += 256;
-                        }
-                    });
-
-                    ui.add_space(5.0);
-
-                    // Hex viewer
-                    egui::ScrollArea::vertical()
-                        .id_salt(format!("memory_hex_viewer_{}", state.system_type))
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            self.render_hex_dump(ui, region, &state.system_type);
-                        });
+            for (icon, name, step) in [
+                (icons::CARET_UP, "Back one row", -16),
+                (icons::CARET_DOWN, "On one row", 16),
+                (icons::CARET_DOUBLE_UP, "Back 256 bytes", -256),
+                (icons::CARET_DOUBLE_DOWN, "On 256 bytes", 256),
+            ] {
+                let button = ui.button(icon).on_hover_text(name);
+                button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                if button.clicked() {
+                    self.move_in_memory(region, step);
                 }
-            });
-        } else {
-            // No debug state available
-            ui.vertical_centered(|ui| {
-                ui.add_space(40.0);
-                ui.add_space(10.0);
-                ui.heading("Memory Inspector");
-                ui.add_space(10.0);
-                ui.label("Load a ROM to see memory contents");
-            });
+            }
+
+            let access = match (region.readable, region.writable) {
+                (true, true) => "read and write",
+                (true, false) => "read only",
+                (false, true) => "write only",
+                (false, false) => "no access",
+            };
+            ui.weak(format!(
+                "${:04X}-${:04X}, {} bytes, {access}",
+                region.start,
+                region.end,
+                region.size()
+            ));
+        });
+        ui.separator();
+
+        let area = ui.available_rect_before_wrap();
+        ScrollArea::horizontal()
+            .id_salt(("memory", &state.system_type))
+            .auto_shrink([false; 2])
+            .show(ui, |ui| self.render_hex_dump(ui, region));
+        // The wheel goes on in the memory where the rows end.
+        if ui.rect_contains_pointer(area) {
+            let wheel = ui.input(|input| input.smooth_scroll_delta().y);
+            let id = ui.scope_id().with("memory_wheel");
+            let rest: f32 = ui.data(|data| data.get_temp(id)).unwrap_or(0.0);
+            let rows = (rest - wheel) / 16.0;
+            if rows.trunc() != 0.0 {
+                self.move_in_memory(region, rows.trunc() as i64 * 16);
+            }
+            ui.data_mut(|data| data.insert_temp(id, rows.fract() * 16.0));
         }
+    }
+
+    fn move_in_memory(&mut self, region: &MemoryRegion, step: i64) {
+        let address = i64::from(self.memory_view_address) + step;
+        let last = i64::from(region.end & !15).max(i64::from(region.start));
+        let address = address.clamp(i64::from(region.start), last);
+        self.memory_view_address = address as u32;
     }
 
     pub fn render_mounts_tab(&self, ui: &mut Ui) {
@@ -1115,24 +1128,9 @@ impl TabManager {
     }
 
     fn render_enhanced_debug_view(&mut self, ui: &mut Ui, state: &EnhancedDebugState) {
-        let total_available_height = ui.available_height();
-
         ui.vertical(|ui| {
-            // Header
-            ui.vertical_centered(|ui| {
-                ui.add_space(5.0);
-                ui.heading(
-                    egui::RichText::new(format!("{} Debugger", state.system_type))
-                        .size(20.0)
-                        .strong(),
-                );
-            });
-
-            ui.add_space(5.0);
-            ui.separator();
-
             // Debugger toolbar
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if !state.processors.is_empty() {
                     ui.label(egui::RichText::new("Processor:").strong());
                     for (i, name) in state.processors.iter().enumerate() {
@@ -1143,8 +1141,6 @@ impl TabManager {
                     }
                     ui.separator();
                 }
-
-                ui.label(egui::RichText::new("Controls:").strong());
 
                 if ui.button("Pause").clicked() {
                     self.pending_menu_action = Some(Command::Pause);
@@ -1328,44 +1324,30 @@ impl TabManager {
             ui.separator();
             ui.add_space(5.0);
 
-            // 2-column layout: Disassembly | CPU State
-            // Memory explorer is only available via the Inspector Memory tab
-            let header_height = 120.0; // Approximate height used by header elements above (including toolbar)
-            ui.horizontal_top(|ui| {
-                let available_width = ui.available_width();
-                let column_width = available_width / 2.0 - 10.0; // 2 columns with spacing
-                let content_height = total_available_height - header_height;
-
-                // Left panel: Disassembly
-                ui.vertical(|ui| {
-                    ui.set_width(column_width);
-                    ui.set_height(content_height);
-                    ui.heading("Disassembly");
-                    ui.separator();
+            // Beside each other, or the registers first where it is narrow
+            let part = |ui: &mut Ui, name: &str, content: &mut dyn FnMut(&mut Ui)| {
+                ScrollArea::both()
+                    .id_salt((name, &state.system_type))
+                    .auto_shrink([false; 2])
+                    .show(ui, |ui| content(ui));
+            };
+            if ui.available_width() >= 560.0 {
+                ui.columns(2, |columns| {
+                    part(&mut columns[0], "disassembly", &mut |ui| {
+                        self.render_disassembly_panel(ui, state)
+                    });
                     ScrollArea::vertical()
-                        .id_salt(format!("disassembly_scroll_{}", state.system_type))
+                        .id_salt(("cpu", &state.system_type))
                         .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            self.render_disassembly_panel(ui, state);
-                        });
+                        .show(&mut columns[1], |ui| self.render_cpu_state_panel(ui, state));
                 });
-
-                ui.add_space(10.0);
-
-                // Right panel: CPU State
-                ui.vertical(|ui| {
-                    ui.set_width(column_width);
-                    ui.set_height(content_height);
-                    ui.heading("CPU State");
-                    ui.separator();
-                    ScrollArea::vertical()
-                        .id_salt(format!("cpu_state_scroll_{}", state.system_type))
-                        .auto_shrink([false; 2])
-                        .show(ui, |ui| {
-                            self.render_cpu_state_panel(ui, state);
-                        });
+            } else {
+                self.render_cpu_state_panel(ui, state);
+                ui.separator();
+                part(ui, "disassembly", &mut |ui| {
+                    self.render_disassembly_panel(ui, state)
                 });
-            });
+            }
         });
     }
 
@@ -1378,6 +1360,7 @@ impl TabManager {
         // Show disassembled instructions
         egui::Grid::new(format!("disasm_grid_{}", state.system_type))
             .num_columns(3)
+            .min_col_width(0.0)
             .spacing([5.0, 2.0])
             .striped(false)
             .show(ui, |ui| {
@@ -1388,7 +1371,7 @@ impl TabManager {
                     let bg_color = if is_current {
                         theme::SELECTED
                     } else {
-                        ui.visuals().window_fill()
+                        egui::Color32::TRANSPARENT
                     };
 
                     egui::Frame::new().fill(bg_color).show(ui, |ui| {
@@ -1435,164 +1418,99 @@ impl TabManager {
             });
     }
 
-    fn render_hex_dump(&self, ui: &mut Ui, region: &MemoryRegion, system_type: &str) {
-        // Check if we have cached memory data
-        if self.cached_memory.is_empty() {
-            ui.label(
-                egui::RichText::new("No memory data available")
-                    .weak()
-                    .italics(),
-            );
-            ui.label(
-                egui::RichText::new("Memory will be loaded when available")
-                    .weak()
-                    .italics(),
-            );
-            return;
-        }
+    /// The rows from the address in view that fit
+    fn render_hex_dump(&self, ui: &mut Ui, region: &MemoryRegion) {
+        let mono = |text: String| egui::RichText::new(text).monospace();
+        let row_height = ui.text_style_height(&egui::TextStyle::Monospace) + 2.0;
+        // The copy of the memory has 32 rows
+        let rows = (ui.available_height() / row_height - 1.0).clamp(4.0, 32.0) as u32;
+        let first = self.memory_view_address & !15;
 
-        // Calculate how many rows to display (16 bytes per row)
-        let bytes_per_row = 16;
-        let rows_to_display = 32; // Display ~512 bytes at a time
-
-        // Calculate starting address aligned to 16-byte boundary
-        let aligned_address = (self.memory_view_address / bytes_per_row) * bytes_per_row;
-
-        // Display header
-        ui.horizontal(|ui| {
-            ui.label(egui::RichText::new("Offset").monospace().strong());
-            ui.add_space(10.0);
-            for i in 0..16 {
-                ui.label(egui::RichText::new(format!("{:X}", i)).monospace().weak());
-            }
-            ui.add_space(10.0);
-            ui.label(egui::RichText::new("ASCII").monospace().strong());
-        });
-
-        ui.separator();
-
-        // Display hex dump rows
-        egui::Grid::new(format!("hex_dump_grid_{}", system_type))
-            .num_columns(18) // Address + 16 bytes + ASCII
+        egui::Grid::new("hex_dump")
+            .num_columns(18)
+            .min_col_width(0.0)
             .spacing([8.0, 2.0])
-            .striped(false)
             .show(ui, |ui| {
-                for row in 0..rows_to_display {
-                    let row_addr = aligned_address + (row * bytes_per_row);
+                ui.label("");
+                for column in 0..16 {
+                    ui.label(mono(format!(" {column:X}")).weak());
+                }
+                ui.label(mono("ASCII".to_string()).weak());
+                ui.end_row();
 
-                    // Check if this row is within the region
-                    if row_addr > region.end {
+                for row in (0..rows).filter_map(|row| first.checked_add(row * 16)) {
+                    if row > region.end {
                         break;
                     }
-
-                    // Display address
-                    ui.label(
-                        egui::RichText::new(format!("{:04X}:", row_addr))
-                            .monospace()
-                            .color(theme::VIOLET),
-                    );
-
-                    // Display hex bytes
-                    let mut ascii_text = String::new();
-                    for byte_offset in 0..bytes_per_row {
-                        let addr = row_addr + byte_offset;
-
-                        if addr < region.start || addr > region.end {
-                            // Out of region bounds
-                            ui.label(egui::RichText::new("  ").monospace());
-                            ascii_text.push(' ');
-                        } else {
-                            // Calculate offset in cached memory
-                            let cache_offset = addr.saturating_sub(self.cached_memory_start);
-
-                            if (cache_offset as usize) < self.cached_memory.len() {
-                                let byte = self.cached_memory[cache_offset as usize];
-
-                                // Display hex byte
-                                ui.label(egui::RichText::new(format!("{:02X}", byte)).monospace());
-
-                                // Build ASCII representation
-                                if (0x20..=0x7E).contains(&byte) {
-                                    ascii_text.push(byte as char);
-                                } else {
-                                    ascii_text.push('.');
-                                }
-                            } else {
-                                // Not in cache
-                                ui.label(egui::RichText::new("??").monospace().weak());
-                                ascii_text.push('?');
+                    ui.label(mono(format!("{row:04X}")).color(theme::VIOLET));
+                    let mut ascii = String::new();
+                    for offset in 0..16 {
+                        let address = row.checked_add(offset).filter(|a| region.contains(*a));
+                        let Some(address) = address else {
+                            ui.label("");
+                            ascii.push(' ');
+                            continue;
+                        };
+                        let place = address.checked_sub(self.cached_memory_start);
+                        match place.and_then(|place| self.cached_memory.get(place as usize)) {
+                            Some(&byte) => {
+                                let text = mono(format!("{byte:02X}"));
+                                ui.label(if byte == 0 { text.weak() } else { text });
+                                let shown = byte == b' ' || byte.is_ascii_graphic();
+                                ascii.push(if shown { byte as char } else { '.' });
+                            }
+                            None => {
+                                ui.label(mono("??".to_string()).weak());
+                                ascii.push('?');
                             }
                         }
                     }
-
-                    // Display ASCII column
-                    ui.label(
-                        egui::RichText::new(ascii_text)
-                            .monospace()
-                            .color(theme::DIM),
-                    );
-
+                    ui.label(mono(ascii).color(theme::DIM));
                     ui.end_row();
                 }
             });
     }
 
     fn render_cpu_state_panel(&self, ui: &mut Ui, state: &EnhancedDebugState) {
-        if let Some(ref cpu_state) = state.cpu_state {
-            // Program Counter
-            ui.heading("Program Counter");
-            ui.label(
-                egui::RichText::new(format!("${:04X}", cpu_state.pc))
-                    .monospace()
-                    .strong(),
-            );
-            ui.add_space(10.0);
-
-            // Registers
-            ui.heading("Registers");
-            egui::Grid::new(format!("registers_grid_{}", state.system_type))
-                .num_columns(2)
-                .spacing([15.0, 5.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for reg in &cpu_state.registers {
-                        ui.label(egui::RichText::new(&reg.name).strong());
-                        let value_str = match reg.width {
-                            8 => format!("${:02X}", reg.value),
-                            16 => format!("${:04X}", reg.value),
-                            32 => format!("${:08X}", reg.value),
-                            64 => format!("${:016X}", reg.value64),
-                            _ => format!("${:X}", reg.value),
-                        };
-                        ui.label(egui::RichText::new(value_str).monospace());
-                        ui.end_row();
-                    }
-                });
-
-            ui.add_space(10.0);
-
-            // Flags
-            ui.heading("Flags");
-            egui::Grid::new(format!("flags_grid_{}", state.system_type))
-                .num_columns(2)
-                .spacing([15.0, 5.0])
-                .striped(true)
-                .show(ui, |ui| {
-                    for (flag_name, flag_value) in &cpu_state.flags.flags {
-                        ui.label(egui::RichText::new(flag_name).strong());
-                        let flag_str = if *flag_value { "1" } else { "0" };
-                        let flag_color = if *flag_value {
-                            theme::GREEN
-                        } else {
-                            theme::DIM
-                        };
-                        ui.label(egui::RichText::new(flag_str).monospace().color(flag_color));
-                        ui.end_row();
-                    }
-                });
-        } else {
-            ui.label(egui::RichText::new("No CPU state available").weak());
+        let Some(cpu) = &state.cpu_state else {
+            ui.weak("No CPU state available");
+            return;
+        };
+        let width = cpu.registers.iter().map(|r| r.name.len()).max();
+        let width = width.unwrap_or(0).max(2);
+        let registers = cpu.registers.iter().map(|register| {
+            let digits = usize::from(register.width).div_ceil(4).max(1);
+            let value = match register.width {
+                64 => register.value64,
+                _ => u64::from(register.value),
+            };
+            (register.name.as_str(), format!("{value:0digits$X}"))
+        });
+        let pc = ("PC", format!("{:04X}", cpu.pc));
+        let has_pc = cpu
+            .registers
+            .iter()
+            .any(|r| r.name.eq_ignore_ascii_case("pc"));
+        let pc = (!has_pc).then_some(pc);
+        ui.horizontal_wrapped(|ui| {
+            for (name, value) in pc.into_iter().chain(registers) {
+                pair(ui, &format!("{name:<width$}"), &value, theme::STRONG);
+            }
+        });
+        if cpu.flags.flags.is_empty() {
+            return;
         }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            for (name, on) in &cpu.flags.flags {
+                let (value, color) = if *on {
+                    ("1", theme::GREEN)
+                } else {
+                    ("0", theme::DIM)
+                };
+                pair(ui, name, value, color);
+            }
+        });
     }
 
     fn render_legacy_debug_view(&self, ui: &mut Ui, debug_info: &SystemDebugInfo) {
@@ -2306,12 +2224,17 @@ impl TabManager {
         }
     }
 
-    fn render_palettes(&self, ui: &mut Ui, data: &NesTileData, start_palette: usize) {
+    pub(super) fn render_palettes(&self, ui: &mut Ui, data: &NesTileData, start_palette: usize) {
         let color_size = 24.0;
         let palette_spacing = 8.0;
 
-        ui.horizontal(|ui| {
-            for pal_num in 0..4 {
+        let in_row = if ui.available_width() < 4.0 * 130.0 {
+            2
+        } else {
+            4
+        };
+        let row = |ui: &mut Ui, palettes: std::ops::Range<usize>| {
+            for pal_num in palettes {
                 let palette_index = start_palette + pal_num;
                 let pal_addr_base = if start_palette == 0 { 0x3F00 } else { 0x3F10 };
                 let pal_addr = pal_addr_base + pal_num * 4;
@@ -2371,7 +2294,12 @@ impl TabManager {
                     ui.add_space(palette_spacing);
                 }
             }
-        });
+        };
+        for first in (0..4).step_by(in_row) {
+            ui.allocate_ui(egui::vec2(ui.available_width(), 0.0), |ui| {
+                ui.horizontal_top(|ui| row(ui, first..first + in_row));
+            });
+        }
     }
 
     fn render_sprites(&self, ui: &mut Ui, data: &NesTileData) {
