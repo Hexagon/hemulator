@@ -12,7 +12,7 @@
 //!   Timing
 
 use crate::bios_io::IoOp;
-use crate::vga_bios::{ModeInfo, ROM_SEGMENT};
+use crate::vga_bios::ModeInfo;
 use emu_core::vga::gd5446::MEMORY_SIZE;
 
 /// Text in the ROM that names the adapter
@@ -361,11 +361,6 @@ pub fn write_rom(rom: &mut [u8]) {
 
 const _: () = assert!(OEM_STRING as usize + OEM_NAME.len() <= WINDOW_FUNCTION as usize);
 const _: () = assert!(WINDOW_FUNCTION as usize + WINDOW_CODE.len() <= MODE_LIST as usize);
-
-/// Far pointer to a place in the ROM
-pub fn rom_pointer(offset: u16) -> u32 {
-    (ROM_SEGMENT as u32) << 16 | offset as u32
-}
 
 #[cfg(test)]
 mod tests {

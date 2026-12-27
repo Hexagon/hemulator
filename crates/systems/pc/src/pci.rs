@@ -5,7 +5,12 @@
 //! card are on the bus too. Those with ACPI have the 430TX and the PIIX4, which
 //! adds power management.
 //!
-//! The registers for shadow memory keep their values but have no effect. The
+//! The type with the 440FX has the 82441FX and the PIIX3, with the devices where
+//! open BIOSes such as SeaBIOS look for them.
+//!
+//! The registers for shadow memory keep their values. They only have an effect
+//! with a BIOS from a file ([`crate::external_bios`]): the built-in one needs no
+//! shadow memory, and installed systems have never seen any with it. The
 //! registers for interrupt routing connect the interrupt of the network card
 //! for PCI, the only device that raises one; without that card the BIOS
 //! leaves the lines unconnected.
@@ -13,6 +18,7 @@
 //! # References
 //! - PCI BIOS Specification, revision 2.1
 //! - Intel 82437VX (290553) and 82371SB PIIX3 (290550) data sheets
+//! - Intel 82441FX PMC (290549) data sheet
 //! - Intel 82439TX (290559) and 82371AB PIIX4 (290562) data sheets
 //! - Cirrus Logic, CL-GD5446 Technical Reference Manual, chapter 7
 
@@ -23,12 +29,60 @@ use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::vga::gd5446;
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
-pub const ISA_BRIDGE: u8 = function_number(7, 0);
-const IDE: u8 = function_number(7, 1);
-const POWER: u8 = function_number(7, 3);
-pub const DISPLAY: u8 = function_number(8, 0);
-pub const ACCELERATOR: u8 = function_number(9, 0);
-pub const NETWORK: u8 = function_number(10, 0);
+
+/// Which device is where on the bus of a motherboard
+#[derive(Debug, PartialEq, Eq)]
+pub struct Places {
+    pub isa_bridge: u8,
+    ide: u8,
+    power: u8,
+    pub display: u8,
+    pub accelerator: u8,
+    pub network: u8,
+    /// Devices that can have an interrupt: the display and three slots
+    pub irq_slots: [u8; 4],
+    /// The interrupt line that pin A of the first of them is connected to
+    first_line: u8,
+}
+
+impl Places {
+    const fn new(isa: u8, first_slot: u8, first_line: u8) -> Self {
+        Self {
+            isa_bridge: function_number(isa, 0),
+            ide: function_number(isa, 1),
+            power: function_number(isa, 3),
+            display: function_number(first_slot, 0),
+            accelerator: function_number(first_slot + 1, 0),
+            network: function_number(first_slot + 2, 0),
+            irq_slots: [first_slot, first_slot + 1, first_slot + 2, first_slot + 3],
+            first_line,
+        }
+    }
+
+    /// The register of the ISA bridge that chooses the interrupt of pin `pin`
+    /// (0 is A) of the device in slot `slot`: the slots share four lines, each
+    /// slot starting one further
+    pub fn irq_register(&self, slot: usize, pin: u8) -> u8 {
+        0x60 + (pin + slot as u8 + self.first_line) % 4
+    }
+}
+
+pub const COMMON_PLACES: Places = Places::new(7, 8, 0);
+/// The motherboard of the 440FX: device 1 to 5, wired the way that open BIOSes
+/// for this chipset expect
+const PLACES_440FX: Places = Places::new(1, 2, 1);
+
+pub fn places(hardware: &Hardware) -> &'static Places {
+    if hardware.is_440fx {
+        &PLACES_440FX
+    } else {
+        &COMMON_PLACES
+    }
+}
+
+/// First of the seven registers of the host bridge for shadow memory. They are
+/// the same in the 430 and 440 chipsets.
+const SHADOW: u8 = 0x59;
 
 /// Where the BIOS maps the display memory
 const DISPLAY_ADDRESS: u32 = 0xE000_0000;
@@ -44,21 +98,22 @@ pub const NETWORK_IRQ: u8 = 11;
 /// Where the BIOS puts the DMA registers of the IDE channels
 const IDE_DMA_PORT: u16 = 0xF000;
 
-/// Devices on the bus that can have an interrupt: the display and three slots
-pub const IRQ_SLOTS: [u8; 4] = [8, 9, 10, 11];
-/// The interrupts that they can have: IRQ 9, 10 and 11, as a set of bits
+/// The interrupts that the slots can have: IRQ 9, 10 and 11, as a set of bits
 pub const PCI_IRQS: u16 = 0x0E00;
 
 const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
 
-/// The devices as the BIOS leaves them
+/// The devices as the BIOS leaves them. `display_rom` is the size of the ROM of
+/// the display adapter, if a BIOS is to find it on the bus.
 pub fn devices(
     video: VideoAdapterType,
     accelerator: Option<Function>,
     network: Option<Function>,
     hardware: &Hardware,
+    display_rom: Option<u32>,
 ) -> PciBus {
+    let places = places(hardware);
     let identity = |vendor, device, class| Identity {
         vendor,
         device,
@@ -68,13 +123,15 @@ pub fn devices(
     // The machine types with ACPI have newer chips with the same registers.
     let (host_id, isa_id, ide_id) = if hardware.acpi {
         (0x7100, 0x7110, 0x7111)
+    } else if hardware.is_440fx {
+        (0x1237, 0x7000, 0x7010)
     } else {
         (0x7030, 0x7000, 0x7010)
     };
     let mut host = Function::new(identity(INTEL, host_id, 0x06_0000));
     host.set(0x04, &[0x06, 0x00, 0x00, 0x02]);
     // Shadow memory
-    host.set_writable(0x59, &[0xFF; 7]);
+    host.set_writable(SHADOW as usize, &[0xFF; 7]);
 
     let mut isa = Function::new(identity(INTEL, isa_id, 0x06_0100)).multifunction();
     isa.set(0x04, &[0x07, 0x00, 0x00, 0x02]);
@@ -102,14 +159,18 @@ pub fn devices(
     ide.set_writable(0x04, &[0x05]);
     ide.set_writable(0x40, &[0xFF; 4]);
 
-    let mut functions = vec![(HOST_BRIDGE, host), (ISA_BRIDGE, isa), (IDE, ide)];
+    let mut functions = vec![
+        (HOST_BRIDGE, host),
+        (places.isa_bridge, isa),
+        (places.ide, ide),
+    ];
     if hardware.acpi {
         let mut power = Function::new(identity(INTEL, 0x7113, 0x06_8000));
         power.set(0x04, &[0x01, 0x00, 0x80, 0x02]);
         // The registers are on, at an address that cannot be changed. The SMBus is off.
         power.set(0x40, &(crate::acpi::POWER_PORT as u32 | 1).to_le_bytes());
         power.set(0x80, &[0x01]);
-        functions.push((POWER, power));
+        functions.push((places.power, power));
     }
     if video == VideoAdapterType::Svga {
         let memory = Region::Memory {
@@ -120,41 +181,45 @@ pub fn devices(
         display.set_writable(0x04, &[0x23]);
         display.set(0x04, &[0x03, 0x00, 0x00, 0x02]);
         display.set(0x10, &(DISPLAY_ADDRESS | 8).to_le_bytes());
-        functions.push((DISPLAY, display));
+        if let Some(size) = display_rom {
+            display = display.with_rom(size);
+        }
+        functions.push((places.display, display));
     }
     if let Some(mut card) = accelerator {
         card.set_writable(0x04, &[0x02]);
         card.set(0x04, &[0x02]);
         card.set(0x10, &(ACCELERATOR_ADDRESS | 8).to_le_bytes());
-        functions.push((ACCELERATOR, card));
+        functions.push((places.accelerator, card));
     }
     if let Some(mut card) = network {
         card.set(0x04, &[0x01]);
         card.set(0x10, &(NETWORK_PORT as u32 | 1).to_le_bytes());
         card.set(0x3C, &[NETWORK_IRQ]);
-        functions.push((NETWORK, card));
+        functions.push((places.network, card));
         // The BIOS connects the interrupt line of the slot. Without a card
         // that uses one, the lines stay as they always were: unconnected.
         let (_, isa) = &mut functions[1];
-        isa.set(usize::from(irq_link(NETWORK, 0)), &[NETWORK_IRQ]);
+        let register = irq_link(places, places.network);
+        isa.set(usize::from(register), &[NETWORK_IRQ]);
     }
     PciBus::new(functions)
 }
 
-/// The register of the ISA bridge that chooses the interrupt of pin `pin`
-/// (0 is A) of the device with function `function`: the slots share four
-/// lines, each slot starting one further, as the routing table of the BIOS and
-/// the ACPI tables say
-pub fn irq_link(function: u8, pin: u8) -> u8 {
+/// The register of the ISA bridge that chooses the interrupt of pin A of the
+/// device with function `function`, as the routing table of the BIOS and the ACPI
+/// tables say
+fn irq_link(places: &Places, function: u8) -> u8 {
     let device = function >> 3;
-    let slot = IRQ_SLOTS.iter().position(|slot| *slot == device);
-    0x60 + (pin + slot.unwrap_or(0) as u8) % 4
+    let slot = places.irq_slots.iter().position(|slot| *slot == device);
+    places.irq_register(slot.unwrap_or(0), 0)
 }
 
 /// The interrupt that pin A of the device with function `function` raises:
 /// what the ISA bridge has for its line, if that is connected
-pub fn irq_of(pci: &PciBus, function: u8) -> Option<u8> {
-    let route = pci.function(ISA_BRIDGE)?.read(irq_link(function, 0));
+pub fn irq_of(pci: &PciBus, places: &Places, function: u8) -> Option<u8> {
+    let bridge = pci.function(places.isa_bridge)?;
+    let route = bridge.read(irq_link(places, function));
     (route & 0x80 == 0).then_some(route & 0x0F)
 }
 
@@ -167,11 +232,17 @@ const BUFFER_TOO_SMALL: u8 = 0x89;
 
 /// The first port of the DMA of the IDE channels, if it answers, and whether it may
 /// use the memory
-pub fn ide_dma(pci: &PciBus) -> Option<(u16, bool)> {
+pub fn ide_dma(pci: &PciBus, places: &Places) -> Option<(u16, bool)> {
     const BUS_MASTER: u8 = 4;
-    let ide = pci.function(IDE)?;
+    let ide = pci.function(places.ide)?;
     let port = ide.bar(4).filter(|port| *port != 0)?;
     Some((port as u16, ide.read(0x04) & BUS_MASTER != 0))
+}
+
+/// The registers for shadow memory
+pub fn shadow_registers(pci: &PciBus) -> [u8; 7] {
+    let bridge = pci.function(HOST_BRIDGE);
+    std::array::from_fn(|i| bridge.map_or(0, |bridge| bridge.read(SHADOW + i as u8)))
 }
 
 impl PcCpu {
@@ -195,6 +266,7 @@ impl PcCpu {
         bus.refresh_pci();
         let modern = bus.hardware().modern_bios;
         let irqs = bus.pci_irqs();
+        let places = places(bus.hardware());
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
@@ -239,7 +311,7 @@ impl PcCpu {
             0x0E if modern && !is_protected => {
                 // ES:DI = size of the buffer and a far pointer to it. The answer is
                 // the slots of the routing table.
-                let table = crate::bios_tables::routing_entries(irqs);
+                let table = crate::bios_tables::routing_entries(irqs, places);
                 let at = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
                 let word = |at| u16::from_le_bytes([self.mem_read(at), self.mem_read(at + 1)]);
                 let space = word(at) as usize;
@@ -260,15 +332,15 @@ impl PcCpu {
                 // CL = pin (0Ah for A), CH = interrupt, BL = device
                 let [pin, irq, ..] = self.cpu.cx.to_le_bytes();
                 let device = self.cpu.bx as u8 >> 3;
-                let slot = IRQ_SLOTS.iter().position(|&slot| slot == device);
+                let slot = places.irq_slots.iter().position(|&slot| slot == device);
                 let (Some(slot), 0x0A..=0x0D) = (slot, pin) else {
                     return Err(SET_FAILED);
                 };
                 if irq > 15 || irqs & 1 << irq == 0 {
                     return Err(SET_FAILED);
                 }
-                let register = 0x60 + (pin - 0x0A + slot as u8) % 4;
-                pci.write_config(0, ISA_BRIDGE, register, irq);
+                let register = places.irq_register(slot, pin - 0x0A);
+                pci.write_config(0, places.isa_bridge, register, irq);
             }
             _ => return Err(UNSUPPORTED),
         }
@@ -298,7 +370,10 @@ mod tests {
         cpu.cpu.ax = 0xB102;
         (cpu.cpu.cx, cpu.cpu.dx, cpu.cpu.si) = (0x00B8, 0x1013, 0);
         cpu.pci_bios();
-        assert_eq!((cpu.cpu.ax >> 8, cpu.cpu.bx), (0, DISPLAY as u32));
+        assert_eq!(
+            (cpu.cpu.ax >> 8, cpu.cpu.bx),
+            (0, COMMON_PLACES.display as u32)
+        );
         cpu.cpu.ax = 0xB10A;
         cpu.cpu.di = 0x10;
         cpu.pci_bios();
@@ -325,7 +400,7 @@ mod tests {
     fn the_display_memory_can_move() {
         let mut cpu = machine(CpuModel::IntelPentium);
         let bus = &mut cpu.cpu.memory;
-        let config = 0x8000_0000 | (DISPLAY as u32) << 8;
+        let config = 0x8000_0000 | (COMMON_PLACES.display as u32) << 8;
         bus.write(0xE000_0123, 0x55);
         bus.io_write_dword(CONFIG_ADDRESS, config | 0x10);
         assert_eq!(bus.io_read_dword(CONFIG_ADDRESS), config | 0x10);
@@ -345,7 +420,7 @@ mod tests {
             (AcceleratorType::Voodoo2, 0x0002_121A),
         ] {
             let mut cpu = machine(CpuModel::IntelPentiumMMX);
-            let config = 0x8000_0000 | (ACCELERATOR as u32) << 8;
+            let config = 0x8000_0000 | (COMMON_PLACES.accelerator as u32) << 8;
             let bus = &mut cpu.cpu.memory;
             bus.io_write_dword(CONFIG_ADDRESS, config);
             assert_eq!(bus.io_read_dword(CONFIG_DATA), !0);
@@ -373,7 +448,10 @@ mod tests {
         bus.set_accelerator(AcceleratorType::Voodoo);
         let vga = bus.resolution();
         // initEnable: writes to the init registers and the FIFO
-        bus.io_write_dword(CONFIG_ADDRESS, 0x8000_0040 | (ACCELERATOR as u32) << 8);
+        bus.io_write_dword(
+            CONFIG_ADDRESS,
+            0x8000_0040 | (COMMON_PLACES.accelerator as u32) << 8,
+        );
         bus.io_write_dword(CONFIG_DATA, 3);
         let mut write = |offset: u32, value: u32| {
             for (at, byte) in (ACCELERATOR_ADDRESS + offset..).zip(value.to_le_bytes()) {

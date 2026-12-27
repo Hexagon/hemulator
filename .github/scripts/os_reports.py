@@ -38,6 +38,8 @@ TYPES = {
     "Pentium with PCI": "Pentium or Pentium MMX and up to 128 MB of memory.",
     "Pentium with ACPI": "Pentium or Pentium MMX and up to 256 MB of memory. The type for the "
                          "newest systems.",
+    "Pentium with 440FX": "Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The type for "
+                          "SeaBIOS instead of the built-in BIOS.",
     "Unrestricted": "Any processor with any parts. Projects from before there were PC types "
                     "open with it.",
 }

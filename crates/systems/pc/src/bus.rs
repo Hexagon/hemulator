@@ -12,6 +12,7 @@ use crate::cd_boot::{CdBoot, CdHardDisk, CD_DRIVE};
 use crate::cpu::BDA_HARD_DRIVE_COUNT;
 use crate::disk::DiskController;
 use crate::dpmi::DpmiDriver;
+use crate::external_bios::ExternalBios;
 use crate::keyboard::Keyboard;
 use crate::machine::{Hardware, MachineType};
 use crate::mouse::Mouse;
@@ -378,6 +379,9 @@ pub struct PcBus {
     /// ROM area (256KB) - includes BIOS
     #[serde(skip)]
     pub(crate) rom: Vec<u8>,
+    /// What comes with a BIOS from a file, in place of the built-in one
+    #[serde(default)]
+    pub(crate) external_bios: Option<ExternalBios>,
     /// Loaded executable data (deprecated, kept for backward compatibility)
     #[serde(skip)]
     executable: Option<Vec<u8>>,
@@ -644,6 +648,7 @@ impl PcBus {
             conventional_size: ram_size,
             vram,
             rom,
+            external_bios: None,
             executable: None,
             keyboard: Keyboard::new(),
             floppy_a: None,
@@ -794,6 +799,11 @@ impl PcBus {
         &self.hardware
     }
 
+    /// Where the devices are on the PCI bus
+    pub(crate) fn places(&self) -> &'static crate::pci::Places {
+        crate::pci::places(&self.hardware)
+    }
+
     /// Build the machine on another motherboard, before it is turned on
     pub fn set_machine(&mut self, machine: MachineType, cpu: CpuModel) {
         self.machine = machine;
@@ -823,8 +833,10 @@ impl PcBus {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
         let network = self.network_function();
         let has_network = network.is_some();
+        let rom = self.external_bios.as_ref();
+        let rom = rom.map(|_| crate::external_bios::VIDEO_ROM_SIZE as u32);
         let devices =
-            || crate::pci::devices(self.video_adapter_type, card, network, &self.hardware);
+            || crate::pci::devices(self.video_adapter_type, card, network, &self.hardware, rom);
         self.pci = present.then(devices);
         for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
             channel.set_dma(self.hardware.ide_dma);
@@ -842,10 +854,16 @@ impl PcBus {
 
     /// Tell the devices about a change in their configuration space
     pub(crate) fn pci_configured(&mut self) {
+        let places = self.places();
+        if let (Some(bios), Some(pci)) = (&mut self.external_bios, &self.pci) {
+            bios.shadow.configure(crate::pci::shadow_registers(pci));
+            let display = pci.function(places.display);
+            bios.video_rom_address = display.and_then(|display| display.rom());
+        }
         let function = self
             .pci
             .as_ref()
-            .and_then(|pci| pci.function(crate::pci::ACCELERATOR));
+            .and_then(|pci| pci.function(places.accelerator));
         self.voodoo_address = function.and_then(|function| function.bar(0));
         if let (Some(card), Some(function)) = (&mut self.voodoo, function) {
             card.configured(function.read_dword(voodoo::INIT_ENABLE as u8));
@@ -856,10 +874,11 @@ impl PcBus {
     /// Bring registers of the configuration space that devices change up to
     /// date before they are read
     pub(crate) fn refresh_pci(&mut self) {
+        let places = self.places();
         let function = self
             .pci
             .as_mut()
-            .and_then(|pci| pci.function_mut(crate::pci::ACCELERATOR));
+            .and_then(|pci| pci.function_mut(places.accelerator));
         if let (Some(card), Some(function)) = (&self.voodoo, function) {
             function.set(voodoo::CONFIG_STATUS, &card.status().to_le_bytes());
         }
@@ -898,7 +917,7 @@ impl PcBus {
 
     /// Where the memory of the SVGA adapter is without banks, if it is anywhere
     pub fn linear_display(&self) -> Option<u32> {
-        self.pci.as_ref()?.function(crate::pci::DISPLAY)?.bar(0)
+        self.pci.as_ref()?.function(self.places().display)?.bar(0)
     }
 
     /// Offset in the display memory of an address where there is no RAM
@@ -1364,6 +1383,32 @@ impl PcBus {
         self.rtc.update_pc_checksum();
     }
 
+    /// Leave the CMOS memory as the setup program of a BIOS from a file would
+    pub fn prepare_for_external_bios(&mut self, fpu: bool) {
+        if !self.hardware.at_chips {
+            return;
+        }
+        self.init_cmos(fpu);
+        self.rtc.poke(0x0F, 0);
+        // Outside the checksum, as the BIOSes of Bochs and SeaBIOS have them:
+        // the memory above 16 MB in units of 64 KB, and the boot order with
+        // 1 = floppy, 2 = hard disk and 3 = CD
+        let above = self.extended_memory_kb().saturating_sub(15 * 1024) / 64;
+        let [low, high, ..] = above.to_le_bytes();
+        self.rtc.poke(0x34, low);
+        self.rtc.poke(0x35, high);
+        let [first, second, third] = match self.boot_priority {
+            BootPriority::FloppyFirst => [1, 2, 3],
+            BootPriority::HardDriveFirst => [2, 1, 3],
+            BootPriority::FloppyOnly => [1, 0, 0],
+            BootPriority::HardDriveOnly => [2, 0, 0],
+            BootPriority::CdFirst => [3, 1, 2],
+            BootPriority::CdOnly => [3, 0, 0],
+        };
+        self.rtc.poke(0x3D, second << 4 | first);
+        self.rtc.poke(0x38, third << 4);
+    }
+
     /// Number of hard disks for the BIOS
     pub fn hard_drive_count(&self) -> u8 {
         self.hard_drives.iter().flatten().count() as u8 + self.has_cd_hard_disk() as u8
@@ -1591,6 +1636,38 @@ impl PcBus {
         self.rom[dst_offset..dst_offset + len].copy_from_slice(&data[src_start..]);
     }
 
+    /// Load a BIOS from a file. It gets the machine as it is when it is turned
+    /// on, and finds the ROM of the video adapter.
+    pub fn load_external_bios(&mut self, image: &[u8]) {
+        self.load_bios(image);
+        let bios = ExternalBios::new(image);
+        let has_rom = !matches!(
+            self.video_adapter_type,
+            VideoAdapterType::Mda | VideoAdapterType::Hercules | VideoAdapterType::Cga
+        );
+        // An image can have a ROM for the video adapter in front.
+        let has_own = self.rom.starts_with(&[0x55, 0xAA]);
+        if !has_own {
+            // A large image is only seen as a whole at the end of the address
+            // space.
+            self.rom[..0x2_0000].fill(0xFF);
+            if has_rom {
+                let rom = bios.video_rom();
+                self.rom[..rom.len()].copy_from_slice(rom);
+            }
+        }
+        self.external_bios = Some(bios);
+        self.set_pci(self.hardware.pci);
+    }
+
+    /// Load the built-in BIOS
+    pub fn load_built_in_bios(&mut self, image: &[u8]) {
+        self.load_bios(image);
+        if self.external_bios.take().is_some() {
+            self.set_pci(self.hardware.pci);
+        }
+    }
+
     /// Get a reference to the executable data
     #[allow(dead_code)]
     pub fn executable(&self) -> Option<&[u8]> {
@@ -1647,6 +1724,7 @@ impl PcBus {
                 == running.voodoo.as_ref().map(|card| card.model())
             && self.network_card.is_some() == running.network_card.is_some()
             && self.pci.is_some() == running.pci.is_some()
+            && self.external_bios.is_some() == running.external_bios.is_some()
             && self.serial.iter().zip(&running.serial).all(|(a, b)| {
                 std::mem::discriminant(&a.device) == std::mem::discriminant(&b.device)
             });
@@ -1676,6 +1754,9 @@ impl PcBus {
         now: &crate::state::Media,
     ) {
         self.rom = std::mem::take(&mut running.rom);
+        if let (Some(bios), Some(running)) = (&mut self.external_bios, &mut running.external_bios) {
+            bios.take_image(running);
+        }
         self.executable = running.executable.take();
         self.floppy_a = running.floppy_a.take();
         self.floppy_b = running.floppy_b.take();
@@ -2203,7 +2284,7 @@ impl PcBus {
         if !self.hardware.ide_dma {
             return None;
         }
-        let (first, _) = crate::pci::ide_dma(self.pci.as_ref()?)?;
+        let (first, _) = crate::pci::ide_dma(self.pci.as_ref()?, self.places())?;
         let register = port.checked_sub(first)?;
         let channel = (register / bus_master::PORTS) as usize;
         (channel < self.ide_dma.len()).then_some((channel, register % bus_master::PORTS))
@@ -2214,7 +2295,8 @@ impl PcBus {
         if !self.hardware.ide_dma {
             return;
         }
-        let may_use_memory = || crate::pci::ide_dma(self.pci.as_ref()?).map(|(_, may)| may);
+        let may_use_memory =
+            || crate::pci::ide_dma(self.pci.as_ref()?, self.places()).map(|(_, may)| may);
         if self.ide_dma.iter().any(|dma| dma.is_active()) && may_use_memory() != Some(true) {
             return;
         }
@@ -2775,6 +2857,14 @@ impl Memory8086 for PcBus {
             // ROM area (256KB) - includes BIOS
             0xC0000..=0xFFFFF => {
                 let offset = (effective_addr - 0xC0000) as usize;
+                if let Some(bios) = &self.external_bios {
+                    // The end of the address space is always the ROM.
+                    let is_at_end = addr & self.address_mask > 0x1F_FFFF;
+                    match bios.shadow.read(offset) {
+                        Some(byte) if !is_at_end => return byte,
+                        _ => {}
+                    }
+                }
                 if offset < self.rom.len() {
                     self.rom[offset]
                 } else {
@@ -2788,6 +2878,7 @@ impl Memory8086 for PcBus {
                     Some(byte) => *byte,
                     None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
                         (Some(card), Some(offset)) => card.read(offset),
+                        _ if self.external_bios.is_some() => self.read_with_roms(effective_addr),
                         _ => self
                             .linear_offset(effective_addr)
                             .map_or(0xFF, |offset| self.vga.linear_read(offset)),
@@ -2862,9 +2953,11 @@ impl Memory8086 for PcBus {
                     self.vram[offset] = val;
                 }
             }
-            // ROM area - read-only, writes are ignored
+            // ROM area - writes only reach shadow memory
             0xC0000..=0xFFFFF => {
-                // ROM writes are ignored
+                if let Some(bios) = &mut self.external_bios {
+                    bios.shadow.write((effective_addr - 0xC0000) as usize, val);
+                }
             }
             // Extended memory (starts at 1MB = 0x100000)
             0x100000..=0xFFFFFFFF => {
@@ -2909,6 +3002,19 @@ impl PcBus {
             address &= 0xF_FFFF;
         }
         address
+    }
+
+    /// Read where there is no RAM, with a BIOS from a file: the ROM of the SVGA
+    /// adapter where the BIOS has put it, the rest of a large BIOS below the
+    /// end of the address space, or the display memory
+    #[cold]
+    fn read_with_roms(&self, address: u32) -> u8 {
+        let bios = self.external_bios.as_ref();
+        let byte = bios.and_then(|bios| bios.read_high(address));
+        byte.unwrap_or_else(|| {
+            self.linear_offset(address)
+                .map_or(0xFF, |offset| self.vga.linear_read(offset))
+        })
     }
 
     fn floppy_image(&mut self, drive: u8) -> Option<&mut Vec<u8>> {

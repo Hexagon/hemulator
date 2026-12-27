@@ -47,7 +47,7 @@ An existing hard disk image is never replaced: the new one gets a number in its 
 | Hard Drive C: | `.img`, `.vhd` |
 | Hard Drive D: | `.img`, `.vhd`, or a [folder on your computer](#use-a-folder-as-drive-d) |
 | CD-ROM | `.iso`, `.bin`, `.img`, or `.cue` for discs with audio tracks |
-| BIOS | `.bin`, `.rom`. Optional, one is built in |
+| BIOS | `.bin`, `.rom`. Optional, one is built in. See [Use Another BIOS](#use-another-bios) |
 
 Mount files under **View → Mount Points**, or from the [command line](../getting-started.md#pc-xt-slot-based-loading):
 
@@ -96,14 +96,30 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 | **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off, DMA for the disks, PS/2 mouse |
 | **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
 | **Pentium with ACPI** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | As the Pentium with PCI, and ACPI: for Windows 2000 and XP, and Linux |
+| **Pentium with 440FX** | Pentium, Pentium MMX | 16 to 256 MB | SVGA | As the Pentium with PCI, with the chipset that [SeaBIOS](#use-another-bios) needs |
 | **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
 
 - The other lists only show what fits. When you change the type, a part that does not fit is replaced by the nearest one that does
 - **Unrestricted** is how the PC was before there were machine types. Projects from then open with it, and nothing in them changes. Keep it for a PC with an installed system: with another type, Windows can ask for new drivers
-- With a BIOS of your own, the type only decides the hardware
+- With [another BIOS](#use-another-bios), the type only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need one of the types with PCI. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
 - With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **Pentium with ACPI**
 - **Pentium with ACPI** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose the type before you install: Windows 2000 and XP may not start with another one
+
+### Use Another BIOS
+
+The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file as **BIOS** under **View → Mount Points** and choose **Emulation → Reset**. Eject it to get HemuBIOS back.
+
+| BIOS | Machine type | Result |
+|---|---|---|
+| [SeaBIOS](https://www.seabios.org/) 1.16.3, `bios.bin` or `bios-256k.bin` | **Pentium with 440FX** | Works: starts from floppy, hard disk and CD. Tested with FreeDOS, Windows 3.1, Windows 95 and Tiny Core Linux |
+| Bochs BIOS | Any | Does not work. It relies on details of the Bochs emulator that real hardware does not have |
+
+- A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the other machine types
+- The BIOS file does the start-up test, the start screen, the keyboard and the disks. Power management and ACPI are only there if the BIOS brings them
+- An EGA, VGA or SVGA adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
+- **Start from** is stored in the clock memory the way SeaBIOS reads it. Another BIOS may have its own setup for that
+- An installed Windows can ask for new drivers when you change to **Pentium with 440FX**, since it is another motherboard
 
 ### Processor
 
@@ -290,7 +306,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium`, `AcpiPentium` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |

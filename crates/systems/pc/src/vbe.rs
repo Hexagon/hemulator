@@ -11,7 +11,7 @@
 
 use crate::bios_io::IoOp;
 use crate::cpu::PcCpu;
-use crate::svga_bios::{self, rom_pointer, SvgaMode};
+use crate::svga_bios::{self, SvgaMode};
 use crate::vga_bios;
 use crate::vga_int10::BDA_MODE;
 use emu_core::vga::gd5446::MEMORY_SIZE;
@@ -121,11 +121,14 @@ impl PcCpu {
         let extended = &signature == b"VBE2";
         let mut block = vec![0; if extended { 512 } else { 256 }];
         let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
-        let name = rom_pointer(svga_bios::OEM_STRING).to_le_bytes();
+        let name = self.video_rom_pointer(svga_bios::OEM_STRING).to_le_bytes();
         put(0x00, b"VESA");
         put(0x04, &0x0200u16.to_le_bytes());
         put(0x06, &name);
-        put(0x0E, &rom_pointer(svga_bios::MODE_LIST).to_le_bytes());
+        put(
+            0x0E,
+            &self.video_rom_pointer(svga_bios::MODE_LIST).to_le_bytes(),
+        );
         put(0x12, &MEMORY_BLOCKS.to_le_bytes());
         if extended {
             put(0x14, &0x0100u16.to_le_bytes());
@@ -156,7 +159,12 @@ impl PcCpu {
         put(0x04, &svga_bios::GRANULARITY.to_le_bytes());
         put(0x06, &64u16.to_le_bytes());
         put(0x08, &0xA000u16.to_le_bytes());
-        put(0x0C, &rom_pointer(svga_bios::WINDOW_FUNCTION).to_le_bytes());
+        put(
+            0x0C,
+            &self
+                .video_rom_pointer(svga_bios::WINDOW_FUNCTION)
+                .to_le_bytes(),
+        );
         put(0x10, &(mode.pitch() as u16).to_le_bytes());
         put(0x12, &mode.width.to_le_bytes());
         put(0x14, &mode.height.to_le_bytes());

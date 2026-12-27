@@ -31,6 +31,7 @@ body:
         - 486 with PCI
         - Pentium with PCI
         - Pentium with ACPI
+        - Pentium with 440FX
         - Unrestricted
     validations:
       required: true

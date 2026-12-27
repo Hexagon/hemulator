@@ -29,6 +29,8 @@ pub const COMMAND_MEMORY: u8 = 2;
 
 const COMMAND: usize = 0x04;
 const BARS: usize = 0x10;
+/// Expansion ROM base address
+const ROM: usize = 0x30;
 
 /// What a base address register asks for
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -92,6 +94,19 @@ impl Function {
         self.set_writable(at, &(!(size - 1)).to_le_bytes());
         self.writable[COMMAND] |= command;
         self
+    }
+
+    /// Add an expansion ROM. Its size is a power of two of at least 2 KB.
+    pub fn with_rom(mut self, size: u32) -> Self {
+        self.set_writable(ROM, &(!(size - 1) | 1).to_le_bytes());
+        self
+    }
+
+    /// The address of the expansion ROM, if the function answers there
+    pub fn rom(&self) -> Option<u32> {
+        let v = self.read_dword(ROM as u8);
+        let is_on = v & 1 != 0 && self.registers[COMMAND] & COMMAND_MEMORY != 0;
+        is_on.then_some(v & !0x7FF)
     }
 
     /// Set registers from the side of the device

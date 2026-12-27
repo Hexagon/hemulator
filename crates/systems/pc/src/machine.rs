@@ -35,6 +35,9 @@ pub enum MachineType {
     PciPentium,
     /// Pentium with PCI and ACPI, from about 1998
     AcpiPentium,
+    /// Pentium with the chipset and the layout that open BIOSes such as SeaBIOS
+    /// are made for
+    Pentium440Fx,
 }
 
 impl OptionValue for MachineType {
@@ -69,6 +72,9 @@ pub struct Hardware {
     pub ide_dma: bool,
     /// The chipset and the BIOS have ACPI.
     pub acpi: bool,
+    /// The chipset is the 440FX. Not in older save states.
+    #[serde(default)]
+    pub is_440fx: bool,
 }
 
 const PC_XT: u8 = 0xFE;
@@ -93,13 +99,14 @@ impl Hardware {
 }
 
 impl MachineType {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Unrestricted,
         Self::Xt,
         Self::At,
         Self::Pci486,
         Self::PciPentium,
         Self::AcpiPentium,
+        Self::Pentium440Fx,
     ];
 
     pub fn name(self) -> &'static str {
@@ -110,6 +117,7 @@ impl MachineType {
             Self::Pci486 => "486 with PCI",
             Self::PciPentium => "Pentium with PCI",
             Self::AcpiPentium => "Pentium with ACPI",
+            Self::Pentium440Fx => "Pentium with 440FX",
         }
     }
 
@@ -126,6 +134,7 @@ impl MachineType {
             modern_bios: true,
             ide_dma: true,
             acpi: false,
+            is_440fx: false,
         };
         match self {
             Self::Unrestricted => Hardware {
@@ -148,6 +157,7 @@ impl MachineType {
                 modern_bios: false,
                 ide_dma: false,
                 acpi: false,
+                is_440fx: false,
             },
             Self::At => Hardware {
                 port_92: false,
@@ -162,6 +172,10 @@ impl MachineType {
                 acpi: true,
                 ..pci_board
             },
+            Self::Pentium440Fx => Hardware {
+                is_440fx: true,
+                ..pci_board
+            },
         }
     }
 
@@ -172,7 +186,7 @@ impl MachineType {
             Self::Xt => is_8086_class(cpu),
             Self::At => matches!(cpu, CpuModel::Intel80286 | CpuModel::Intel80386),
             Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
-            Self::PciPentium | Self::AcpiPentium => is_pentium,
+            Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => is_pentium,
         }
     }
 
@@ -185,7 +199,7 @@ impl MachineType {
             Self::At => (512..=16 * MB).contains(&kb),
             Self::Pci486 => (MB..=64 * MB).contains(&kb),
             Self::PciPentium => (8 * MB..=128 * MB).contains(&kb),
-            Self::AcpiPentium => (16 * MB..=256 * MB).contains(&kb),
+            Self::AcpiPentium | Self::Pentium440Fx => (16 * MB..=256 * MB).contains(&kb),
         }
     }
 
@@ -197,6 +211,8 @@ impl MachineType {
             Self::Xt | Self::At => adapter != Svga,
             Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga),
             Self::PciPentium | Self::AcpiPentium => matches!(adapter, Vga | Svga),
+            // Its BIOSes look for the adapter on the PCI bus.
+            Self::Pentium440Fx => adapter == Svga,
         }
     }
 
@@ -262,6 +278,7 @@ mod tests {
                 modern_bios: false,
                 ide_dma: false,
                 acpi: false,
+                is_440fx: false,
             };
             assert_eq!(hardware, before, "{cpu:?}");
         }
@@ -275,10 +292,10 @@ mod tests {
             let sizes = crate::PcSystem::MEMORY_SIZES_KB;
             assert!(sizes.iter().any(|kb| machine.fits_memory(*kb)));
         }
-        // Every processor has a type of its own, and the Pentium two.
+        // Every processor has a type of its own, and the Pentium three.
         for cpu in CpuModel::ALL {
             let types = MachineType::ALL.iter().filter(|m| m.fits_cpu(cpu));
-            let expected = 2 + cpu.supports_pentium_instructions() as usize;
+            let expected = 2 + 2 * cpu.supports_pentium_instructions() as usize;
             assert_eq!(types.count(), expected, "{cpu:?}");
         }
     }

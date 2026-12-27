@@ -437,6 +437,7 @@ option pc machine_type AcpiPentium
 option pc machine_type At
 option pc machine_type Pci486
 option pc machine_type PciPentium
+option pc machine_type Pentium440Fx
 option pc machine_type Unrestricted
 option pc machine_type Xt
 option pc memory_kb 1024
