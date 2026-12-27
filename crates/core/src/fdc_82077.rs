@@ -19,6 +19,7 @@
 //! byte. Media are reached through [`FdcHost`], so the system keeps one
 //! copy of each disk image. Commands finish after a short delay advanced by
 //! [`Fdc82077::advance`], then raise the interrupt (when DOR bit 3 is set).
+//! In a drive without a disk they never finish.
 //!
 //! References: Intel 82077AA CHMOS Single-Chip Floppy Disk Controller
 //! datasheet (1994), sections 5-8 (registers, command set, result phase
@@ -524,6 +525,12 @@ impl Fdc82077 {
             return;
         }
         self.delay_ns = 0;
+        // The controller counts turns of the disk to know when to give up.
+        // Without a disk it waits until the system resets it, which is how the
+        // system tells an empty drive from an unformatted disk.
+        if host.geometry(self.command[1] & 3).is_none() {
+            return;
+        }
         let op = self.pending.take().unwrap();
         self.execute(op, host);
     }
@@ -606,8 +613,7 @@ impl Fdc82077 {
         };
         let mut next = Next::Continue;
         match host.geometry(t.drive) {
-            // Without a medium the drive never finds an address mark, nor does
-            // the controller at the wrong data rate
+            // No address mark is found at the wrong data rate
             Some(geometry) if self.rate_fits(geometry) => {
                 if op == Op::Write && host.write_protected(t.drive) {
                     t.st1 |= ST1_NOT_WRITABLE;
@@ -718,7 +724,7 @@ impl Fdc82077 {
         let head = (c[1] >> 2) & 1;
         let st0_base = drive | head << 2;
         let (n, sc, filler) = (c[2], c[3], c[5]);
-        if host.geometry(drive).is_none() || host.write_protected(drive) {
+        if host.write_protected(drive) {
             self.set_result(&[0x40 | st0_base, 0x02, 0, 0, head, 1, n], true);
             return;
         }
@@ -1052,14 +1058,19 @@ mod tests {
     }
 
     #[test]
-    fn empty_drive_reports_missing_address_mark() {
+    fn commands_wait_for_a_disk_until_reset() {
         let (mut f, mut h) = ready();
         h.dma_left = 512;
-        cmd(&mut f, &[0x46, 0x01, 0, 0, 1, 2, 18, 0x1B, 0xFF]);
-        run(&mut f, &mut h);
-        let r = results(&mut f);
-        assert_eq!(r[0], 0x41);
-        assert_eq!(r[1], 0x01);
+        for command in [&[0x46, 1, 0, 0, 1, 2, 18, 0x1B, 0xFF][..], &[0x4A, 1]] {
+            cmd(&mut f, command);
+            run(&mut f, &mut h);
+            assert_eq!(f.read(4), 0x10, "busy, without a result");
+            assert!(!f.irq());
+            f.write(2, 0x08);
+            f.write(2, 0x0C);
+            assert_eq!(f.read(4), 0x80, "ready for a command");
+            assert!(f.irq());
+        }
     }
 
     #[test]
