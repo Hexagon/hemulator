@@ -202,16 +202,17 @@ In the PC, the driver of the NE2000 compatible card needs the ports and the inte
 |---|---|---|
 | DOS | A packet driver, such as the one of Crynwr: `NE2000 0x60 10 0x300`. Programs for it, such as mTCP, do the rest: `DHCP`, `PING`, `FTP`, `TELNET`, `HTGET` | FreeDOS with mTCP |
 | Linux | `modprobe ne io=0x300 irq=10`, then a DHCP client such as `udhcpc -i eth0` | Tiny Core 15 |
-| Windows 95 and later | **Control Panel → Add New Hardware**, choose the hardware yourself: **Network adapters → Novell/Anthem → NE2000 Compatible**, with interrupt 10 and I/O range 300 to 31F. Add the protocol **TCP/IP** under **Control Panel → Network** if it is not there | Not yet |
+| Windows 95 and later | **Control Panel → Add New Hardware**, choose the hardware yourself: **Network adapters → Novell/Anthem → NE2000 Compatible**, with interrupt 10 and I/O range 300 to 31F. Add the protocol **TCP/IP** under **Control Panel → Network** if it is not there. The same can be done in one place: **Control Panel → Network → Add → Adapter**, then **Properties → Resources** of the adapter | Windows 95 OSR2 |
 | Windows for Workgroups 3.11 | **Network Setup → Drivers → Add Adapter → NE2000 Compatible**, interrupt 10 and base I/O port 300h. TCP/IP is a separate download from Microsoft (TCP/IP-32) | Not yet |
+| Windows 3.1 | Has no network of its own. Load the packet driver and then `WINPKT 0x60` before `WIN`; programs for DOS then use the network in an MS-DOS Prompt. Without `WINPKT` such a program can stop Windows | Windows 3.1 on DOS 6.22, with mTCP |
 
 The Realtek RTL8029AS:
 
 | System | Driver | Tested |
 |---|---|---|
 | Linux | `ne2k-pci`, which loads by itself. Then a DHCP client such as `udhcpc -i eth0`, if the system does not start one | Tiny Core 15, with and without ACPI |
-| Windows 95 and later | Found at the first start as a **PCI Ethernet Controller**. Windows 98 and later come with a driver for the Realtek RTL8029(AS); where Windows has none, use the one from Realtek | Not yet |
-| DOS | The packet, NDIS or ODI driver of Realtek for the card | Not yet |
+| Windows 95 and later | Found at the first start as a **PCI Ethernet Controller**. Windows 95 has no driver for it: give the wizard the folder with the one from Realtek (`NETRTP.INF`, `RTL8029.SYS`). It works without a restart. Windows 98 and later come with a driver | Windows 95 OSR2 with the driver of Realtek, version 5.06 |
+| DOS | The packet driver of Realtek, `PCIPKT 0x60`, which finds the card itself. Realtek also has NDIS and ODI drivers | FreeDOS with mTCP |
 
 What a router with NAT cannot carry:
 
