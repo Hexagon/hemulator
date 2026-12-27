@@ -5,6 +5,7 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+mod acpi; // ACPI tables and registers
 mod apm; // Advanced Power Management (INT 15h AH=53h)
 mod bios;
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors

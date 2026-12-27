@@ -6,12 +6,13 @@ use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
 
 /// Each type with a processor that belongs in it
-const MACHINES: [(MachineType, CpuModel, u32); 6] = [
+const MACHINES: [(MachineType, CpuModel, u32); 7] = [
     (MachineType::Xt, CpuModel::Intel8088, 640),
     (MachineType::At, CpuModel::Intel80286, 1024),
     (MachineType::At, CpuModel::Intel80386, 8192),
     (MachineType::Pci486, CpuModel::Intel80486DX2, 8192),
     (MachineType::PciPentium, CpuModel::IntelPentiumMMX, 16384),
+    (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX, 32768),
     (MachineType::Unrestricted, CpuModel::Intel8088, 640),
 ];
 
@@ -91,9 +92,14 @@ fn chips_answer_only_where_they_exist() {
         assert_eq!(bus.io_read(0x92) != 0xFF, has_port_92, "{kind:?}: 92h");
 
         bus.io_write_dword(0xCF8, 0x8000_0000);
-        let has_pci = matches!(kind, MachineType::Pci486 | MachineType::PciPentium);
+        let has_pci = kind.hardware(CpuModel::IntelPentium).modern_bios;
         let host_bridge = bus.io_read_dword(0xCFC);
-        assert_eq!(host_bridge == 0x7030_8086, has_pci, "{kind:?}: PCI");
+        let expected = match kind {
+            MachineType::AcpiPentium => 0x7100_8086,
+            _ if has_pci => 0x7030_8086,
+            _ => !0,
+        };
+        assert_eq!(host_bridge, expected, "{kind:?}: PCI");
     }
 }
 
@@ -164,7 +170,7 @@ fn the_bios_has_the_functions_of_the_machine() {
         let has_extensions = !matches!(kind, Xt | At);
         let (ah, carry) = call(0x15, 0xE801, 0);
         assert_eq!((ah, carry) != NONE, has_extensions, "{kind:?}: E801h");
-        let is_modern = matches!(kind, Pci486 | PciPentium);
+        let is_modern = kind.hardware(CpuModel::IntelPentium).modern_bios;
         let expected = match kind {
             Xt | At => (1, true),
             Unrestricted => (0x30, false),
@@ -381,7 +387,7 @@ fn the_rom_has_the_tables_of_the_machine() {
         let names: [(&[u8], usize); 3] = [(b"$PIR", 32 + 4 * 16), (b"_32_", 16), (b"_SM_", 31)];
         for (name, size) in names {
             let at = find(name).map(|paragraph| paragraph * 16);
-            let is_modern = matches!(config.0, MachineType::Pci486 | MachineType::PciPentium);
+            let is_modern = config.0.hardware(config.1).modern_bios;
             assert_eq!(at.is_some(), is_modern, "{config:?}");
             assert!(at.is_none_or(|at| sum(&rom[at..at + size]) == 0));
         }
@@ -538,7 +544,7 @@ fn the_video_adapter_has_its_rom_on_new_machines() {
     for setup in MACHINES {
         let mut sys = machine(setup);
         sys.cpu.bios_post();
-        let modern = matches!(setup.0, MachineType::Pci486 | MachineType::PciPentium);
+        let modern = setup.0.hardware(setup.1).modern_bios;
         let bus = sys.cpu.bus();
         let segment = u16::from_le_bytes([bus.read(0x42), bus.read(0x43)]);
         assert_eq!(segment, if modern { 0xC000 } else { 0xF000 }, "{setup:?}");
@@ -694,4 +700,59 @@ fn a_ps2_mouse_belongs_to_the_newer_machines() {
     sys.set_machine_option("machine_type", "At").unwrap();
     assert_eq!(sys.mouse_type(), MouseType::Serial);
     assert!(sys.set_machine_option("mouse", "Ps2").is_err());
+}
+
+/// An operating system finds the tables through the ROM, turns ACPI on, and turns the
+/// machine off with the registers that the tables tell about.
+#[test]
+fn acpi_turns_the_machine_off() {
+    let mut sys = machine((MachineType::AcpiPentium, CpuModel::IntelPentium, 32768));
+    sys.cpu.bios_post();
+    let bus = sys.cpu.bus();
+    let dword = |at| u32::from_le_bytes(std::array::from_fn(|i| bus.read(at + i as u32)));
+    let name = |at| dword(at).to_le_bytes();
+    let pointer = (0xE_0000..0x10_0000)
+        .step_by(16)
+        .find(|at| (name(*at), name(*at + 4)) == (*b"RSD ", *b"PTR "));
+    let root = dword(pointer.unwrap() + 16);
+    // After the memory that the BIOS reports
+    assert_eq!(root, 0x10_0000 + bus.free_extended_kb() * 1024);
+    assert_eq!(name(root), *b"RSDT");
+    let fixed = dword(root + 36);
+    assert_eq!(name(fixed), *b"FACP");
+    let (firmware, dsdt) = (dword(fixed + 36), dword(fixed + 40));
+    assert_eq!((name(firmware), name(dsdt)), (*b"FACS", *b"DSDT"));
+    let (command, enable) = (dword(fixed + 48) as u16, bus.read(fixed + 52));
+    let (events, control) = (dword(fixed + 56) as u16, dword(fixed + 64) as u16);
+
+    // MOV AL,enable; OUT command,AL from protected mode
+    #[rustfmt::skip]
+    start(&mut sys, &[
+        0xFA, // CLI
+        0x0F, 0x20, 0xC0, // MOV EAX,CR0
+        0x0C, 0x01, // OR AL,1
+        0x0F, 0x22, 0xC0, // MOV CR0,EAX
+        0xB0, enable, // MOV AL,enable
+        0xE6, command as u8, // OUT command,AL
+        0xEB, 0xFE,
+    ]);
+    for _ in 0..10 {
+        sys.cpu.step();
+    }
+    let bus = sys.cpu.bus_mut();
+    assert_eq!(bus.io_read(control), 1);
+    // The timer interrupts after 2.3 seconds.
+    bus.io_write(events + 2, 1);
+    for _ in 0..24 {
+        assert_eq!(bus.io_read(events), 0);
+        bus.tick(100_000_000, 1_000_000_000);
+    }
+    assert_eq!(bus.io_read(events), 1);
+    assert!(bus.power.irq());
+    // Sleep state 5 is type 0.
+    bus.io_write(control + 1, 0x20);
+    assert!(sys.is_off());
+    sys.reset();
+    assert!(!sys.is_off());
+    assert_eq!(sys.cpu.bus_mut().io_read(control), 0);
 }

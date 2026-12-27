@@ -67,6 +67,7 @@ pub mod optical;
 pub mod options;
 pub mod pci;
 pub mod pic_8259;
+pub mod piix4_power;
 pub mod pit_8254;
 pub mod pixel_aspect;
 pub mod ppi_8255;

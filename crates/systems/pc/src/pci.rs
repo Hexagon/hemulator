@@ -2,7 +2,8 @@
 //!
 //! The machine types with PCI have the Intel 430VX chipset: a host bridge and the
 //! PIIX3 with an ISA bridge and the IDE channels. The SVGA adapter and the 3D
-//! card are on the bus too.
+//! card are on the bus too. Those with ACPI have the 430TX and the PIIX4, which
+//! adds power management.
 //!
 //! The registers for shadow memory and interrupt routing keep their values
 //! but have no effect: no device uses a PCI interrupt.
@@ -10,16 +11,19 @@
 //! # References
 //! - PCI BIOS Specification, revision 2.1
 //! - Intel 82437VX (290553) and 82371SB PIIX3 (290550) data sheets
+//! - Intel 82439TX (290559) and 82371AB PIIX4 (290562) data sheets
 //! - Cirrus Logic, CL-GD5446 Technical Reference Manual, chapter 7
 
 use crate::bus::{PcBus, VideoAdapterType};
 use crate::cpu::PcCpu;
+use crate::machine::Hardware;
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::vga::gd5446;
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
 pub const ISA_BRIDGE: u8 = function_number(7, 0);
 const IDE: u8 = function_number(7, 1);
+const POWER: u8 = function_number(7, 3);
 pub const DISPLAY: u8 = function_number(8, 0);
 pub const ACCELERATOR: u8 = function_number(9, 0);
 
@@ -41,35 +45,45 @@ const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
 
 /// The devices as the BIOS leaves them
-pub fn devices(video: VideoAdapterType, accelerator: Option<Function>, has_dma: bool) -> PciBus {
+pub fn devices(
+    video: VideoAdapterType,
+    accelerator: Option<Function>,
+    hardware: &Hardware,
+) -> PciBus {
     let identity = |vendor, device, class| Identity {
         vendor,
         device,
         class,
         revision: 0,
     };
-    let mut host = Function::new(identity(INTEL, 0x7030, 0x06_0000));
+    // The machine types with ACPI have newer chips with the same registers.
+    let (host_id, isa_id, ide_id) = if hardware.acpi {
+        (0x7100, 0x7110, 0x7111)
+    } else {
+        (0x7030, 0x7000, 0x7010)
+    };
+    let mut host = Function::new(identity(INTEL, host_id, 0x06_0000));
     host.set(0x04, &[0x06, 0x00, 0x00, 0x02]);
     // Shadow memory
     host.set_writable(0x59, &[0xFF; 7]);
 
-    let mut isa = Function::new(identity(INTEL, 0x7000, 0x06_0100)).multifunction();
+    let mut isa = Function::new(identity(INTEL, isa_id, 0x06_0100)).multifunction();
     isa.set(0x04, &[0x07, 0x00, 0x00, 0x02]);
     // The interrupt lines go nowhere
     isa.set(0x60, &[0x80; 4]);
     isa.set_writable(0x60, &[0x8F; 4]);
 
     // At the ISA addresses
-    let mut ide = if has_dma {
+    let mut ide = if hardware.ide_dma {
         let ports = Region::Io { size: 16 };
-        let mut ide = Function::new(identity(INTEL, 0x7010, 0x01_0180)).with_bar(4, ports);
+        let mut ide = Function::new(identity(INTEL, ide_id, 0x01_0180)).with_bar(4, ports);
         ide.set(0x20, &(IDE_DMA_PORT as u32 | 1).to_le_bytes());
         ide.set(0x04, &[0x05]);
         // Both channels on, with the timing of PIO mode 4 and DMA mode 2
         ide.set(0x40, &[0x07, 0xA3, 0x07, 0xA3]);
         ide
     } else {
-        let mut ide = Function::new(identity(INTEL, 0x7010, 0x01_0100));
+        let mut ide = Function::new(identity(INTEL, ide_id, 0x01_0100));
         ide.set(0x04, &[0x01]);
         // Both channels on, with the slowest timing
         ide.set(0x40, &[0x00, 0x80, 0x00, 0x80]);
@@ -80,6 +94,14 @@ pub fn devices(video: VideoAdapterType, accelerator: Option<Function>, has_dma: 
     ide.set_writable(0x40, &[0xFF; 4]);
 
     let mut functions = vec![(HOST_BRIDGE, host), (ISA_BRIDGE, isa), (IDE, ide)];
+    if hardware.acpi {
+        let mut power = Function::new(identity(INTEL, 0x7113, 0x06_8000));
+        power.set(0x04, &[0x01, 0x00, 0x80, 0x02]);
+        // The registers are on, at an address that cannot be changed. The SMBus is off.
+        power.set(0x40, &(crate::acpi::POWER_PORT as u32 | 1).to_le_bytes());
+        power.set(0x80, &[0x01]);
+        functions.push((POWER, power));
+    }
     if video == VideoAdapterType::Svga {
         let memory = Region::Memory {
             size: gd5446::LINEAR_SIZE,

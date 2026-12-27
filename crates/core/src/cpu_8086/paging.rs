@@ -233,6 +233,25 @@ impl<M: Memory8086> Cpu8086<M> {
         Some((pte & 0xFFFF_F000) | (lin & 0xFFF))
     }
 
+    /// An emulated firmware routine is about to run in place of the
+    /// instruction at CS:IP, so [`Self::firmware_page_fault`] can undo it
+    pub fn begin_firmware_call(&mut self) {
+        self.instruction_start_ip = self.ip;
+        self.instruction_start_sp = self.sp;
+        self.fault_snapshot = [
+            self.ax, self.bx, self.cx, self.dx, self.si, self.di, self.bp, self.flags,
+        ];
+    }
+
+    /// The firmware routine started with [`Self::begin_firmware_call`]
+    /// touched a page at `lin` that is not present: page fault at its first
+    /// instruction, with the general registers it was called with. The
+    /// operating system maps the page and the routine runs again.
+    pub fn firmware_page_fault(&mut self, lin: u32, write: bool) {
+        self.page_fault(lin, false, write, true);
+        self.deliver_pending_fault();
+    }
+
     /// Linear address to physical without side effects (debuggers);
     /// `None` if not mapped
     pub fn debug_translate(&self, lin: u32) -> Option<u32> {

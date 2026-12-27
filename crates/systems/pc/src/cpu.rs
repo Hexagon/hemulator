@@ -106,6 +106,11 @@ pub struct PcCpu {
     /// Accesses the service stub must perform as CPU IN/OUT
     /// instructions before returning (see [`crate::bios_io`])
     pending_port_program: Option<Vec<crate::bios_io::IoOp>>,
+    /// First address a service called from virtual-8086 mode used in a page
+    /// that is not present, and if it wrote there
+    missing_page: std::cell::Cell<Option<(u32, bool)>>,
+    /// Physical address and old value of the bytes that service has written
+    written_bytes: Vec<(u32, u8)>,
     /// A BIOS or DOS service ran in Rust ([`Self::take_used_bios`])
     used_bios: bool,
     /// When INT 15h AH=86h returns, while a program waits in it
@@ -193,6 +198,8 @@ impl PcCpu {
         Self {
             cpu,
             hle_from_stub: false,
+            missing_page: std::cell::Cell::new(None),
+            written_bytes: Vec::new(),
             vga_port_log: None,
             pending_port_program: None,
             serial_deadline: None,
@@ -496,15 +503,43 @@ impl PcCpu {
 
     /// Read a byte at a linear address as the running code sees it: in
     /// virtual-8086 mode through the page tables of the V86 monitor, so
-    /// BIOS services work on the caller's memory. Unmapped pages read 0xFF.
+    /// BIOS services work on the caller's memory. Pages that are not present
+    /// read 0xFF, and a service gets a page fault when it is done
+    /// ([`Self::fault_on_missing_page`]).
     pub(crate) fn mem_read(&self, addr: u32) -> u8 {
         if !self.cpu.in_v86_mode() {
             return self.cpu.memory.read(addr);
         }
         match self.cpu.debug_translate(addr) {
             Some(p) => self.cpu.memory.read(p),
-            None => 0xFF,
+            None => {
+                self.note_missing_page(addr, false);
+                0xFF
+            }
         }
+    }
+
+    fn note_missing_page(&self, addr: u32, write: bool) {
+        if self.missing_page.get().is_none() {
+            self.missing_page.set(Some((addr, write)));
+        }
+    }
+
+    /// The BIOS service that just ran in virtual-8086 mode used a page that
+    /// is not present: undo what it did to the memory and the registers, and
+    /// raise the page fault a real BIOS would get. Systems that allocate the
+    /// memory of a virtual-8086 task when it is first used need it.
+    fn fault_on_missing_page(&mut self, es: u16) -> bool {
+        let Some((addr, write)) = self.missing_page.take() else {
+            return false;
+        };
+        for (p, old) in std::mem::take(&mut self.written_bytes).into_iter().rev() {
+            self.cpu.memory.write(p, old);
+        }
+        self.pending_port_program = None;
+        self.cpu.es = es;
+        self.cpu.firmware_page_fault(addr, write);
+        true
     }
 
     /// Write a byte at a linear address as the running code sees it (see
@@ -514,9 +549,15 @@ impl PcCpu {
             self.cpu.memory.write(addr, val);
             return;
         }
-        if let Some(p) = self.cpu.firmware_write_address(addr) {
-            self.cpu.memory.write(p, val);
+        let Some(p) = self.cpu.firmware_write_address(addr) else {
+            self.note_missing_page(addr, true);
+            return;
+        };
+        // Reading the display memory would change the latches of the VGA
+        if self.hle_from_stub && !(0xA_0000..0xC_0000).contains(&p) {
+            self.written_bytes.push((p, self.cpu.memory.read(p)));
         }
+        self.cpu.memory.write(p, val);
     }
 
     /// Read IVT entry `n` as (segment, offset)
@@ -582,11 +623,18 @@ impl PcCpu {
             }
             n if ip == service_stub(n) => {
                 self.hle_from_stub = true;
+                self.missing_page.set(None);
+                self.written_bytes.clear();
+                self.cpu.begin_firmware_call();
+                let es = self.cpu.es;
                 let cycles = self.dispatch_hle(n).unwrap_or_else(|| {
                     self.cpu.ip = ip.wrapping_add(2) as u32;
                     2
                 });
                 self.hle_from_stub = false;
+                if self.fault_on_missing_page(es) {
+                    return cycles;
+                }
                 if self.cpu.cs == 0xF000 && self.cpu.ip == ip.wrapping_add(2) as u32 {
                     // Return the service's status flags through the caller's
                     // FLAGS image; the stub's IRET restores IF/TF/DF.
@@ -1069,6 +1117,7 @@ impl PcCpu {
             self.mem_write(ebda_base + offset, 0x00);
         }
         self.start_mouse();
+        self.write_acpi_tables();
     }
 
     /// Resume after a CPU reset according to the CMOS shutdown code
@@ -4150,7 +4199,7 @@ impl PcCpu {
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_get_extended_memory_size(&mut self) -> u32 {
         // Return extended memory size in KB (above 1MB)
-        let extended_kb = self.cpu.memory.xms.total_extended_memory_kb();
+        let extended_kb = self.cpu.memory.free_extended_kb();
         self.cpu.ax = extended_kb.min(0xFFFF);
         self.set_carry_flag(false);
         emu_core::logging::log(
@@ -4169,7 +4218,7 @@ impl PcCpu {
     /// INT 15h, AX=E801h - Get Extended Memory Size (alternate)
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_get_extended_memory_size_e801(&mut self) -> u32 {
-        let extended_kb = self.cpu.memory.xms.total_extended_memory_kb();
+        let extended_kb = self.cpu.memory.free_extended_kb();
 
         // AX/CX = extended memory between 1MB and 16MB in KB
         let mem_1_16mb = extended_kb.min(15 * 1024);
@@ -4192,6 +4241,8 @@ impl PcCpu {
     fn memory_map(&self) -> Vec<(u64, u64, u32)> {
         const RAM: u32 = 1;
         const RESERVED: u32 = 2;
+        const ACPI_TABLES: u32 = 3;
+        const ACPI_NVS: u32 = 4;
         const ROM: u64 = 0xF_0000;
         let bus = &self.cpu.memory;
         let base = self.base_memory_kb() as u64 * 1024;
@@ -4202,9 +4253,16 @@ impl PcCpu {
         } else {
             map.push((0xA_0000, 0x6_0000, RESERVED));
         }
-        let extended = bus.extended_memory_kb() as u64 * 1024;
+        let extended = bus.free_extended_kb() as u64 * 1024;
         if extended > 0 {
             map.push((0x10_0000, extended, RAM));
+        }
+        if bus.hardware().acpi {
+            use crate::acpi::{NVS_SIZE, RESERVED_KB};
+            let tables = 0x10_0000 + extended;
+            let size = (RESERVED_KB * 1024 - NVS_SIZE) as u64;
+            map.push((tables, size, ACPI_TABLES));
+            map.push((tables + size, NVS_SIZE as u64, ACPI_NVS));
         }
         map
     }
@@ -5106,6 +5164,84 @@ mod tests {
 
         // Should have taken cycles
         assert!(cycles > 0);
+    }
+
+    /// Systems like Windows NT give a virtual-8086 task its memory when the
+    /// task first uses it, also when a BIOS service does
+    #[test]
+    fn a_service_faults_on_a_page_that_is_not_present() {
+        const BUFFER: u32 = 0x2_0000;
+        let mut bus = PcBus::new();
+        bus.load_bios(&crate::bios::bios_for(CpuModel::Intel80386));
+        let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80386);
+        let put = |cpu: &mut PcCpu, address: u32, bytes: &[u8]| {
+            for (address, &byte) in (address..).zip(bytes) {
+                cpu.cpu.memory.write(address, byte);
+            }
+        };
+        let entry = |frame: u32| (frame | 7).to_le_bytes();
+        // Page directory at 1000h; the page table at 2000h maps the first
+        // megabyte to itself, but for the page of the buffer
+        put(&mut cpu, 0x1000, &entry(0x2000));
+        for page in (0..0x100).filter(|&page| page != BUFFER >> 12) {
+            put(&mut cpu, 0x2000 + page * 4, &entry(page << 12));
+        }
+        // GDT at 3000h: flat code and data, and a TSS at 5000h. The IDT at
+        // 4000h has an interrupt gate for page faults to 0008:6000.
+        put(&mut cpu, 0x3008, &[0xFF, 0xFF, 0, 0, 0, 0x9B, 0xCF, 0]);
+        put(&mut cpu, 0x3010, &[0xFF, 0xFF, 0, 0, 0, 0x93, 0xCF, 0]);
+        put(&mut cpu, 0x3018, &[0x67, 0, 0, 0x50, 0, 0x89, 0, 0]);
+        put(&mut cpu, 0x4070, &[0, 0x60, 8, 0, 0, 0x8E, 0, 0]);
+        put(&mut cpu, 0x5004, &[0, 0x80, 0, 0, 0x10, 0]);
+        put(&mut cpu, 0x7000, &[0xFF, 0, 0, 0x30, 0, 0]);
+        put(&mut cpu, 0x7008, &[0xFF, 0, 0, 0x40, 0, 0]);
+        let program = [
+            0x0F, 0x01, 0x16, 0x00, 0x70, // LGDT [7000h]
+            0x0F, 0x01, 0x1E, 0x08, 0x70, // LIDT [7008h]
+            0x0F, 0x22, 0xD8, // MOV CR3, EAX
+            0x0F, 0x22, 0xC3, // MOV CR0, EBX
+            0x0F, 0x00, 0xD9, // LTR CX
+            0x66, 0xCF, // IRETD to the BIOS service
+        ];
+        put(&mut cpu, 0x7100, &program);
+        (cpu.cpu.cs, cpu.cpu.ds, cpu.cpu.ip) = (0, 0, 0x7100);
+        (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.cx) = (0x1000, 0x8000_0001, 0x18);
+        // A virtual-8086 task asks for the memory map (INT 15h AX=E820h)
+        let stub = crate::bios::service_stub(0x15);
+        let (flags, stack, es) = (1 << 17 | 2, 0x7C00, BUFFER >> 4);
+        let frame = [stub as u32, 0xF000, flags, stack, 0, es, 0, 0, 0];
+        put(&mut cpu, 0x7200, &frame.map(u32::to_le_bytes).concat());
+        (cpu.cpu.ss, cpu.cpu.sp) = (0, 0x7200);
+        for _ in 0..6 {
+            cpu.step();
+        }
+        let registers = (0xE820, 0, 20, 0x534D_4150);
+        (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.cx, cpu.cpu.dx) = registers;
+        cpu.cpu.di = 0;
+        cpu.step();
+        assert_eq!((cpu.cpu.cs, cpu.cpu.ip), (8, 0x6000));
+        assert_eq!((cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.cx, cpu.cpu.dx), registers);
+        let stacked = |cpu: &PcCpu, at: u32| {
+            u32::from_le_bytes([0, 1, 2, 3].map(|i| cpu.cpu.memory.read(cpu.cpu.sp + at + i)))
+        };
+        assert_eq!(stacked(&cpu, 0), 6); // Not present, write, user
+        assert_eq!(stacked(&cpu, 4), stub as u32);
+        assert_eq!(stacked(&cpu, 8), 0xF000);
+
+        // The handler maps the page and the service runs again
+        put(&mut cpu, 0x2000 + (BUFFER >> 12) * 4, &entry(BUFFER));
+        let handler = [
+            0x0F, 0x20, 0xD5, // MOV EBP, CR2
+            0x83, 0xC4, 0x04, // ADD ESP, 4
+            0xCF, // IRETD
+        ];
+        put(&mut cpu, 0x6000, &handler);
+        for _ in 0..4 {
+            cpu.step();
+        }
+        assert_eq!(cpu.cpu.bp, BUFFER);
+        assert_eq!(cpu.cpu.ax, 0x534D_4150);
+        assert_eq!(cpu.cpu.memory.read(BUFFER + 10), 0x0A); // A0000h bytes
     }
 
     /// A monitor that traps the ports of the disk sees which sector the BIOS reads
