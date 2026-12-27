@@ -21,7 +21,7 @@ const NO_EVENTS: u8 = 0x80;
 const NO_SUCH_FUNCTION: u8 = 0x86;
 
 /// The connection of the operating system
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub struct Apm {
     connected: bool,
     /// The version that both sides know, once the driver has told its own

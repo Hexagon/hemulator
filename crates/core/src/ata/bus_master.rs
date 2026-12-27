@@ -39,7 +39,7 @@ pub trait DmaMemory {
     fn dma_write(&mut self, address: u32, v: u8);
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct BusMaster {
     command: u8,
     status: u8,

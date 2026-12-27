@@ -15,7 +15,7 @@ pub use synth::{Synth, SAMPLE_RATE};
 const LONGEST_EXCLUSIVE: usize = 256;
 
 /// A complete message
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Message {
     /// Status byte of a channel, 80h to EFh, and its data. The second byte is 0
     /// for messages that have only one.
@@ -27,7 +27,7 @@ pub enum Message {
 }
 
 /// Puts the bytes of a MIDI cable together to messages
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Parser {
     /// The status that data belongs to, 0 if none
     status: u8,

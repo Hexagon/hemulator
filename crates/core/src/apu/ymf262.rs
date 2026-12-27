@@ -48,7 +48,7 @@ fn tables() -> &'static Tables {
 }
 
 /// Phase of an envelope
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum Stage {
     Attack,
     Decay,
@@ -57,7 +57,7 @@ enum Stage {
     Release,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Operator {
     tremolo: bool,
     vibrato: bool,
@@ -110,7 +110,7 @@ impl Default for Operator {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Voice {
     frequency: u16,
     block: u8,
@@ -123,7 +123,7 @@ struct Voice {
 }
 
 /// What all operators share for a sample
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Clocks {
     count: u32,
     tremolo: u16,
@@ -310,7 +310,7 @@ fn wave(waveform: u8, position: u32, attenuation: u16) -> i16 {
 }
 
 /// A timer that counts up from a preset
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Timer {
     preset: u8,
     count: u8,
@@ -345,8 +345,9 @@ impl Timer {
 }
 
 /// The chip
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ymf262 {
+    #[serde(with = "crate::serde_state::big_array")]
     operators: [Operator; 36],
     voices: [Voice; 18],
     /// Bank and index of the selected register

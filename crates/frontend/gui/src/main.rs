@@ -2709,11 +2709,12 @@ fn create_disk_from_cli(format: &str) -> Result<(emu_pc::NewHardDisk, String), S
 fn save_state_to_slot(
     sys: &EmulatorSystem,
     rom_hash: Option<&str>,
+    runtime_state: &RuntimeState,
     slot: u8,
 ) -> Result<String, String> {
-    let hash = state_owner(sys, rom_hash)?;
+    let owner = state_owner(sys, rom_hash, runtime_state)?;
     let state = serde_json::to_vec(&sys.save_state()).map_err(|e| e.to_string())?;
-    GameSaves::of(hash)
+    GameSaves::of(&owner)
         .save(slot, &state)
         .map_err(|e| format!("Error saving state: {e}"))?;
     Ok(format!("Saved to slot {slot}"))
@@ -2722,33 +2723,66 @@ fn save_state_to_slot(
 fn load_state_from_slot(
     sys: &mut EmulatorSystem,
     rom_hash: Option<&str>,
+    runtime_state: &RuntimeState,
     slot: u8,
 ) -> Result<String, String> {
-    let hash = state_owner(sys, rom_hash)?;
+    let owner = state_owner(sys, rom_hash, runtime_state)?;
     let error = |e: &dyn std::fmt::Display| format!("Error loading state: {e}");
-    let data = GameSaves::of(hash).load(slot).map_err(|e| error(&e))?;
+    let data = GameSaves::of(&owner).load(slot).map_err(|e| error(&e))?;
     let state = serde_json::from_slice(&data).map_err(|e| error(&e))?;
     sys.load_state(&state).map_err(|e| error(&e))?;
     Ok(format!("Loaded from slot {slot}"))
 }
 
-/// Times of the save states for the menu, or `None` if there can be none
-fn slot_times(sys: &EmulatorSystem, rom_hash: Option<&str>) -> Option<Vec<Option<String>>> {
-    let hash = state_owner(sys, rom_hash).ok()?;
+/// Times of the save states of `owner` for the menu
+fn slot_times(owner: &str) -> Vec<Option<String>> {
     let text = |time| {
         let time = chrono::DateTime::<chrono::Local>::from(time);
         time.format("%Y-%m-%d %H:%M").to_string()
     };
-    let times = GameSaves::of(hash).times();
-    Some(times.map(|time| time.map(text)).into())
+    let times = GameSaves::of(owner).times();
+    times.map(|time| time.map(text)).into()
 }
 
-/// Hash of the game whose save states can be used now
-fn state_owner<'a>(sys: &EmulatorSystem, rom_hash: Option<&'a str>) -> Result<&'a str, String> {
+/// Name of the folder with the save states that can be used now: the hash of
+/// the game, or a name for the PC
+fn state_owner(
+    sys: &EmulatorSystem,
+    rom_hash: Option<&str>,
+    runtime_state: &RuntimeState,
+) -> Result<String, String> {
+    if let EmulatorSystem::PC(pc) = sys {
+        if !pc.supports_save_states() {
+            let large = "Save states cannot be used with a hard disk of 2 GB or more";
+            return Err(large.to_string());
+        }
+        let owner = pc_state_owner(runtime_state);
+        return owner.ok_or_else(|| "Insert a disk to use save states".to_string());
+    }
     if !sys.supports_save_states() {
         return Err("Save states are not supported for this system".to_string());
     }
-    rom_hash.ok_or_else(|| "Load a game to use save states".to_string())
+    let hash = rom_hash.ok_or_else(|| "Load a game to use save states".to_string())?;
+    Ok(hash.to_string())
+}
+
+/// A PC has no game that stays the same: its disks change. Its save states
+/// belong to its project, or without one to its first disk, by the place of
+/// that file.
+fn pc_state_owner(runtime_state: &RuntimeState) -> Option<String> {
+    let project = runtime_state.current_project_path.clone();
+    let disks = [
+        "HardDrive",
+        emu_pc::FOLDER_MOUNT,
+        "FloppyA",
+        "FloppyB",
+        "CDROM",
+    ];
+    let mut disks = disks.iter().filter_map(|id| runtime_state.get_mount(id));
+    let path = project.or_else(|| disks.next().map(PathBuf::from))?;
+    let path = std::path::absolute(&path).unwrap_or(path);
+    let place = path.to_string_lossy();
+    Some(format!("pc-{}", GameSaves::rom_hash(place.as_bytes())))
 }
 
 fn update_tab_mount_info(
@@ -4026,10 +4060,10 @@ fn main() {
                 .any(|mp| mp.required && sys.is_mounted(&mp.id));
             // An MSX has a game without needing any
             egui_app.menu_bar.rom_loaded = has_required_mount || rom_hash.is_some();
-            let slots_of = rom_hash.as_ref().filter(|_| sys.supports_save_states());
-            if slots_of != egui_app.menu_bar.save_slots_of.as_ref() {
-                egui_app.menu_bar.save_slots_of = slots_of.cloned();
-                egui_app.menu_bar.save_slots = slot_times(&sys, rom_hash.as_deref());
+            let slots_of = state_owner(&sys, rom_hash.as_deref(), &runtime_state).ok();
+            if slots_of != egui_app.menu_bar.save_slots_of {
+                egui_app.menu_bar.save_slots = slots_of.as_deref().map(slot_times);
+                egui_app.menu_bar.save_slots_of = slots_of;
             }
             egui_app.menu_bar.single_mount_system =
                 mount_points.iter().filter(|mp| mp.required).count() == 1;
@@ -4959,8 +4993,9 @@ fn main() {
                     }
                 }
                 MenuAction::SaveState(slot) => {
-                    let saved = save_state_to_slot(&sys, rom_hash.as_deref(), slot);
-                    egui_app.menu_bar.save_slots = slot_times(&sys, rom_hash.as_deref());
+                    let saved = save_state_to_slot(&sys, rom_hash.as_deref(), &runtime_state, slot);
+                    let owner = state_owner(&sys, rom_hash.as_deref(), &runtime_state).ok();
+                    egui_app.menu_bar.save_slots = owner.as_deref().map(slot_times);
                     match saved {
                         Ok(message) => {
                             egui_app.tab_manager.add_log(message.clone());
@@ -4970,7 +5005,9 @@ fn main() {
                     }
                 }
                 MenuAction::LoadState(slot) => {
-                    match load_state_from_slot(&mut sys, rom_hash.as_deref(), slot) {
+                    let loaded =
+                        load_state_from_slot(&mut sys, rom_hash.as_deref(), &runtime_state, slot);
+                    match loaded {
                         Ok(message) => {
                             egui_app.tab_manager.add_log(message.clone());
                             egui_app.status_bar.set_message(message);

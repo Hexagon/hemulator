@@ -14,7 +14,7 @@ use crate::fat::{format_fat, Bpb};
 const SECTOR: usize = 512;
 
 /// Disk geometry of a drive's medium
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FloppyGeometry {
     pub cylinders: u8,
     pub heads: u8,
@@ -86,7 +86,7 @@ fn parameter_block_geometry(first: &[u8], size: usize) -> Option<FloppyGeometry>
 }
 
 /// Standard floppy disk formats
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FloppyFormat {
     /// 360KB - 5.25" DD (40 tracks, 9 sectors, 2 heads)
     Floppy360K,
@@ -126,7 +126,7 @@ pub fn create_blank_floppy(format: FloppyFormat) -> Vec<u8> {
 }
 
 /// File system to put on a new disk
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DiskFilesystem {
     /// All zeros: no partition table and no file system (run FDISK/FORMAT)
     None,

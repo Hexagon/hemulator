@@ -29,7 +29,7 @@ const SWAP: u32 = 1 << 26;
 const LAST_LEVEL: usize = 8;
 
 /// Registers of one TMU, by the names of the manual
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Registers {
     pub texture_mode: u32,
     pub lod: u32,

@@ -99,11 +99,137 @@ pub mod big_array2 {
     }
 }
 
+/// `[f32; N]` by bit pattern. A value that a guest sets can be anything, and
+/// JSON has no NaN or infinity.
+pub mod f32_bits {
+    use super::*;
+
+    pub fn serialize<S: Serializer, const N: usize>(a: &[f32; N], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(a.iter().map(|v| v.to_bits()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+        d: D,
+    ) -> Result<[f32; N], D::Error> {
+        let bits: [u32; N] = big_array::deserialize(d)?;
+        Ok(bits.map(f32::from_bits))
+    }
+}
+
+/// One `f32` by bit pattern, like [`f32_bits`].
+pub mod f32_bit {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &f32, s: S) -> Result<S::Ok, S::Error> {
+        v.to_bits().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f32, D::Error> {
+        u32::deserialize(d).map(f32::from_bits)
+    }
+}
+
+/// `Vec<f32>` by bit pattern as a [`blob`]: exact, and much shorter than as
+/// numbers.
+pub mod f32_blob {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &[f32], s: S) -> Result<S::Ok, S::Error> {
+        let bits: Vec<u32> = v.iter().map(|v| v.to_bits()).collect();
+        blob::serialize(&bits, s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<f32>, D::Error> {
+        let bits: Vec<u32> = blob::deserialize(d)?;
+        Ok(bits.into_iter().map(f32::from_bits).collect())
+    }
+}
+
+/// `[f64; N]` by bit pattern, like [`f32_bits`].
+pub mod f64_bits {
+    use super::*;
+
+    pub fn serialize<S: Serializer, const N: usize>(a: &[f64; N], s: S) -> Result<S::Ok, S::Error> {
+        s.collect_seq(a.iter().map(|v| v.to_bits()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, const N: usize>(
+        d: D,
+    ) -> Result<[f64; N], D::Error> {
+        let bits: [u64; N] = big_array::deserialize(d)?;
+        Ok(bits.map(f64::from_bits))
+    }
+}
+
+/// One `f64` by bit pattern, like [`f32_bits`].
+pub mod f64_bit {
+    use super::*;
+
+    pub fn serialize<S: Serializer>(v: &f64, s: S) -> Result<S::Ok, S::Error> {
+        v.to_bits().serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+        u64::deserialize(d).map(f64::from_bits)
+    }
+}
+
+/// `[[f32; M]; N]`, encoded like [`f32_bits`] as one flat sequence.
+pub mod f32_bits2 {
+    use super::*;
+
+    pub fn serialize<S: Serializer, const M: usize, const N: usize>(
+        a: &[[f32; M]; N],
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        s.collect_seq(a.iter().flatten().map(|v| v.to_bits()))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, const M: usize, const N: usize>(
+        d: D,
+    ) -> Result<[[f32; M]; N], D::Error> {
+        let bits: [[u32; M]; N] = big_array2::deserialize(d)?;
+        Ok(bits.map(|row| row.map(f32::from_bits)))
+    }
+}
+
 /// Plain integer element of a [`blob`].
 pub trait BlobElem: Copy + Default {
     const SIZE: usize;
     fn write_le(self, out: &mut Vec<u8>);
     fn read_le(b: &[u8]) -> Self;
+
+    /// The little-endian bytes of all of `v`
+    fn bytes_of(v: &[Self]) -> std::borrow::Cow<'_, [u8]> {
+        let mut bytes = Vec::with_capacity(v.len() * Self::SIZE);
+        for &x in v {
+            x.write_le(&mut bytes);
+        }
+        bytes.into()
+    }
+
+    /// The values that [`Self::bytes_of`] made `bytes` from: a multiple of
+    /// [`Self::SIZE`]
+    fn from_bytes(bytes: Vec<u8>) -> Vec<Self> {
+        bytes.chunks(Self::SIZE).map(Self::read_le).collect()
+    }
+}
+
+/// Bytes are a blob as they are, which matters for a memory of many megabytes.
+impl BlobElem for u8 {
+    const SIZE: usize = 1;
+    fn write_le(self, out: &mut Vec<u8>) {
+        out.push(self);
+    }
+    fn read_le(b: &[u8]) -> Self {
+        b[0]
+    }
+    fn bytes_of(v: &[Self]) -> std::borrow::Cow<'_, [u8]> {
+        v.into()
+    }
+    fn from_bytes(bytes: Vec<u8>) -> Vec<Self> {
+        bytes
+    }
 }
 
 macro_rules! blob_elem {
@@ -121,7 +247,7 @@ macro_rules! blob_elem {
         }
     )*};
 }
-blob_elem!(u8, i8, u16, i16, u32, i32, u64, i64);
+blob_elem!(i8, u16, i16, u32, i32, u64, i64);
 
 /// `Vec<T>` of integers as `"z:"` + base64 of the deflate-compressed
 /// little-endian bytes. Plain base64 (no prefix) is accepted when loading.
@@ -132,10 +258,7 @@ pub mod blob {
 
     pub fn serialize<S: Serializer, T: BlobElem>(v: &[T], s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::Error;
-        let mut bytes = Vec::with_capacity(v.len() * T::SIZE);
-        for &x in v {
-            x.write_le(&mut bytes);
-        }
+        let bytes = T::bytes_of(v);
         let mut z = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
         z.write_all(&bytes).map_err(S::Error::custom)?;
         let packed = z.finish().map_err(S::Error::custom)?;
@@ -160,7 +283,7 @@ pub mod blob {
                 "blob length is not a multiple of the element size",
             ));
         }
-        Ok(bytes.chunks(T::SIZE).map(T::read_le).collect())
+        Ok(T::from_bytes(bytes))
     }
 }
 
@@ -204,6 +327,27 @@ pub mod blob_inline {
         let len = v.len();
         v.try_into()
             .map_err(|_| D::Error::invalid_length(len, &"fixed-size array"))
+    }
+}
+
+/// `Option<Vec<T>>` of integers, encoded like [`blob`], or null.
+pub mod blob_option {
+    use super::*;
+
+    pub fn serialize<S: Serializer, T: BlobElem>(
+        v: &Option<Vec<T>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(v) => blob::serialize(v, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>, T: BlobElem>(
+        d: D,
+    ) -> Result<Option<Vec<T>>, D::Error> {
+        Ok(Option::<Blob<T>>::deserialize(d)?.map(|blob| blob.0))
     }
 }
 

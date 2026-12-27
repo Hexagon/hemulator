@@ -531,7 +531,7 @@ hemu --slot1 custom.bin --slot2 boot.img # Using --slot1 (equivalent)
 
 Save states are stored in `/saves/<rom_hash>/state<slot>.json` relative to the executable:
 - **5 slots per game**: Ctrl+1-5 to save, Ctrl+Shift+1-5 to load
-- **ROM hash-based organization**: Each ROM's states are in a separate directory
+- **ROM hash-based organization**: Each ROM's states are in a separate directory. A PC has `pc-<hash of the project path>`, or of its first disk without a project
 - **One file per slot**: JSON, written with `storage::write_atomic`
 - **Automatic directory creation**: Save directories are created as needed
 - **Instant persistence**: States are written immediately to disk

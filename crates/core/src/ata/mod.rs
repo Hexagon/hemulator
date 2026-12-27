@@ -61,7 +61,7 @@ const COMMAND_NS: u64 = 20_000;
 const SECTOR_NS: u64 = 40_000;
 
 /// Shape of a hard disk
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DiskGeometry {
     pub cylinders: u16,
     pub heads: u8,
@@ -78,7 +78,7 @@ pub trait AtaHost {
 }
 
 /// What is connected
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 enum Kind {
     #[default]
     None,
@@ -87,7 +87,7 @@ enum Kind {
 }
 
 /// What happens after a delay, or when the buffer is used up
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 enum Work {
     #[default]
     None,
@@ -105,7 +105,7 @@ enum Work {
     PacketWrite,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 struct Drive {
     kind: Kind,
     status: u8,
@@ -145,7 +145,7 @@ struct Drive {
 }
 
 /// Two drives and their registers
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct AtaChannel {
     drives: [Drive; 2],
     selected: usize,

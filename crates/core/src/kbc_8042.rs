@@ -114,7 +114,7 @@ const SET_3_MENU: u8 = 0x8D;
 const SET_3_PAUSE: u8 = 0x62;
 
 /// What a key sends in set 3
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct KeyType {
     repeats: bool,
     /// Sends F0h and its code when it is released
@@ -190,10 +190,20 @@ pub trait Ps2AuxDevice: Send {
     fn buttons(&mut self, _left: bool, _right: bool, _middle: bool) {}
     /// Steps of the wheel, positive towards the user
     fn wheel(&mut self, _steps: i32) {}
+
+    /// Everything that a save state needs of the device
+    fn save_state(&self) -> serde_json::Value {
+        serde_json::Value::Null
+    }
+
+    /// Take over what [`Self::save_state`] of a device of the same kind gave
+    fn load_state(&mut self, _state: &serde_json::Value) -> Result<(), serde_json::Error> {
+        Ok(())
+    }
 }
 
 /// Pending multi-byte keyboard command
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum KbdPending {
     None,
     Leds,
@@ -204,7 +214,7 @@ enum KbdPending {
 }
 
 /// MF-II keyboard as seen through the controller
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ps2Keyboard {
     /// Bytes waiting to be sent to the controller, in the chosen set
     out: VecDeque<u8>,
@@ -472,7 +482,7 @@ impl Ps2Keyboard {
 }
 
 /// Source of the byte in the output buffer
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum OutSource {
     Controller,
     Keyboard,
@@ -480,7 +490,7 @@ enum OutSource {
 }
 
 /// Command waiting for its data byte on port 0x60
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum PendingCommand {
     None,
     WriteRam(u8),
@@ -491,6 +501,7 @@ enum PendingCommand {
 }
 
 /// Intel 8042 keyboard controller
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Kbc8042 {
     /// Controller RAM (32 bytes, byte 0 is the command byte)
     ram: [u8; 32],
@@ -515,7 +526,9 @@ pub struct Kbc8042 {
     timeout: bool,
     /// Attached keyboard
     pub keyboard: Ps2Keyboard,
-    /// Optional auxiliary device
+    /// Optional auxiliary device. Its state is saved through
+    /// [`Kbc8042::aux_state`].
+    #[serde(skip)]
     aux: Option<Box<dyn Ps2AuxDevice>>,
     /// Time until the keyboard or aux device can send its next byte
     device_holdoff_ns: u64,
@@ -589,6 +602,14 @@ impl Kbc8042 {
         self.aux = Some(device);
     }
 
+    /// Give the device on the auxiliary port its state from a save state
+    pub fn load_aux_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
+        match &mut self.aux {
+            Some(aux) => aux.load_state(state),
+            None => Ok(()),
+        }
+    }
+
     /// Remove the device from the auxiliary port
     pub fn detach_aux(&mut self) {
         self.aux = None;
@@ -596,6 +617,15 @@ impl Kbc8042 {
 
     pub fn aux_mut(&mut self) -> Option<&mut (dyn Ps2AuxDevice + 'static)> {
         self.aux.as_deref_mut()
+    }
+
+    /// State of the auxiliary device for a save state. The device itself is
+    /// not part of the saved controller: attach it, then give it its state
+    /// with [`Ps2AuxDevice::load_state`].
+    pub fn aux_state(&self) -> serde_json::Value {
+        self.aux
+            .as_ref()
+            .map_or(serde_json::Value::Null, |aux| aux.save_state())
     }
 
     /// Whether an auxiliary device is attached

@@ -13,7 +13,7 @@ use emu_core::serial_mouse::{SerialMouse, SerialMouseModel};
 use emu_core::uart_8250::{SerialDevice, Uart8250, UartModel};
 
 /// Device plugged into a serial port
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub enum SerialAttachment {
     /// Nothing connected (the receive line stays idle)
     None,
@@ -34,7 +34,7 @@ impl SerialAttachment {
 }
 
 /// One COM port: UART, base address, IRQ and attached device
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct SerialPort {
     pub uart: Uart8250,
     pub base: u16,

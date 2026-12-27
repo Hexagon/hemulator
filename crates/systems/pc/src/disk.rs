@@ -144,6 +144,7 @@ pub struct DiskRequest {
 }
 
 /// Disk controller state
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct DiskController {
     /// Last operation status
     status: u8,

@@ -58,6 +58,67 @@ impl DiskStorage for Vec<u8> {
     }
 }
 
+/// A number that is the same for the same bytes, and almost surely another for
+/// others. For noticing that something has changed, not against forgery.
+pub fn content_hash(data: &[u8]) -> u64 {
+    const KEYS: [u64; 3] = [
+        0x2D35_8DCC_AA6C_78A5,
+        0x8BB8_4B93_962E_ACC9,
+        0x4B33_A62E_D433_D4A3,
+    ];
+    fn mix(a: u64, b: u64) -> u64 {
+        let product = u128::from(a) * u128::from(b);
+        product as u64 ^ (product >> 64) as u64
+    }
+    fn step(hash: u64, part: &[u8; 16]) -> u64 {
+        let (a, b) = part.split_at(8);
+        let word = |bytes: &[u8]| u64::from_le_bytes(bytes.try_into().expect("eight bytes"));
+        mix(word(a) ^ KEYS[1], word(b) ^ hash)
+    }
+    let (parts, rest) = data.as_chunks::<16>();
+    let mut hash = KEYS[0] ^ data.len() as u64;
+    for part in parts {
+        hash = step(hash, part);
+    }
+    if !rest.is_empty() {
+        let mut last = [0; 16];
+        last[..rest.len()].copy_from_slice(rest);
+        hash = step(hash, &last);
+    }
+    mix(hash, KEYS[2])
+}
+
+/// What a disk held at some moment, to see later if it still holds the same:
+/// its size and a [`content_hash`] of each piece of [`DiskPrint::PIECE`] bytes
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DiskPrint {
+    pub size: u64,
+    #[serde(with = "crate::serde_state::blob")]
+    pub pieces: Vec<u64>,
+}
+
+impl DiskPrint {
+    pub const PIECE: usize = 0x1_0000;
+
+    /// Of a disk in memory
+    pub fn of(image: &[u8]) -> Self {
+        Self {
+            size: image.len() as u64,
+            pieces: image.chunks(Self::PIECE).map(content_hash).collect(),
+        }
+    }
+
+    /// How many pieces are not as in `other`. `None` if that has another
+    /// size.
+    pub fn changed_pieces(&self, other: &DiskPrint) -> Option<usize> {
+        let same_size = other.size == self.size && other.pieces.len() == self.pieces.len();
+        same_size.then(|| {
+            let pairs = self.pieces.iter().zip(&other.pieces);
+            pairs.filter(|(a, b)| a != b).count()
+        })
+    }
+}
+
 /// Unit in which changes are kept
 const BLOCK: usize = 0x1_0000;
 

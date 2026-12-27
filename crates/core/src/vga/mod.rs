@@ -108,6 +108,7 @@ pub struct Vga {
     model: Model,
     /// Display memory: a byte of every plane, then the next byte of every
     /// plane and so on
+    #[serde(with = "crate::serde_state::blob")]
     memory: Vec<u8>,
     /// Latches loaded by every CPU read
     latch: Cell<[u8; 4]>,
@@ -156,16 +157,15 @@ pub struct Vga {
     #[serde(default)]
     gd: Option<Box<Gd5446>>,
     /// The picture being drawn, and the last complete one
-    #[serde(skip)]
     drawing: Picture,
-    #[serde(skip)]
     shown: Picture,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Picture {
     width: usize,
     height: usize,
+    #[serde(with = "crate::serde_state::blob")]
     pixels: Vec<u32>,
 }
 

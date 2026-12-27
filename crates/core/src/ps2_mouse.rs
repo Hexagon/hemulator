@@ -149,6 +149,15 @@ impl Ps2Mouse {
 }
 
 impl Ps2AuxDevice for Ps2Mouse {
+    fn save_state(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
+    fn load_state(&mut self, state: &serde_json::Value) -> Result<(), serde_json::Error> {
+        *self = Self::deserialize(state)?;
+        Ok(())
+    }
+
     fn write(&mut self, byte: u8) {
         self.out.clear();
         if self.is_wrapping && !matches!(byte, 0xEC | 0xFF) {

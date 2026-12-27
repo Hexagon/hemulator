@@ -75,7 +75,7 @@ const TRANSMIT_OK: u8 = 0x01;
 /// Pages that the longest frame takes with its header
 const LONGEST_PAGES: u16 = 6;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Dp8390 {
     command: u8,
     /// First page of the receive ring, and the page after its last
@@ -105,7 +105,7 @@ pub struct Dp8390 {
 }
 
 /// What a chip that contains a DP8390 adds to the registers
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Variant {
     /// Read in place of the remote byte count, page 0, registers 0Ah and 0Bh
     id: [u8; 2],

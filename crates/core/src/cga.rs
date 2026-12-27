@@ -64,7 +64,7 @@ pub const COLORS: [u32; 16] = [
 ];
 
 /// The programmable registers of the 6845
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Crtc {
     index: u8,
     registers: [u8; 18],
@@ -128,7 +128,7 @@ impl Crtc {
 }
 
 /// Where the 6845 is in the picture it generates
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct Position {
     /// Dots since the start of the line
     dot: u32,
@@ -146,21 +146,25 @@ struct Position {
 }
 
 /// The adapter with its memory
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Cga {
     crtc: Crtc,
     mode: u8,
     color: u8,
+    #[serde(with = "crate::serde_state::blob")]
     memory: Vec<u8>,
     /// Character generator: 8 lines for each of the 256 characters
+    #[serde(with = "crate::serde_state::blob")]
     font: Vec<u8>,
     at: Position,
     /// Part of a dot, in 1/[`NS_PER_100_MS`]
     dot_fraction: u64,
     frames: u32,
     /// The picture being made, as color numbers
+    #[serde(with = "crate::serde_state::blob")]
     drawing: Vec<u8>,
     /// The last complete one
+    #[serde(with = "crate::serde_state::blob")]
     shown: Vec<u8>,
 }
 

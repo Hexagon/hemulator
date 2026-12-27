@@ -11,7 +11,7 @@ pub const PAGE_SIZE: usize = 4096;
 const PIECE_SHIFT: usize = 6;
 
 /// Marks for a RAM array, by offset in the array
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CodeWatch {
     /// Per page: which 64-byte pieces hold decoded instructions
     pieces: Vec<u64>,
@@ -20,6 +20,11 @@ pub struct CodeWatch {
 }
 
 impl CodeWatch {
+    /// Whether it watches as much memory as `other`
+    pub fn has_size_of(&self, other: &CodeWatch) -> bool {
+        self.pieces.len() == other.pieces.len()
+    }
+
     /// For `size` bytes of RAM
     pub fn new(size: usize) -> Self {
         Self {

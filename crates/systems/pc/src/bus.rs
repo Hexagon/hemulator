@@ -26,7 +26,7 @@ use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
 use emu_core::cpu_8086::{CpuModel, Memory8086};
-use emu_core::disk_storage::{DiskFile, DiskImage, DiskStorage};
+use emu_core::disk_storage::{content_hash, DiskFile, DiskImage, DiskPrint, DiskStorage};
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
@@ -114,7 +114,7 @@ fn mark_changed(changes: &mut MediaChanges, image: &DiskImage, written: Range<u6
 }
 
 /// The video adapter of the machine
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum VideoAdapterType {
     /// Color Graphics Adapter
     #[default]
@@ -167,7 +167,7 @@ impl VideoAdapterType {
 }
 
 /// The sound card of the machine
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum SoundCardType {
     /// Only the speaker
     #[default]
@@ -200,7 +200,7 @@ impl emu_core::options::OptionValue for SoundCardType {
 }
 
 /// How the mouse is connected
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum MouseType {
     /// Microsoft serial mouse on COM1
     #[default]
@@ -232,7 +232,7 @@ impl emu_core::options::OptionValue for MouseType {
 }
 
 /// The modem on COM2
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ModemType {
     #[default]
     None,
@@ -253,7 +253,7 @@ impl ModemType {
 }
 
 /// The 3D card beside the video adapter. It needs a machine with PCI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AcceleratorType {
     #[default]
     None,
@@ -303,41 +303,54 @@ impl emu_core::options::OptionValue for AcceleratorType {
 const EXTENDED_RAM: usize = 0xA0000;
 
 /// PC memory bus
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct PcBus {
     /// Conventional memory, and from [`EXTENDED_RAM`] the memory above 1 MB
+    #[serde(with = "emu_core::serde_state::blob")]
     ram: Vec<u8>,
     /// Size of the conventional memory (640 KB at most)
     conventional_size: usize,
     /// Which RAM the CPU has decoded instructions from
     code_watch: CodeWatch,
     /// Video RAM (128KB)
+    #[serde(with = "emu_core::serde_state::blob")]
     vram: Vec<u8>,
     /// ROM area (256KB) - includes BIOS
+    #[serde(skip)]
     pub(crate) rom: Vec<u8>,
     /// Loaded executable data (deprecated, kept for backward compatibility)
+    #[serde(skip)]
     executable: Option<Vec<u8>>,
     /// Keyboard controller
     pub keyboard: Keyboard,
     /// Floppy A disk image
+    #[serde(skip)]
     floppy_a: Option<Vec<u8>>,
     /// Floppy B disk image
+    #[serde(skip)]
     floppy_b: Option<Vec<u8>>,
     /// Diskette change line per floppy drive as seen by the INT 13h BIOS
     /// (set on insert/eject, cleared once AH=16h has reported it)
     floppy_changed: [bool; 2],
     /// Media written since mount/last save: [A:, B:, first and second hard disk]
+    #[serde(skip)]
     media_changes: [MediaChanges; 4],
     /// Images of the two hard disks
+    #[serde(skip)]
     hard_drives: [Option<DiskImage>; 2],
     /// The folder of the host that the second hard disk has the files of
+    #[serde(skip)]
     shared_folder: Option<SharedFolder>,
     /// What happened in the folder while the PC restarted
+    #[serde(skip)]
     folder_report: SyncReport,
     /// Counts the writes to each hard disk
+    #[serde(skip)]
     hard_drive_writes: [u64; 2],
     /// Disk controller
     disk_controller: DiskController,
     /// Boot priority order
+    #[serde(skip)]
     boot_priority: BootPriority,
     /// Flag to track if boot sector has been loaded
     boot_sector_loaded: bool,
@@ -346,6 +359,7 @@ pub struct PcBus {
     /// How the PC started, if it was from a CD
     cd_started: Option<CdBoot>,
     /// Floppy image on the CD that is drive A: for the BIOS
+    #[serde(with = "emu_core::serde_state::blob_option")]
     cd_floppy: Option<Vec<u8>>,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
@@ -383,8 +397,10 @@ pub struct PcBus {
     pub serial: [SerialPort; 2],
     modem: ModemType,
     /// Settings of the internet provider that answers the modem
+    #[serde(skip)]
     internet: SharedSettings,
     /// What the user has chosen about the network
+    #[serde(skip)]
     pub(crate) network: NetworkSettings,
     /// The network card, if there is one
     pub(crate) network_card: Option<Box<Ne2000>>,
@@ -457,6 +473,17 @@ pub struct PcBus {
     /// Clock cycles of the processor that no device has been told of yet
     /// ([`Self::add_cycles`])
     unsettled_cycles: u32,
+}
+
+/// A number that tells one disc from another: from how long it is, its tracks
+/// and the sector that names a data disc
+fn disc_number(disc: &Disc) -> u64 {
+    let mut facts = disc.leadout().to_le_bytes().to_vec();
+    for track in disc.tracks() {
+        facts.extend(track.start.to_le_bytes());
+    }
+    facts.extend(disc.read_data(16).unwrap_or_default());
+    content_hash(&facts)
 }
 
 /// How the IDE drive itself describes a hard disk. It has at most 16 heads; the
@@ -1418,6 +1445,99 @@ impl PcBus {
         } else {
             0xFF
         }
+    }
+
+    /// What is in the drives, for a save state
+    pub(crate) fn media_prints(&self) -> crate::state::Media {
+        let floppy = |image: Option<&[u8]>| image.map(content_hash);
+        let hard_disk = |index: usize| {
+            let image = self.hard_drives[index].as_ref()?.as_slice()?;
+            Some(DiskPrint::of(image))
+        };
+        crate::state::Media {
+            floppies: [floppy(self.floppy_a()), floppy(self.floppy_b())],
+            hard_disks: [hard_disk(0), hard_disk(1)],
+            disc: self.cd_drive().disc().map(disc_number),
+        }
+    }
+
+    /// Make the machine of a save state ready to take the place of `running`:
+    /// what is not saved because it is made from the settings. `aux` is the
+    /// state of the mouse on the keyboard controller.
+    pub(crate) fn prepare_loaded(
+        &mut self,
+        running: &PcBus,
+        aux: &serde_json::Value,
+    ) -> Result<(), String> {
+        let same = self.ram.len() == running.ram.len()
+            && self.code_watch.has_size_of(&running.code_watch)
+            && self.vram.len() == running.vram.len()
+            && self.sound.is_some() == running.sound.is_some()
+            && self.voodoo.as_ref().map(|card| card.model())
+                == running.voodoo.as_ref().map(|card| card.model())
+            && self.network_card.is_some() == running.network_card.is_some()
+            && self.pci.is_some() == running.pci.is_some()
+            && self.serial.iter().zip(&running.serial).all(|(a, b)| {
+                std::mem::discriminant(&a.device) == std::mem::discriminant(&b.device)
+            });
+        if !same {
+            return Err("it is of another machine".into());
+        }
+        if running.kbc.has_aux() {
+            self.kbc.attach_aux(Box::new(Ps2Mouse::new()));
+            self.kbc.load_aux_state(aux).map_err(|e| e.to_string())?;
+        }
+        if let Some(sound) = &mut self.sound {
+            sound.restore_synth(sound_bank::synth().font().clone());
+        }
+        Ok(())
+    }
+
+    /// Give the machine of a save state what belongs to the host, from the
+    /// machine that it replaces: the ROM, the media, the settings of the user
+    /// and new connections to the world. `saved` is what was in the drives
+    /// when the state was saved and `now` what is in them; a floppy disk or a
+    /// disc that is another one has been changed, as far as the machine can
+    /// tell.
+    pub(crate) fn take_host_parts(
+        &mut self,
+        running: &mut PcBus,
+        saved: &crate::state::Media,
+        now: &crate::state::Media,
+    ) {
+        self.rom = std::mem::take(&mut running.rom);
+        self.executable = running.executable.take();
+        self.floppy_a = running.floppy_a.take();
+        self.floppy_b = running.floppy_b.take();
+        self.hard_drives = std::mem::take(&mut running.hard_drives);
+        self.shared_folder = running.shared_folder.take();
+        self.folder_report = std::mem::take(&mut running.folder_report);
+        self.hard_drive_writes = running.hard_drive_writes;
+        self.media_changes = std::mem::take(&mut running.media_changes);
+        self.boot_priority = running.boot_priority;
+        for drive in 0..2 {
+            if now.floppies[drive] != saved.floppies[drive] {
+                self.fdc.media_changed(drive as u8);
+                self.deleted_sectors[drive].clear();
+                self.floppy_changed[drive] = true;
+            }
+        }
+        let disc = running.cd_drive_mut().remove_disc();
+        if now.disc == saved.disc {
+            self.cd_drive_mut().put_back(disc);
+        } else {
+            self.cd_drive_mut().set_disc(disc);
+        }
+
+        self.internet = running.internet.clone();
+        for port in &mut self.serial {
+            if let Some(modem) = port.modem_mut() {
+                // The call that the state was saved in cannot go on
+                modem.plug_in(Box::new(Provider::new(self.internet.clone())));
+            }
+        }
+        self.network = running.network.clone();
+        self.connect_network(self.network.connection);
     }
 
     /// Move the inserted media, their unsaved-change flags and the boot
