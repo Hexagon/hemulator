@@ -367,7 +367,8 @@ fn questions_about_names_reach_the_name_server_unchanged() {
     let question = query("_service._tcp.example.org", 16);
     let from = (Router::GUEST, 3000);
     guest.send_ip(&udp_packet(from, (Router::ADDRESS, 53), &question));
-    guest.run_until(1000, |_| over_udp.peek_from(&mut [0; 1]).is_ok());
+    // The whole datagram has to fit: Windows refuses to look at a part of one
+    guest.run_until(1000, |_| over_udp.peek_from(&mut [0; 5000]).is_ok());
     let mut buffer = [0; 600];
     let (length, back) = over_udp.recv_from(&mut buffer).unwrap();
     assert_eq!(buffer[..length], question[..]);
@@ -418,7 +419,7 @@ fn udp_passes_also_in_fragments() {
     for part in &parts {
         guest.send_ip(part);
     }
-    guest.run_until(1000, |_| server.peek_from(&mut [0; 1]).is_ok());
+    guest.run_until(1000, |_| server.peek_from(&mut [0; 5000]).is_ok());
     let mut buffer = vec![0; 5000];
     let (length, back) = server.recv_from(&mut buffer).unwrap();
     assert_eq!(buffer[..length], content[..]);
