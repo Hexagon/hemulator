@@ -18,7 +18,7 @@ use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::vga::gd5446;
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
-const ISA_BRIDGE: u8 = function_number(7, 0);
+pub const ISA_BRIDGE: u8 = function_number(7, 0);
 const IDE: u8 = function_number(7, 1);
 pub const DISPLAY: u8 = function_number(8, 0);
 pub const ACCELERATOR: u8 = function_number(9, 0);
@@ -28,6 +28,11 @@ const DISPLAY_ADDRESS: u32 = 0xE000_0000;
 
 /// Same for the 3D card
 const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
+
+/// Devices on the bus that can have an interrupt: the display and three slots
+pub const IRQ_SLOTS: [u8; 4] = [8, 9, 10, 11];
+/// The interrupts that they can have: IRQ 9, 10 and 11, as a set of bits
+pub const PCI_IRQS: u16 = 0x0E00;
 
 const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
@@ -84,6 +89,8 @@ pub fn devices(video: VideoAdapterType, accelerator: Option<Function>) -> PciBus
 const UNSUPPORTED: u8 = 0x81;
 const NOT_FOUND: u8 = 0x86;
 const BAD_REGISTER: u8 = 0x87;
+const SET_FAILED: u8 = 0x88;
+const BUFFER_TOO_SMALL: u8 = 0x89;
 
 impl PcCpu {
     /// INT 1Ah AH=B1h. The carry flag tells whether the function failed; so it
@@ -101,8 +108,10 @@ impl PcCpu {
         let index = self.cpu.si as usize & 0xFFFF;
         let id = (self.cpu.cx & 0xFFFF) << 16 | self.cpu.dx & 0xFFFF;
         let class = self.cpu.cx & 0xFF_FFFF;
+        let is_protected = self.cpu.in_protected_mode() && !self.cpu.in_v86_mode();
         let bus: &mut PcBus = &mut self.cpu.memory;
         bus.refresh_pci();
+        let modern = bus.hardware().modern_bios;
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
@@ -141,6 +150,42 @@ impl PcCpu {
                     }
                 }
                 self.cpu.cx = u32::from_le_bytes(bytes);
+            }
+            // Special cycle, which no device listens to
+            0x06 if modern => {}
+            0x0E if modern && !is_protected => {
+                // ES:DI = size of the buffer and a far pointer to it. The answer is
+                // the slots of the routing table.
+                let table = crate::bios_tables::routing_entries();
+                let at = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
+                let word = |at| u16::from_le_bytes([self.mem_read(at), self.mem_read(at + 1)]);
+                let space = word(at) as usize;
+                let buffer = ((word(at + 4) as u32) << 4) + word(at + 2) as u32;
+                for (i, byte) in (table.len() as u16).to_le_bytes().into_iter().enumerate() {
+                    self.mem_write(at + i as u32, byte);
+                }
+                if space < table.len() {
+                    return Err(BUFFER_TOO_SMALL);
+                }
+                for (address, byte) in (buffer..).zip(table) {
+                    self.mem_write(address, byte);
+                }
+                // No interrupt is for PCI alone.
+                self.cpu.bx &= 0xFFFF_0000;
+            }
+            0x0F if modern => {
+                // CL = pin (0Ah for A), CH = interrupt, BL = device
+                let [pin, irq, ..] = self.cpu.cx.to_le_bytes();
+                let device = self.cpu.bx as u8 >> 3;
+                let slot = IRQ_SLOTS.iter().position(|&slot| slot == device);
+                let (Some(slot), 0x0A..=0x0D) = (slot, pin) else {
+                    return Err(SET_FAILED);
+                };
+                if irq > 15 || PCI_IRQS & 1 << irq == 0 {
+                    return Err(SET_FAILED);
+                }
+                let register = 0x60 + (pin - 0x0A + slot as u8) % 4;
+                pci.write_config(0, ISA_BRIDGE, register, irq);
             }
             _ => return Err(UNSUPPORTED),
         }

@@ -58,6 +58,10 @@ pub struct Hardware {
     pub bios_extensions: bool,
     /// Model and submodel in the BIOS
     pub model: [u8; 2],
+    /// The BIOS of a machine from the late 1990s: it keeps its data area out of the
+    /// memory for programs, and has power management and the tables that newer
+    /// systems look for.
+    pub modern_bios: bool,
 }
 
 const PC_XT: u8 = 0xFE;
@@ -73,6 +77,8 @@ impl Hardware {
             0x62 | 0x63 => !self.at_chips,
             0x64 | 0x70 | 0x71 | 0xA0 | 0xA1 | 0xC0..=0xDF | 0xF0 | 0xF1 => self.at_chips,
             0x92 => self.port_92,
+            // Management interrupt of the chipset
+            0xB2 | 0xB3 => self.modern_bios,
             0x4D0 | 0x4D1 | 0xCF8..=0xCFF => self.pci,
             _ => true,
         }
@@ -108,6 +114,7 @@ impl MachineType {
             bios_extensions: true,
             // As the AT with 512 KB of 1985, which AT compatible machines give
             model: [PC_AT, 0x01],
+            modern_bios: true,
         };
         match self {
             Self::Unrestricted => Hardware {
@@ -117,6 +124,7 @@ impl MachineType {
                     CpuModel::Intel80286 => [PC_AT, 0],
                     _ => [PS2_MODEL_80, 0],
                 },
+                modern_bios: false,
                 ..pci_board
             },
             Self::Xt => Hardware {
@@ -125,11 +133,13 @@ impl MachineType {
                 pci: false,
                 bios_extensions: false,
                 model: [PC_XT, 0],
+                modern_bios: false,
             },
             Self::At => Hardware {
                 port_92: false,
                 pci: false,
                 bios_extensions: false,
+                modern_bios: false,
                 ..pci_board
             },
             Self::Pci486 | Self::PciPentium => pci_board,
@@ -214,6 +224,7 @@ mod tests {
                 pci,
                 bios_extensions: true,
                 model: [model, 0],
+                modern_bios: false,
             };
             assert_eq!(hardware, before, "{cpu:?}");
         }

@@ -89,13 +89,15 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 |---|---|---|---|---|
 | **XT** | 8086 to 80188 | up to 640 KB | CGA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
 | **AT** | 80286, 80386 | 512 KB to 16 MB | CGA to VGA | Clock, IDE controller |
-| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs |
+| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off |
 | **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
 | **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
 
 - The other lists only show what fits. When you change the type, a part that does not fit is replaced by the nearest one that does
 - **Unrestricted** is how the PC was before there were machine types. Projects from then open with it, and nothing in them changes. Keep it for a PC with an installed system: with another type, Windows can ask for new drivers
 - With a BIOS of your own, the type only decides the hardware
+- Systems from the late 1990s and later, such as Linux, need one of the types with PCI. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
+- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that
 
 ### Processor
 
@@ -230,11 +232,12 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: no network adapter, only the modem. Its provider has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
-- **Disks**: the IDE controller has no DMA. Existing hard disk images work up to about 500 MB, and those made by Hemulator up to 2 GB
+- **Disks**: the IDE controller has no DMA. New hard disks can have up to 2 GB
 - **Ports**: no parallel port, light pen or PS/2 mouse
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
+- **Power management**: APM only, no ACPI, and no standby
 - **Timing** is not cycle-accurate
 
 For technical details, see [crates/systems/pc/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md).

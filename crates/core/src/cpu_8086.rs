@@ -679,6 +679,12 @@ impl<M: Memory8086> Cpu8086<M> {
         self.halted_by_hlt = false;
     }
 
+    /// Let time pass in which the CPU executes nothing, because of HLT or a slow
+    /// device. The time stamp counter runs all the same.
+    pub fn idle(&mut self, cycles: u32) {
+        self.tsc = self.tsc.wrapping_add(cycles as u64);
+    }
+
     /// Check if the CPU is halted by a HLT instruction and waiting for an interrupt
     pub fn is_halted_by_hlt(&self) -> bool {
         self.halted && self.halted_by_hlt

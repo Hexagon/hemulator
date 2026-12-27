@@ -274,7 +274,7 @@ DX is the port (0 = COM1).
 |---------|----------|-------|---------|
 | 24h | A20 gate | AL = 0 off, 1 on, 2 status, 3 support | |
 | 4Fh | Keyboard intercept, called by INT 09h | AL = scan code, CF set | CF clear = ignore the key |
-| 53h | Power management (APM) | AL = subfunction (00h = check, BX = 0) | 5300h: AH/AL = version, BX = "PM" |
+| 53h | Power management (APM) | AL = subfunction: 00h check, 01h-03h connect (real mode, 16 or 32 bits), 04h disconnect, 05h idle, 07h set the power state (BX = 1, CX = 3: off), 0Ah battery, 0Bh event, 0Eh version of the driver | 5300h: AH/AL = version, BX = "PM" |
 | 83h | Set a flag after a time | AL = 0 start, 1 cancel; CX:DX = microseconds, ES:BX = byte that gets bit 7 set | |
 | 84h | Joystick | DX = 0 buttons, 1 positions | AL bits 4-7 = buttons; AX, BX = first stick, CX, DX = second |
 | 85h | SysRq key, called by INT 09h | AL = 0 pressed, 1 released | |
@@ -291,7 +291,7 @@ DX is the port (0 = COM1).
 
 An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 2 = reserved).
 
-**Hemulator**: 24h, 4Fh, 84h, 87h, 88h, C0h, E801h and E820h. 86h returns at once, without waiting. E820h needs a 386 or later. The machine type XT has none of them, and AT not E801h and E820h: they answer AH = 86h with CF set. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
+**Hemulator**: 24h, 4Fh, 84h, 86h, 87h, 88h, C0h, E801h and E820h. The machine types with PCI also have 53h (APM 1.2) and C1h. E820h needs a 386 or later. The machine type XT has none of them, and AT not E801h and E820h: they answer AH = 86h with CF set. There is no PS/2 mouse; the emulated mouse is a serial one on COM1.
 
 ## INT 16h - Keyboard
 
@@ -342,11 +342,11 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 | 04h / 05h | Get / set the date | CH = century, CL = year, DH = month, DL = day (BCD) | The same registers |
 | 06h | Set the alarm, which calls INT 4Ah every day | CH, CL, DH (BCD) | CF set if there is one already |
 | 07h | Remove the alarm | | |
-| B1h | PCI BIOS | AL = 01h check, 02h find a device, 03h find a class, 08h-0Ah read, 0Bh-0Dh write configuration | 01h: EDX = "PCI ", BX = version |
+| B1h | PCI BIOS | AL = 01h check, 02h find a device, 03h find a class, 06h start a special cycle, 08h-0Ah read, 0Bh-0Dh write configuration, 0Eh interrupt routing, 0Fh choose an interrupt | 01h: EDX = "PCI ", BX = version |
 
 A day has 1,573,040 (1800B0h) ticks.
 
-**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on machines with PCI. Others answer that there is no PCI bus. The machine type XT has only 00h and 01h, and returns from the rest with nothing changed.
+**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on machines with PCI. The machine types with PCI also have 06h, 0Eh and 0Fh. Others answer that there is no PCI bus. The machine type XT has only 00h and 01h, and returns from the rest with nothing changed.
 
 ## INT 20h-2Fh - DOS
 

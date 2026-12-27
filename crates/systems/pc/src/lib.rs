@@ -5,9 +5,11 @@
 
 #![allow(clippy::upper_case_acronyms)]
 
+mod apm; // Advanced Power Management (INT 15h AH=53h)
 mod bios;
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
+mod bios_tables; // Tables in the ROM for newer systems, and entries for protected mode
 mod bus;
 mod cd_boot; // Starting from a CD-ROM
 mod cga_bios; // Video modes of the CGA
@@ -182,6 +184,24 @@ impl PcSystem {
         Self::with_machine(machine, cpu_model, memory_kb, video_adapter)
     }
 
+    fn built_in_bios(hardware: &machine::Hardware, cpu: CpuModel, memory_kb: u32) -> Vec<u8> {
+        let mut bios = generate_minimal_bios(hardware);
+        bios_tables::write(&mut bios, hardware, cpu, memory_kb);
+        if hardware.modern_bios {
+            // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
+            let mut rom = bios_tables::video_rom();
+            rom.resize(0x4_0000 - bios.len(), 0xFF);
+            rom.append(&mut bios);
+            return rom;
+        }
+        bios
+    }
+
+    /// Whether the operating system turned the machine off. A reset turns it on.
+    pub fn is_off(&self) -> bool {
+        self.cpu.bus().is_off()
+    }
+
     /// Create a new PC system of a certain type. The parts have to fit it.
     pub fn with_machine(
         machine: MachineType,
@@ -194,7 +214,7 @@ impl PcSystem {
         bus.set_video_adapter_type(video_adapter);
 
         // The BIOS of this motherboard
-        let bios = generate_minimal_bios(&machine.hardware(cpu_model));
+        let bios = Self::built_in_bios(&machine.hardware(cpu_model), cpu_model, memory_kb);
         bus.load_bios(&bios);
 
         // Write BIOS POST screen to video RAM with actual CPU model and memory
@@ -887,6 +907,13 @@ impl System for PcSystem {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
+        if self.is_off() {
+            let mut frame = self.frame();
+            frame.pixels.fill(0xFF00_0000);
+            self.cpu.bus_mut().pit.start_frame();
+            return Ok(frame);
+        }
+
         // Calculate cycles per frame based on CPU speed
         let cpu_speed_mhz = self.cpu_speed_mhz();
         let cycles_per_frame = ((cpu_speed_mhz * 1_000_000.0) / FRAME_RATE_HZ) as u32;
@@ -990,7 +1017,7 @@ impl System for PcSystem {
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
-        while cycles_this_frame < cycles_per_frame {
+        while cycles_this_frame < cycles_per_frame && !self.is_off() {
             // If CPU is halted (e.g., INT 16h AH=00h waiting for keyboard input),
             // break out of the loop to allow GUI to process keyboard events
             if self.cpu.is_halted() {
@@ -1002,6 +1029,7 @@ impl System for PcSystem {
                 // (e.g. DOS waiting for input) hangs the machine.
                 cycles_this_frame += batch;
                 self.cycles += batch as u64;
+                self.cpu.idle(batch);
                 self.cpu.bus_mut().tick(batch, cpu_hz);
                 self.cpu.service_interrupts();
                 continue;
@@ -1028,7 +1056,9 @@ impl System for PcSystem {
             if cycles == 0 {
                 cycles = self.cpu.step();
             }
-            cycles += self.cpu.bus_mut().take_wait_cycles(cpu_hz);
+            let wait_cycles = self.cpu.bus_mut().take_wait_cycles(cpu_hz);
+            self.cpu.idle(wait_cycles);
+            cycles += wait_cycles;
             cycles_this_frame += cycles;
             self.cycles += cycles as u64;
 
@@ -1351,7 +1381,8 @@ impl System for PcSystem {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "BIOS" => {
-                let bios = generate_minimal_bios(self.cpu.bus().hardware());
+                let hardware = self.cpu.bus().hardware();
+                let bios = Self::built_in_bios(hardware, self.cpu_model(), self.memory_kb());
                 self.cpu.bus_mut().load_bios(&bios);
                 self.custom_bios = None;
                 Ok(())

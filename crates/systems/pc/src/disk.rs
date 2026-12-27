@@ -2,6 +2,7 @@
 //!
 //! Provides INT 13h disk I/O services for floppy and hard drives
 
+use crate::disk_image::translated_geometry;
 use emu_core::floppy::floppy_geometry;
 use emu_core::logging::{log, LogCategory, LogLevel};
 
@@ -34,9 +35,10 @@ fn parse_bpb(disk_image: &[u8]) -> Option<(u8, u8)> {
 ///
 /// Floppies: see [`floppy_geometry`].
 /// Hard disks: a FAT boot sector at LBA 0 ("superfloppy" image), else the
-/// end CHS of the partition table entries (how FDISK left the disk), else a
-/// translated geometry of 16 heads and 63 sectors per track (the usual BIOS
-/// choice for blank disks). Cylinders follow from the image size.
+/// geometry of the partition table (how FDISK left the disk), else 63 sectors per
+/// track and as many heads as it takes to reach the disk with 1024 cylinders
+/// (LBA-assisted translation, the usual BIOS choice for blank disks). Cylinders
+/// follow from the image size.
 pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
     let len = image.len() as u64;
     let (spt, heads) = if drive < 0x80 {
@@ -45,7 +47,7 @@ pub fn disk_geometry(drive: u8, image: &[u8]) -> (u16, u8, u8) {
     } else {
         fat_boot_sector_geometry(image)
             .or_else(|| partition_table_geometry(image))
-            .unwrap_or((63, 16))
+            .unwrap_or_else(|| blank_disk_geometry(image))
     };
     let per_cylinder = spt as u64 * heads as u64 * 512;
     let cylinders = (len / per_cylinder).clamp(1, 1024) as u16;
@@ -74,25 +76,51 @@ fn fat_boot_sector_geometry(image: &[u8]) -> Option<(u8, u8)> {
     parse_bpb(image)
 }
 
-/// Geometry from the ending CHS of the MBR partition entries
+fn blank_disk_geometry(image: &[u8]) -> (u8, u8) {
+    let (_, heads, sectors) = translated_geometry(image.len() as u64 / 512);
+    (sectors as u8, heads as u8)
+}
+
+/// Geometry from the MBR partition entries. DOS ends partitions with a cylinder,
+/// so that the last sector of each tells the size of a track and a cylinder.
+/// Newer systems align them to megabytes: then look for the geometry in which
+/// the addresses of the entries belong together.
 fn partition_table_geometry(image: &[u8]) -> Option<(u8, u8)> {
     if image.len() < 512 || image[510] != 0x55 || image[511] != 0xAA {
         return None;
     }
-    let mut best: Option<(u8, u8)> = None;
-    for entry in image[0x1BE..0x1FE].chunks(16) {
-        if entry[4] == 0 {
-            continue;
-        }
-        let end_head = entry[5];
-        let end_sector = entry[6] & 0x3F;
-        if end_sector == 0 {
-            continue;
-        }
-        let geom = (end_sector, end_head.saturating_add(1));
-        best = Some(best.map_or(geom, |b: (u8, u8)| (b.0.max(geom.0), b.1.max(geom.1))));
-    }
-    best
+    let entries = image[0x1BE..0x1FE].chunks(16);
+    let entries = entries.filter(|entry| entry[4] != 0 && entry[6] & 0x3F != 0);
+    let ends = entries.clone().map(|entry| (entry[6] & 0x3F, entry[5]));
+    let (sectors, head) = ends.reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))?;
+    let by_end = (sectors, head.saturating_add(1));
+    let fits = |&(sectors, heads): &(u8, u8)| {
+        entries
+            .clone()
+            .all(|entry| addresses_agree(entry, sectors, heads))
+    };
+    let usual = [16, 32, 64, 128, 240, 255].map(|heads| (63, heads));
+    let candidates = [by_end, blank_disk_geometry(image)]
+        .into_iter()
+        .chain(usual);
+    Some(candidates.into_iter().find(fits).unwrap_or(by_end))
+}
+
+/// Whether both kinds of addresses in a partition entry mean the same sectors
+fn addresses_agree(entry: &[u8], sectors: u8, heads: u8) -> bool {
+    let number = |at: usize| u32::from_le_bytes(entry[at..at + 4].try_into().unwrap()) as u64;
+    let (start, size) = (number(8), number(12));
+    let agrees = |chs: &[u8], lba: u64| {
+        let cylinder = (chs[1] as u64 & 0xC0) << 2 | chs[2] as u64;
+        let (head, sector) = (chs[0], chs[1] & 0x3F);
+        let track = cylinder * heads as u64 + head as u64;
+        // What is too far away has the last address there is.
+        cylinder >= 1023
+            || (1..=sectors).contains(&sector)
+                && head < heads
+                && track * sectors as u64 + sector as u64 - 1 == lba
+    };
+    size != 0 && agrees(&entry[1..4], start) && agrees(&entry[5..8], start + size - 1)
 }
 
 /// Disk request parameters
@@ -188,7 +216,7 @@ impl DiskController {
 
             // Calculate maximum cylinders from disk size
             let sector_size: u32 = 512;
-            let total_sectors = (disk_image.len() as u32) / sector_size;
+            let total_sectors = (disk_image.len() / sector_size as usize) as u32;
             let sectors_per_cylinder = (sectors_per_track as u32) * (heads as u32);
             let max_cylinders = if sectors_per_cylinder > 0 {
                 total_sectors.div_ceil(sectors_per_cylinder)
@@ -226,7 +254,7 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size: u32 = 512;
-        let offset = (lba * sector_size) as usize;
+        let offset = lba as usize * sector_size as usize;
 
         // Log LBA calculation for debugging
         log(LogCategory::Bus, LogLevel::Debug, || {
@@ -301,7 +329,7 @@ impl DiskController {
             }
 
             let sector_size: u32 = 512;
-            let total_sectors = (disk_image.len() as u32) / sector_size;
+            let total_sectors = (disk_image.len() / sector_size as usize) as u32;
             let sectors_per_cylinder = (sectors_per_track as u32) * (heads as u32);
             let max_cylinders = if sectors_per_cylinder > 0 {
                 total_sectors.div_ceil(sectors_per_cylinder)
@@ -337,7 +365,7 @@ impl DiskController {
         };
 
         let sector_size = 512;
-        let offset = (lba * sector_size) as usize;
+        let offset = lba as usize * sector_size as usize;
 
         // Check if write is within bounds
         if offset + (request.count as usize * sector_size as usize) > disk_image.len() {
@@ -360,7 +388,7 @@ impl DiskController {
     pub fn read_sectors_lba(
         &mut self,
         lba: u32,
-        count: u8,
+        count: u16,
         buffer: &mut [u8],
         disk_image: Option<&[u8]>,
     ) -> u8 {
@@ -375,7 +403,7 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size = 512;
-        let offset = (lba * sector_size) as usize;
+        let offset = lba as usize * sector_size as usize;
 
         // Check if read is within bounds
         if offset + (count as usize * sector_size as usize) > disk_image.len() {
@@ -397,7 +425,7 @@ impl DiskController {
     pub fn write_sectors_lba(
         &mut self,
         lba: u32,
-        count: u8,
+        count: u16,
         buffer: &[u8],
         disk_image: Option<&mut Vec<u8>>,
     ) -> u8 {
@@ -412,7 +440,7 @@ impl DiskController {
 
         // Each sector is 512 bytes
         let sector_size = 512;
-        let offset = (lba * sector_size) as usize;
+        let offset = lba as usize * sector_size as usize;
 
         // Check if write is within bounds
         if offset + (count as usize * sector_size as usize) > disk_image.len() {
@@ -889,6 +917,40 @@ mod geometry_tests {
         img[0x1BE + 5] = 3;
         img[0x1BE + 6] = 17 | 0xC0;
         assert_eq!(disk_geometry(0x80, &img), (306, 17, 4));
+    }
+
+    #[test]
+    fn blank_disks_are_translated_to_1024_cylinders() {
+        for (mb, expected) in [
+            (504, (1024, 63, 16)),
+            (1000, (992, 63, 32)),
+            (2047, (519, 63, 128)),
+        ] {
+            let heads = expected.2 as usize;
+            let cylinders = (mb << 20) / (heads * 63 * 512);
+            let img = vec![0u8; cylinders * heads * 63 * 512];
+            let (_, sectors, heads) = disk_geometry(0x80, &img);
+            assert_eq!((sectors, heads), (expected.1, expected.2), "{mb} MB");
+        }
+    }
+
+    /// As made by a system that starts partitions at 1 MB
+    #[test]
+    fn partitions_that_end_inside_a_cylinder() {
+        let mut img = vec![0u8; 100 << 20];
+        img[510..512].copy_from_slice(&[0x55, 0xAA]);
+        let (start, size) = (2048u32, 50 << 11);
+        let chs = |lba: u32| {
+            let (c, h, s) = (lba / 1008, lba / 63 % 16, lba % 63 + 1);
+            [h as u8, s as u8 | (c >> 2) as u8 & 0xC0, c as u8]
+        };
+        let entry = &mut img[0x1BE..0x1CE];
+        entry[1..4].copy_from_slice(&chs(start));
+        entry[4] = 0x83;
+        entry[5..8].copy_from_slice(&chs(start + size - 1));
+        entry[8..12].copy_from_slice(&start.to_le_bytes());
+        entry[12..16].copy_from_slice(&size.to_le_bytes());
+        assert_eq!(disk_geometry(0x80, &img), (203, 63, 16));
     }
 
     #[test]
