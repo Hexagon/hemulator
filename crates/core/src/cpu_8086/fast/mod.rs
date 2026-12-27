@@ -416,6 +416,9 @@ pub(super) struct Fast<M: Memory8086> {
     block_base: usize,
     #[cfg(x86_jit)]
     block_count: usize,
+    /// `Blocks::lookup`, for native code
+    #[cfg(x86_jit)]
+    lookup: usize,
     #[cfg(x86_jit)]
     enter: usize,
     pages: Pages,
@@ -532,6 +535,8 @@ impl<M: Memory8086> Default for Fast<M> {
             #[cfg(x86_jit)]
             block_count: 0,
             #[cfg(x86_jit)]
+            lookup: 0,
+            #[cfg(x86_jit)]
             enter: 0,
         }
     }
@@ -638,6 +643,7 @@ impl<M: Memory8086> Cpu8086<M> {
                     {
                         self.fast.block_base = blocks.blocks.as_ptr() as usize;
                         self.fast.block_count = blocks.blocks.len();
+                        self.fast.lookup = blocks.lookup.as_ptr() as usize;
                         // SAFETY: the code was compiled from this block for
                         // this type of CPU, and lives until the next reset
                         // of the compiler, which takes it from the blocks

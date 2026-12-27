@@ -140,6 +140,11 @@ struct Layout {
     /// The blocks: where they are and how many
     block_base: i32,
     block_count: i32,
+    /// `Blocks::lookup`, the mode bits of the block keys and where the key
+    /// is in a block
+    lookup: i32,
+    mode: i32,
+    block_key: i32,
     /// The size of a block, and where things are in it
     block_size: i32,
     block_links: i32,
@@ -221,6 +226,9 @@ impl Jit {
             current: at(offset_of!(Fast<M>, current)),
             block_base: at(offset_of!(Fast<M>, block_base)),
             block_count: at(offset_of!(Fast<M>, block_count)),
+            lookup: at(offset_of!(Fast<M>, lookup)),
+            mode: at(offset_of!(Fast<M>, mode)),
+            block_key: offset_of!(Block<M>, key) as i32,
             block_size: size_of::<Block<M>>() as i32,
             block_links: offset_of!(Block<M>, links) as i32,
             block_generation: offset_of!(Block<M>, generation) as i32,
@@ -595,7 +603,7 @@ impl Translator<'_> {
                         t.store(to, t.layout.ip);
                         let none = t.fb.ins().iconst(I64, 2);
                         t.fb.ins().store(flags(), none, t.cpu, t.layout.link);
-                        t.leave(JUMP, i);
+                        t.look_up(i, to);
                         let dead = t.fb.create_block();
                         t.fb.switch_to_block(dead);
                     });
@@ -1103,17 +1111,7 @@ impl Translator<'_> {
         // the time is not up, and no code was changed. Only handlers that
         // native code has no part in add time of their own or change code,
         // and a block that goes around has none of them.
-        let now = match self.head {
-            Some((_, before)) => self.fb.ins().iadd_imm_s(before, i64::from(self.cycles)),
-            None => {
-                let before = self.load(self.layout.run_cycles);
-                let extra = self.load(self.layout.extra_cycles);
-                let now = self.fb.ins().iadd_imm_s(before, i64::from(self.cycles));
-                self.fb.ins().iadd(now, extra)
-            }
-        };
-        let budget = self.load(self.layout.budget);
-        let mut early = self.fb.ins().icmp(IntCC::UnsignedLessThan, now, budget);
+        let (now, mut early) = self.time();
         if mask != u32::MAX {
             // An address that wrapped has no link
             let direct = self.fb.ins().icmp(IntCC::Equal, target, to);
@@ -1125,12 +1123,7 @@ impl Translator<'_> {
             self.fb.ins().brif(early, head, &[now.into()], out, &[]);
             self.fb.switch_to_block(out);
         }
-        let changed = self
-            .fb
-            .ins()
-            .load(I8, flags(), self.cpu, self.layout.code_changed);
-        let same = self.fb.ins().icmp_imm_u(IntCC::Equal, changed, 0);
-        let on = self.fb.ins().band(early, same);
+        let on = self.unchanged(early);
         let known = self.fb.ins().iconst(I64, i64::from(link));
         let link_now = if mask == u32::MAX {
             known
@@ -1148,6 +1141,121 @@ impl Translator<'_> {
         } else {
             self.leave(JUMP, i);
         }
+    }
+
+    /// The time of the run after this block, and whether that is inside the
+    /// budget
+    fn time(&mut self) -> (Value, Value) {
+        let now = match self.head {
+            Some((_, before)) => self.fb.ins().iadd_imm_s(before, i64::from(self.cycles)),
+            None => {
+                let before = self.load(self.layout.run_cycles);
+                let extra = self.load(self.layout.extra_cycles);
+                let now = self.fb.ins().iadd_imm_s(before, i64::from(self.cycles));
+                self.fb.ins().iadd(now, extra)
+            }
+        };
+        let budget = self.load(self.layout.budget);
+        let early = self.fb.ins().icmp(IntCC::UnsignedLessThan, now, budget);
+        (now, early)
+    }
+
+    /// `on`, and no code was changed
+    fn unchanged(&mut self, on: Value) -> Value {
+        let changed = self
+            .fb
+            .ins()
+            .load(I8, flags(), self.cpu, self.layout.code_changed);
+        let same = self.fb.ins().icmp_imm_u(IntCC::Equal, changed, 0);
+        self.fb.ins().band(on, same)
+    }
+
+    /// End the block after a jump to `ip` that has no link: go on to the
+    /// code of the block there, if the run loop would find that block
+    /// without work (its page is in the page cache and the block is the
+    /// latest one in its place of `Blocks::lookup`) and run it next.
+    /// Otherwise return JUMP to the run loop, with everything as it would
+    /// be without this.
+    fn look_up(&mut self, i: usize, ip: Value) {
+        let l = self.layout;
+        let (now, early) = self.time();
+        let on = self.unchanged(early);
+        let (look, check, go, out) = (
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+        );
+        // `Cpu8086::find_block`: the page of the address
+        let base = self.load(l.seg + 4 * SEG_CS as i32);
+        let linear = self.fb.ins().iadd(base, ip);
+        let page = self.shift_right(linear, 12);
+        let page = self.and(page, TLB_SIZE as u32 - 1);
+        let page = self.fb.ins().uextend(I64, page);
+        let user = self.fb.ins().load(I64, flags(), self.cpu, l.user);
+        let page = self.fb.ins().bor(page, user);
+        let page = self.fb.ins().imul_imm_s(page, size_of::<Page>() as i64);
+        let pages = self.fb.ins().load(I64, flags(), self.cpu, l.pages);
+        let page = self.fb.ins().iadd(pages, page);
+        let known = self
+            .fb
+            .ins()
+            .load(I32, flags(), page, offset_of!(Page, read) as i32);
+        let wanted = self.and(linear, 0xFFFF_F000);
+        let hit = self.fb.ins().icmp(IntCC::Equal, known, wanted);
+        let on = self.fb.ins().band(on, hit);
+        self.fb.ins().brif(on, look, &[], out, &[]);
+        // `Blocks::find`: the latest block with a key like this one
+        self.fb.switch_to_block(look);
+        let add = self
+            .fb
+            .ins()
+            .load(I32, flags(), page, offset_of!(Page, add) as i32);
+        let offset = self.fb.ins().iadd(linear, add);
+        let offset = self.fb.ins().uextend(I64, offset);
+        let mode = self.fb.ins().load(I64, flags(), self.cpu, l.mode);
+        let key = self.fb.ins().bor(offset, mode);
+        let high = self.fb.ins().ushr_imm_u(key, 15);
+        let slot = self.fb.ins().bxor(key, high);
+        let slot = self.fb.ins().band_imm_u(slot, LOOKUP_SIZE as i64 - 1);
+        let slot = self.fb.ins().ishl_imm_u(slot, 2);
+        let lookup = self.fb.ins().load(I64, flags(), self.cpu, l.lookup);
+        let slot = self.fb.ins().iadd(lookup, slot);
+        let to = self.fb.ins().load(I32, flags(), slot, 0);
+        let to = self.fb.ins().uextend(I64, to);
+        let count = self.fb.ins().load(I64, flags(), self.cpu, l.block_count);
+        let exists = self.fb.ins().icmp(IntCC::UnsignedLessThan, to, count);
+        self.fb.ins().brif(exists, check, &[], out, &[]);
+        // It is that block, has code, and ends inside the code segment
+        self.fb.switch_to_block(check);
+        let blocks = self.fb.ins().load(I64, flags(), self.cpu, l.block_base);
+        let next = self.fb.ins().imul_imm_s(to, i64::from(l.block_size));
+        let next = self.fb.ins().iadd(blocks, next);
+        let is = self.fb.ins().load(I64, flags(), next, l.block_key);
+        let valid = self.fb.ins().icmp(IntCC::Equal, is, key);
+        let code = self.fb.ins().load(I64, flags(), next, l.block_native);
+        let has_code = self.fb.ins().icmp_imm_u(IntCC::NotEqual, code, 0);
+        let len = self.fb.ins().load(I32, flags(), next, l.block_len);
+        let len = self.fb.ins().uextend(I64, len);
+        let ip = self.fb.ins().uextend(I64, ip);
+        let end = self.fb.ins().iadd(ip, len);
+        let limit = self.fb.ins().load(I64, flags(), self.cpu, l.code_end);
+        let inside = self
+            .fb
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, limit);
+        let ok = self.fb.ins().band(valid, has_code);
+        let ok = self.fb.ins().band(ok, inside);
+        self.fb.ins().brif(ok, go, &[], out, &[]);
+        self.fb.switch_to_block(go);
+        self.store(now, l.run_cycles);
+        let zero = self.constant(0);
+        self.store(zero, l.extra_cycles);
+        self.fb
+            .ins()
+            .return_call_indirect(self.block, code, &[self.cpu]);
+        self.fb.switch_to_block(out);
+        self.leave(JUMP, i);
     }
 
     /// End the block with a jump to the code of the block that link `link`
