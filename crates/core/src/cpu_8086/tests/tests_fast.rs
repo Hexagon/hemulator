@@ -983,3 +983,155 @@ fn a_loop_in_one_block_is_step() {
         assert_eq!(*result, results[0]);
     }
 }
+
+/// A data segment at 20800h with offsets 0 to FFFh, in DS
+fn small_segment(cpu: &mut Cpu, kind: u8) {
+    for (i, byte) in [0xFF, 0x0F, 0, 8, 2, kind, 0x40, 0].iter().enumerate() {
+        cpu.memory.write(0x518 + i as u32, *byte);
+    }
+    cpu.protected_mode_mut().gdtr.limit = 0x1F;
+    assert!(cpu.load_segment(3, 0x18));
+    for i in 0..0x2000u32 {
+        cpu.memory.write(0x20000 + i, (i * 7 + (i >> 8)) as u8);
+    }
+}
+
+/// Native code reads and writes RAM by itself. It has to respect the base
+/// and the limit of the segment as `step` does. The pages are read and
+/// written once first, because native code leaves a page that the page
+/// cache does not have to the handler.
+#[test]
+fn native_code_keeps_to_the_segment() {
+    crate::cpu_8086::fast::compile_every_block();
+    // nop / mov edx, es:[0x10] / mov es:[0x20], edx / mov eax, [0x7F0] /
+    // mov ebx, [0x800] / mov [0x7E0], eax / mov [0x810], ebx /
+    // mov eax, [0xFFC] / mov bx, [0xFFE] / mov [0xFF0], eax /
+    // movzx edx, byte [0xFFF] / then one access that reaches offset 1000h /
+    // hlt
+    let start = [
+        0x90, 0x26, 0x8B, 0x15, 0x10, 0, 0, 0, 0x26, 0x89, 0x15, 0x20, 0, 0, 0, 0xA1, 0xF0, 0x07,
+        0, 0, 0x8B, 0x1D, 0, 8, 0, 0, 0xA3, 0xE0, 0x07, 0, 0, 0x89, 0x1D, 0x10, 8, 0, 0, 0xA1,
+        0xFC, 0x0F, 0, 0, 0x66, 0x8B, 0x1D, 0xFE, 0x0F, 0, 0, 0xA3, 0xF0, 0x0F, 0, 0, 0x0F, 0xB6,
+        0x15, 0xFF, 0x0F, 0, 0,
+    ];
+    let beyond: [&[u8]; 7] = [
+        // mov ecx, [0xFFD] / mov [0xFFD], eax / mov cx, [0xFFF]
+        &[0x8B, 0x0D, 0xFD, 0x0F, 0, 0],
+        &[0xA3, 0xFD, 0x0F, 0, 0],
+        &[0x66, 0x8B, 0x0D, 0xFF, 0x0F, 0, 0],
+        // movzx ecx, word [0xFFF] / add ecx, [0xFFE] / cmp [0xFFD], eax
+        &[0x0F, 0xB7, 0x0D, 0xFF, 0x0F, 0, 0],
+        &[0x03, 0x0D, 0xFE, 0x0F, 0, 0],
+        &[0x39, 0x05, 0xFD, 0x0F, 0, 0],
+        // mov byte [0x1000], 1
+        &[0xC6, 0x05, 0, 0x10, 0, 0, 1],
+    ];
+    for last in beyond {
+        let mut code = start.to_vec();
+        code.extend(last);
+        code.push(0xF4);
+        let cpu = both(&code, 0x10000, |cpu| small_segment(cpu, 0x93));
+        // The general protection fault has no handler
+        assert!(cpu.shutdown, "{last:02X?}");
+        let data = &cpu.memory.data;
+        assert_eq!(cpu.ax.to_le_bytes(), data[0x217FC..0x21800]);
+        assert_eq!(data[0x217F0..0x217F4], data[0x217FC..0x21800]);
+        assert_eq!(data[0x21800], 0x18);
+        assert_eq!(
+            (cpu.bx & 0xFFFF, cpu.dx, cpu.cx),
+            (cpu.ax >> 16, cpu.ax >> 24, 0)
+        );
+    }
+    // A segment that can only be read, in a page that has been written:
+    // nop / mov es:[0x20900], eax / mov eax, [0] / mov [4], eax / hlt
+    let code = [
+        0x90, 0x26, 0xA3, 0, 9, 2, 0, 0xA1, 0, 0, 0, 0, 0xA3, 4, 0, 0, 0, 0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |cpu| small_segment(cpu, 0x91));
+    assert!(cpu.shutdown);
+    assert_eq!(cpu.ax.to_le_bytes(), cpu.memory.data[0x20800..0x20804]);
+    assert_ne!(cpu.ax.to_le_bytes(), cpu.memory.data[0x20804..0x20808]);
+    // A segment that grows down, with offsets from 2000h at 20800h:
+    // nop / mov edx, es:[0x20010] / mov eax, [0x2000] / mov ecx, [0x1FFE] / hlt
+    let code = [
+        0x90, 0x26, 0x8B, 0x15, 0x10, 0, 2, 0, 0xA1, 0, 0x20, 0, 0, 0x8B, 0x0D, 0xFE, 0x1F, 0, 0,
+        0xF4,
+    ];
+    let cpu = both(&code, 0x10000, |cpu| {
+        small_segment(cpu, 0x93);
+        for (i, byte) in [0xFF, 0x1F, 0, 0xE8, 1, 0x97, 0x40, 0].iter().enumerate() {
+            cpu.memory.write(0x518 + i as u32, *byte);
+        }
+        assert!(cpu.load_segment(3, 0x18));
+    });
+    assert!(cpu.shutdown);
+    assert_eq!(cpu.ax.to_le_bytes(), cpu.memory.data[0x20800..0x20804]);
+    assert_eq!(cpu.cx, 0);
+}
+
+/// An operand in two pages that are not next to each other in the RAM,
+/// after its first page has been read or written
+#[test]
+fn native_code_follows_the_page_tables() {
+    crate::cpu_8086::fast::compile_every_block();
+    // mov eax, 0x50000 / mov cr3, eax / mov eax, cr0 / or eax, 0x80000000 /
+    // mov cr0, eax / mov edx, [0x400000] / mov eax, [0x400FFE] /
+    // mov [0x401000], edx / mov [0x401FFD], eax / mov bx, [0x400FFF] /
+    // movzx ecx, byte [0x400FFF] / cmp eax, [0x401FFE] / mov edx, [0x401000] /
+    // hlt
+    let code = [
+        0xB8, 0, 0, 5, 0, 0x0F, 0x22, 0xD8, 0x0F, 0x20, 0xC0, 0x0D, 0, 0, 0, 0x80, 0x0F, 0x22,
+        0xC0, 0x8B, 0x15, 0, 0, 0x40, 0, 0xA1, 0xFE, 0x0F, 0x40, 0, 0x89, 0x15, 0, 0x10, 0x40, 0,
+        0xA3, 0xFD, 0x1F, 0x40, 0, 0x66, 0x8B, 0x1D, 0xFF, 0x0F, 0x40, 0, 0x0F, 0xB6, 0x0D, 0xFF,
+        0x0F, 0x40, 0, 0x3B, 0x05, 0xFE, 0x1F, 0x40, 0, 0x8B, 0x15, 0, 0x10, 0x40, 0, 0xF4,
+    ];
+    let pattern = |i: u32| (i * 5 + (i >> 12)) as u8;
+    let cpu = both(&code, 0x10000, |cpu| {
+        let mut entry = |at: u32, v: u32| {
+            for (i, byte) in v.to_le_bytes().iter().enumerate() {
+                cpu.memory.write(at + i as u32, *byte);
+            }
+        };
+        // The first 4 MB as they are, then three pages in another order
+        entry(0x50000, 0x51003);
+        entry(0x50004, 0x52003);
+        for page in 0..256 {
+            entry(0x51000 + page * 4, page << 12 | 3);
+        }
+        entry(0x52000, 0x30003);
+        entry(0x52004, 0x38003);
+        entry(0x52008, 0x34003);
+        for i in 0x30000..0x39000u32 {
+            cpu.memory.write(i, pattern(i));
+        }
+    });
+    assert!(cpu.halted);
+    let data = &cpu.memory.data;
+    let ax = cpu.ax.to_le_bytes();
+    assert_eq!(ax, [0x30FFE, 0x30FFF, 0x38000, 0x38001].map(pattern));
+    assert_eq!(ax[..3], data[0x38FFD..0x39000]);
+    assert_eq!(ax[3], data[0x34000]);
+    // The second byte was written in between
+    let second = (cpu.dx & 0xFF) << 8;
+    assert_eq!(
+        (cpu.bx & 0xFFFF, cpu.cx),
+        (cpu.ax >> 8 & 0xFF | second, cpu.ax >> 8 & 0xFF)
+    );
+    assert_eq!(
+        cpu.dx.to_le_bytes(),
+        [0x30000, 0x30001, 0x30002, 0x30003].map(pattern)
+    );
+}
+
+/// Native code that writes to its own instructions is decoded again
+#[test]
+fn native_code_tells_of_changed_code() {
+    crate::cpu_8086::fast::compile_every_block();
+    // mov ecx, 100 / next: add eax, 1 / mov ebx, [operand of add] / inc ebx /
+    // mov [operand of add], ebx / loop next / hlt
+    let code = [
+        0xB9, 100, 0, 0, 0, 0x05, 1, 0, 0, 0, 0x8B, 0x1D, 6, 0, 1, 0, 0x43, 0x89, 0x1D, 6, 0, 1, 0,
+        0xE2, 0xEC, 0xF4,
+    ];
+    assert_eq!(both(&code, 0x10000, |_| {}).ax, 5050);
+}

@@ -404,6 +404,11 @@ pub(super) struct Fast<M: Memory8086> {
     extra_cycles: u32,
     /// Decoded instructions have been written to
     code_changed: bool,
+    /// [`Memory8086::ram_mut`] during a run, for native code
+    #[cfg(x86_jit)]
+    ram: usize,
+    #[cfg(x86_jit)]
+    ram_len: usize,
     pages: Pages,
     map_version: u32,
     /// `None` while `run` works with them
@@ -416,6 +421,14 @@ pub(super) struct Fast<M: Memory8086> {
     /// is none on this host.
     #[cfg(x86_jit)]
     jit: Option<Option<Box<jit::Jit>>>,
+}
+
+/// Let the tests of this thread compile every block to native code, where
+/// there is a recompiler, instead of some of them
+#[cfg(test)]
+pub(super) fn compile_every_block() {
+    #[cfg(x86_jit)]
+    jit::EVERY.set(1);
 }
 
 /// The decoded code in a save state: the keys of the blocks
@@ -488,6 +501,10 @@ impl<M: Memory8086> Default for Fast<M> {
             restore: Vec::new(),
             #[cfg(x86_jit)]
             jit: None,
+            #[cfg(x86_jit)]
+            ram: 0,
+            #[cfg(x86_jit)]
+            ram_len: 0,
         }
     }
 }
@@ -527,7 +544,12 @@ impl<M: Memory8086> Cpu8086<M> {
             }
         }
         #[cfg(x86_jit)]
-        self.collect_native(&blocks);
+        {
+            self.collect_native(&blocks);
+            // The RAM stays where it is during a run
+            let ram = self.memory.ram_mut();
+            (self.fast.ram, self.fast.ram_len) = (ram.as_mut_ptr() as usize, ram.len());
+        }
         self.fast_enter();
         let cycles = self.run_blocks(&mut blocks, budget);
         self.fast.blocks = Some(blocks);

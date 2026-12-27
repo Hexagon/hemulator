@@ -991,7 +991,7 @@ impl System for PcSystem {
                 let cpu = C::processor("CPU", model.name(), Interpreter);
                 if self.cpu.recompiles() {
                     cpu.with_note(
-                        "keeps decoded instructions, hot blocks of register operations \
+                        "keeps decoded instructions, hot blocks of common instructions \
                          recompiled with Cranelift",
                     )
                 } else if model.supports_80386_instructions() {

@@ -4,7 +4,8 @@
 //! the loop over its operations does: the same operations in the same
 //! order, on the same state ([`Fast`]), with the same result for the run
 //! loop. The common operations on registers and the jumps are native
-//! instructions; every other operation is a call of its handler. Blocks
+//! instructions, and so are reads and writes of RAM that the page cache
+//! has; every other operation is a call of its handler. Blocks
 //! begin and end where they did, and cost the same clock cycles, so a
 //! machine runs the same with native code as without.
 //!
@@ -24,6 +25,19 @@ use std::mem::offset_of;
 /// How often a block runs before it is compiled. The unit tests compile at
 /// once, and wait for the code, so that they test it.
 pub(super) const HOT: u16 = if cfg!(test) { 1 } else { 50 };
+
+/// The compiler rounds the code of the requests it finds together up to a
+/// page of memory. So that every block does not get a page of its own,
+/// which makes the host slow at finding the code, requests are sent this
+/// many at a time, or after `PATIENCE` runs.
+const GROUP: usize = 32;
+const PATIENCE: u32 = 256;
+
+#[cfg(test)]
+thread_local! {
+    /// Which blocks the tests of this thread compile: every one in so many
+    pub(super) static EVERY: std::cell::Cell<u32> = const { std::cell::Cell::new(4) };
+}
 
 /// Memory for code. When it is nearly full, all code is thrown away.
 const CODE_SPACE: usize = if cfg!(test) { 4 << 20 } else { 64 << 20 };
@@ -53,6 +67,21 @@ pub(super) enum Kind {
     GoOn,
     CmpRegRegJcc(u32, u32),
     CmpRegImmJcc(u32, u32),
+    /// MOVZX or MOVSX (signed, bytes from, bytes to)
+    ExtendReg(bool, u32, u32),
+    // With an operand in memory. Native code reads and writes RAM that the
+    // page cache knows, and calls the handler for everything else.
+    MovRegMem(u32),
+    MovMemReg(u32),
+    MovMemImm(u32),
+    ExtendMem(bool, u32, u32),
+    AluRegMem(u32, u32),
+    /// CMP and TEST only
+    AluMemReg(u32, u32),
+    AluMemImm(u32, u32),
+    PushReg(u32),
+    PushImm(u32),
+    PopReg(u32),
 }
 
 /// An operation of a block, for the compiler
@@ -87,6 +116,16 @@ struct Layout {
     link: i32,
     code_end: i32,
     ip: i32,
+    seg: i32,
+    readable: i32,
+    writable: i32,
+    stack_mask: i32,
+    user: i32,
+    code_changed: i32,
+    /// The pointer to the page cache
+    pages: i32,
+    ram: i32,
+    ram_len: i32,
     /// [`call_handler`] for this `M`
     call: usize,
 }
@@ -96,7 +135,11 @@ pub(super) struct Jit {
     /// Handlers that native code replaces, by their address
     kinds: HashMap<usize, Kind>,
     /// Requests so far
+    #[cfg(test)]
     asked: u32,
+    /// Requests that wait for company, and the runs since the first one
+    waiting: Vec<Request>,
+    runs: u32,
 }
 
 /// Call the handler of an operation from native code.
@@ -140,6 +183,15 @@ impl Jit {
             link: at(offset_of!(Fast<M>, link)),
             code_end: at(offset_of!(Fast<M>, code_end)),
             ip: offset_of!(Cpu8086<M>, ip) as i32,
+            seg: at(offset_of!(Fast<M>, seg)),
+            readable: at(offset_of!(Fast<M>, readable)),
+            writable: at(offset_of!(Fast<M>, writable)),
+            stack_mask: at(offset_of!(Fast<M>, stack_mask)),
+            user: at(offset_of!(Fast<M>, user)),
+            code_changed: at(offset_of!(Fast<M>, code_changed)),
+            pages: at(offset_of!(Fast<M>, pages) + offset_of!(Pages, pages)),
+            ram: at(offset_of!(Fast<M>, ram)),
+            ram_len: at(offset_of!(Fast<M>, ram_len)),
             call: call_handler::<M> as *const () as usize,
         };
         let compiler = Compiler::start("x86-jit", CODE_SPACE, move |space, request| {
@@ -148,7 +200,10 @@ impl Jit {
         Some(Box::new(Self {
             compiler,
             kinds,
+            #[cfg(test)]
             asked: 0,
+            waiting: Vec::new(),
+            runs: 0,
         }))
     }
 
@@ -156,9 +211,10 @@ impl Jit {
     pub(super) fn request<M: Memory8086>(&mut self, n: u32, block: &Block<M>) {
         // Waiting for the code of every block makes the tests slow, and
         // they should mix blocks with and without code anyway
-        if cfg!(test) {
+        #[cfg(test)]
+        {
             self.asked = self.asked.wrapping_add(1);
-            if !self.asked.is_multiple_of(4) {
+            if !self.asked.is_multiple_of(EVERY.get()) {
                 return;
             }
         }
@@ -182,15 +238,32 @@ impl Jit {
         if calls * 3 > items.len() && !cfg!(test) {
             return;
         }
-        self.compiler.request(Request {
+        self.waiting.push(Request {
             block: n,
             generation: block.generation,
             items,
         });
+        if self.waiting.len() >= GROUP || cfg!(test) {
+            self.send();
+        }
+    }
+
+    /// Send the requests that wait to the compiler
+    fn send(&mut self) {
+        self.runs = 0;
+        for request in self.waiting.drain(..) {
+            self.compiler.request(request);
+        }
     }
 
     /// Give the blocks the code that is ready; `wait`: of every request
     pub(super) fn collect<M: Memory8086>(&mut self, blocks: &Blocks<M>, wait: bool) {
+        if !self.waiting.is_empty() {
+            self.runs += 1;
+            if self.runs >= PATIENCE {
+                self.send();
+            }
+        }
         if !self.compiler.has_result(wait) {
             return;
         }
@@ -212,6 +285,7 @@ impl Jit {
 
     /// Throw all code away. No block may keep any of it.
     pub(super) fn reset(&mut self) {
+        self.waiting.clear();
         self.compiler.reset();
     }
 }
@@ -221,9 +295,10 @@ fn compile(
     layout: Layout,
     request: Request,
 ) -> (Reply, Option<(FuncId, usize)>) {
-    // A block of native instructions only changes nothing that the run
-    // loop looks at between two blocks, so a jump to its own start can stay
-    // in the code. A jump to the start has distance 0.
+    // A block of native instructions changes nothing that the run loop
+    // looks at between two blocks, but for the mark of changed code, so a
+    // jump to its own start can stay in the code. A jump to the start has
+    // distance 0.
     let pure = request.items.iter().all(|item| item.kind != Kind::Call);
     let loops = pure
         && request.items.last().is_some_and(|item| {
@@ -348,6 +423,84 @@ impl Translator<'_> {
                     let v = self.offset(op);
                     self.set_reg(w, op.reg, v);
                 }
+                Kind::ExtendReg(signed, from, to) => {
+                    let v = self.reg(from, op.rm);
+                    let v = if signed { self.sign_extend(from, v) } else { v };
+                    self.set_reg(to, op.reg, v);
+                }
+                Kind::MovRegMem(w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let v = t.get(w, at);
+                        t.set_reg(w, op.reg, v);
+                    });
+                }
+                Kind::ExtendMem(signed, from, to) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, from, false, |t, at| {
+                        let v = t.get(from, at);
+                        let v = if signed { t.sign_extend(from, v) } else { v };
+                        t.set_reg(to, op.reg, v);
+                    });
+                }
+                Kind::MovMemReg(w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, true, |t, at| {
+                        let v = t.reg(w, op.reg);
+                        t.put(w, at, v);
+                    });
+                }
+                Kind::MovMemImm(w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, true, |t, at| {
+                        let v = t.constant(op.imm);
+                        t.put(w, at, v);
+                    });
+                }
+                Kind::AluRegMem(operation, w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let (a, b) = (t.reg(w, op.reg), t.get(w, at));
+                        let r = t.alu(operation, w, a, b);
+                        if operation < CMP {
+                            t.set_reg(w, op.reg, r);
+                        }
+                    });
+                }
+                Kind::AluMemReg(operation, w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let (a, b) = (t.get(w, at), t.reg(w, op.reg));
+                        t.alu(operation, w, a, b);
+                    });
+                }
+                Kind::AluMemImm(operation, w) => {
+                    let offset = self.offset(op);
+                    self.with_memory(item, i, op.seg, offset, w, false, |t, at| {
+                        let (a, b) = (t.get(w, at), t.constant(op.imm));
+                        t.alu(operation, w, a, b);
+                    });
+                }
+                Kind::PushReg(w) | Kind::PushImm(w) => {
+                    let offset = self.stack_top(0u32.wrapping_sub(w));
+                    self.with_memory(item, i, SEG_SS as u8, offset, w, true, |t, at| {
+                        let v = if item.kind == Kind::PushImm(w) {
+                            t.constant(op.imm)
+                        } else {
+                            t.reg(w, op.rm)
+                        };
+                        t.put(w, at, v);
+                        t.move_sp(0u32.wrapping_sub(w));
+                    });
+                }
+                Kind::PopReg(w) => {
+                    let offset = self.stack_top(0);
+                    self.with_memory(item, i, SEG_SS as u8, offset, w, false, |t, at| {
+                        let v = t.get(w, at);
+                        t.move_sp(w);
+                        t.set_reg(w, op.rm, v);
+                    });
+                }
                 Kind::GoOn => {
                     self.jump(i, op.imm, op.mask, op.scale, false);
                     return;
@@ -468,6 +621,145 @@ impl Translator<'_> {
         let disp = self.constant(op.disp);
         let v = self.fb.ins().iadd(v, disp);
         self.and(v, op.mask)
+    }
+
+    /// `Cpu8086::stack_top`
+    fn stack_top(&mut self, n: u32) -> Value {
+        let sp = self.load(self.register(4));
+        let n = self.constant(n);
+        let v = self.fb.ins().iadd(sp, n);
+        let mask = self.load(self.layout.stack_mask);
+        self.fb.ins().band(v, mask)
+    }
+
+    /// `Cpu8086::moved_sp`, into the stack pointer
+    fn move_sp(&mut self, n: u32) {
+        let sp = self.load(self.register(4));
+        let mask = self.load(self.layout.stack_mask);
+        let n = self.constant(n);
+        let moved = self.fb.ins().iadd(sp, n);
+        let moved = self.fb.ins().band(moved, mask);
+        let kept = self.fb.ins().band_not(sp, mask);
+        let v = self.fb.ins().bor(kept, moved);
+        self.store(v, self.register(4));
+    }
+
+    /// The operation of `item` on `w` bytes at `offset` of segment `seg`.
+    /// When they are RAM that the page cache has for this kind of access, as
+    /// `Cpu8086::load` and `Cpu8086::store` find out, `native` does it with
+    /// their address. Otherwise the handler is called.
+    #[allow(clippy::too_many_arguments)]
+    fn with_memory(
+        &mut self,
+        item: &Item,
+        i: usize,
+        seg: u8,
+        offset: Value,
+        w: u32,
+        write: bool,
+        native: impl FnOnce(&mut Self, Value),
+    ) {
+        let seg = seg as i32 & 7;
+        let w64 = i64::from(w);
+        // Inside the segment: offset - start + w <= length
+        let allowed = if write {
+            self.layout.writable
+        } else {
+            self.layout.readable
+        } + seg * size_of::<Offsets>() as i32;
+        let start = self.load(allowed + offset_of!(Offsets, start) as i32);
+        let length = self.fb.ins().load(
+            I64,
+            flags(),
+            self.cpu,
+            allowed + offset_of!(Offsets, length) as i32,
+        );
+        let from = self.fb.ins().isub(offset, start);
+        let from = self.fb.ins().uextend(I64, from);
+        let end = self.fb.ins().iadd_imm_s(from, w64);
+        let inside = self
+            .fb
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, length);
+        // The page of the last byte is the one the cache has for the first
+        let base = self.load(self.layout.seg + 4 * seg);
+        let linear = self.fb.ins().iadd(base, offset);
+        let page = self.shift_right(linear, 12);
+        let page = self.and(page, TLB_SIZE as u32 - 1);
+        let page = self.fb.ins().uextend(I64, page);
+        let user = self.fb.ins().load(I64, flags(), self.cpu, self.layout.user);
+        let page = self.fb.ins().bor(page, user);
+        let page = self.fb.ins().imul_imm_s(page, size_of::<Page>() as i64);
+        let pages = self
+            .fb
+            .ins()
+            .load(I64, flags(), self.cpu, self.layout.pages);
+        let page = self.fb.ins().iadd(pages, page);
+        let field = if write {
+            offset_of!(Page, write)
+        } else {
+            offset_of!(Page, read)
+        };
+        let known = self.fb.ins().load(I32, flags(), page, field as i32);
+        let last = self.fb.ins().iadd_imm_s(linear, w64 - 1);
+        let last = self.and(last, 0xFFFF_F000);
+        let hit = self.fb.ins().icmp(IntCC::Equal, known, last);
+        // Inside the RAM
+        let add = self
+            .fb
+            .ins()
+            .load(I32, flags(), page, offset_of!(Page, add) as i32);
+        let at = self.fb.ins().iadd(linear, add);
+        let at = self.fb.ins().uextend(I64, at);
+        let end = self.fb.ins().iadd_imm_s(at, w64);
+        let size = self
+            .fb
+            .ins()
+            .load(I64, flags(), self.cpu, self.layout.ram_len);
+        let fits = self
+            .fb
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, size);
+        let ram = self.fb.ins().load(I64, flags(), self.cpu, self.layout.ram);
+        let at = self.fb.ins().iadd(ram, at);
+        let fast = self.fb.ins().band(inside, hit);
+        let fast = self.fb.ins().band(fast, fits);
+        let (quick, slow, on) = (
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+        );
+        self.fb.set_cold_block(slow);
+        self.fb.ins().brif(fast, quick, &[], slow, &[]);
+        self.fb.switch_to_block(slow);
+        let flow = self.call(item);
+        let out = self.fb.create_block();
+        self.fb.ins().brif(flow, out, &[], on, &[]);
+        self.fb.switch_to_block(out);
+        let index = self.fb.ins().iconst(I64, (i as i64) << 8);
+        let result = self.fb.ins().bor(flow, index);
+        self.give(result);
+        self.fb.switch_to_block(quick);
+        native(self, at);
+        self.fb.ins().jump(on, &[]);
+        self.fb.switch_to_block(on);
+    }
+
+    /// `w` bytes of RAM at the host address `at`
+    fn get(&mut self, w: u32, at: Value) -> Value {
+        match w {
+            1 => self.fb.ins().uload8(I32, flags(), at, 0),
+            2 => self.fb.ins().uload16(I32, flags(), at, 0),
+            _ => self.fb.ins().load(I32, flags(), at, 0),
+        }
+    }
+
+    fn put(&mut self, w: u32, at: Value, v: Value) {
+        match w {
+            1 => self.fb.ins().istore8(flags(), v, at, 0),
+            2 => self.fb.ins().istore16(flags(), v, at, 0),
+            _ => self.fb.ins().store(flags(), v, at, 0),
+        };
     }
 
     fn sign_extend(&mut self, w: u32, v: Value) -> Value {
@@ -694,6 +986,12 @@ impl Translator<'_> {
             let one = self.fb.ins().iconst(I64, 1);
             let left = self.fb.ins().isub(self.rounds, one);
             let more = self.fb.ins().icmp_imm_u(IntCC::NotEqual, left, 0);
+            let changed = self
+                .fb
+                .ins()
+                .load(I8, flags(), self.cpu, self.layout.code_changed);
+            let same = self.fb.ins().icmp_imm_u(IntCC::Equal, changed, 0);
+            let more = self.fb.ins().band(more, same);
             let around = if mask == u32::MAX {
                 more
             } else {
