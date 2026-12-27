@@ -35,6 +35,7 @@ use emu_core::floppy::{floppy_geometry, FloppyGeometry};
 use emu_core::game_port::GamePort;
 use emu_core::kbc_8042::Kbc8042;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::mda::{self, Mda, Phosphor};
 use emu_core::media::MediaChanges;
 use emu_core::modem::{Modem, ModemModel};
 use emu_core::ne2000::Ne2000;
@@ -152,6 +153,10 @@ fn mark_changed(changes: &mut MediaChanges, image: &DiskImage, written: Range<u6
 /// The video adapter of the machine
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum VideoAdapterType {
+    /// Monochrome Display Adapter: only text
+    Mda,
+    /// Hercules Graphics Card: the text of the MDA, and graphics with 720x348 dots
+    Hercules,
     /// Color Graphics Adapter
     #[default]
     Cga,
@@ -182,16 +187,31 @@ impl emu_core::options::OptionValue for VideoAdapterType {
 }
 
 impl VideoAdapterType {
-    pub const ALL: [Self; 5] = [Self::Cga, Self::Ega, Self::ExegaII, Self::Vga, Self::Svga];
+    pub const ALL: [Self; 7] = [
+        Self::Mda,
+        Self::Hercules,
+        Self::Cga,
+        Self::Ega,
+        Self::ExegaII,
+        Self::Vga,
+        Self::Svga,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Mda => "MDA",
+            Self::Hercules => "Hercules",
             Self::Cga => "CGA",
             Self::Ega => "EGA",
             Self::ExegaII => "EXEGA-II",
             Self::Vga => "VGA",
             Self::Svga => "SVGA",
         }
+    }
+
+    /// An adapter for a monochrome monitor
+    pub fn is_monochrome(self) -> bool {
+        matches!(self, Self::Mda | Self::Hercules)
     }
 
     /// The adapter with that [`name`](Self::name)
@@ -441,6 +461,11 @@ pub struct PcBus {
     pub vga: Vga,
     /// The CGA, used when it is the adapter
     pub cga: Cga,
+    /// The MDA or the Hercules, when it is the adapter
+    pub(crate) mda: Option<Box<Mda>>,
+    /// Color of the monochrome monitor
+    #[serde(skip)]
+    pub(crate) phosphor: Phosphor,
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
     /// Parallel port LPT1 (378h, IRQ 7). Not in older save states.
@@ -653,6 +678,8 @@ impl PcBus {
             kbc: Kbc8042::new(),
             vga: Self::initial_vga(VideoAdapterType::Cga),
             cga: Self::initial_cga(),
+            mda: None,
+            phosphor: Phosphor::default(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             parallel: ParallelPort::new(),
             printer: Printer::new(),
@@ -745,6 +772,7 @@ impl PcBus {
         self.video_adapter_type = adapter_type;
         self.vga = Self::initial_vga(adapter_type);
         self.cga = Self::initial_cga();
+        self.mda = Self::initial_mda(adapter_type);
         self.set_pci(self.pci.is_some());
     }
 
@@ -898,19 +926,48 @@ impl PcBus {
         cga
     }
 
+    /// MDA or Hercules in the text mode of the BIOS (80x25, mode 07h)
+    fn initial_mda(adapter: VideoAdapterType) -> Option<Box<Mda>> {
+        let model = match adapter {
+            VideoAdapterType::Mda => mda::Model::Ibm,
+            VideoAdapterType::Hercules => mda::Model::Hercules,
+            _ => return None,
+        };
+        let mut mda = Mda::new(model, crate::font::font_8x14());
+        crate::mda_bios::set_mode(&mut mda, true);
+        Some(Box::new(mda))
+    }
+
     /// Whether the CGA decodes display memory and video ports
     pub fn cga_active(&self) -> bool {
         self.video_adapter_type == VideoAdapterType::Cga
     }
 
+    /// Whether the adapter is an EGA or a VGA, with a BIOS of its own
+    pub fn vga_active(&self) -> bool {
+        !self.cga_active() && !self.video_adapter_type.is_monochrome()
+    }
+
+    fn read_video_port(&self, port: u16) -> u8 {
+        if let Some(mda) = &self.mda {
+            mda.io_read(port)
+        } else if self.cga_active() {
+            self.cga.io_read(port)
+        } else {
+            self.vga.io_read(port)
+        }
+    }
+
     /// Ports of the video adapters, whichever of them the machine has
     fn is_video_port(port: u16) -> bool {
-        matches!(port, 0x3B0..=0x3BB | 0x3C0..=0x3DF)
+        matches!(port, 0x3B0..=0x3BB | 0x3BF..=0x3DF)
     }
 
     /// Let time pass for the video adapter
     pub fn advance_video(&mut self, ns: u64) {
-        if self.cga_active() {
+        if let Some(mda) = &mut self.mda {
+            mda.advance(ns);
+        } else if self.cga_active() {
             self.cga.advance(ns);
         } else {
             self.vga.advance(ns);
@@ -921,6 +978,8 @@ impl PcBus {
     pub fn render(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
         if let Some(card) = self.displayed_card() {
             card.render(pixels)
+        } else if let Some(mda) = &self.mda {
+            mda.render(self.phosphor.colors(), pixels)
         } else if self.cga_active() {
             self.cga.render(pixels)
         } else {
@@ -931,6 +990,8 @@ impl PcBus {
     pub fn resolution(&self) -> (usize, usize) {
         if let Some(card) = self.displayed_card() {
             card.resolution()
+        } else if self.mda.is_some() {
+            (mda::WIDTH, mda::HEIGHT)
         } else if self.cga_active() {
             (emu_core::cga::WIDTH, emu_core::cga::HEIGHT)
         } else {
@@ -997,7 +1058,7 @@ impl PcBus {
         );
         if !self.hardware.at_chips {
             // The other lines are not in the slots, and nothing else is there.
-            self.pic.set_irq(2, !self.cga_active() && self.vga.irq());
+            self.pic.set_irq(2, self.vga_active() && self.vga.irq());
             return;
         }
         self.pic.set_irq(8, self.rtc.irq());
@@ -1007,7 +1068,7 @@ impl PcBus {
         }
         self.pic.set_irq(13, self.fpu_error);
         // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
-        let video = !self.cga_active() && self.vga.irq();
+        let video = self.vga_active() && self.vga.irq();
         self.pic
             .set_irq(9, video || sound == Some(9) || self.power.irq());
         if self.sound.is_some() {
@@ -1158,11 +1219,7 @@ impl PcBus {
         let ns = now.saturating_sub(self.video_ns);
         self.video_ns = self.video_ns.max(now);
         self.advance_video(ns);
-        Some(if self.cga_active() {
-            self.cga.io_read(port)
-        } else {
-            self.vga.io_read(port)
-        })
+        Some(self.read_video_port(port))
     }
 
     pub fn sound_card(&self) -> SoundCardType {
@@ -1293,9 +1350,11 @@ impl PcBus {
             }
         }
         // 0x14: equipment byte: 2 floppies present? bit0 = floppy installed,
-        // bit 1 = coprocessor, bits 4-5 = primary display (00 = EGA/VGA),
+        // bit 1 = coprocessor, bits 4-5 = primary display (00 = EGA/VGA,
+        // 11 = monochrome),
         // bits 6-7 = floppies - 1
-        self.rtc.poke(0x14, 0x41 | (fpu as u8) << 1);
+        let display = if self.mda.is_some() { 0x30 } else { 0x00 };
+        self.rtc.poke(0x14, 0x41 | display | (fpu as u8) << 1);
         self.rtc.poke(0x15, base_kb as u8);
         self.rtc.poke(0x16, (base_kb >> 8) as u8);
         self.rtc.poke(0x17, ext_kb as u8);
@@ -1331,6 +1390,7 @@ impl PcBus {
         self.vram.fill(0);
         self.vga = Self::initial_vga(self.video_adapter_type);
         self.cga = Self::initial_cga();
+        self.mda = Self::initial_mda(self.video_adapter_type);
         self.keyboard.clear();
         self.kbc.reset();
         self.pic.reset();
@@ -1640,6 +1700,7 @@ impl PcBus {
             self.cd_drive_mut().set_disc(disc);
         }
 
+        self.phosphor = running.phosphor;
         self.internet = running.internet.clone();
         for port in &mut self.serial {
             if let Some(modem) = port.modem_mut() {
@@ -2228,7 +2289,11 @@ impl PcBus {
         // Bit 0: start as usual, bit 1: no coprocessor (the XT has none here),
         // bits 2-3: all four banks of memory
         const FIRST: u8 = 0b1101;
-        let video = if self.cga_active() { 0b10 } else { 0b00 };
+        let video = match self.video_adapter_type {
+            adapter if adapter.is_monochrome() => 0b11,
+            VideoAdapterType::Cga => 0b10,
+            _ => 0b00,
+        };
         // Two floppy drives, as in the equipment word
         let second = 0b0100 | video;
         let switches = if self.port61 & 0x08 == 0 {
@@ -2287,11 +2352,7 @@ impl PcBus {
         self.advance_devices();
         self.ports_used = true;
         if Self::is_video_port(port) {
-            return if self.cga_active() {
-                self.cga.io_read(port)
-            } else {
-                self.vga.io_read(port)
-            };
+            return self.read_video_port(port);
         }
         if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
             let v = self.serial[i].io_read(port);
@@ -2420,7 +2481,9 @@ impl PcBus {
         self.advance_devices();
         self.ports_used = true;
         if Self::is_video_port(port) {
-            if self.cga_active() {
+            if let Some(mda) = &mut self.mda {
+                mda.io_write(port, val);
+            } else if self.cga_active() {
                 self.cga.io_write(port, val);
             } else {
                 self.vga.io_write(port, val);
@@ -2703,6 +2766,10 @@ impl Memory8086 for PcBus {
                     self.cga.mem_read(effective_addr)
                 }
                 VideoAdapterType::Cga => 0xFF,
+                VideoAdapterType::Mda | VideoAdapterType::Hercules => {
+                    let mda = self.mda.as_ref();
+                    mda.map_or(0xFF, |mda| mda.mem_read(effective_addr))
+                }
                 _ => self.vga.mem_read(effective_addr).unwrap_or(0xFF),
             },
             // ROM area (256KB) - includes BIOS
@@ -2752,7 +2819,9 @@ impl Memory8086 for PcBus {
             }
             // Video memory (128KB) - writable
             0xA0000..=0xBFFFF => {
-                if !self.cga_active() {
+                if let Some(mda) = &mut self.mda {
+                    mda.mem_write(effective_addr, val);
+                } else if !self.cga_active() {
                     self.vga.mem_write(effective_addr, val);
                 } else if effective_addr >= 0xB8000 {
                     self.cga.mem_write(effective_addr, val);

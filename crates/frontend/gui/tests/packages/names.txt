@@ -50,6 +50,7 @@ default pc internet_small_pictures on
 default pc machine_type Unrestricted
 default pc memory_kb 640
 default pc modem None
+default pc monitor_color Green
 default pc mouse Serial
 default pc network Nat
 default pc network_card None
@@ -453,6 +454,9 @@ option pc memory_kb 8192
 option pc modem None
 option pc modem Sportster28800
 option pc modem Sportster56K
+option pc monitor_color Amber
+option pc monitor_color Green
+option pc monitor_color White
 option pc mouse Ps2
 option pc mouse Serial
 option pc network Nat
@@ -467,6 +471,8 @@ option pc sound_card SoundBlaster16
 option pc video_mode CGA
 option pc video_mode EGA
 option pc video_mode EXEGA-II
+option pc video_mode Hercules
+option pc video_mode MDA
 option pc video_mode SVGA
 option pc video_mode VGA
 option pcengine backup off

@@ -25,6 +25,7 @@ mod keyboard;
 mod machine; // Types of machines: what is on the motherboard and in the BIOS
 #[cfg(test)]
 mod machine_tests;
+mod mda_bios; // Video mode of the MDA and the Hercules
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod network; // The network card and its router
 mod pci; // PCI devices and the PCI BIOS
@@ -73,6 +74,7 @@ pub use emu_core::disk_storage::DiskPiece;
 pub use emu_core::floppy::{
     create_blank_floppy, create_floppy, is_floppy_size, DiskFilesystem, FloppyFormat,
 };
+pub use emu_core::mda::Phosphor; // Color of a monochrome monitor
 pub use keyboard::*;
 pub use machine::MachineType;
 pub use network::{NetworkCardType, NetworkType};
@@ -190,7 +192,7 @@ impl PcSystem {
     /// # Arguments
     /// * `cpu_model` - CPU model (Intel8086, Intel8088, Intel80186, Intel80188, Intel80286, Intel80386)
     /// * `memory_kb` - Memory size in KB (256-640, will be clamped to valid range)
-    /// * `video_adapter` - Video adapter (CGA, EGA, VGA)
+    /// * `video_adapter` - Video adapter (MDA, Hercules, CGA, EGA, VGA)
     pub fn with_config(
         cpu_model: CpuModel,
         memory_kb: u32,
@@ -338,6 +340,7 @@ impl PcSystem {
         next.set_internet(self.internet());
         next.set_modem(self.modem());
         next.set_mouse_type(self.mouse_type());
+        next.set_phosphor(self.phosphor());
         next.set_network(self.cpu.bus().network().clone());
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
@@ -776,11 +779,27 @@ impl PcSystem {
         const TEXT: std::ops::Range<usize> = 0x18000..0x18000 + 80 * 25 * 2;
         let bus = self.cpu.bus_mut();
         let text = bus.vram()[TEXT].to_vec();
-        for (address, value) in (0xB8000..).zip(text) {
-            bus.write(address, value);
+        if bus.mda.is_some() {
+            for (address, cell) in (emu_core::mda::BASE..).step_by(2).zip(text.chunks(2)) {
+                bus.write(address, cell[0]);
+                bus.write(address + 1, mda_bios::monochrome(cell[1]));
+            }
+        } else {
+            for (address, value) in (0xB8000..).zip(text) {
+                bus.write(address, value);
+            }
         }
         bus.advance_video((1e9 / FRAME_RATE_HZ) as u64);
         self.frame()
+    }
+
+    /// Color of the monitor of a monochrome adapter
+    pub fn phosphor(&self) -> Phosphor {
+        self.cpu.bus().phosphor
+    }
+
+    pub fn set_phosphor(&mut self, phosphor: Phosphor) {
+        self.cpu.bus_mut().phosphor = phosphor;
     }
 
     /// Mount points of the disks that can be written to
@@ -1297,6 +1316,12 @@ impl System for PcSystem {
                 .restarts()
                 .per_game(),
         ];
+        if self.video_adapter().is_monochrome() {
+            // After the adapter
+            let color = MachineOption::new("monitor_color", "Monitor color", self.phosphor());
+            let adapter = options.iter().position(|option| option.id == "video_mode");
+            options.insert(adapter.map_or(0, |i| i + 1), color.per_game());
+        }
         if self.modem() != ModemType::None {
             let internet = self.internet();
             for (id, label, is_on) in [
@@ -1393,6 +1418,10 @@ impl System for PcSystem {
             "cpu_model" => cpu_model = parse(id, value)?,
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
+            "monitor_color" => {
+                self.set_phosphor(parse(id, value)?);
+                return Ok(());
+            }
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
@@ -2784,6 +2813,8 @@ mod tests {
             (VideoAdapterType::Ega, (640, 350)),
             (VideoAdapterType::ExegaII, (640, 350)),
             (VideoAdapterType::Vga, (720, 400)),
+            (VideoAdapterType::Mda, (720, 350)),
+            (VideoAdapterType::Hercules, (720, 350)),
             (VideoAdapterType::Cga, (640, 200)),
         ] {
             sys.set_video_adapter(adapter);
@@ -3779,7 +3810,9 @@ mod freedos_regression {
         let bus = sys.cpu.bus();
         // VGA text: characters in plane 0 (odd/even), else the flat buffer
         let cell = |i: usize| {
-            if !bus.cga_active() {
+            if let Some(mda) = &bus.mda {
+                mda.mem_read(emu_core::mda::BASE + i as u32 * 2)
+            } else if !bus.cga_active() {
                 bus.vga.plane_byte(0, i * 2)
             } else {
                 bus.vram()[0x18000 + i * 2]

@@ -1,7 +1,7 @@
 //! Save states of the whole computer
 
 use crate::{BootPriority, MachineType, PcSystem, VideoAdapterType};
-use emu_core::cpu_8086::CpuModel;
+use emu_core::cpu_8086::{CpuModel, Memory8086};
 use emu_core::state_check::check_save_state;
 use emu_core::System;
 
@@ -108,6 +108,32 @@ fn every_kind_of_machine_goes_on_the_same() {
         let sound = |pc: &mut PcSystem, _| pc.get_audio_samples(735);
         let result = check_save_state(&mut pc, &mut other, 200, sound);
         assert_eq!(result, Ok(()), "{machine:?}");
+    }
+}
+
+/// Also: DOS starts with a monochrome adapter
+#[test]
+fn monochrome_machines_go_on_the_same() {
+    for adapter in [VideoAdapterType::Mda, VideoAdapterType::Hercules] {
+        let new = |color| {
+            let mut pc = PcSystem::with_machine(MachineType::Xt, CpuModel::Intel8088, 640, adapter);
+            pc.mount("FloppyA", &freedos()).unwrap();
+            pc.set_machine_option("monitor_color", color).unwrap();
+            pc.boot_delay_frames = 0;
+            pc
+        };
+        let mut pc = new("White");
+        run(&mut pc, 450); // At the first menu
+        let bus = pc.cpu.bus();
+        let text: Vec<u8> = (0..2000).map(|i| bus.read(0xB0000 + i * 2)).collect();
+        let text = String::from_utf8_lossy(&text);
+        assert!(text.contains("FreeDOS"), "{adapter:?} {text}");
+        assert_eq!([0x449, 0x463].map(|a| bus.read(a)), [0x07, 0xB4]);
+        goes_on_the_same(&mut pc, &mut new("White"), 100);
+        // The monitor belongs to the user, and not to the state.
+        let mut other = new("Amber");
+        other.load_state(&pc.save_state()).unwrap();
+        assert_eq!(other.phosphor(), crate::Phosphor::Amber);
     }
 }
 

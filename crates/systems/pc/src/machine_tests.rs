@@ -756,3 +756,42 @@ fn acpi_turns_the_machine_off() {
     assert!(!sys.is_off());
     assert_eq!(sys.cpu.bus_mut().io_read(control), 0);
 }
+
+/// The switches of the motherboard, the CMOS memory, the BIOS data area and
+/// INT 11h say the same
+#[test]
+fn a_monochrome_adapter_is_in_the_equipment() {
+    for adapter in [VideoAdapterType::Mda, VideoAdapterType::Hercules] {
+        let new = |machine, cpu| {
+            let mut pc = PcSystem::with_machine(machine, cpu, 640, adapter);
+            let mut floppy = vec![0; 1_474_560];
+            floppy[..2].copy_from_slice(&[0xEB, 0xFE]); // JMP $
+            floppy[510..512].copy_from_slice(&[0x55, 0xAA]);
+            pc.mount("FloppyA", &floppy).unwrap();
+            pc.boot_delay_frames = 0;
+            for _ in 0..30 {
+                pc.step_frame().unwrap();
+            }
+            pc
+        };
+        let mut xt = new(MachineType::Xt, CpuModel::Intel8088);
+        assert_eq!(xt.cpu.bus().read(0x410) & 0x30, 0x30);
+        let bus = xt.cpu.bus_mut();
+        bus.io_write(0x61, 0x08);
+        assert_eq!(bus.io_read(0x62) & 0x03, 0x03);
+        let at = new(MachineType::At, CpuModel::Intel80286);
+        assert_eq!(at.cpu.bus().read(0x410) & 0x30, 0x30);
+        assert_eq!(at.cpu.bus().rtc.peek(0x14) & 0x30, 0x30);
+    }
+    for (machine, fits) in [
+        (MachineType::Unrestricted, true),
+        (MachineType::Xt, true),
+        (MachineType::At, true),
+        (MachineType::Pci486, false),
+        (MachineType::PciPentium, false),
+        (MachineType::AcpiPentium, false),
+    ] {
+        assert_eq!(machine.fits_video(VideoAdapterType::Mda), fits);
+        assert_eq!(machine.fits_video(VideoAdapterType::Hercules), fits);
+    }
+}

@@ -17,7 +17,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - CGA, EGA, Eizo EXEGA-II, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
+- ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
 - ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
 - ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA
 - ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function, the SVGA adapter and the 3D card
@@ -40,13 +40,14 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 
 The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 
+- **MDA and Hercules** (`emu_core::mda`): text in 9x14 dots with the attributes of the MDA, and on the Hercules two pages of 720x348 dots. The picture is made line by line from the 6845. The color of the monitor (green, amber or white) is the option `monitor_color`, which changes at once and is not part of a save state. They fit the XT, AT and unrestricted machines. A program that draws on the Hercules after it has found it is in `smoke_tests.rs`, and FreeDOS starts with both. Not compared with a real card
 - **CGA**: text with 40 or 80 columns and a blinking cursor, 320x200 with four colors from both palettes (and the cyan, red and white one), 640x200 with two colors. The picture is made line by line, so colors, modes and scrolling can change in the middle of it, and the 6845 can be programmed for other formats
 - **EGA**: 256 KB of memory in four planes and an Enhanced Color Display: text with 14-line characters, 320x200, 640x200 and 640x350 with 16 of 64 colors, and the modes of the CGA
 - **EXEGA-II**: the EGA card of Eizo from 1987 (board MB-B04), with the CS8240 chips of Chips and Technologies (`Model::Cs8240`). They are compatible with IBM's EGA, and the 82C434A adds CRTC register F9h, which doubles the lines for monitors with 400. Made from the data sheet of the chips: no manual or BIOS of the card was found, so its own BIOS, switches and clocks are not emulated, nor the monochrome and Hercules modes that the chips allow. The sale listing that names the chips says 82C434, and only the 82C434A is documented to have the register
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
 - **3dfx Voodoo Graphics or Voodoo2** beside the video adapter: full-screen 3D for Glide and Direct3D programs. 3dfx's drivers for DOS and Windows 95 work. While the card has the monitor (`fbiInit0` bit 0), `PcBus::render` takes the picture from it
-- Light pens and monochrome monitors are not emulated
+- Light pens are not emulated, nor two video adapters at once
 
 The adapters draw on the CPU. The frontend scales and filters the picture on the GPU.
 
@@ -55,7 +56,7 @@ The adapters draw on the CPU. The frontend scales and filters the picture on the
 The PC emulator includes the public domain fonts of the VGA BIOS of QEMU and Bochs, which look like IBM's:
 
 - **8x8 font**: CGA text, and graphics modes with 200 lines (256 characters)
-- **8x14 font**: EGA text modes and 640x350 (256 characters)
+- **8x14 font**: MDA and Hercules text, EGA text modes and 640x350 (256 characters)
 - **8x16 font**: VGA text modes and 640x480 (256 characters)
 
 All fonts include complete CP437 (Code Page 437) character set with:
@@ -111,8 +112,8 @@ real PC reaches them, so DOS, TSRs and Windows can hook and chain them:
 
 ### VGA
 
-Display memory and the ports 3B0h-3BBh and 3C0h-3DFh belong to the adapter:
-`emu_core::cga::Cga` (6845, 16 KB, mode and color registers) or
+Display memory and the ports 3B0h-3BBh and 3BFh-3DFh belong to the adapter:
+`emu_core::mda::Mda` (6845, 4 KB or 64 KB), `emu_core::cga::Cga` (6845, 16 KB, mode and color registers) or
 `emu_core::vga::Vga`, which is the VGA and, with `Model::Ega`, the EGA (four
 64KB planes, sequencer, graphics controller, CRTC, attribute controller, and
 the DAC of the VGA). `emu_core::vga::gd5446::Gd5446` puts the extensions of the
@@ -120,6 +121,7 @@ Cirrus Logic GD5446 on it. The picture comes from the chip alone, so programs th
 set the registers directly (mode X, split screen, Windows drivers) display
 correctly. `VideoAdapterType` selects the adapter.
 
+- `mda_bios.rs`: BIOS mode 07h on the MDA and the Hercules.
 - `cga_bios.rs`: the registers of BIOS modes 00h-06h on the CGA.
 - `vga_bios.rs`: register tables for BIOS modes 00h-07h and 0Dh-13h (EGA:
   00h-06h, 0Dh, 0Eh and 10h), DAC
@@ -199,7 +201,7 @@ PcSystem
           ├── 128KB Video Memory
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
-          ├── Video adapter: CGA, EGA, VGA or SVGA
+          ├── Video adapter: MDA, Hercules, CGA, EGA, VGA or SVGA
           ├── 3D card: none, Voodoo Graphics or Voodoo2
           ├── Disk Controller
           │   ├── Floppy A: / B:
@@ -258,7 +260,7 @@ The PC crate includes comprehensive tests:
 
 - Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
-  - Video adapter tests (CGA, EGA, VGA, SVGA modes)
+  - Video adapter tests (MDA, Hercules, CGA, EGA, VGA, SVGA modes)
   - Bus tests (memory access)
   - Disk controller tests
   - Keyboard tests (including peek functionality)
@@ -329,7 +331,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
 - Memory size (64 KB - 256 MB)
-- Video adapter (CGA, EGA, VGA, SVGA)
+- Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
@@ -445,7 +447,7 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 When adding PC features:
 
-1. **Video Adapters**: The chips are in `emu_core` (`cga`, `vga`, `vga::gd5446`, `voodoo`), their BIOS in `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
+1. **Video Adapters**: The chips are in `emu_core` (`mda`, `cga`, `vga`, `vga::gd5446`, `voodoo`), their BIOS in `src/mda_bios.rs`, `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
 2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
@@ -481,6 +483,7 @@ When adding PC features:
 - **QEMU** (`qemu-system-i386 -d cpu`): instruction-level reference traces used to check the 32-bit code path while booting Linux 2.0
 - **Ralf Brown's Interrupt List**: INT 15h AH=4Fh, BIOS data area, CMOS shutdown byte
 - **IBM PC/AT Technical Reference**: port 61h refresh-request toggle (bit 4), fixed-disk parameter table / CMOS type 47; Ralf Brown INT 13h AH=08h (ES:DI only for floppies), INT 19h bootstrap
+- **IBM Personal Computer Technical Reference, Options and Adapters** (Monochrome Display and Printer Adapter), [John Elliott's notes](https://www.seasip.info/VintagePC/mda.html) on the MDA and the Hercules Plus, and `HERCULES.TXT` in VGADOC: attributes, status bits, port 3BFh (`emu_core::mda`)
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
 - **Cirrus Logic CL-GD5446 Technical Reference Manual**: extension registers, blitter, hardware cursor
 - **3dfx SST-1 High Performance Graphics Engine for 3D Game Acceleration** (revision 1.61) and **Voodoo2 Graphics High Performance Graphics Engine for 3D Game Acceleration** (revision 1.16): registers, pixel pipeline, command FIFO; **ICS5342 GENDAC** data sheet (`emu_core::voodoo`)

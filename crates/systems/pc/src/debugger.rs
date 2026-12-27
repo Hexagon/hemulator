@@ -69,7 +69,7 @@ impl Debugger for PcSystem {
             "Video RAM",
             0xA0000,
             0xBFFFF,
-            "128KB video memory (VGA, EGA, CGA)",
+            "128KB video memory (VGA, EGA, CGA, monochrome)",
             true,
             true,
         ));

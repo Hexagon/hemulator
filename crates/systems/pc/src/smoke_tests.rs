@@ -45,6 +45,59 @@ fn smoke_graphics() {
     assert!(line[8..].iter().all(|&p| p == 0xFF00_0000), "{:X}", line[8]);
 }
 
+/// Looks for a Hercules as programs do, sets up its graphics and draws four dots
+#[rustfmt::skip]
+const HERCULES_GRAPHICS: [u8; 91] = [
+    // wait up to 65536 reads for bit 7 of 3BAh to be 0, and stop on an MDA
+    0xBA, 0xBA, 0x03, 0x31, 0xC9, 0xEC, 0xA8, 0x80, 0x74, 0x04, 0xE2, 0xF9, 0xEB, 0xFE,
+    // 3BFh = 3: graphics and all memory; 3B8h = 2: graphics, no picture
+    0xB0, 0x03, 0xBA, 0xBF, 0x03, 0xEE, 0xB0, 0x02, 0xBA, 0xB8, 0x03, 0xEE,
+    // DS:SI = the table, DX = 3B4h
+    0x0E, 0x1F, 0xFC, 0xBE, 0x4D, 0x7C, 0xBA, 0xB4, 0x03,
+    // registers 0-13 of the 6845 from the table
+    0x31, 0xC0, 0xEE, 0x42, 0x50, 0xAC, 0xEE, 0x58, 0x4A, 0x40, 0x3C, 0x0E, 0x75, 0xF4,
+    // clear 64 KB from B0000h
+    0xB8, 0x00, 0xB0, 0x8E, 0xC0, 0x31, 0xFF, 0x31, 0xC0, 0xB9, 0x00, 0x80, 0xF3, 0xAB,
+    // MOV byte B000:[90],F0h: the fifth line
+    0x26, 0xC6, 0x06, 0x5A, 0x00, 0xF0,
+    // 3B8h = 0Ah: picture on; to the JMP $
+    0xBA, 0xB8, 0x03, 0xB0, 0x0A, 0xEE, 0xEB, 0xBF,
+    // the table: 720x348
+    0x35, 0x2D, 0x2E, 0x07, 0x5B, 0x02, 0x57, 0x57, 0x02, 0x03, 0x00, 0x00, 0x00, 0x00,
+];
+
+#[test]
+fn graphics_of_the_hercules() {
+    let lit = |frame: &Frame| -> Vec<(usize, usize)> {
+        assert_eq!((frame.width, frame.height), (720, 350));
+        let dots = frame.pixels.iter().enumerate();
+        let lit = dots.filter(|(_, &color)| color != 0xFF00_0000);
+        lit.map(|(i, _)| (i % 720, i / 720)).collect()
+    };
+    let mut system = boot(&HERCULES_GRAPHICS);
+    system.set_machine_option("video_mode", "Hercules").unwrap();
+    system.boot_delay_frames = 0;
+    run(&mut system, 40);
+    let frame = run(&mut system, 1);
+    // The picture begins at the third line of the monitor
+    assert_eq!(lit(&frame), [(0, 6), (1, 6), (2, 6), (3, 6)]);
+    let green = frame.pixels[6 * 720];
+    // The color of the monitor changes at once.
+    system.set_machine_option("monitor_color", "Amber").unwrap();
+    let frame = run(&mut system, 1);
+    assert_eq!(lit(&frame).len(), 4);
+    assert_ne!(frame.pixels[6 * 720], green);
+
+    // The same program finds out that this is not one.
+    let mut system = boot(&HERCULES_GRAPHICS);
+    system.set_machine_option("video_mode", "MDA").unwrap();
+    system.boot_delay_frames = 0;
+    run(&mut system, 40);
+    let bus = system.cpu.bus();
+    assert_eq!(bus.read(0xB0000), b' ');
+    assert_eq!(bus.mda.as_ref().unwrap().crtc(1), 80);
+}
+
 #[test]
 fn smoke_sound() {
     let mut system = boot(&[

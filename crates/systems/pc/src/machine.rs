@@ -195,7 +195,7 @@ impl MachineType {
             Self::Unrestricted => true,
             // The SVGA adapter is a PCI card.
             Self::Xt | Self::At => adapter != Svga,
-            Self::Pci486 => adapter != Cga,
+            Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga),
             Self::PciPentium | Self::AcpiPentium => matches!(adapter, Vga | Svga),
         }
     }

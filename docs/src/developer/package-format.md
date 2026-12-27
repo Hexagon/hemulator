@@ -60,6 +60,7 @@ Names in `requires`:
 | Name | Meaning |
 | --- | --- |
 | `machine-type` | The machine is of a type that decides its hardware, such as `machine_type` of the PC. A reader that does not know the setting would build another machine |
+| `pc-monochrome-video` | A PC whose `video_mode` is `MDA` or `Hercules`. A reader that does not know them would put in a CGA |
 
 ## Rules for Names
 
