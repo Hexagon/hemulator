@@ -506,10 +506,15 @@ pub fn write_post_screen_to_vram(
 ) {
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    // Get current system time
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+    // Get current system time. Tests compare the memory of machines that
+    // were started at different moments, so they all show the same time.
+    let now = if cfg!(test) {
+        std::time::Duration::from_secs(946_684_800)
+    } else {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+    };
 
     let total_seconds = now.as_secs();
     let seconds_in_day = total_seconds % 86400;
