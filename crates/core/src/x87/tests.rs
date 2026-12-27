@@ -576,7 +576,9 @@ fn host_arithmetic_is_the_same() {
     };
     let mut random = Random(0x0123_4567_89AB_CDEF);
     let mut done = vec![0; registers.len() + memory.len() + 5];
-    for round in 0..150_000 {
+    // Those that had a number in ST(0) that is no double
+    let mut wide = vec![0u32; done.len()];
+    for round in 0..200_000 {
         let mut fpu = X87::new();
         fpu.control = match random.below(8) {
             0 => random.next() as u16 & 0x0F3F | 0x40,
@@ -590,9 +592,29 @@ fn host_arithmetic_is_the_same() {
                 fpu.load(0xDD, 0, &random.next().to_le_bytes(), PROTECTED);
             }
         }
+        // Numbers with more bits than a double, in some of the registers
+        if round % 3 != 0 {
+            for _ in 0..random.below(4) {
+                let by = random.number().to_bits().to_le_bytes();
+                let (control, status) = (fpu.control, fpu.status);
+                fpu.control |= 0x033F;
+                fpu.load(
+                    0xDC,
+                    [0x30, 0x08, 0x00][random.below(3) as usize],
+                    &by,
+                    PROTECTED,
+                );
+                (fpu.control, fpu.status) = (control, status);
+                let other = random.below(8) as u8;
+                if !fpu.empty(0) && !fpu.empty(other) {
+                    fpu.exchange(other);
+                }
+            }
+        }
         fpu.update_summary();
         let mut software = fpu.clone();
         let n = round % done.len();
+        let was_wide = fpu.st(0).is_some_and(|v| v.m & 0x7FF != 0);
         let (operand, mut data) = (random.number(), [0; MAX_OPERAND]);
         let same;
         if let Some(&(opcode, modrm, quick)) = registers.get(n) {
@@ -636,6 +658,7 @@ fn host_arithmetic_is_the_same() {
         }
         if same {
             done[n] += 1;
+            wide[n] += was_wide as u32;
             assert_eq!(
                 state(&fpu),
                 state(&software),
@@ -645,4 +668,7 @@ fn host_arithmetic_is_the_same() {
     }
     // Most of them can be done this way
     assert!(done.iter().all(|&n| n > 300), "{done:?}");
+    // FRNDINT (22) has no such way
+    let enough = |(i, &n): (usize, &u32)| n > 50 || i == 22;
+    assert!(wide.iter().enumerate().all(enough), "{wide:?}");
 }

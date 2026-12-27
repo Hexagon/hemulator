@@ -956,6 +956,50 @@ impl Vga {
         true
     }
 
+    /// CPU write of `data` at physical address `addr` and up, with the same
+    /// result as [`Self::mem_write`] of each byte in turn. For `REP MOVS`
+    /// and `REP STOS`, which a program draws whole rows or screens with.
+    pub fn mem_write_block(&mut self, addr: u32, data: &[u8]) {
+        if !self.write_plain_bytes(addr, data) {
+            for (i, &value) in data.iter().enumerate() {
+                self.mem_write(addr.wrapping_add(i as u32), value);
+            }
+        }
+    }
+
+    /// The block write of the common case: 256 colors with a byte for each
+    /// pixel, all planes open and nothing in the way of the byte. Returns
+    /// false, with nothing written, in every other case.
+    fn write_plain_bytes(&mut self, addr: u32, data: &[u8]) -> bool {
+        let Some(last) = (data.len() as u32).checked_sub(1) else {
+            return true;
+        };
+        let (Some(first), Some(end)) = (
+            self.window_offset(addr),
+            addr.checked_add(last).and_then(|a| self.window_offset(a)),
+        ) else {
+            return false;
+        };
+        if self.packed_takes(addr, last)
+            || !matches!(self.addressing(), Addressing::Chain4)
+            || self.seq[2] & 0x0F != 0x0F
+            || !self.writes_bytes_unchanged()
+        {
+            return false;
+        }
+        // One bank for the whole block
+        let start = self.banked(first);
+        if self.banked(end).wrapping_sub(start) != last as usize {
+            return false;
+        }
+        let (planes, all) = (self.plane_mask(), self.memory.len() - 1);
+        for (i, &value) in data.iter().enumerate() {
+            let offset = start + i;
+            self.memory[((offset & !3 & planes) * 4 + (offset & 3)) & all] = value;
+        }
+        true
+    }
+
     /// Whether the graphics controller passes a CPU byte on to the planes
     /// as it is: write mode 0 without rotation, logical function, set/reset
     /// or bit mask. That is how the 256 color modes are normally used.
@@ -1583,6 +1627,70 @@ mod tests {
         assert_eq!(red(px[321]), 0x3F);
         assert_eq!(red(px[5]), 0x20);
         assert_eq!(red(px[4]), 0x00);
+    }
+
+    /// A block write is the same as its bytes one at a time, whatever the
+    /// registers hold
+    #[test]
+    fn a_block_write_is_its_bytes_in_turn() {
+        let mut seed = 0x1132_u64;
+        let mut random = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 16) as u32
+        };
+        let mut plain = 0;
+        for round in 0..600 {
+            let [mut block, mut bytes] = [(); 2].map(|_| {
+                let mut v = if round % 2 == 0 {
+                    Vga::new()
+                } else {
+                    Vga::with_model(Model::Gd5446)
+                };
+                v.load_registers(0x63, &MODE13_SEQ, &MODE13_CRTC, &MODE13_ATTR, &MODE13_GC);
+                v
+            });
+            // Most rounds keep the plain mode and change a register or two
+            let changes: Vec<(u16, u8, u8)> = (0..random() % 4)
+                .map(|_| {
+                    let (port, indexes): (u16, &[u8]) = if random() % 2 == 0 {
+                        (0x3C4, &[2, 4, 6, 7, 0x17])
+                    } else {
+                        (0x3CE, &[0, 1, 3, 5, 6, 8, 9, 0x0A, 0x0B, 0x31])
+                    };
+                    let index = indexes[random() as usize % indexes.len()];
+                    (port, index, random() as u8)
+                })
+                .collect();
+            let mut at = 0xA0000 + random() % 0x20000;
+            let data: Vec<u8> = (0..random() % 0x1100).map(|_| random() as u8).collect();
+            // Two banks, and a block from the one into the other
+            let mut changes = changes;
+            if round % 16 == 1 {
+                changes = vec![(0x3CE, 0x0B, 1), (0x3CE, 9, 3), (0x3CE, 0x0A, 9)];
+                at = 0xA7F00 + random() % 0x100;
+            }
+            for v in [&mut block, &mut bytes] {
+                // The extensions of the GD5446 are locked without this
+                v.io_write(0x3C4, 6);
+                v.io_write(0x3C5, 0x12);
+                for &(port, index, value) in &changes {
+                    v.io_write(port, index);
+                    v.io_write(port + 1, value);
+                }
+            }
+            plain += (!data.is_empty() && block.clone().write_plain_bytes(at, &data)) as u32;
+            block.mem_write_block(at, &data);
+            for (i, &value) in data.iter().enumerate() {
+                bytes.mem_write(at + i as u32, value);
+            }
+            assert!(
+                block.memory == bytes.memory,
+                "{round}: {changes:02X?} at {at:X}"
+            );
+        }
+        assert!(plain > 50, "the fast way was taken {plain} times");
     }
 
     #[test]

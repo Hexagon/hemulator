@@ -2797,6 +2797,35 @@ impl Memory8086 for PcBus {
         }
     }
 
+    /// Display memory takes blocks
+    fn write_block(&mut self, addr: u32, data: &[u8]) -> bool {
+        if data.is_empty() {
+            return true;
+        }
+        let first = self.physical_address(addr);
+        let last = first as usize + data.len() - 1;
+        let other = self.mda.is_some() || self.cga_active();
+        if !(0xA0000..=0xBFFFF).contains(&first) || last > 0xBFFFF || other {
+            return false;
+        }
+        // Not when the address mask turns the block around
+        if self.physical_address(addr.wrapping_add(data.len() as u32 - 1)) as usize != last {
+            return false;
+        }
+        self.vga.mem_write_block(first, data);
+        let offset = first as usize - 0xA0000;
+        if let Some(mirror) = self.vram.get_mut(offset..offset + data.len()) {
+            mirror.copy_from_slice(data);
+        } else {
+            for (i, &v) in data.iter().enumerate() {
+                if let Some(byte) = self.vram.get_mut(offset + i) {
+                    *byte = v;
+                }
+            }
+        }
+        true
+    }
+
     fn write(&mut self, addr: u32, val: u8) {
         let effective_addr = self.physical_address(addr);
 
@@ -3075,6 +3104,31 @@ mod tests {
             }
         }
         panic!("no IRQ {irq}");
+    }
+
+    /// Display memory takes a block as its bytes in turn, and other memory
+    /// does not take blocks
+    #[test]
+    fn display_memory_takes_blocks() {
+        let (mut block, mut bytes) = (PcBus::new(), PcBus::new());
+        assert!(!block.write_block(0xA0010, &[1, 2]), "not the CGA");
+        for bus in [&mut block, &mut bytes] {
+            bus.video_adapter_type = VideoAdapterType::Vga;
+        }
+        let data: Vec<u8> = (0..0x300u32).map(|i| (i * 7 + 1) as u8).collect();
+        for at in [0xA0010, 0xB7F80, 0xBFD00] {
+            assert!(block.write_block(at, &data));
+            for (i, &v) in data.iter().enumerate() {
+                bytes.write(at + i as u32, v);
+            }
+        }
+        for at in 0xA0000..0xC0000 {
+            assert_eq!(block.read(at), bytes.read(at), "{at:X}");
+        }
+        assert!(block.vram == bytes.vram);
+        // Past the end, and RAM
+        assert!(!block.write_block(0xBFF00, &data));
+        assert!(!block.write_block(0x1000, &data));
     }
 
     #[test]
