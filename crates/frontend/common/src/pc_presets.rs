@@ -131,8 +131,10 @@ pub const PC_PRESETS: [PcPreset; 5] = [
     },
 ];
 
-const WINDOWS_95_FIRST_STEP: &str = "Start from a Windows 95 boot floppy. As drive D:, choose the \
-     folder on your computer that has the WIN95 folder of the CD in it.";
+const WINDOWS_95_FIRST_STEP: &str =
+    "Start from the CD, if it is a bootable one. Otherwise start from \
+     a Windows 95 boot floppy, and as drive D: choose the folder on your computer that has the \
+     WIN95 folder of the CD in it.";
 
 #[cfg(test)]
 mod tests {
