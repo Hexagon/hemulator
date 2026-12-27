@@ -53,7 +53,7 @@ pub const DISPLAY_WIDTH: usize = 2 * tia::LINE_WIDTH;
 
 /// Mount points
 const CARTRIDGE: &str = "Cartridge";
-/// Save file of a cartridge with flash memory for scores
+/// Save file of a cartridge with flash memory for scores, or of the SaveKey
 const SAVE_RAM: &str = "SaveRam";
 
 const SAVE_STATE_VERSION: u64 = 2;
@@ -64,7 +64,7 @@ pub enum Atari2600Error {
     Cartridge(#[from] CartridgeError),
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
-    #[error("The cartridge has no memory for saves")]
+    #[error("No cartridge is inserted")]
     NoSaveMemory,
 }
 
@@ -117,6 +117,14 @@ impl Atari2600System {
     fn score_flash<T>(&self, look: impl FnOnce(&ScoreFlash) -> T) -> Option<T> {
         let hardware = self.cpu.memory.hardware();
         hardware.cartridge.as_ref()?.score_flash().map(look)
+    }
+
+    /// The save file belongs to the SaveKey: a cartridge is inserted that has no
+    /// memory for scores itself.
+    fn saves_in_key(&self) -> bool {
+        let hardware = self.cpu.memory.hardware();
+        let cartridge = hardware.cartridge.as_ref();
+        cartridge.is_some_and(|c| c.score_flash().is_none())
     }
 
     fn score_flash_mut(&mut self) -> Option<&mut ScoreFlash> {
@@ -390,6 +398,10 @@ impl System for Atari2600System {
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
         if mount_point_id == SAVE_RAM {
+            if self.saves_in_key() {
+                self.hardware_mut().save_key.attach_file(data);
+                return Ok(());
+            }
             let flash = self.score_flash_mut();
             flash.ok_or(Atari2600Error::NoSaveMemory)?.attach_file(data);
             return Ok(());
@@ -413,6 +425,7 @@ impl System for Atari2600System {
             if let Some(flash) = self.score_flash_mut() {
                 flash.detach_file();
             }
+            self.hardware_mut().save_key.detach_file();
             return Ok(());
         }
         if mount_point_id != CARTRIDGE {
@@ -428,18 +441,24 @@ impl System for Atari2600System {
     fn is_mounted(&self, mount_point_id: &str) -> bool {
         match mount_point_id {
             CARTRIDGE => self.cpu.memory.hardware().cartridge.is_some(),
+            SAVE_RAM if self.saves_in_key() => self.cpu.memory.hardware().save_key.has_file(),
             SAVE_RAM => self.score_flash(ScoreFlash::has_file) == Some(true),
             _ => false,
         }
     }
 
     fn save_ram_mount(&self) -> Option<&'static str> {
-        self.score_flash(|_| SAVE_RAM)
+        let hardware = self.cpu.memory.hardware();
+        hardware.cartridge.as_ref().map(|_| SAVE_RAM)
     }
 
     fn modified_media(&self, mount_point_id: &str) -> Option<Cow<'_, [u8]>> {
         if mount_point_id != SAVE_RAM {
             return None;
+        }
+        if self.saves_in_key() {
+            let hardware = self.cpu.memory.hardware();
+            return hardware.save_key.unsaved().map(|d| Cow::Owned(d.to_vec()));
         }
         self.score_flash(|flash| flash.unsaved().map(|data| Cow::Owned(data.to_vec())))?
     }
@@ -448,6 +467,8 @@ impl System for Atari2600System {
         if mount_point_id == SAVE_RAM {
             if let Some(flash) = self.score_flash_mut() {
                 flash.mark_saved();
+            } else {
+                self.hardware_mut().save_key.mark_saved();
             }
         }
     }

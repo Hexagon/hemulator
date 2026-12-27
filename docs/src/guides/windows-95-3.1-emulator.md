@@ -123,6 +123,8 @@ Choose the modem under **View → Machine → Modem**, or with `"modem": "Sports
 4. **Call**: open the new connection, type the user name and password, and press **Connect**.
 5. **Start Internet Explorer** and go to `http://hemulator/`.
 
+**Windows 98** waits a minute at *Logging on to network*. It looks for a Windows network, which an internet provider does not have, so it does the same [on a real PC](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/130/073.HTM). To connect at once, right-click the connection, choose **Properties → Server Types**, and clear **Log on to network**.
+
 ![The dial-up connection in Windows 95 with the user name hemulator](/img/windows-95-dial-up.png)
 
 *Microsoft Windows 95 screenshot [used with permission from Microsoft](https://www.microsoft.com/en-us/legal/intellectualproperty/copyright/permissions).*
@@ -202,6 +204,7 @@ Do not type passwords or card numbers there: the line between the browser and He
 | The PC starts Setup again after the restart | Eject the floppy |
 | Windows 95 halts with "Your multi-function device (Standard Dual PCI IDE Controller)", or drive C: is slow | [Turn on both IDE channels](#drive-c-became-slow-in-windows-95) |
 | No modem is found | Check that a modem is chosen in **View → Machine**, and that COM2 is the port |
+| Windows 98 stays at "Logging on to network" for a minute | Clear [**Log on to network**](#windows-95) in the properties of the connection |
 | The modem dials without a sound | Raise the volume of Hemulator, and the **Speaker volume** in the properties of the modem in Windows |
 | "403 Forbidden" with a line about safe mode | The file or page is one that safe mode stops. Turn it off under **View → Machine** if you trust the site |
 | "502 Bad Gateway" in the browser | The site is down or does not exist, or your own computer has no internet connection |

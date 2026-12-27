@@ -14,7 +14,7 @@ standard asks for, with the most common sizes of memory.
 | AY-3-8910 / YM2149 (`emu_core::apu::ay_3_8910`) | Complete, incl. the I/O ports |
 | Konami SCC and SCC-I (`emu_core::apu::scc`) | Complete, incl. the test register |
 | 8255 PPI, key click, keyboard | Complete; no ghost keys |
-| RP5C01 clock (`emu_core::rtc_rp5c01`), MSX2 | Complete; its memory is not kept on disk |
+| RP5C01 clock (`emu_core::rtc_rp5c01`), MSX2 | Complete; its memory is the mount point `ClockRam` |
 | Joysticks | Two with two triggers |
 | Cartridges | Two slots, 19 mappers, battery RAM on disk, Sound Cartridge |
 | Cassette | Loads and saves WAV and CAS files (`emu_core::cassette`), starts the first program of a CAS file by itself |
@@ -27,7 +27,7 @@ standard asks for, with the most common sizes of memory.
 
 ### Known limitations
 
-- Cartridges with a battery are not recognized: choose the mapper with save RAM
+- Save RAM is only recognized on ASCII mappers, and its size is not known: choose the mapper with save RAM if a game does not find its save
 - The MSX2 needs the BIOS of a real machine for BASIC. The BASIC that is built into the MSX,
   zerobas, is young: some programs need a real one
 - The tape is not heard
@@ -67,7 +67,12 @@ interface is in 3-1 of both.
 
 A cartridge does not say what mapper it has. `Mapper::detect` counts the writes to the bank
 registers of each kind that the program contains, which tells the ones without extra hardware
-apart. The others, such as those with a battery, have to be chosen; there is no list of games.
+apart. The others have to be chosen; there is no list of games.
+
+A cartridge that was detected as `Ascii8` or `Ascii16` can still have a battery. Its RAM
+is in the banks beyond the ROM, where a cartridge without RAM shows the ROM again. When the
+program writes a byte there that differs from what it reads, the bank becomes RAM that starts
+as a copy of the ROM. A program that never does this sees no difference.
 
 | Mapper | Banks | Extra |
 |--------|-------|-------|

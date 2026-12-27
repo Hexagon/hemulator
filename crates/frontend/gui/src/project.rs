@@ -175,7 +175,7 @@ pub fn game_mount(id: &str) -> Option<usize> {
 /// a new cartridge comes with its own RAM.
 fn mount_order(id: &str) -> usize {
     match id {
-        "SaveRam" => 2,
+        "SaveRam" | "HighScoreRam" => 2,
         _ if emu_n64::CONTROLLER_PAK_MOUNTS.contains(&id) => 2,
         _ if game_mount(id).is_some() => 1,
         _ => 0,

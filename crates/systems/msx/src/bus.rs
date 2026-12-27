@@ -29,6 +29,7 @@ use crate::cartridge::{Cartridge, Mapper, State as CartridgeState};
 use crate::disk::DiskInterface;
 use crate::keyboard::KEYS;
 use crate::mouse::Mouse;
+use crate::system::CLOCK_RAM_SIZE;
 use crate::video::Video;
 use crate::{Model, Region};
 use emu_core::apu::sampler::{Sampler, SAMPLE_HZ};
@@ -37,6 +38,7 @@ use emu_core::cassette::{Cassette, TapeDeck};
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::key_matrix::KeyMatrix;
 use emu_core::logging::{log, LogCategory, LogLevel};
+use emu_core::media::SaveFile;
 use emu_core::ppi_8255::{Port, Ppi8255};
 use emu_core::rtc_mc146818::RtcDateTime;
 use emu_core::rtc_rp5c01::Rp5c01;
@@ -111,6 +113,8 @@ pub struct Bus {
     /// Cycle that the tape has been moved until
     tape_time: u64,
     clock: Option<Rp5c01>,
+    /// Where the RAM of the clock is kept
+    pub clock_file: SaveFile,
     clock_register: u8,
     /// Cycle that the clock has been run until
     clock_time: u64,
@@ -147,6 +151,7 @@ impl Bus {
             deck: TapeDeck::default(),
             tape_time: 0,
             clock: None,
+            clock_file: SaveFile::default(),
             clock_register: 0,
             clock_time: 0,
             host_time,
@@ -368,6 +373,33 @@ impl Bus {
     pub fn run_disk(&mut self) {
         if self.disk.is_connected() {
             self.disk.run((self.now as f64 * CYCLE_US * 1000.0) as u64);
+        }
+    }
+
+    pub fn clock_ram(&self) -> Option<[u8; CLOCK_RAM_SIZE]> {
+        self.clock.as_ref().map(Rp5c01::ram)
+    }
+
+    /// Fill the RAM of the clock from a file, and keep it there
+    pub fn attach_clock_ram(&mut self, data: &[u8]) {
+        if let Some(clock) = &mut self.clock {
+            let mut ram = clock.ram();
+            // Only the lower half of a byte exists
+            let data: Vec<u8> = data.iter().map(|value| value & 0x0F).collect();
+            self.clock_file.attach(&mut ram, &data);
+            clock.set_ram(&ram);
+        }
+    }
+
+    /// The RAM of the clock, if the file does not have it
+    pub fn unsaved_clock_ram(&self) -> Option<Vec<u8>> {
+        let ram = self.clock_ram()?;
+        self.clock_file.is_outdated(&ram).then(|| ram.to_vec())
+    }
+
+    pub fn mark_clock_ram_saved(&mut self) {
+        if let Some(ram) = self.clock_ram() {
+            self.clock_file.mark_saved(&ram);
         }
     }
 

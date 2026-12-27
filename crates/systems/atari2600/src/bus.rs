@@ -15,6 +15,7 @@
 
 use emu_core::cpu_6502::Memory6502;
 use emu_core::mos_6532::Mos6532;
+use emu_core::save_key::SaveKey;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 
@@ -89,6 +90,10 @@ pub struct Hardware {
     #[serde(skip)]
     chosen_kinds: [Option<ControllerKind>; 2],
     detectors: [ControllerDetector; 2],
+    /// In the right port, together with a joystick. Not in states of version 0.0.46
+    /// and older.
+    #[serde(default)]
+    pub save_key: SaveKey,
     /// TIA input (INPT0-INPT5) read in the last cycle
     input_read: Option<usize>,
     #[serde(skip)]
@@ -114,6 +119,7 @@ impl Hardware {
             kinds: Default::default(),
             chosen_kinds: [None; 2],
             detectors: Default::default(),
+            save_key: SaveKey::default(),
             input_read: None,
             switches: Default::default(),
             cycles: 0,
@@ -135,6 +141,7 @@ impl Hardware {
         }
         self.kinds = [0, 1].map(|port| self.initial_kind(port));
         self.detectors = Default::default();
+        self.save_key.power_cycle();
         self.input_read = None;
         self.cycles = 0;
         self.data_bus = 0;
@@ -146,6 +153,8 @@ impl Hardware {
     /// Insert a cartridge, or remove it, while the console is off.
     pub fn insert(&mut self, cartridge: Option<Cartridge>) {
         self.cartridge = cartridge;
+        // Each game has a file for it, although a real one is for all games
+        self.save_key = SaveKey::default();
         self.kinds = [0, 1].map(|port| self.initial_kind(port));
         self.update_ports();
     }
@@ -210,13 +219,26 @@ impl Hardware {
                 driven >> shift & 0x0F,
                 &self.balls[port],
             );
-            data |= lines.data << shift;
+            let lines_with_key = if port == 1 && self.has_save_key() {
+                self.save_key.lines(lines.data)
+            } else {
+                lines.data
+            };
+            data |= lines_with_key << shift;
             self.tia.input.set_digital(port, lines.button);
             for (i, pin) in lines.analog.into_iter().enumerate() {
                 self.tia.input.set_analog(2 * port + i, pin);
             }
         }
         self.riot.set_port_a(data);
+    }
+
+    /// Whether the controller in the right port leaves room for the SaveKey
+    fn has_save_key(&self) -> bool {
+        matches!(
+            self.kinds[1],
+            ControllerKind::Joystick | ControllerKind::BoosterGrip | ControllerKind::Genesis
+        )
     }
 
     /// Turn the wheels of a Trak-Ball or mouse; once per scanline.
@@ -319,6 +341,9 @@ impl Hardware {
                 self.riot.write(addr as u8, val);
                 if addr & 0x06 == 0 {
                     // Port A: a keypad's rows may have changed
+                    if self.has_save_key() {
+                        self.save_key.drive(self.riot.port_a_output());
+                    }
                     self.update_ports();
                 }
             }
@@ -408,6 +433,7 @@ impl Hardware {
         self.balls = old.balls;
         self.chosen_kinds = old.chosen_kinds;
         self.switches = old.switches;
+        self.save_key.take_contents(&mut old.save_key);
         if let (Some(new), Some(old)) = (&mut self.cartridge, &mut old.cartridge) {
             new.restore_rom(old);
         }

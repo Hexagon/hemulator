@@ -87,17 +87,24 @@ fn insert_card(
     runtime_state: &mut RuntimeState,
     update: &mut Update,
 ) {
+    let name = match id {
+        _ if id == MSX2_CLOCK.0 => "settings in the clock",
+        _ if id == HIGH_SCORE_CART.0 => "scores of the High Score Cart",
+        _ => "memory card",
+    };
     let inserted =
         read_card(path, blank).and_then(|image| sys.mount(id, &image).map_err(|e| e.to_string()));
     match inserted {
         Ok(()) => {
             runtime_state.set_mount(id.to_string(), path.to_string_lossy().into_owned());
-            update.log.push(format!("Memory card: {}", path.display()));
+            update
+                .log
+                .push(format!("Loaded {name}: {}", path.display()));
         }
         Err(e) => {
             runtime_state.current_mounts.remove(id);
             let _ = sys.unmount(id);
-            update.errors.push(format!("No memory card: {e}"));
+            update.errors.push(format!("No {name}: {e}"));
         }
     }
 }
@@ -143,9 +150,12 @@ fn sync_n64_controller_paks(
     }
 }
 
-/// Memory cards that all games of a system share: mount point and file
+/// Memory cards that all games of a system share: mount point and file. The clock
+/// of the MSX2 has a few bytes for the settings of the machine.
 const PS1_CARD: (&str, &str) = ("memcard1", "ps1/memcard1.mcr");
 const PC_ENGINE_CARD: (&str, &str) = ("memory_base", "pcengine/memory_base.mb128");
+const MSX2_CLOCK: (&str, &str) = ("ClockRam", "msx2/clock.ram");
+const HIGH_SCORE_CART: (&str, &str) = ("HighScoreRam", "atari7800/high_score_cart.ram");
 
 fn shared_card((_, file): (&str, &str)) -> PathBuf {
     // From its parts, for the separators of Windows
@@ -155,13 +165,14 @@ fn shared_card((_, file): (&str, &str)) -> PathBuf {
 
 /// Whether a file is a memory card that all games use
 pub fn is_shared_card(path: &Path) -> bool {
-    [PS1_CARD, PC_ENGINE_CARD]
+    [PS1_CARD, PC_ENGINE_CARD, MSX2_CLOCK, HIGH_SCORE_CART]
         .map(shared_card)
         .contains(&path.to_path_buf())
 }
 
 /// Insert the memory card that all games share, unless the user mounted one: slot 1 of the
-/// PS1, and the Memory Base 128 of the PC Engine when it is connected. The file is created
+/// PS1, the Memory Base 128 of the PC Engine when it is connected, the memory in the
+/// clock of the MSX2, and that of the High Score Cart of the Atari 7800. The file is created
 /// formatted on first use. What games write is saved every [`SAVE_INTERVAL`] while
 /// running, and by [`flush_disk_images`] on exit and before the system is replaced.
 fn sync_shared_card(
@@ -172,6 +183,8 @@ fn sync_shared_card(
     let card = match sys {
         EmulatorSystem::PS1(_) => PS1_CARD,
         EmulatorSystem::PcEngine(_) => PC_ENGINE_CARD,
+        EmulatorSystem::MSX(sys) if sys.model() == emu_msx::Model::Msx2 => MSX2_CLOCK,
+        EmulatorSystem::Atari7800(_) => HIGH_SCORE_CART,
         _ => return,
     };
     let (id, _) = card;
@@ -186,6 +199,8 @@ fn sync_shared_card(
     if runtime_state.get_mount(id).is_none() && sys.is_mounted(id) {
         let blank = match sys {
             EmulatorSystem::PS1(_) => emu_ps1::memcard::MemoryCard::formatted().image().to_vec(),
+            EmulatorSystem::MSX(_) => vec![0; emu_msx::CLOCK_RAM_SIZE],
+            EmulatorSystem::Atari7800(_) => vec![0; emu_atari7800::high_score::RAM_SIZE],
             _ => emu_pcengine::memory_base::MemoryBase::formatted(),
         };
         insert_card(sys, id, &shared_card(card), &blank, runtime_state, update);
@@ -532,6 +547,67 @@ mod tests {
         assert_eq!(system.memory_base().data(), image);
         // Without it, projects do not have it either.
         sys.set_machine_option(id, "off").unwrap();
+        sync(&mut sys, &mut state);
+        assert!(state.get_mount(id).is_none());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn msx2_programs_share_the_settings_in_the_clock() {
+        let path = shared_card(MSX2_CLOCK);
+        let _ = fs::remove_file(&path);
+        let (id, _) = MSX2_CLOCK;
+        let start = |model| {
+            let mut sys = EmulatorSystem::MSX(Box::new(emu_msx::MsxSystem::new(model)));
+            let mut state = RuntimeState::new();
+            let mut update = Update::default();
+            sync_shared_card(&mut sys, &mut state, &mut update);
+            assert!(update.errors.is_empty(), "{:?}", update.errors);
+            (sys, state)
+        };
+        let (_, state) = start(emu_msx::Model::Msx);
+        assert!(state.get_mount(id).is_none() && !path.exists());
+
+        let (sys, state) = start(emu_msx::Model::Msx2);
+        assert_eq!(fs::read(&path).unwrap(), [0; emu_msx::CLOCK_RAM_SIZE]);
+        assert!(state.get_mount(id).is_some() && sys.modified_media(id).is_none());
+
+        fs::write(&path, [5; emu_msx::CLOCK_RAM_SIZE]).unwrap();
+        let (mut sys, mut state) = start(emu_msx::Model::Msx2);
+        assert!(sys.modified_media(id).is_none());
+        let EmulatorSystem::MSX(msx) = &sys else {
+            unreachable!()
+        };
+        assert_eq!(msx.clock_ram(), Some([5; emu_msx::CLOCK_RAM_SIZE]));
+        // Taken away in the settings, it does not come back
+        sys.unmount(id).unwrap();
+        for _ in 0..2 {
+            sync_shared_card(&mut sys, &mut state, &mut Update::default());
+        }
+        assert!(state.get_mount(id).is_none() && !sys.is_mounted(id));
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn atari_7800_games_share_a_high_score_cart() {
+        let path = shared_card(HIGH_SCORE_CART);
+        let _ = fs::remove_file(&path);
+        let (id, _) = HIGH_SCORE_CART;
+        let mut state = RuntimeState::new();
+        let mut sys = EmulatorSystem::Atari7800(Box::new(emu_atari7800::Atari7800System::new()));
+        let sync = |sys: &mut EmulatorSystem, state: &mut RuntimeState| {
+            let mut update = Update::default();
+            sync_shared_card(sys, state, &mut update);
+            assert!(update.errors.is_empty(), "{:?}", update.errors);
+        };
+        sync(&mut sys, &mut state);
+        assert!(state.get_mount(id).is_none() && !path.exists());
+
+        sys.mount("HighScoreCart", &[0; emu_atari7800::high_score::ROM_SIZE])
+            .unwrap();
+        sync(&mut sys, &mut state);
+        assert!(path.exists() && state.get_mount(id).is_some());
+        sys.unmount("HighScoreCart").unwrap();
         sync(&mut sys, &mut state);
         assert!(state.get_mount(id).is_none());
         fs::remove_file(&path).unwrap();

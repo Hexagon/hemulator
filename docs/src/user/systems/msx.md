@@ -38,7 +38,7 @@ Open a `.dsk` file, or mount it under **Mount Points > Disk in drive A** or **B*
 
 ## Cartridges
 
-Up to 4 MB. The mapper is found from the contents. If a game does not start, choose another one under **View → Machine → Mapper**: No mapper, Konami, Konami SCC, ASCII 8 KB and 16 KB (also with save RAM), Game Master 2, R-Type and others. For a game that saves to its cartridge, choose the mapper with save RAM; the saves are then kept on disk.
+Up to 4 MB. The mapper is found from the contents. If a game does not start, choose another one under **View → Machine → Mapper**: No mapper, Konami, Konami SCC, ASCII 8 KB and 16 KB (also with save RAM), Game Master 2, R-Type and others. Games that save to a cartridge with an ASCII mapper are recognized when they do so, and the saves are kept on disk. If a game does not find its save again, choose the mapper with save RAM of the right size.
 
 ## Second Slot
 
@@ -77,7 +77,6 @@ Keys are mapped by position. These have other names:
 
 - Copy-protected disks with unusual tracks do not work, as `.dsk` files do not have them
 - No printer
-- The settings in the clock chip of the MSX2 are lost when the emulator closes
 - No MSX2+ or turbo R
 
 For technical details, see [crates/systems/msx/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md).

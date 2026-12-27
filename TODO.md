@@ -108,7 +108,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Flash memory with two banks**: the LPC2104-2106 on DPC+/CDF cartridges with 128 KB read two banks of flash memory at the same time. The model has one bank, as in the LPC2103, so ARM code waits a few clocks too long after some branches there. — `crates/systems/atari2600/src/cartridge/flash.rs`
 - [ ] **Paddles that the detection misses**: Canyon Bomber and Tacscan look at a paddle once per frame, and some games read them only after a menu, so they must be chosen in the GUI. — `crates/systems/atari2600/src/controller.rs`
 - [ ] **Light gun and what it sees**: the sensor reacts to the beam wherever it is, also where the picture is black. — `crates/systems/atari2600/src/controller.rs`
-- [ ] **More controllers**: SaveKey/AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
+- [ ] **More controllers**: the voice of the AtariVox, QuadTari, MindLink, KidVid, CompuMate. — `crates/systems/atari2600/src/controller.rs`
 
 ### Low
 - [ ] **Rare boards**: 4A50, CTY, TVBoy, ELF, BUS and MovieCart. — `crates/systems/atari2600/src/cartridge/mod.rs`
@@ -135,7 +135,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Atari 7800
 
 ### Medium
-- [ ] **High Score Cart and SaveKey**: high scores are not kept. The cart has 2 KB of battery RAM at $1000 and a ROM at $3000; the SaveKey is an I2C EEPROM on port 2. — `crates/systems/atari7800/src/cartridge.rs`
 - [ ] **Controllers**: light gun, paddles, trackball, keypad, driving controller. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
 - [ ] **Boards of recent homebrew**: Banksets and HALT-banked RAM are refused, the YM2151 is silent, and Souper only has its ROM banks and fixed RAM (no RAM banks, own banks for MARIA or sound). — `crates/systems/atari7800/src/cartridge.rs`
 
@@ -170,10 +169,9 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## MSX / MSX2
 
 ### Medium
-- [ ] **Recognize save RAM**: the mappers with a battery must be chosen by hand. A program that selects a bank beyond its ROM and writes there has it. — `crates/systems/msx/src/cartridge.rs`
+- [ ] **Size of recognized save RAM**: an ASCII cartridge whose RAM is found when it is written to gets a bank of RAM for each one beyond the ROM. A game that expects 2 KB to repeat needs the mapper chosen by hand. — `crates/systems/msx/src/cartridge.rs`
 
 ### Low
-- [ ] **Clock RAM**: the 26 half bytes that BASIC keeps its settings in are not saved to disk. — `crates/systems/msx/src/bus.rs`
 - [ ] **Disk images with whole tracks**: DMK files, for copy-protected disks. `FloppyDrive` works with raw tracks but stores sectors only. — `crates/core/src/floppy/drive.rs`
 - [ ] **Printer**: port 91h goes nowhere; it says that it is busy. — `crates/systems/msx/src/bus.rs`
 
@@ -264,7 +262,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 - [ ] **Eizo EXEGA-II**: only what the data sheet of its chips says. The card's own BIOS, switches and clocks are unknown, and the monochrome and Hercules modes of the chips are missing. — `crates/core/src/vga/mod.rs`, `crates/systems/pc/src/vga_bios.rs`
 - [ ] **SVGA BIOS**: VESA functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC) are not supported. — `crates/systems/pc/src/vbe.rs`
 - [ ] **Network card**: the NE2000 on the ISA bus and the RTL8029AS on the PCI bus, both 10 Mbit/s. Missing: a 100 Mbit/s card (such as the RTL8139, which needs access to the memory of the machine from a PCI device), the serial EEPROM of the RTL8029AS, a bridge to a network of the host (#1155), forwarded ports, and a network between two Hemulator windows (`emu_core::net::MemoryLink` is the cable for it). Not tested with Windows for Workgroups 3.11 and Windows 98 (#1181). — `crates/core/src/ne2000.rs`, `crates/core/src/rtl8029.rs`, `crates/systems/pc/src/network.rs`
-- [ ] **Router (NAT)**: no ping to other computers on Windows hosts (needs `IcmpSendEcho`), no ICMP errors to the guest (`traceroute`), only the first name server of the host is asked, and the DHCP server does not give the host name back. — `crates/nat/src/`
+- [ ] **Router (NAT)**: no ICMP errors to the guest (`traceroute`), only the first name server of the host is asked, and the DHCP server does not give the host name back. — `crates/nat/src/`
 - [ ] **Dial-up**: the provider has no SLIP, no header compression (Van Jacobson), no ping to other computers and no connections from outside (active FTP). — `crates/dialup/src/lib.rs`
 - [ ] **3dfx Voodoo: drawing time and video filter**: Triangles and blits take no time, so programs run as fast as the CPU lets them. The filter that smooths the dithering in the video output, border colors, interlaced output and SLI are missing. — `crates/core/src/voodoo/`
 - [ ] **3dfx Voodoo3 or Banshee**: Windows 2000 and XP have Direct3D drivers for these and not for the Voodoo Graphics and Voodoo2. The pixel pipeline in `emu_core::voodoo` is nearly the same; the 2D part, the PCI and AGP side and the video overlay are new. — `crates/core/src/voodoo/`
