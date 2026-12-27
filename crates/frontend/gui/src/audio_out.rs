@@ -24,8 +24,7 @@ use rodio::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-/// Output sample rate of every system (stereo).
-pub const SAMPLE_RATE: u32 = 44100;
+pub use emu_frontend::session::SAMPLE_RATE;
 
 /// Buffer fill the stream steers towards, in stereo frames (~120 ms).
 pub const TARGET_LATENCY: usize = SAMPLE_RATE as usize * 120 / 1000;

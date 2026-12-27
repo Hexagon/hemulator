@@ -6,25 +6,10 @@
 //! Computers with a keyboard of their own get every key press, so there the host
 //! key takes the place of Ctrl: a shortcut only works while it is held.
 
+use crate::commands::Command;
 use crate::window_backend::{key_to_string, Key};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Command {
-    OpenGame,
-    OpenProject,
-    SaveProject,
-    Reset,
-    /// Pause, or resume if paused
-    PauseResume,
-    Mute,
-    SaveState(u8),
-    LoadState(u8),
-    Help,
-    Screenshot,
-    NextFilter,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct Shortcut {
     ctrl: bool,
     shift: bool,
@@ -44,24 +29,28 @@ const fn plain(key: Key, command: Command) -> Shortcut {
 const fn ctrl(key: Key, command: Command) -> Shortcut {
     Shortcut {
         ctrl: true,
-        ..plain(key, command)
+        shift: false,
+        key,
+        command,
     }
 }
 
 const fn ctrl_shift(key: Key, command: Command) -> Shortcut {
     Shortcut {
+        ctrl: true,
         shift: true,
-        ..ctrl(key, command)
+        key,
+        command,
     }
 }
 
-const SHORTCUTS: [Shortcut; 19] = [
+static SHORTCUTS: [Shortcut; 19] = [
     ctrl(Key::O, Command::OpenGame),
     ctrl_shift(Key::O, Command::OpenProject),
     ctrl(Key::S, Command::SaveProject),
     ctrl(Key::R, Command::Reset),
     ctrl(Key::P, Command::PauseResume),
-    ctrl(Key::M, Command::Mute),
+    ctrl(Key::M, Command::ToggleMute),
     ctrl(Key::Key1, Command::SaveState(1)),
     ctrl(Key::Key2, Command::SaveState(2)),
     ctrl(Key::Key3, Command::SaveState(3)),
@@ -72,7 +61,7 @@ const SHORTCUTS: [Shortcut; 19] = [
     ctrl_shift(Key::Key3, Command::LoadState(3)),
     ctrl_shift(Key::Key4, Command::LoadState(4)),
     ctrl_shift(Key::Key5, Command::LoadState(5)),
-    plain(Key::F1, Command::Help),
+    plain(Key::F1, Command::ShowHelp),
     plain(Key::F4, Command::Screenshot),
     plain(Key::F11, Command::NextFilter),
 ];
@@ -128,7 +117,7 @@ pub fn pressed(
     SHORTCUTS
         .iter()
         .find(|s| is_pressed(s.key) && held.matches(s, guest_has_keyboard))
-        .map(|s| (s.key, s.command))
+        .map(|s| (s.key, s.command.clone()))
 }
 
 /// The system runs faster as long as this key is held
@@ -149,8 +138,13 @@ pub fn fast_forward(
 
 /// Text for a menu, such as "Ctrl+Shift+O". `host` is the name of the host key if it
 /// has to be held. Empty if the command cannot be reached from the keyboard.
-pub fn label(command: Command, host: Option<&str>) -> String {
-    let Some(shortcut) = SHORTCUTS.iter().find(|s| s.command == command) else {
+/// [`Command::Pause`] and [`Command::Resume`] share a key.
+pub fn label(command: &Command, host: Option<&str>) -> String {
+    let command = match command {
+        Command::Pause | Command::Resume => &Command::PauseResume,
+        command => command,
+    };
+    let Some(shortcut) = SHORTCUTS.iter().find(|s| s.command == *command) else {
         return String::new();
     };
     if host.is_some() && shortcut.key == Key::F11 {
@@ -235,7 +229,7 @@ mod tests {
                 (&[Key::F1], None),
                 (&[Key::F11], None),
                 (&[host, Key::F11], None),
-                (&[host, Key::F1], Some(Command::Help)),
+                (&[host, Key::F1], Some(Command::ShowHelp)),
                 (&[host, Key::S], Some(Command::SaveProject)),
                 (&[host, Key::Key3], Some(Command::SaveState(3))),
                 (
@@ -251,12 +245,12 @@ mod tests {
 
     #[test]
     fn labels() {
-        assert_eq!(label(Command::OpenProject, None), "Ctrl+Shift+O");
-        assert_eq!(label(Command::LoadState(2), None), "Ctrl+Shift+2");
-        assert_eq!(label(Command::Screenshot, None), "F4");
+        assert_eq!(label(&Command::OpenProject, None), "Ctrl+Shift+O");
+        assert_eq!(label(&Command::LoadState(2), None), "Ctrl+Shift+2");
+        assert_eq!(label(&Command::Screenshot, None), "F4");
         let host = Some("RightCtrl");
-        assert_eq!(label(Command::SaveState(1), host), "RightCtrl+1");
-        assert_eq!(label(Command::Help, host), "RightCtrl+F1");
-        assert_eq!(label(Command::NextFilter, host), "");
+        assert_eq!(label(&Command::SaveState(1), host), "RightCtrl+1");
+        assert_eq!(label(&Command::ShowHelp, host), "RightCtrl+F1");
+        assert_eq!(label(&Command::NextFilter, host), "");
     }
 }

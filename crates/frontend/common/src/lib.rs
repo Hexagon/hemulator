@@ -23,6 +23,7 @@ pub mod rom_detect;
 pub mod runtime_state;
 pub mod save_state;
 pub mod screenshot;
+pub mod session;
 pub mod settings;
 pub mod slots;
 pub mod storage;
@@ -32,4 +33,5 @@ pub mod system;
 mod compatibility;
 
 pub use runtime_state::RuntimeState;
+pub use session::Session;
 pub use system::{create_system, EmulatorSystem};

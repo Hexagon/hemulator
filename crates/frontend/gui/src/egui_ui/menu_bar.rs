@@ -1,55 +1,11 @@
 //! Top menu bar
 
+use crate::commands::{Command, Needs};
 use crate::display_filter::DisplayFilter;
 use crate::settings::{Panels, ScalingMode};
-use crate::shortcuts::{self, Command};
+use crate::shortcuts;
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, Ui};
-
-/// Actions that can be triggered from the menu
-#[derive(Debug, Clone, PartialEq)]
-pub enum MenuAction {
-    // File menu
-    NewProjectSystem(String), // String is the system name (e.g., "NES", "Game Boy", "PC")
-    NewProjectAutoDetect,     // Auto-detect system from ROM file
-    NewPc,                    // Open the New PC guide
-    OpenRecentFile(String),   // Path to recent file
-    ClearRecentFiles,
-    OpenProject,
-    SaveProject,
-    ExportPackage, // Choose what goes in a package
-    ImportPackage,
-    Exit,
-
-    // Emulation menu
-    Reset,
-    Pause,
-    Resume,
-    Step,
-    SaveState(u8), // Slot 1-5
-    LoadState(u8), // Slot 1-5
-    /// Volume in percent, and whether the user is done with the slider
-    SetVolume(u8, bool),
-    ToggleMute,
-    SetSpeed(i32),  // Speed percentage (25, 50, 100, 200, 400)
-    EjectCartridge, // Eject cartridge/ROM when single mount point
-
-    // View menu
-    Screenshot,
-    SetScaling(ScalingMode),
-    Fullscreen,
-    FullscreenWithGui,
-    ShowInspector,                   // Toggle Inspector dock visibility
-    SetDisplayFilter(DisplayFilter), // Set display filter
-    ToggleSquarePixels,
-    ShowPanels(Panels), // The panels to the right that are to be open
-    ConfigureInput,     // Open the input (keyboard/gamepad) configuration dialog
-
-    // Help menu
-    ShowHelp,
-    OpenDataFolder,
-    About,
-}
 
 /// Systems of the New Project menu: name and description
 const SYSTEMS: [(&str, &str); 24] = [
@@ -86,7 +42,7 @@ const SYSTEMS: [(&str, &str); 24] = [
 pub const FAST_FORWARD_SPEED: i32 = 400;
 
 pub struct MenuBar {
-    pub pending_action: Option<MenuAction>,
+    pub pending_action: Option<Command>,
     pub recent_files: Vec<String>, // List of recent files to display
     pub system_loaded: bool,       // Whether a system is currently loaded
     pub rom_loaded: bool,          // Whether a ROM is mounted
@@ -145,10 +101,37 @@ impl MenuBar {
         self.single_mount_system = single;
     }
 
+    /// Whether `command` can be used now
+    fn enabled(&self, command: &Command) -> bool {
+        match command.needs() {
+            Needs::Nothing => true,
+            Needs::Machine => self.system_loaded,
+            Needs::SaveStates => self.save_slots.is_some(),
+            Needs::Cartridge => self.rom_loaded && self.single_mount_system,
+        }
+    }
+
     /// Menu entry that shows the shortcut of its command
-    fn item(&self, text: impl Into<String>, command: Command) -> egui::Button<'static> {
+    fn item(&self, text: impl Into<String>, command: &Command) -> egui::Button<'static> {
         let shortcut = shortcuts::label(command, self.shortcut_host_key.as_deref());
         egui::Button::new(text.into()).shortcut_text(shortcut)
+    }
+
+    /// Menu entry of a command that needs no choice, with its name from the list
+    fn entry(&mut self, ui: &mut Ui, command: Command) {
+        let title = command.entry().map_or("", |entry| entry.title);
+        self.entry_named(ui, title, command);
+    }
+
+    /// [`Self::entry`] with another name
+    fn entry_named(&mut self, ui: &mut Ui, title: &str, command: Command) {
+        let description = command.entry().map_or("", |entry| entry.description);
+        let item = self.item(title, &command);
+        let response = ui.add_enabled(self.enabled(&command), item);
+        if response.on_hover_text(description).clicked() {
+            self.run(command);
+            ui.close();
+        }
     }
 
     /// A submenu with the save slots and their times. Empty slots can only be
@@ -165,7 +148,7 @@ impl MenuBar {
             ui.menu_button(title, |ui| {
                 for (slot, time) in (1..).zip(&slots) {
                     let time_text = time.as_deref().unwrap_or("empty");
-                    let item = self.item(format!("Slot {slot}: {time_text}"), command(slot));
+                    let item = self.item(format!("Slot {slot}: {time_text}"), &command(slot));
                     if ui.add_enabled(saves || time.is_some(), item).clicked() {
                         self.run(command(slot));
                         ui.close();
@@ -175,36 +158,11 @@ impl MenuBar {
         });
     }
 
-    /// Do what the menu entry of `command` does, if it is enabled
+    /// Have the main loop carry out `command`, if it can be used now
     pub fn run(&mut self, command: Command) {
-        let enabled = match command {
-            Command::SaveState(_) | Command::LoadState(_) => self.save_slots.is_some(),
-            Command::SaveProject | Command::Reset | Command::PauseResume | Command::Screenshot => {
-                self.system_loaded
-            }
-            Command::OpenGame
-            | Command::OpenProject
-            | Command::Help
-            | Command::NextFilter
-            | Command::Mute => true,
-        };
-        if !enabled {
-            return;
+        if self.enabled(&command) {
+            self.pending_action = Some(command);
         }
-        self.pending_action = Some(match command {
-            Command::OpenGame => MenuAction::NewProjectAutoDetect,
-            Command::OpenProject => MenuAction::OpenProject,
-            Command::SaveProject => MenuAction::SaveProject,
-            Command::Reset => MenuAction::Reset,
-            Command::PauseResume if self.current_speed == 0 => MenuAction::Resume,
-            Command::PauseResume => MenuAction::Pause,
-            Command::Mute => MenuAction::ToggleMute,
-            Command::SaveState(slot) => MenuAction::SaveState(slot),
-            Command::LoadState(slot) => MenuAction::LoadState(slot),
-            Command::Help => MenuAction::ShowHelp,
-            Command::Screenshot => MenuAction::Screenshot,
-            Command::NextFilter => MenuAction::SetDisplayFilter(self.current_filter.next()),
-        });
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
@@ -222,14 +180,7 @@ impl MenuBar {
                     ui.separator();
 
                     // Auto-detect from ROM option
-                    if ui
-                        .add(self.item("Auto Detect from ROM...", Command::OpenGame))
-                        .on_hover_text("Load a ROM and automatically detect the system type")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewProjectAutoDetect);
-                        ui.close();
-                    }
+                    self.entry_named(ui, "Auto Detect from ROM...", Command::OpenGame);
 
                     ui.separator();
 
@@ -238,21 +189,13 @@ impl MenuBar {
                         for (i, (name, description)) in SYSTEMS.iter().enumerate() {
                             let ui = &mut columns[i * 2 / SYSTEMS.len()];
                             if ui.button(*name).on_hover_text(*description).clicked() {
-                                self.pending_action =
-                                    Some(MenuAction::NewProjectSystem(name.to_string()));
+                                self.pending_action = Some(Command::NewSystem(name.to_string()));
                                 ui.close();
                             }
                         }
                     });
                 });
-                if ui
-                    .button("New PC...")
-                    .on_hover_text("Set up a PC for DOS or Windows, with a hard disk")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::NewPc);
-                    ui.close();
-                }
+                self.entry(ui, Command::NewPc);
 
                 ui.separator();
 
@@ -270,129 +213,40 @@ impl MenuBar {
 
                             if ui.button(display_name).on_hover_text(file_path).clicked() {
                                 self.pending_action =
-                                    Some(MenuAction::OpenRecentFile(file_path.clone()));
+                                    Some(Command::OpenRecentFile(file_path.clone()));
                                 ui.close();
                             }
                         }
                         ui.separator();
-                        if ui
-                            .button("Clear Recent Files")
-                            .on_hover_text("Remove all recent files from the list")
-                            .clicked()
-                        {
-                            self.pending_action = Some(MenuAction::ClearRecentFiles);
-                            ui.close();
-                        }
+                        self.entry(ui, Command::ClearRecentFiles);
                     }
                 });
 
                 ui.separator();
-                if ui
-                    .add(self.item("Open Project...", Command::OpenProject))
-                    .on_hover_text("Load a saved .hemu project file")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::OpenProject);
-                    ui.close();
-                }
+                self.entry(ui, Command::OpenProject);
 
-                ui.add_enabled_ui(self.system_loaded, |ui| {
-                    if ui
-                        .add(self.item("Save Project...", Command::SaveProject))
-                        .on_hover_text(if self.system_loaded {
-                            "Save current system configuration to a .hemu project file"
-                        } else {
-                            "No system loaded - create a system first"
-                        })
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::SaveProject);
-                        ui.close();
-                    }
-                });
+                self.entry(ui, Command::SaveProject);
 
                 ui.separator();
-                if ui
-                    .button("Import Package...")
-                    .on_hover_text("Unpack a .hemupack file to a new folder, and open the project")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ImportPackage);
-                    ui.close();
-                }
-                ui.add_enabled_ui(self.system_loaded, |ui| {
-                    if ui
-                        .button("Export as Package...")
-                        .on_hover_text(
-                            "Save the machine with its disks and other files as one file",
-                        )
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::ExportPackage);
-                        ui.close();
-                    }
-                });
+                self.entry(ui, Command::ImportPackage);
+                self.entry(ui, Command::ExportPackage);
 
                 ui.separator();
-                if ui
-                    .button("Exit")
-                    .on_hover_text("Quit the emulator")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::Exit);
-                    ui.close();
-                }
+                self.entry(ui, Command::Exit);
             });
 
             // Emulation menu - only enabled when a system is loaded
             ui.add_enabled_ui(self.system_loaded, |ui| {
                 ui.menu_button("Emulation", |ui| {
-                    if ui
-                        .add(self.item("🔄 Reset", Command::Reset))
-                        .on_hover_text("Reset the emulated system")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::Reset);
-                        ui.close();
-                    }
-                    if ui
-                        .add(self.item("⏸️ Pause", Command::PauseResume))
-                        .on_hover_text("Pause emulation")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::Pause);
-                        ui.close();
-                    }
-                    if ui
-                        .add(self.item("▶️ Resume", Command::PauseResume))
-                        .on_hover_text("Resume emulation")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::Resume);
-                        ui.close();
-                    }
-                    if ui
-                        .button("⏭️ Step")
-                        .on_hover_text("Step one instruction (when paused)")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::Step);
-                        ui.close();
-                    }
+                    self.entry_named(ui, "🔄 Reset", Command::Reset);
+                    self.entry_named(ui, "⏸️ Pause", Command::Pause);
+                    self.entry_named(ui, "▶️ Resume", Command::Resume);
+                    self.entry_named(ui, "⏭️ Step", Command::Step);
 
                     ui.separator();
 
                     // Eject cartridge - only shown if single mount system and ROM loaded
-                    ui.add_enabled_ui(self.rom_loaded && self.single_mount_system, |ui| {
-                        if ui
-                            .button("Eject Cartridge")
-                            .on_hover_text("Eject the current cartridge/ROM")
-                            .clicked()
-                        {
-                            self.pending_action = Some(MenuAction::EjectCartridge);
-                            ui.close();
-                        }
-                    });
+                    self.entry(ui, Command::EjectCartridge);
 
                     ui.separator();
 
@@ -405,7 +259,7 @@ impl MenuBar {
                                 format!("  {}%", speed)
                             };
                             if ui.button(label).clicked() {
-                                self.pending_action = Some(MenuAction::SetSpeed(speed));
+                                self.pending_action = Some(Command::SetSpeed(speed));
                                 ui.close();
                             }
                         }
@@ -431,11 +285,11 @@ impl MenuBar {
                         let response = ui.add(slider);
                         if response.changed() || response.drag_stopped() {
                             let done = !response.dragged();
-                            self.pending_action = Some(MenuAction::SetVolume(volume, done));
+                            self.pending_action = Some(Command::SetVolume(volume, done));
                         }
-                        let mute = self.item("Mute", Command::Mute).selected(self.muted);
+                        let mute = self.item("Mute", &Command::ToggleMute).selected(self.muted);
                         if ui.add(mute).clicked() {
-                            self.pending_action = Some(MenuAction::ToggleMute);
+                            self.pending_action = Some(Command::ToggleMute);
                         }
                     });
 
@@ -449,29 +303,27 @@ impl MenuBar {
             // View menu - Screenshot only enabled when system is loaded, others always available
             ui.menu_button("View", |ui| {
                 ui.menu_button("Scaling", |ui| {
-                    if ui
-                        .button("Original")
-                        .on_hover_text("1:1 pixel mapping, no scaling")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Original));
-                        ui.close();
-                    }
-                    if ui
-                        .button("Fit")
-                        .on_hover_text("Scale to fit window, maintain aspect ratio")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Fit));
-                        ui.close();
-                    }
-                    if ui
-                        .button("Stretch")
-                        .on_hover_text("Stretch to fill window, ignore aspect ratio")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::SetScaling(ScalingMode::Stretch));
-                        ui.close();
+                    for (title, description, mode) in [
+                        (
+                            "Original",
+                            "1:1 pixel mapping, no scaling",
+                            ScalingMode::Original,
+                        ),
+                        (
+                            "Fit",
+                            "Scale to fit window, maintain aspect ratio",
+                            ScalingMode::Fit,
+                        ),
+                        (
+                            "Stretch",
+                            "Stretch to fill window, ignore aspect ratio",
+                            ScalingMode::Stretch,
+                        ),
+                    ] {
+                        if ui.button(title).on_hover_text(description).clicked() {
+                            self.run(Command::SetScaling(mode));
+                            ui.close();
+                        }
                     }
                     ui.separator();
                     let mut square_pixels = self.square_pixels;
@@ -480,7 +332,7 @@ impl MenuBar {
                         .on_hover_text("Fit without the pixel shape of the original TV or monitor")
                         .clicked()
                     {
-                        self.pending_action = Some(MenuAction::ToggleSquarePixels);
+                        self.run(Command::ToggleSquarePixels);
                         ui.close();
                     }
                 });
@@ -498,51 +350,22 @@ impl MenuBar {
                             .on_hover_text(filter.description())
                             .clicked()
                         {
-                            self.pending_action = Some(MenuAction::SetDisplayFilter(filter));
+                            self.run(Command::SetDisplayFilter(filter));
                             ui.close();
                         }
                     }
                     ui.separator();
-                    if ui
-                        .add(self.item("Next Filter", Command::NextFilter))
-                        .clicked()
-                    {
-                        self.run(Command::NextFilter);
-                        ui.close();
-                    }
+                    self.entry(ui, Command::NextFilter);
                 });
 
                 ui.separator();
 
-                if ui
-                    .button("Fullscreen")
-                    .on_hover_text(
-                        "Only the picture. Move the mouse to the top of the screen for the menus.",
-                    )
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::Fullscreen);
-                    ui.close();
-                }
-                if ui
-                    .button("Fullscreen with GUI")
-                    .on_hover_text("Fullscreen with menus and panels")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::FullscreenWithGui);
-                    ui.close();
-                }
+                self.entry(ui, Command::Fullscreen);
+                self.entry(ui, Command::FullscreenWithGui);
 
                 ui.separator();
 
-                if ui
-                    .button("Inspector")
-                    .on_hover_text("Toggle Inspector panel (Debug, Log, Tiles)")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ShowInspector);
-                    ui.close();
-                }
+                self.entry(ui, Command::ToggleInspector);
 
                 ui.separator();
 
@@ -556,73 +379,30 @@ impl MenuBar {
                 ui.checkbox(&mut panels.controller, "Controller Settings");
                 ui.checkbox(&mut panels.mounts, "Mount Points");
                 if panels != self.panels {
-                    self.pending_action = Some(MenuAction::ShowPanels(panels));
+                    self.pending_action = Some(Command::ShowPanels(panels));
                     ui.close();
                 }
 
-                if ui
-                    .button("🎮 Input Configuration...")
-                    .on_hover_text("Map keyboard keys and gamepad buttons (Xbox, PlayStation, ...)")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ConfigureInput);
-                    ui.close();
-                }
+                self.entry_named(ui, "🎮 Input Configuration...", Command::ConfigureInput);
 
                 ui.separator();
 
                 // Screenshot only enabled when system is loaded
-                ui.add_enabled_ui(self.system_loaded, |ui| {
-                    if ui
-                        .add(self.item("Screenshot", Command::Screenshot))
-                        .on_hover_text(if self.system_loaded {
-                            "Save a screenshot of the current frame"
-                        } else {
-                            "No system loaded - nothing to capture"
-                        })
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::Screenshot);
-                        ui.close();
-                    }
-                });
+                self.entry(ui, Command::Screenshot);
             });
 
             // Help menu
             ui.menu_button("Help", |ui| {
-                if ui
-                    .add(self.item("User Manual (browser)", Command::Help))
-                    .on_hover_text("View keyboard controls and usage instructions")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::ShowHelp);
-                    ui.close();
-                }
-                if ui
-                    .button("Open Data Folder")
-                    .on_hover_text(
-                        "The folder with settings, saved games, screenshots and printouts",
-                    )
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::OpenDataFolder);
-                    ui.close();
-                }
+                self.entry(ui, Command::ShowHelp);
+                self.entry(ui, Command::OpenDataFolder);
                 ui.separator();
-                if ui
-                    .button("About")
-                    .on_hover_text("About Hemulator")
-                    .clicked()
-                {
-                    self.pending_action = Some(MenuAction::About);
-                    ui.close();
-                }
+                self.entry(ui, Command::About);
             });
         });
     }
 
     /// Get and clear any pending action
-    pub fn take_action(&mut self) -> Option<MenuAction> {
+    pub fn take_action(&mut self) -> Option<Command> {
         self.pending_action.take()
     }
 }

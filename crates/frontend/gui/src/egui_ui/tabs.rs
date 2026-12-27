@@ -1,10 +1,11 @@
 //! Tab manager for left panel
 
-use super::menu_bar::MenuAction;
 use super::pixel_canvas::PixelCanvas;
 use super::start_page;
+use crate::commands::Command;
 use crate::screen::Screen;
 use crate::settings::ScalingMode;
+use crate::snapshot::Snapshot;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use egui::{ScrollArea, Ui};
 use emu_core::debug::MemoryRegion;
@@ -37,7 +38,7 @@ pub enum SystemTileData {
 }
 
 /// NES cartridge information data
-#[derive(Clone)]
+#[derive(Clone, Default)]
 /// Generic cartridge information for all cartridge-based systems
 pub struct CartridgeData {
     /// System type (e.g., "NES", "Game Boy", "Atari 2600")
@@ -468,9 +469,6 @@ pub enum TabAction {
 /// Debug actions that can be triggered from the debug tab
 #[derive(Debug, Clone, PartialEq)]
 pub enum DebugAction {
-    Step,               // Step one instruction
-    Pause,              // Pause emulation
-    Resume,             // Resume emulation
     StartTrace(String), // Start instruction tracing with specified filename
     StopTrace,          // Stop instruction tracing and dump to file
     /// Show another processor of the system
@@ -506,7 +504,7 @@ pub struct TabManager {
     pub system_name: String,
     pub pending_action: Option<TabAction>,
     /// Something picked on the start page that the menus do too
-    pub pending_menu_action: Option<MenuAction>,
+    pub pending_menu_action: Option<Command>,
     /// Shown on the start page
     pub recent_files: Vec<String>,
     pub pending_debug_action: Option<DebugAction>,
@@ -591,28 +589,24 @@ impl TabManager {
         }
     }
 
-    pub fn update_system_tile_data(&mut self, data: SystemTileData) {
-        self.system_tile_data = Some(data);
-    }
-
-    pub fn update_pc_bda_data(&mut self, data: PcBdaData) {
-        self.pc_bda_data = Some(data);
-    }
-
-    pub fn update_ps1_gpu_data(&mut self, data: Ps1GpuData) {
-        self.ps1_gpu_data = Some(data);
-    }
-
-    pub fn update_n64_vi_data(&mut self, data: N64ViData) {
-        self.n64_vi_data = Some(data);
-    }
-
-    pub fn update_n64_rdp_data(&mut self, data: N64RdpData) {
-        self.n64_rdp_data = Some(data);
-    }
-
-    pub fn update_cartridge_data(&mut self, data: CartridgeData) {
-        self.cartridge_data = Some(data);
+    /// Show what was copied out of the machine. A part that it does not have stays
+    /// as it was, until [`Self::clear_debug_state`].
+    pub fn show_snapshot(&mut self, snapshot: Snapshot) {
+        self.debug_info = Some(snapshot.debug_info);
+        if let Some(state) = snapshot.debugger {
+            self.update_enhanced_debug_state(state);
+        }
+        if let Some((start, memory)) = snapshot.memory {
+            self.cached_memory_start = start;
+            self.cached_memory = memory;
+        }
+        self.system_tile_data = snapshot.tiles.or(self.system_tile_data.take());
+        self.cartridge_data = snapshot.cartridge.or(self.cartridge_data.take());
+        self.pc_bda_data = snapshot.pc_bda.or(self.pc_bda_data.take());
+        self.ps1_gpu_data = snapshot.ps1_gpu.or(self.ps1_gpu_data.take());
+        self.n64_vi_data = snapshot.n64_vi.or(self.n64_vi_data.take());
+        self.n64_rdp_data = snapshot.n64_rdp.or(self.n64_rdp_data.take());
+        self.mount_info = snapshot.mounts;
     }
 
     pub fn update_mount_info(&mut self, mounts: Vec<MountInfo>) {
@@ -624,11 +618,7 @@ impl TabManager {
         self.active_tab = Tab::About;
     }
 
-    pub fn update_debug_info(&mut self, info: SystemDebugInfo) {
-        self.debug_info = Some(info);
-    }
-
-    pub fn update_enhanced_debug_state(&mut self, state: EnhancedDebugState) {
+    fn update_enhanced_debug_state(&mut self, state: EnhancedDebugState) {
         if let Some(old) = &self.enhanced_debug_state {
             if old.processor != state.processor {
                 // Another processor has other regions. Stay in the one with this name.
@@ -639,12 +629,6 @@ impl TabManager {
             }
         }
         self.enhanced_debug_state = Some(state);
-    }
-
-    /// Update cached memory data for the memory viewer
-    pub fn update_cached_memory(&mut self, data: Vec<u8>, start_address: u32) {
-        self.cached_memory = data;
-        self.cached_memory_start = start_address;
     }
 
     /// Get and clear any pending action
@@ -1185,15 +1169,15 @@ impl TabManager {
                 ui.label(egui::RichText::new("Controls:").strong());
 
                 if ui.button("⏸ Pause").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Pause);
+                    self.pending_menu_action = Some(Command::Pause);
                 }
 
                 if ui.button("▶ Resume").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Resume);
+                    self.pending_menu_action = Some(Command::Resume);
                 }
 
                 if ui.button("⏭ Step").clicked() {
-                    self.pending_debug_action = Some(DebugAction::Step);
+                    self.pending_menu_action = Some(Command::Step);
                 }
 
                 ui.separator();
