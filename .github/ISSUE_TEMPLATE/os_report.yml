@@ -1,0 +1,92 @@
+name: 💿 Operating System Report
+description: Tell us how DOS, Windows, Linux or another system runs on the PC, also when it runs well
+title: "Operating system report"
+labels: ["os report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying an operating system and telling us how it went! One report for each system and PC type, please. The title can stay as it is.
+
+        - **It works**: it is added to the [list of operating systems](https://hemulator.56k.guru/compatibility/operating-systems/), and this issue is closed.
+        - **It has problems**: this issue stays open until they are solved.
+
+  - type: input
+    id: name
+    attributes:
+      label: Operating system
+      description: The name and version, as in the list if it is there.
+      placeholder: "e.g. Windows 98 SE"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: type
+    attributes:
+      label: PC type
+      description: Shown as Machine type under View → Machine.
+      options:
+        - XT
+        - AT
+        - 486 with PCI
+        - Pentium with PCI
+        - Pentium with ACPI
+        - Unrestricted
+    validations:
+      required: true
+
+  - type: dropdown
+    id: way
+    attributes:
+      label: How do you run it?
+      options:
+        - Installed on the hard disk
+        - Started from a CD or floppy, not installed
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does it work?
+      options:
+        - Works, no problems noticed
+        - Works, but with problems
+        - Does not work
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Hemulator version
+      description: Shown under Help → About. For your own build, the commit hash.
+      placeholder: "e.g. 0.0.46"
+    validations:
+      required: true
+
+  - type: textarea
+    id: problems
+    attributes:
+      label: Problems
+      description: What goes wrong, how far it came, and any error message. Screenshots help. Leave this empty if everything works.
+    validations:
+      required: false
+
+  - type: textarea
+    id: hardware
+    attributes:
+      label: Hardware and other comments
+      description: Processor, memory, video adapter and cards under View → Machine, and what you tried, such as sound, network or shutting down.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I use my own legally obtained copy, or a system that is free to share
+          required: true
+        - label: I have not attached or linked to any disk images, product keys or BIOS files
+          required: true

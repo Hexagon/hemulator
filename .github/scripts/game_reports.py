@@ -27,6 +27,7 @@ import unicodedata
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 DATA = ROOT / "docs/game-reports.json"
 LIST = ROOT / "docs/src/compatibility"
+OS_PAGE = "operating-systems.md"  # In the same folder, written by os_reports.py
 SYSTEM_PAGES = ROOT / "docs/src/user/systems"
 FORMS = ROOT / ".github/ISSUE_TEMPLATE"
 REPO = "Hexagon/hemulator"
@@ -172,8 +173,12 @@ def gh(path):
     return json.loads(run.stdout)
 
 
-def is_report(issue):
-    return "pull_request" not in issue and any(l["name"] == LABEL for l in issue["labels"])
+def is_report(issue, label=LABEL):
+    return "pull_request" not in issue and any(l["name"] == label for l in issue["labels"])
+
+
+def list_pages():
+    return {path for path in LIST.glob("*.md") if path.name != OS_PAGE}
 
 
 def title_key(title):
@@ -193,7 +198,7 @@ def save(entries):
     entries.sort(key=lambda e: (order.index(e["system"]), e["title"].casefold()))
     DATA.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     wanted = pages(entries)
-    for path in set(LIST.glob("*.md")) - set(wanted):
+    for path in list_pages() - set(wanted):
         path.unlink()
     for path, text in wanted.items():
         path.write_text(text, encoding="utf-8")
@@ -264,6 +269,8 @@ def system_page(system, order, entries):
         title = e["title"].replace("*", r"\*")
         links = ", ".join(f"[#{n}](https://github.com/{REPO}/issues/{n})" for n in e["reports"])
         rows.append(f"| {title} | {e['speed']} | {e['version']} | {links} |")
+    more = (f" Which versions of DOS, Windows and Linux run is on the page about "
+            f"[operating systems]({OS_PAGE})." if slug(system) == "pc" else "")
     return f"""---
 title: "{system}"
 seo_title: "{system} Game Compatibility | Hemulator"
@@ -279,7 +286,7 @@ edit_url: ""
 
 These work according to the people who played them. A game that is not here may work just as well: **[report how it runs]({NEW_REPORT})**.
 
-What is emulated, and what is missing, is on the page [about the emulation](../user/systems/{SYSTEMS[system]}.md).
+What is emulated, and what is missing, is on the page [about the emulation](../user/systems/{SYSTEMS[system]}.md).{more}
 
 <div class="game-list">
 
@@ -323,7 +330,7 @@ def check():
         for n in e["reports"]:  # A batch report has many games, but of one system
             if systems.setdefault(n, e["system"]) != e["system"]:
                 raise Invalid(f"#{n} is used for more than one system")
-    if {p: p.read_text(encoding="utf-8") for p in LIST.glob("*.md")} != pages(entries):
+    if {p: p.read_text(encoding="utf-8") for p in list_pages()} != pages(entries):
         raise Invalid(f"the pages do not match {DATA.name}: run game_reports.py render")
     form = (FORMS / "game_report.yml").read_text(encoding="utf-8")
     options = re.findall(r"^        - (.+)$", form[form.index("options:"):], flags=re.M)
@@ -342,17 +349,17 @@ def check():
     print(f"{len(entries)} games, all in order")
 
 
-def list_reports():
-    listed = {n for e in load() for n in e["reports"]}
+def list_issues(label, read, listed):
+    """Print the open issues with the label, one JSON object on each line."""
     page = 1
     while True:
-        issues = gh(f"repos/{REPO}/issues?labels={LABEL.replace(' ', '%20')}"
+        issues = gh(f"repos/{REPO}/issues?labels={label.replace(' ', '%20')}"
                     f"&state=open&per_page=100&page={page}")
-        for issue in filter(is_report, issues):
+        for issue in (i for i in issues if is_report(i, label)):
             row = {"issue": issue["number"], "by": issue["user"]["login"],
                    "created": issue["created_at"], "listed": issue["number"] in listed}
             try:
-                row |= read_report(issue)
+                row |= read(issue)
             except Invalid as e:
                 row |= {"good": False, "unusable": str(e)}
             print(json.dumps(row, ensure_ascii=False))
@@ -374,7 +381,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == "list":
-            list_reports()
+            list_issues(LABEL, read_report, {n for e in load() for n in e["reports"]})
         elif args.command == "render":
             save(load())
         elif args.command == "check":

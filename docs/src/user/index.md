@@ -20,6 +20,6 @@ Welcome to Hemulator, a free emulator for 23 systems, from the NES and Game Boy 
 - **[Advanced Features](advanced.md)** - Command-line debugging and tracing tools
 - **[Troubleshooting](troubleshooting.md)** - Common issues and solutions
 
-**Does my game work?** See [Game Compatibility](../compatibility/index.md) for games that players have reported as working, and how to report one.
+**Does my game work?** See [Game Compatibility](../compatibility/index.md) for games that players have reported as working, and how to report one. [Operating Systems](../compatibility/operating-systems.md) has the versions of DOS, Windows and Linux that run on the PC.
 
 **For Developers**: See [Developer Manual](../developer/index.md) for build instructions, architecture details, and implementation specifics.

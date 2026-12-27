@@ -13,7 +13,7 @@ edit_url: ""
 
 These work according to the people who played them. A game that is not here may work just as well: **[report how it runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**.
 
-What is emulated, and what is missing, is on the page [about the emulation](../user/systems/pc.md).
+What is emulated, and what is missing, is on the page [about the emulation](../user/systems/pc.md). Which versions of DOS, Windows and Linux run is on the page about [operating systems](operating-systems.md).
 
 <div class="game-list">
 

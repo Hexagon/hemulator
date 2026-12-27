@@ -1,0 +1,405 @@
+[
+  {
+    "name": "MS-DOS 3.3",
+    "needs": "",
+    "unfit": [],
+    "types": {
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Starts from a floppy",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "MS-DOS 6.21",
+    "needs": "",
+    "unfit": [],
+    "types": {
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Starts from a floppy",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "MS-DOS 6.22",
+    "needs": "",
+    "unfit": [],
+    "types": {
+      "XT": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Installs from its floppies and starts from the hard disk",
+        "reports": []
+      },
+      "AT": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Installs from its floppies and starts from the hard disk. Runs Windows 3.1",
+        "reports": []
+      },
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Installs from its floppies and starts from the hard disk. HIMEM, EMM386 and SMARTDRV work",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "FreeDOS 1.4",
+    "needs": "",
+    "unfit": [],
+    "types": {
+      "XT": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "AT": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Starts from a floppy or the hard disk",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Windows 3.1",
+    "needs": "a 286",
+    "unfit": [
+      "XT"
+    ],
+    "types": {
+      "AT": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Standard and 386 enhanced mode, with the MS-DOS Prompt",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Windows for Workgroups 3.11",
+    "needs": "a 386",
+    "unfit": [
+      "XT"
+    ],
+    "types": {
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.43",
+        "note": "With the internet through the modem. The network card has not been tested",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Windows 95 OSR2",
+    "needs": "a 386",
+    "unfit": [
+      "XT"
+    ],
+    "types": {
+      "AT": {
+        "status": "works",
+        "version": "0.0.47",
+        "note": "Installs and starts to the desktop on an 80386 with 16 MB and VGA",
+        "reports": []
+      },
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.47",
+        "note": "Installs and starts to the desktop, with SVGA",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Installs and runs, with sound, modem and 3D card",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "A new installation works. One that is moved here from another type needs a [repair](../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.43",
+        "note": "Installs and runs, with sound, modem and 3D card",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Windows 98 SE",
+    "needs": "a 486",
+    "unfit": [
+      "XT",
+      "AT"
+    ],
+    "types": {
+      "Unrestricted": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "The CD starts, and an installed system runs with its own disk driver. Setup has not been tested",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Windows 2000",
+    "needs": "a Pentium",
+    "unfit": [
+      "XT",
+      "AT",
+      "486 with PCI"
+    ],
+    "types": {}
+  },
+  {
+    "name": "Windows XP",
+    "needs": "a Pentium",
+    "unfit": [
+      "XT",
+      "AT",
+      "486 with PCI"
+    ],
+    "types": {}
+  },
+  {
+    "name": "Small Linux 0.8.1",
+    "needs": "a 386",
+    "unfit": [
+      "XT"
+    ],
+    "types": {
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.39",
+        "note": "Starts from floppies to a shell",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Debian 8",
+    "needs": "a Pentium",
+    "unfit": [
+      "XT",
+      "AT",
+      "486 with PCI"
+    ],
+    "types": {
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Installs from the CD, starts from the hard disk and turns the PC off",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "Tiny Core Linux 15",
+    "needs": "a 486",
+    "unfit": [
+      "XT",
+      "AT"
+    ],
+    "types": {
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from the CD",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Desktop from the CD, with network card. Turning the PC off needs the boot option `apm=power-off`",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from the CD or the hard disk, with network card, and turns the PC off",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "Starts from the CD to a command prompt, with network card. The desktop needs one of the types with PCI",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "OpenBSD 7.8",
+    "needs": "a 486",
+    "unfit": [
+      "XT",
+      "AT"
+    ],
+    "types": {
+      "486 with PCI": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "KolibriOS",
+    "needs": "a 386",
+    "unfit": [
+      "XT"
+    ],
+    "types": {
+      "486 with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy or the CD",
+        "reports": []
+      },
+      "Pentium with PCI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy or the CD",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy or the CD",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "works",
+        "version": "0.0.46",
+        "note": "Starts from a floppy or the CD",
+        "reports": []
+      }
+    }
+  },
+  {
+    "name": "ReactOS 0.4.15",
+    "needs": "a Pentium",
+    "unfit": [
+      "XT",
+      "AT",
+      "486 with PCI"
+    ],
+    "types": {
+      "Pentium with PCI": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "Installs from the CD, but the installer can stop at 91 %, which is a fault in ReactOS",
+        "reports": []
+      },
+      "Pentium with ACPI": {
+        "status": "partly",
+        "version": "0.0.46",
+        "note": "Installs from the CD, but the installer can stop at 91 %, which is a fault in ReactOS. An installed system starts, with SVGA",
+        "reports": []
+      },
+      "Unrestricted": {
+        "status": "fails",
+        "version": "0.0.46",
+        "note": "Needs disks with DMA. Use one of the types with PCI",
+        "reports": []
+      }
+    }
+  }
+]
