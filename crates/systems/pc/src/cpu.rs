@@ -835,6 +835,7 @@ impl PcCpu {
         const BIOS_SEG: u16 = 0xF000;
         const IRET_STUB: u16 = IRET_INSTRUCTION;
         self.cpu.memory.refresh_shared_folder();
+        self.cpu.memory.end_cd_emulation();
         // Every vector starts at a dummy IRET, as on real BIOSes: software
         // probes unused vectors with INT nn (Windows 95 issues INT 68h to
         // look for a debugger) and expects a plain return
@@ -905,10 +906,13 @@ impl PcCpu {
         const LBA: u8 = 0x10;
         const TRANSLATED: u8 = 0x08;
         const REVISION: u8 = 0x11;
-        let index = drive & 1;
+        // A disk on the CD is not on these ports
+        let Some(index) = self.cpu.memory.hard_drive_index(drive) else {
+            return;
+        };
         let translated = self.cpu.memory.disk_image(drive).is_some_and(|image| {
-            let shape = crate::bus::ide_geometry(image);
-            crate::disk::disk_geometry(drive, image).2 != shape.heads || shape.cylinders > 1024
+            let shape = crate::bus::ide_geometry(&*image);
+            crate::disk::disk_geometry(drive, &*image).2 != shape.heads || shape.cylinders > 1024
         });
         let options = LBA | if translated { TRANSLATED } else { 0 };
         // Ports 1F0h and 3F6h, the drive with LBA, IRQ 14, one sector per
@@ -918,7 +922,7 @@ impl PcCpu {
             0x01,
             0xF6,
             0x03,
-            0xE0 | index << 4,
+            0xE0 | (index as u8) << 4,
             0,
             14,
             1,
@@ -952,7 +956,7 @@ impl PcCpu {
             let Some(image) = self.cpu.memory.disk_image(drive) else {
                 continue;
             };
-            let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, image);
+            let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, &*image);
             let [low, high] = cylinders.to_le_bytes();
             let control = if heads > 8 { 0x08 } else { 0 };
             // No write precompensation; the landing zone is the last cylinder
@@ -2597,7 +2601,7 @@ impl PcCpu {
         else {
             return;
         };
-        let (_, sectors, heads) = crate::disk::disk_geometry(drive, image);
+        let (_, sectors, heads) = crate::disk::disk_geometry(drive, &*image);
         let cylinder = (sector as u32 & 0xC0) << 2 | cylinder as u32;
         let track = cylinder * heads as u32 + head as u32;
         let lba = track * sectors as u32 + (sector as u32 & 0x3F) - 1;
@@ -2900,7 +2904,7 @@ impl PcCpu {
 
         // Get drive parameters
         if let Some((cylinders, sectors_per_track, heads)) =
-            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
+            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive).as_deref())
         {
             // BL = drive type (for floppies)
             if drive < 0x80 {
@@ -3077,9 +3081,10 @@ impl PcCpu {
                 return 51;
             }
 
-            if let Some((cylinders, sectors_per_track, heads)) =
-                DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
-            {
+            if let Some((cylinders, sectors_per_track, heads)) = DiskController::get_drive_params(
+                drive,
+                self.cpu.memory.disk_image(drive).as_deref(),
+            ) {
                 // AH = 03h (fixed disk)
                 self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x03 << 8);
 
@@ -3412,7 +3417,7 @@ impl PcCpu {
     fn int13h_get_extended_params(&mut self) -> u32 {
         use crate::cd_boot::CD_DRIVE;
         const SIZE: u16 = 0x1A;
-        /// With a pointer to the table of [`Self::set_drive_tables`]
+        /// With a pointer to the table of [`Self::set_drive_table`]
         const SIZE_WITH_TABLE: u16 = 0x1E;
         const GEOMETRY_VALID: u16 = 2;
         const REMOVABLE: u16 = 4;
@@ -3428,7 +3433,7 @@ impl PcCpu {
                 sectors.map(|sectors| (REMOVABLE, [0; 3], sectors as u64, 2048))
             }
             (0x80.., Some(image)) => {
-                let shape = crate::bus::ide_geometry(image);
+                let shape = crate::bus::ide_geometry(&*image);
                 let geometry = [
                     shape.cylinders as u32,
                     shape.heads as u32,
@@ -3437,29 +3442,35 @@ impl PcCpu {
                 Ok((GEOMETRY_VALID, geometry, shape.total as u64, 512))
             }
             (_, Some(image)) => {
-                let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, image);
+                let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, &*image);
                 let geometry = [cylinders as u32, heads as u32, sectors as u32];
                 let total = geometry.iter().map(|&n| n as u64).product();
                 Ok((GEOMETRY_VALID, geometry, total, 512))
             }
             _ => Err(0x01),
         };
-        let has_table = drive >= 0x80 && drive != CD_DRIVE && bus.hardware().modern_bios;
+        // Of the disks with an IDE drive
+        let table = bus.hard_drive_index(drive);
+        let table = table.filter(|_| bus.hardware().modern_bios);
         // The caller gives the size of its buffer in the first word
         let space = u16::from_le_bytes([self.mem_read(buffer), self.mem_read(buffer + 1)]);
         let parameters = parameters.and_then(|p| if space < SIZE { Err(0x01) } else { Ok(p) });
         match parameters {
             Ok((flags, geometry, total, bytes_per_sector)) => {
-                let with_table = has_table && space >= SIZE_WITH_TABLE;
-                let size = if with_table { SIZE_WITH_TABLE } else { SIZE };
+                let table = table.filter(|_| space >= SIZE_WITH_TABLE);
+                let size = if table.is_some() {
+                    SIZE_WITH_TABLE
+                } else {
+                    SIZE
+                };
                 let mut result = Vec::with_capacity(size as usize);
                 result.extend(size.to_le_bytes());
                 result.extend(flags.to_le_bytes());
                 result.extend(geometry.iter().flat_map(|n| n.to_le_bytes()));
                 result.extend(u64::to_le_bytes(total));
                 result.extend(u16::to_le_bytes(bytes_per_sector));
-                if with_table {
-                    let offset = DRIVE_TABLES + 16 * (drive as u16 - 0x80);
+                if let Some(index) = table {
+                    let offset = DRIVE_TABLES + 16 * index as u16;
                     result.extend(offset.to_le_bytes());
                     result.extend(EBDA_SEGMENT.to_le_bytes());
                 }
@@ -3595,7 +3606,7 @@ impl PcCpu {
     }
 
     /// INT 13h, AH=4Bh: how the PC started from the CD. AL=0 also ends the
-    /// emulation of a floppy, AL=1 does not.
+    /// emulation of a disk, AL=1 does not.
     fn int13h_cd_boot(&mut self) -> u32 {
         let function = self.cpu.ax as u8;
         let packet = self.cpu.memory.cd_specification();
@@ -3605,7 +3616,11 @@ impl PcCpu {
             return 51;
         };
         if function == 0 {
-            self.cpu.memory.end_cd_floppy();
+            let renumbered = self.cpu.memory.has_cd_hard_disk();
+            self.cpu.memory.end_cd_emulation();
+            if renumbered {
+                self.set_hard_disk_tables();
+            }
         }
         for (i, byte) in (0..).zip(packet) {
             let offset = (self.cpu.si as u16).wrapping_add(i);
@@ -4675,7 +4690,12 @@ impl PcCpu {
         // boot): read the boot sector of the first bootable drive to
         // 0000:7C00 and jump to it with DL = drive. A CD can have another
         // place. Returns to the caller when nothing is bootable.
-        if let Some((drive, segment)) = self.cpu.memory.bootstrap() {
+        let renumbered = self.cpu.memory.has_cd_hard_disk();
+        let program = self.cpu.memory.bootstrap();
+        if renumbered || self.cpu.memory.has_cd_hard_disk() {
+            self.set_hard_disk_tables();
+        }
+        if let Some((drive, segment)) = program {
             self.cpu.dx = drive as u32;
             (self.cpu.cs, self.cpu.ip) = match segment {
                 0x07C0 => (0x0000, 0x7C00),
@@ -5436,10 +5456,77 @@ mod tests {
         assert_eq!(result[..4], [0x1A, 0, 4, 0], "removable");
         assert_eq!(result[16..], [0xB4, 5, 0, 0, 0, 0, 0, 0, 0, 8]);
 
-        cpu.cpu.memory.end_cd_floppy();
+        cpu.cpu.memory.end_cd_emulation();
         assert_eq!(format(&mut cpu, 0x00).1, 0, "the real drive");
         cpu.cpu.memory.eject_disc();
         assert_eq!(parameters(&mut cpu, 0x1E), (0x80, 1), "no disc");
+    }
+
+    /// What the BIOS says about the disks while the first is on the CD, and after
+    #[test]
+    fn int13h_knows_the_hard_disk_on_the_cd() {
+        let (machine, model) = (crate::MachineType::Pci486, CpuModel::Intel80486);
+        let svga = crate::VideoAdapterType::Svga;
+        let mut sys = crate::PcSystem::with_machine(machine, model, 8192, svga);
+        let bus = sys.cpu.bus_mut();
+        let disk = crate::cd_boot::test_hard_disk(&[0xFA, 0xF4]);
+        let cd = crate::cd_boot::test_cd(4, 1, &disk);
+        bus.insert_disc(emu_core::optical::Disc::from_iso(Box::new(cd)).unwrap());
+        bus.mount_hard_drive(0, vec![0; 100 * 16 * 63 * 512]);
+        bus.set_boot_priority(crate::BootPriority::CdOnly);
+        let mut cpu = sys.cpu;
+        cpu.bios_post();
+        cpu.handle_int19h();
+        assert_eq!(cpu.cpu.dx, 0x80);
+        assert_eq!((cpu.cpu.cs, cpu.cpu.ip), (0, 0x7C00));
+
+        // Last cylinder and sector, last head and number of disks
+        let shape = |cpu: &mut PcCpu, drive| {
+            (cpu.cpu.ax, cpu.cpu.dx) = (0x0800, drive);
+            cpu.int13h_get_drive_params();
+            (cpu.cpu.flags & 1 == 0).then_some((cpu.cpu.cx, cpu.cpu.dx))
+        };
+        // Sectors on the disk, and the drive byte of its table of ports
+        let ports = |cpu: &mut PcCpu, drive| {
+            (cpu.cpu.ax, cpu.cpu.dx) = (0x4800, drive);
+            (cpu.cpu.ds, cpu.cpu.si) = (0x100, 0);
+            cpu.mem_write(0x1000, 0x1E);
+            cpu.mem_write(0x1001, 0);
+            cpu.int13h_get_extended_params();
+            let word = |at| cpu.read_word_linear(at) as u32;
+            let table = (word(0x1000) == 0x1E).then(|| (word(0x101C) << 4) + word(0x101A));
+            let sectors = word(0x1012) << 16 | word(0x1010);
+            (sectors, table.map(|table| cpu.mem_read(table + 4)))
+        };
+        // Cylinders in the table that INT 41h or 46h points at
+        let cylinders = |cpu: &PcCpu, vector: u32| {
+            let word = |at| cpu.read_word_linear(at) as u32;
+            word((word(vector * 4 + 2) << 4) + word(vector * 4))
+        };
+        assert_eq!(shape(&mut cpu, 0x80), Some((0x0911, 0x0302)));
+        assert_eq!(shape(&mut cpu, 0x81), Some((0x633F, 0x0F02)));
+        assert_eq!(ports(&mut cpu, 0x80), (680, None));
+        assert_eq!(ports(&mut cpu, 0x81), (100_800, Some(0xE0)));
+        assert_eq!([0x41, 0x46].map(|v| cylinders(&cpu, v)), [10, 100]);
+
+        (cpu.cpu.ax, cpu.cpu.dx) = (0x4B00, 0x80);
+        cpu.int13h_cd_boot();
+        assert_eq!(cpu.cpu.flags & 1, 0);
+        assert_eq!(cpu.mem_read(0x1002), 0x80, "the drive until now");
+        cpu.cpu.ax = 0x4B01;
+        cpu.int13h_cd_boot();
+        assert_eq!(cpu.mem_read(0x1002), 0xE0, "no disk image");
+        assert_eq!(shape(&mut cpu, 0x80), Some((0x633F, 0x0F01)));
+        assert_eq!(shape(&mut cpu, 0x81), None);
+        assert_eq!(ports(&mut cpu, 0x80), (100_800, Some(0xE0)));
+        assert_eq!(cylinders(&cpu, 0x41), 100);
+
+        // A new start of the computer begins with the real disks
+        cpu.handle_int19h();
+        assert_eq!(cpu.cpu.memory.hard_drive_count(), 2);
+        cpu.bios_post();
+        assert_eq!(cpu.mem_read(BDA_HARD_DRIVE_COUNT), 1);
+        assert_eq!(cylinders(&cpu, 0x41), 100);
     }
 
     #[test]

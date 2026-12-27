@@ -2119,12 +2119,66 @@ mod tests {
             assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
             assert_eq!(bus.disk_write_lba(0, 0, 1, &[0; 512]), 0x03);
             assert_eq!(bus.floppy_count(), 2);
-            bus.end_cd_floppy();
+            bus.end_cd_emulation();
             assert!(bus.floppy_a() == Some(&floppy[..]));
             assert_eq!(bus.disk_image(0).unwrap().size(), floppy.len() as u64);
             assert!(bus.disk_image(1).is_none());
             // A write to B: is one to the real floppy
             assert!(sys.modified_media("FloppyA").is_none());
+        }
+    }
+
+    /// The hard disk on the CD is the first one, and the real ones come after it
+    /// until the program ends the emulation
+    #[test]
+    fn starts_from_a_cd_with_a_hard_disk_image() {
+        for (drive, value) in [(0x80, 0xCD), (0x81, 0xC1), (0x82, 0xD2)] {
+            let mut sys = PcSystem::new();
+            for (mount_point, id) in [("HardDrive", 0xC1), (crate::FOLDER_MOUNT, 0xD2)] {
+                let mut disk = vec![0; 8 << 20];
+                disk[0x100] = id;
+                match mount_point {
+                    "HardDrive" => sys.mount(mount_point, &disk).unwrap(),
+                    _ => sys.cpu.bus_mut().mount_hard_drive(1, disk),
+                }
+            }
+            let disk = crate::cd_boot::test_hard_disk(&read_program(drive));
+            let cd = crate::cd_boot::test_cd(4, 1, &disk);
+            sys.mount("CDROM", &cd).unwrap();
+            sys.set_boot_priority(crate::BootPriority::CdFirst);
+            assert!(runs_until(&mut sys, value), "{drive:02X}h");
+            assert_eq!(sys.cpu.bus().read_ram(0x601), 0x80);
+            assert_eq!(sys.cpu.bus().read_ram(0x475), 3);
+
+            let bus = sys.cpu.bus_mut();
+            let mut request = crate::disk::DiskRequest {
+                drive: 0x80,
+                cylinder: 0,
+                head: 0,
+                sector: 1,
+                count: 1,
+            };
+            assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
+            assert_eq!(bus.disk_write_lba(0x80, 0, 1, &[0; 512]), 0x03);
+            assert!(sys.modified_media("HardDrive").is_none());
+            // Writes go to the disk that has the number now
+            let bus = sys.cpu.bus_mut();
+            request.drive = 0x81;
+            assert_eq!(bus.disk_write(&request, &[7; 512]), 0);
+            assert_eq!(bus.hard_drive(0).unwrap().first_sector(), Some([7; 512]));
+            assert_eq!(bus.hard_drive(1).unwrap().first_sector().unwrap()[0], 0);
+            assert!(sys.modified_media("HardDrive").is_some());
+
+            // Without its disc the drive is not ready, and is still not C:
+            let bus = sys.cpu.bus_mut();
+            bus.eject_disc();
+            assert_eq!(bus.disk_read_lba(0x80, 0, 1, &mut [0; 512]), 0x80);
+            assert_eq!(bus.disk_write_lba(0x80, 0, 1, &[0; 512]), 0x03);
+
+            bus.end_cd_emulation();
+            assert_eq!(bus.read_ram(0x475), 2);
+            assert_eq!(bus.hard_drive_index(0x80), Some(0));
+            assert!(bus.disk_image(0x82).is_none());
         }
     }
 

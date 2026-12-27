@@ -392,6 +392,42 @@ fn the_disc_stays_in_its_drive() {
     assert!(!pc.is_mounted("CDROM"));
 }
 
+/// The disk image on the CD is not in the state, only that the PC uses it
+#[test]
+fn a_pc_from_a_hard_disk_on_a_cd_goes_on_the_same() {
+    // Read the sectors 2 to 17 again and again: MOV AX,0201; MOV BX,0800;
+    // MOV CX,[0600]; INC CX; AND CL,0F; MOV [0600],CX; ADD CL,2;
+    // MOV DX,0080; INT 13; MOV AX,[0800]; ADD [0602],AX; JMP
+    let program = [
+        0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xC0, 0xB8, 0x01, 0x02, 0xBB, 0x00, 0x08, 0x8B, 0x0E, 0x00,
+        0x06, 0x41, 0x80, 0xE1, 0x0F, 0x89, 0x0E, 0x00, 0x06, 0x80, 0xC1, 0x02, 0xBA, 0x80, 0x00,
+        0xCD, 0x13, 0xA1, 0x00, 0x08, 0x01, 0x06, 0x02, 0x06, 0xEB, 0xDD,
+    ];
+    let disk = crate::cd_boot::test_hard_disk(&program);
+    let cd = crate::cd_boot::test_cd(4, 1, &disk);
+    let new = || {
+        let mut pc = full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+        pc.mount("CDROM", &cd).unwrap();
+        pc.set_boot_priority(BootPriority::CdOnly);
+        pc
+    };
+    let mut pc = new();
+    run(&mut pc, 60);
+    assert!(pc.cpu.bus().has_cd_hard_disk());
+    assert_ne!(pc.cpu.bus().read_ram(0x602), 0);
+    let state = pc.save_state().to_string();
+    let mut other = new();
+    goes_on_the_same(&mut pc, &mut other, 60);
+    assert!(other.cpu.bus().has_cd_hard_disk());
+
+    // States from before the BIOS knew these discs
+    assert!(state.contains("\"cd_hard_disk\":"));
+    let older = state.replace("\"cd_hard_disk\":", "\"unknown\":");
+    let older = serde_json::from_str(&older.replace("\"disk_sectors\":", "\"unknown\":"));
+    pc.load_state(&older.unwrap()).unwrap();
+    assert!(!pc.cpu.bus().has_cd_hard_disk());
+}
+
 /// The disk of a folder is made from its files, and has to be the same too
 #[test]
 fn a_folder_of_the_host_is_checked_like_a_disk() {
