@@ -18,7 +18,7 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 
 - **MS-DOS**: 6.22 installs from its floppies and boots from the hard disk; 3.3 and 6.21 boot. HIMEM.SYS, EMM386 (EMS and upper memory) and SMARTDRV work
 - **FreeDOS**
-- **Windows 3.1** in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
+- **Windows 3.1** and **Windows for Workgroups 3.11**. Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
 - **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
 - **Small Linux 0.8.1**, to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
