@@ -1,8 +1,10 @@
 //! Top menu bar
 
-use crate::commands::{Command, Needs};
+use super::command_palette::{self, Item};
+use super::theme::icons;
+use crate::commands::{Command, Needs, COMMANDS};
 use crate::display_filter::DisplayFilter;
-use crate::settings::{Panels, ScalingMode};
+use crate::settings::{Panels, ScalingMode, SidePanel};
 use crate::shortcuts;
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, Ui};
@@ -38,8 +40,23 @@ const SYSTEMS: [(&str, &str); 24] = [
     ("PC", "IBM PC/XT Compatible"),
 ];
 
+/// Speeds to choose from, in percent
+const SPEEDS: [i32; 5] = [25, 50, 100, 200, 400];
+
 /// Speed in percent while the key for it is held
 pub const FAST_FORWARD_SPEED: i32 = 400;
+
+/// Menu entry with a mark if it is on
+fn choice(ui: &mut Ui, on: bool, text: &str) -> egui::Response {
+    let mark = if on { icons::CHECK } else { "" };
+    let mark = egui::RichText::new(mark).size(14.0);
+    let mark = egui::Label::new(mark).selectable(false);
+    let response = ui.horizontal(|ui| {
+        ui.add_sized([16.0, 14.0], mark);
+        ui.button(text)
+    });
+    response.inner
+}
 
 pub struct MenuBar {
     pub pending_action: Option<Command>,
@@ -52,6 +69,7 @@ pub struct MenuBar {
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
     pub panels: Panels,
+    pub side_panel: SidePanel,
     pub single_mount_system: bool, // Whether system has only one mount point
     /// Hash of the game that the save slots belong to
     pub save_slots_of: Option<String>,
@@ -74,6 +92,7 @@ impl MenuBar {
             current_filter: DisplayFilter::None,
             square_pixels: false,
             panels: Panels::default(),
+            side_panel: SidePanel::default(),
             single_mount_system: false,
             save_slots_of: None,
             save_slots: None,
@@ -158,6 +177,67 @@ impl MenuBar {
         });
     }
 
+    /// Everything that can be picked in the command palette now
+    pub fn palette_items(&self) -> Vec<Item> {
+        let mut items = Vec::new();
+        let mut add = |title: String, description: &str, command: Command| {
+            if self.enabled(&command) {
+                items.push(Item {
+                    title,
+                    description: description.into(),
+                    shortcut: shortcuts::label(&command, self.shortcut_host_key.as_deref()),
+                    command,
+                });
+            }
+        };
+        for entry in &COMMANDS {
+            // Two of them are there already
+            if !matches!(
+                entry.command,
+                Command::CommandPalette | Command::PauseResume
+            ) {
+                let command = entry.command.clone();
+                add(entry.title.into(), entry.description, command);
+            }
+        }
+        for (slot, time) in (1..).zip(self.save_slots.iter().flatten()) {
+            let title = format!("Save State: Slot {slot}");
+            let text = time.as_deref().unwrap_or("empty");
+            add(title, text, Command::SaveState(slot));
+            if time.is_some() {
+                let title = format!("Load State: Slot {slot}, {text}");
+                add(title, "", Command::LoadState(slot));
+            }
+        }
+        for path in &self.recent_files {
+            let name = std::path::Path::new(path).file_name();
+            let name = name.map_or(path.into(), |name| name.to_string_lossy());
+            let command = Command::OpenRecentFile(path.clone());
+            add(format!("Open Recent: {name}"), path, command);
+        }
+        for (name, description) in SYSTEMS {
+            let command = Command::NewSystem(name.to_string());
+            add(format!("New Project: {name}"), description, command);
+        }
+        for filter in DisplayFilter::ALL {
+            let title = format!("Filter: {}", filter.name());
+            let command = Command::SetDisplayFilter(filter);
+            add(title, filter.description(), command);
+        }
+        for mode in [
+            ScalingMode::Original,
+            ScalingMode::Fit,
+            ScalingMode::Stretch,
+        ] {
+            let title = format!("Scaling: {}", mode.name());
+            add(title, "", Command::SetScaling(mode));
+        }
+        for speed in SPEEDS {
+            add(format!("Speed: {speed}%"), "", Command::SetSpeed(speed));
+        }
+        items
+    }
+
     /// Have the main loop carry out `command`, if it can be used now
     pub fn run(&mut self, command: Command) {
         if self.enabled(&command) {
@@ -166,7 +246,12 @@ impl MenuBar {
     }
 
     pub fn ui(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        egui::MenuBar::new().ui(ui, |ui| {
+            ui.style_mut().spacing.button_padding = egui::vec2(6.0, 2.0);
+            ui.add(
+                egui::Image::new(egui::include_image!("../../../../../assets/icon_32.png"))
+                    .fit_to_exact_size(egui::vec2(18.0, 18.0)),
+            );
             // File menu
             ui.menu_button("File", |ui| {
                 // New Project submenu with system choices
@@ -232,16 +317,19 @@ impl MenuBar {
                 self.entry(ui, Command::ExportPackage);
 
                 ui.separator();
+                self.entry(ui, Command::Settings);
+
+                ui.separator();
                 self.entry(ui, Command::Exit);
             });
 
             // Emulation menu - only enabled when a system is loaded
             ui.add_enabled_ui(self.system_loaded, |ui| {
                 ui.menu_button("Emulation", |ui| {
-                    self.entry_named(ui, "🔄 Reset", Command::Reset);
-                    self.entry_named(ui, "⏸️ Pause", Command::Pause);
-                    self.entry_named(ui, "▶️ Resume", Command::Resume);
-                    self.entry_named(ui, "⏭️ Step", Command::Step);
+                    self.entry_named(ui, "Reset", Command::Reset);
+                    self.entry_named(ui, "Pause", Command::Pause);
+                    self.entry_named(ui, "Resume", Command::Resume);
+                    self.entry_named(ui, "Step", Command::Step);
 
                     ui.separator();
 
@@ -252,13 +340,9 @@ impl MenuBar {
 
                     // Speed submenu
                     ui.menu_button(format!("Speed ({}%)", self.current_speed), |ui| {
-                        for speed in [25, 50, 100, 200, 400] {
-                            let label = if speed == self.current_speed {
-                                format!("> {}%", speed)
-                            } else {
-                                format!("  {}%", speed)
-                            };
-                            if ui.button(label).clicked() {
+                        for speed in SPEEDS {
+                            let chosen = speed == self.current_speed;
+                            if choice(ui, chosen, &format!("{speed}%")).clicked() {
                                 self.pending_action = Some(Command::SetSpeed(speed));
                                 ui.close();
                             }
@@ -326,9 +410,7 @@ impl MenuBar {
                         }
                     }
                     ui.separator();
-                    let mut square_pixels = self.square_pixels;
-                    if ui
-                        .checkbox(&mut square_pixels, "Square Pixels")
+                    if choice(ui, self.square_pixels, "Square Pixels")
                         .on_hover_text("Fit without the pixel shape of the original TV or monitor")
                         .clicked()
                     {
@@ -340,13 +422,7 @@ impl MenuBar {
                 // Display filters submenu
                 ui.menu_button(format!("Filters ({})", self.current_filter.name()), |ui| {
                     for filter in DisplayFilter::ALL {
-                        let label = if self.current_filter == filter {
-                            format!("> {}", filter.name())
-                        } else {
-                            format!("  {}", filter.name())
-                        };
-                        if ui
-                            .button(label)
+                        if choice(ui, self.current_filter == filter, filter.name())
                             .on_hover_text(filter.description())
                             .clicked()
                         {
@@ -365,25 +441,35 @@ impl MenuBar {
 
                 ui.separator();
 
+                self.entry(ui, Command::CommandPalette);
+                self.entry(ui, Command::ToggleSidePanel);
                 self.entry(ui, Command::ToggleInspector);
 
                 ui.separator();
 
-                // Property pane section toggles
-                ui.label(egui::RichText::new("Property Panels").strong());
-
+                // Parts of the machine's panel. To pick one that is out of sight
+                // brings the panel too.
+                let shown = self.side_panel == SidePanel::Machine;
                 let mut panels = self.panels;
-                ui.checkbox(&mut panels.metrics, "Metrics");
-                ui.checkbox(&mut panels.machine, "Machine")
-                    .on_hover_text("Hardware of the running system");
-                ui.checkbox(&mut panels.controller, "Controller Settings");
-                ui.checkbox(&mut panels.mounts, "Mount Points");
-                if panels != self.panels {
+                let mut picked = false;
+                for (name, open) in [
+                    ("Mount Points", &mut panels.mounts),
+                    ("Machine", &mut panels.machine),
+                    ("Controller Settings", &mut panels.controller),
+                    ("Metrics", &mut panels.metrics),
+                ] {
+                    let visible = *open && shown;
+                    if choice(ui, visible, name).clicked() {
+                        *open = !visible;
+                        picked = true;
+                    }
+                }
+                if picked {
                     self.pending_action = Some(Command::ShowPanels(panels));
                     ui.close();
                 }
 
-                self.entry_named(ui, "🎮 Input Configuration...", Command::ConfigureInput);
+                self.entry_named(ui, "Input Configuration...", Command::ConfigureInput);
 
                 ui.separator();
 
@@ -398,6 +484,12 @@ impl MenuBar {
                 ui.separator();
                 self.entry(ui, Command::About);
             });
+
+            let search = Command::CommandPalette;
+            let keys = shortcuts::label(&search, self.shortcut_host_key.as_deref());
+            if command_palette::field(ui, &keys) {
+                self.run(search);
+            }
         });
     }
 

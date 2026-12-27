@@ -2,6 +2,7 @@
 
 use super::pixel_canvas::PixelCanvas;
 use super::start_page;
+use super::theme::{self, icons};
 use crate::commands::Command;
 use crate::screen::Screen;
 use crate::settings::ScalingMode;
@@ -17,6 +18,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Emulator,
+    Settings,
     About,
 }
 
@@ -483,14 +485,13 @@ pub enum DebugAction {
 }
 
 pub struct TabManager {
-    pub active_tab: Tab,
     /// The emulator display was clicked this frame (used to capture the mouse)
     pub emulator_clicked: bool,
     /// The pointer on the emulated picture in this frame, for light guns and
     /// pens: its position from 0.0 to 1.0, and whether the first button is down
     pub emulator_pointer: Option<([f32; 2], bool)>,
     pub log_messages: Vec<String>,
-    pub about_visible: bool,
+    requested_tab: Option<Tab>,
     pub debug_info: Option<SystemDebugInfo>,
     pub enhanced_debug_state: Option<EnhancedDebugState>,
     pub system_tile_data: Option<SystemTileData>,
@@ -545,11 +546,10 @@ fn gb_color(color: Option<&u32>) -> egui::Color32 {
 impl TabManager {
     pub fn new() -> Self {
         Self {
-            active_tab: Tab::Emulator,
             emulator_clicked: false,
             emulator_pointer: None,
             log_messages: Vec::new(),
-            about_visible: false,
+            requested_tab: None,
             debug_info: None,
             enhanced_debug_state: None,
             system_tile_data: None,
@@ -613,9 +613,9 @@ impl TabManager {
         self.mount_info = mounts;
     }
 
-    pub fn show_about_tab(&mut self) {
-        self.about_visible = true;
-        self.active_tab = Tab::About;
+    /// Go to a tab in the middle of the window
+    pub fn show_tab(&mut self, tab: Tab) {
+        self.requested_tab = Some(tab);
     }
 
     fn update_enhanced_debug_state(&mut self, state: EnhancedDebugState) {
@@ -668,49 +668,31 @@ impl TabManager {
         self.memory_view_address = 0;
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
-        // Only show tab bar if there are multiple tabs visible (About)
-        let has_extra_tabs = self.about_visible;
-
-        if has_extra_tabs {
-            // Tab bar with improved visual styling
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.active_tab, Tab::Emulator, "🎮 Emulator");
-
-                // Help tab removed.
-
-                if self.about_visible {
-                    ui.selectable_value(&mut self.active_tab, Tab::About, "ℹ️ About");
-                    // Use a colored button for the close icon to ensure visibility
-                    let close_button = egui::Button::new(
-                        egui::RichText::new("✖").color(egui::Color32::from_rgb(220, 220, 220)),
-                    )
-                    .small();
-                    if ui
-                        .add(close_button)
-                        .on_hover_text("Close About tab")
-                        .clicked()
-                    {
-                        self.about_visible = false;
-                        if self.active_tab == Tab::About {
-                            self.active_tab = Tab::Emulator;
-                        }
-                    }
-                }
-            });
-
-            ui.separator();
+    /// Name of the tab with the picture
+    pub fn picture_title(&self) -> String {
+        if self.system_loaded {
+            let icon = match self.system_name.as_str() {
+                "PC" => icons::DESKTOP,
+                _ => icons::GAME_CONTROLLER,
+            };
+            format!("{icon}  {}", self.system_name)
         } else {
-            // When only Emulator tab is visible, ensure we're on it
-            self.active_tab = Tab::Emulator;
+            format!("{}  Welcome", icons::HOUSE)
         }
+    }
 
-        // Tab content
-        self.emulator_pointer = None;
-        match self.active_tab {
-            Tab::Emulator => self.render_emulator_tab(ui, screen, scaling_mode),
-            Tab::About => self.render_about_tab(ui),
+    /// The tab to go to, once
+    pub fn take_requested_tab(&mut self) -> Option<Tab> {
+        self.requested_tab.take()
+    }
+
+    /// The picture, or the start page while there is none
+    pub fn picture(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
+        if screen.frame().is_some() {
+            let area = ui.max_rect();
+            ui.painter().rect_filled(area, 0.0, egui::Color32::BLACK);
         }
+        self.render_emulator_tab(ui, screen, scaling_mode);
     }
 
     fn render_emulator_tab(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
@@ -785,7 +767,6 @@ impl TabManager {
             if state.memory_regions.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.label(egui::RichText::new("💾").size(48.0));
                     ui.add_space(10.0);
                     ui.heading("Memory Inspector");
                     ui.add_space(10.0);
@@ -796,8 +777,8 @@ impl TabManager {
 
             ui.vertical(|ui| {
                 ui.heading(match state.processors.get(state.processor) {
-                    Some(name) => format!("💾 Memory Inspector: {name}"),
-                    None => "💾 Memory Inspector".to_string(),
+                    Some(name) => format!("Memory Inspector: {name}"),
+                    None => "Memory Inspector".to_string(),
                 });
                 ui.separator();
                 ui.add_space(5.0);
@@ -917,7 +898,6 @@ impl TabManager {
             // No debug state available
             ui.vertical_centered(|ui| {
                 ui.add_space(40.0);
-                ui.label(egui::RichText::new("💾").size(48.0));
                 ui.add_space(10.0);
                 ui.heading("Memory Inspector");
                 ui.add_space(10.0);
@@ -928,14 +908,13 @@ impl TabManager {
 
     pub fn render_mounts_tab(&self, ui: &mut Ui) {
         ui.vertical(|ui| {
-            ui.heading("💿 Mount Points");
+            ui.heading("Mount Points");
             ui.separator();
             ui.add_space(10.0);
 
             if self.mount_info.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(40.0);
-                    ui.label(egui::RichText::new("💿").size(48.0));
                     ui.add_space(10.0);
                     ui.heading("No Mount Points");
                     ui.add_space(10.0);
@@ -958,11 +937,11 @@ impl TabManager {
                                     ui.horizontal(|ui| {
                                         // Icon based on mount status
                                         let icon = if mount.mounted_file.is_some() {
-                                            "✅"
+                                            icons::CHECK_CIRCLE
                                         } else if mount.required {
-                                            "⚠️"
+                                            icons::WARNING
                                         } else {
-                                            "⚪"
+                                            icons::CIRCLE
                                         };
                                         ui.label(egui::RichText::new(icon).size(20.0));
 
@@ -1028,17 +1007,13 @@ impl TabManager {
                                                 ui.horizontal(|ui| {
                                                     ui.label(
                                                         egui::RichText::new("Mounted:")
-                                                            .color(egui::Color32::from_rgb(
-                                                                100, 200, 100,
-                                                            ))
+                                                            .color(theme::GREEN)
                                                             .strong(),
                                                     );
                                                     ui.label(
                                                         egui::RichText::new(filename)
                                                             .monospace()
-                                                            .color(egui::Color32::from_rgb(
-                                                                100, 200, 100,
-                                                            )),
+                                                            .color(theme::GREEN),
                                                     );
                                                 });
 
@@ -1053,9 +1028,10 @@ impl TabManager {
                                                 }
                                             } else {
                                                 ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new("Status:").color(
-                                                        egui::Color32::from_rgb(200, 200, 100),
-                                                    ));
+                                                    ui.label(
+                                                        egui::RichText::new("Status:")
+                                                            .color(theme::AMBER),
+                                                    );
                                                     ui.label(
                                                         egui::RichText::new("Empty")
                                                             .weak()
@@ -1117,7 +1093,6 @@ impl TabManager {
                 .show(ui, |ui| {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("🔧").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("No Debug Information Available");
                         ui.add_space(10.0);
@@ -1144,7 +1119,7 @@ impl TabManager {
             ui.vertical_centered(|ui| {
                 ui.add_space(5.0);
                 ui.heading(
-                    egui::RichText::new(format!("🔧 {} Debugger", state.system_type))
+                    egui::RichText::new(format!("{} Debugger", state.system_type))
                         .size(20.0)
                         .strong(),
                 );
@@ -1168,15 +1143,15 @@ impl TabManager {
 
                 ui.label(egui::RichText::new("Controls:").strong());
 
-                if ui.button("⏸ Pause").clicked() {
+                if ui.button("Pause").clicked() {
                     self.pending_menu_action = Some(Command::Pause);
                 }
 
-                if ui.button("▶ Resume").clicked() {
+                if ui.button("Resume").clicked() {
                     self.pending_menu_action = Some(Command::Resume);
                 }
 
-                if ui.button("⏭ Step").clicked() {
+                if ui.button("Step").clicked() {
                     self.pending_menu_action = Some(Command::Step);
                 }
 
@@ -1184,7 +1159,7 @@ impl TabManager {
 
                 // Instruction trace controls
                 if !self.trace_active {
-                    if ui.button("📝 Start Trace").clicked() {
+                    if ui.button("Start Trace").clicked() {
                         // Generate random filename with timestamp
                         use std::time::{SystemTime, UNIX_EPOCH};
                         let timestamp = SystemTime::now()
@@ -1197,7 +1172,7 @@ impl TabManager {
                         self.pending_debug_action = Some(DebugAction::StartTrace(filename));
                     }
                 } else {
-                    if ui.button("⏹ Stop Trace").clicked() {
+                    if ui.button("Stop Trace").clicked() {
                         self.trace_active = false;
                         self.pending_debug_action = Some(DebugAction::StopTrace);
                     }
@@ -1212,7 +1187,7 @@ impl TabManager {
 
             if state.system_type == "Game Boy" {
                 ui.add_space(5.0);
-                egui::CollapsingHeader::new("🔊 Audio Channels")
+                egui::CollapsingHeader::new("Audio Channels")
                     .default_open(false)
                     .show(ui, |ui| {
                         let mut changed = false;
@@ -1237,7 +1212,7 @@ impl TabManager {
             }
 
             // Breakpoint Management Panel (collapsible)
-            egui::CollapsingHeader::new("🎯 Breakpoints")
+            egui::CollapsingHeader::new("Breakpoints")
                 .default_open(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -1267,7 +1242,7 @@ impl TabManager {
                                 ui.selectable_value(&mut self.breakpoint_type_selected, 2, "Write");
                             });
 
-                        if ui.button("➕ Add").clicked() {
+                        if ui.button("Add").clicked() {
                             // Parse address (support hex with 0x prefix or decimal)
                             let addr_str = self.breakpoint_address_input.trim();
                             let addr = if addr_str.starts_with("0x") || addr_str.starts_with("0X") {
@@ -1328,7 +1303,7 @@ impl TabManager {
                                             emu_core::breakpoints::BreakpointType::Write => "Write",
                                         };
                                         ui.label(type_str);
-                                        if ui.button("❌").clicked() {
+                                        if ui.button(icons::X).clicked() {
                                             to_remove = Some((*processor, bp.clone()));
                                         }
                                         ui.end_row();
@@ -1362,7 +1337,7 @@ impl TabManager {
                 ui.vertical(|ui| {
                     ui.set_width(column_width);
                     ui.set_height(content_height);
-                    ui.heading("📜 Disassembly");
+                    ui.heading("Disassembly");
                     ui.separator();
                     ScrollArea::vertical()
                         .id_salt(format!("disassembly_scroll_{}", state.system_type))
@@ -1378,7 +1353,7 @@ impl TabManager {
                 ui.vertical(|ui| {
                     ui.set_width(column_width);
                     ui.set_height(content_height);
-                    ui.heading("🖥️ CPU State");
+                    ui.heading("CPU State");
                     ui.separator();
                     ScrollArea::vertical()
                         .id_salt(format!("cpu_state_scroll_{}", state.system_type))
@@ -1408,7 +1383,7 @@ impl TabManager {
 
                     // Highlight current instruction
                     let bg_color = if is_current {
-                        egui::Color32::from_rgb(60, 80, 100)
+                        theme::SELECTED
                     } else {
                         ui.visuals().window_fill()
                     };
@@ -1416,7 +1391,7 @@ impl TabManager {
                     egui::Frame::new().fill(bg_color).show(ui, |ui| {
                         // Address
                         let addr_text = if is_current {
-                            egui::RichText::new(format!("▶ {:04X}", instr.address))
+                            egui::RichText::new(format!("{:04X}", instr.address))
                                 .monospace()
                                 .strong()
                         } else {
@@ -1511,7 +1486,7 @@ impl TabManager {
                     ui.label(
                         egui::RichText::new(format!("{:04X}:", row_addr))
                             .monospace()
-                            .color(egui::Color32::from_rgb(150, 150, 200)),
+                            .color(theme::VIOLET),
                     );
 
                     // Display hex bytes
@@ -1551,7 +1526,7 @@ impl TabManager {
                     ui.label(
                         egui::RichText::new(ascii_text)
                             .monospace()
-                            .color(egui::Color32::from_rgb(180, 180, 180)),
+                            .color(theme::DIM),
                     );
 
                     ui.end_row();
@@ -1604,9 +1579,9 @@ impl TabManager {
                         ui.label(egui::RichText::new(flag_name).strong());
                         let flag_str = if *flag_value { "1" } else { "0" };
                         let flag_color = if *flag_value {
-                            egui::Color32::from_rgb(100, 255, 100)
+                            theme::GREEN
                         } else {
-                            egui::Color32::from_rgb(150, 150, 150)
+                            theme::DIM
                         };
                         ui.label(egui::RichText::new(flag_str).monospace().color(flag_color));
                         ui.end_row();
@@ -1625,7 +1600,7 @@ impl TabManager {
                     ui.add_space(10.0);
                     ui.heading(
                         egui::RichText::new(format!(
-                            "🔧 {} Debug Information",
+                            "{} Debug Information",
                             debug_info.system_type
                         ))
                         .size(24.0)
@@ -1666,7 +1641,7 @@ impl TabManager {
                     match sys_data {
                         SystemTileData::NES(nes_data) => {
                             // Header with PPU state info
-                            ui.heading("🎨 NES Tile Viewer");
+                            ui.heading("NES Tile Viewer");
                             ui.separator();
 
                             // PPU state summary
@@ -1728,7 +1703,7 @@ impl TabManager {
                                 // Pattern Table 0 ($0000-$0FFF)
                                 ui.vertical(|ui| {
                                     let bg_table = (nes_data.ppuctrl & 0x10) != 0;
-                                    let label = if !bg_table { "◄ BG" } else { "" };
+                                    let label = if !bg_table { "BG" } else { "" };
                                     ui.label(format!(
                                         "Pattern Table 0 (CHR $0000-$0FFF) {}",
                                         label
@@ -1741,7 +1716,7 @@ impl TabManager {
                                 // Pattern Table 1 ($1000-$1FFF)
                                 ui.vertical(|ui| {
                                     let bg_table = (nes_data.ppuctrl & 0x10) != 0;
-                                    let label = if bg_table { "◄ BG" } else { "" };
+                                    let label = if bg_table { "BG" } else { "" };
                                     ui.label(format!(
                                         "Pattern Table 1 (CHR $1000-$1FFF) {}",
                                         label
@@ -1821,7 +1796,7 @@ impl TabManager {
                         }
                         SystemTileData::GameBoy(gb_data) => {
                             ui.heading(format!(
-                                "🎮 Game Boy Tile Viewer ({})",
+                                "Game Boy Tile Viewer ({})",
                                 if gb_data.is_cgb_mode { "CGB" } else { "DMG" }
                             ));
                             ui.separator();
@@ -1836,7 +1811,7 @@ impl TabManager {
                             self.render_gb_tiles(ui, gb_data);
                         }
                         SystemTileData::GBA(gba_data) => {
-                            ui.heading("🎮 GBA Tile Viewer");
+                            ui.heading("GBA Tile Viewer");
                             ui.separator();
 
                             // Display control
@@ -1879,7 +1854,7 @@ impl TabManager {
                             });
                         }
                         SystemTileData::SMS(sms_data) => {
-                            ui.heading("🎮 SMS Tile Viewer");
+                            ui.heading("SMS Tile Viewer");
                             ui.separator();
                             ui.label(format!("VRAM: {} KB", sms_data.vram.len() / 1024));
                             ui.label(format!("CRAM: {} bytes", sms_data.cram.len()));
@@ -1888,7 +1863,7 @@ impl TabManager {
                         }
                         SystemTileData::SNES(snes_data) => {
                             // Header with PPU state info
-                            ui.heading("🎮 SNES Tile Viewer");
+                            ui.heading("SNES Tile Viewer");
                             ui.separator();
 
                             // PPU state summary
@@ -1974,7 +1949,7 @@ impl TabManager {
                             ui.label("Sprite viewer coming soon...");
                         }
                         SystemTileData::Atari2600(a2600_data) => {
-                            ui.heading("🕹️ Atari 2600 Inspector");
+                            ui.heading("Atari 2600 Inspector");
                             ui.separator();
 
                             // Show basic status
@@ -1988,12 +1963,12 @@ impl TabManager {
                             ui.label("See Playfield, Sprites, Palette, and Collision tabs for detailed views");
                         }
                         SystemTileData::Chip8(_) => {
-                            ui.heading("📺 CHIP-8 Inspector");
+                            ui.heading("CHIP-8 Inspector");
                             ui.separator();
                             ui.label("CHIP-8 doesn't use tiles. See Display and Registers tabs for debugging info.");
                         }
                         SystemTileData::ColecoVision(coleco_data) => {
-                            ui.heading("🎨 ColecoVision Tile Viewer");
+                            ui.heading("ColecoVision Tile Viewer");
                             ui.separator();
                             ui.label(format!("VRAM: {} bytes", coleco_data.vram.len()));
                             ui.label(format!("Palette: {} colors", coleco_data.palette.len()));
@@ -2002,14 +1977,14 @@ impl TabManager {
                             ui.label("See VDP tab for detailed register information");
                         }
                         SystemTileData::Vdp(vdp) => {
-                            ui.heading(format!("🎨 {} Tile Viewer", vdp.system));
+                            ui.heading(format!("{} Tile Viewer", vdp.system));
                             ui.separator();
                             ui.label(format!("VRAM: {} bytes", vdp.vram.len()));
                             ui.label(format!("Palette: {} colors", vdp.palette.len()));
                             ui.label(format!("VDP Registers: {}", vdp.registers.len()));
                         }
                         SystemTileData::MegaDrive(md_data) => {
-                            ui.heading("🎮 Mega Drive Tile Viewer");
+                            ui.heading("Mega Drive Tile Viewer");
                             ui.separator();
                             ui.horizontal(|ui| {
                                 ui.label(
@@ -2069,11 +2044,10 @@ impl TabManager {
                             // C64 uses dedicated VIC-II / SID inspector tabs
                             ui.vertical_centered(|ui| {
                                 ui.add_space(20.0);
-                                ui.label(egui::RichText::new("📺").size(36.0));
                                 ui.add_space(8.0);
                                 ui.heading("C64 Inspector");
                                 ui.add_space(8.0);
-                                ui.label("Use the 📺 VIC-II and 🎵 SID tabs for C64 inspection.");
+                                ui.label("Use the VIC-II and SID tabs for C64 inspection.");
                             });
                         }
                     }
@@ -2081,7 +2055,6 @@ impl TabManager {
                     // No tile data available
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("🎨").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("No Tile Data Available");
                         ui.add_space(10.0);
@@ -2143,7 +2116,7 @@ impl TabManager {
                     match sys_data {
                         SystemTileData::NES(nes_data) => {
                             // Header
-                            ui.heading("🗺️ NES Nametable Viewer");
+                            ui.heading("NES Nametable Viewer");
                             ui.separator();
 
                             // PPU state summary
@@ -2167,7 +2140,7 @@ impl TabManager {
                         }
                         SystemTileData::GameBoy(gb_data) => {
                             // Header
-                            ui.heading("🗺️ Game Boy Tilemap Viewer");
+                            ui.heading("Game Boy Tilemap Viewer");
                             ui.separator();
 
                             // PPU state summary
@@ -2194,7 +2167,6 @@ impl TabManager {
                             // Not supported for this system
                             ui.vertical_centered(|ui| {
                                 ui.add_space(40.0);
-                                ui.label(egui::RichText::new("🗺️").size(48.0));
                                 ui.add_space(10.0);
                                 ui.heading("Tilemaps");
                                 ui.add_space(10.0);
@@ -2206,7 +2178,6 @@ impl TabManager {
                     // No tile data available
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("🗺️").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("Tilemaps");
                         ui.add_space(10.0);
@@ -2476,7 +2447,7 @@ impl TabManager {
                 label,
                 egui::FontId::monospace(8.0),
                 if is_visible {
-                    egui::Color32::from_rgb(180, 180, 200)
+                    theme::DIM
                 } else {
                     egui::Color32::from_rgb(100, 100, 120)
                 },
@@ -2719,7 +2690,7 @@ impl TabManager {
                 egui::Align2::CENTER_CENTER,
                 "Nametable data not available",
                 egui::FontId::default(),
-                egui::Color32::GRAY,
+                theme::DIM,
             );
             return;
         }
@@ -3176,13 +3147,13 @@ impl TabManager {
         }
     }
 
-    fn render_about_tab(&self, ui: &mut Ui) {
+    pub fn render_about_tab(&self, ui: &mut Ui) {
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.add_space(20.0);
-                    ui.heading(egui::RichText::new("🎮 Hemulator").size(36.0).strong());
+                    ui.heading(egui::RichText::new("Hemulator").size(36.0).strong());
                     ui.add_space(5.0);
                     ui.label(
                         egui::RichText::new("Multi-System Console Emulator")
@@ -3202,21 +3173,20 @@ impl TabManager {
                 ui.add_space(10.0);
 
                 // About section
-                ui.heading(egui::RichText::new("📖 About").strong());
+                ui.heading(egui::RichText::new("About").strong());
                 ui.add_space(5.0);
                 ui.label("A cross-platform, multi-system console emulator written in Rust,");
-                ui.label("supporting NES, Atari 2600, Game Boy, GBA, SNES, N64, and PC emulation");
-                ui.label("with comprehensive save state management and customizable controls.");
+                ui.label("from the Atari 2600 to the Nintendo 64, and of PCs that run DOS and Windows.");
                 ui.add_space(10.0);
 
                 // License
-                ui.heading(egui::RichText::new("📜 License").strong());
+                ui.heading(egui::RichText::new("License").strong());
                 ui.add_space(5.0);
                 ui.label("MIT License - Copyright (c) 2025");
                 ui.add_space(10.0);
 
                 // Links
-                ui.heading(egui::RichText::new("🔗 Links").strong());
+                ui.heading(egui::RichText::new("Links").strong());
                 ui.add_space(5.0);
                 ui.horizontal(|ui| {
                     ui.label("GitHub:");
@@ -3226,28 +3196,28 @@ impl TabManager {
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("📚 User Manual:");
+                    ui.label("User Manual:");
                     ui.hyperlink_to(
                         "hemulator.56k.guru/user",
                         "https://hemulator.56k.guru/user/",
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("📖 Documentation:");
+                    ui.label("Documentation:");
                     ui.hyperlink_to(
                         "README.md",
                         "https://github.com/Hexagon/hemulator/blob/main/README.md",
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("📄 License:");
+                    ui.label("License:");
                     ui.hyperlink_to(
                         "MIT License",
                         "https://github.com/Hexagon/hemulator/blob/main/LICENSE",
                     );
                 });
                 ui.horizontal(|ui| {
-                    ui.label("📄 Third-party licenses:");
+                    ui.label("Third-party licenses:");
                     ui.hyperlink_to(
                         "third-party.txt",
                         "https://github.com/Hexagon/hemulator/blob/main/packaging/licenses/third-party.txt",
@@ -3262,7 +3232,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Atari2600(ref data)) = self.system_tile_data {
-                    ui.heading("🎨 Atari 2600 Playfield");
+                    ui.heading("Atari 2600 Playfield");
                     ui.separator();
 
                     // Playfield registers
@@ -3433,7 +3403,6 @@ impl TabManager {
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("🎨").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("Playfield");
                         ui.add_space(10.0);
@@ -3449,7 +3418,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Atari2600(ref data)) = self.system_tile_data {
-                    ui.heading("👾 Atari 2600 Sprites");
+                    ui.heading("Atari 2600 Sprites");
                     ui.separator();
 
                     // Player 0
@@ -3654,7 +3623,6 @@ impl TabManager {
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("👾").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("Sprites");
                         ui.add_space(10.0);
@@ -3670,7 +3638,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Atari2600(ref data)) = self.system_tile_data {
-                    ui.heading("🎨 Atari 2600 Palette");
+                    ui.heading("Atari 2600 Palette");
                     ui.separator();
 
                     // Current colors
@@ -3785,7 +3753,6 @@ impl TabManager {
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("🎨").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("Palette");
                         ui.add_space(10.0);
@@ -3801,7 +3768,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Atari2600(ref data)) = self.system_tile_data {
-                    ui.heading("💥 Atari 2600 Collision Detection");
+                    ui.heading("Atari 2600 Collision Detection");
                     ui.separator();
 
                     ui.label("Collision detection registers track when graphics objects overlap.");
@@ -3934,7 +3901,6 @@ impl TabManager {
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("💥").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("Collision Detection");
                         ui.add_space(10.0);
@@ -3949,7 +3915,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Chip8(ref data)) = self.system_tile_data {
-                    ui.heading("📺 CHIP-8 Display");
+                    ui.heading("CHIP-8 Display");
                     ui.separator();
 
                     // Display information
@@ -4063,11 +4029,10 @@ impl TabManager {
                     });
 
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("🟢 Green = Plane 0 | 🔴 Red = Plane 1").weak());
+                    ui.label(egui::RichText::new("Green = Plane 0 | Red = Plane 1").weak());
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("📺").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("CHIP-8 Display");
                         ui.add_space(10.0);
@@ -4082,7 +4047,7 @@ impl TabManager {
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 if let Some(SystemTileData::Chip8(ref data)) = self.system_tile_data {
-                    ui.heading("📝 CHIP-8 Registers");
+                    ui.heading("CHIP-8 Registers");
                     ui.separator();
 
                     // Main registers
@@ -4137,7 +4102,7 @@ impl TabManager {
                             for (i, &value) in data.v_registers.iter().enumerate() {
                                 ui.label(format!("V{:X}:", i));
                                 let color = if i == 0xF {
-                                    egui::Color32::from_rgb(255, 200, 100) // Highlight VF (flag register)
+                                    theme::AMBER // Highlight VF (flag register)
                                 } else {
                                     egui::Color32::WHITE
                                 };
@@ -4187,8 +4152,7 @@ impl TabManager {
                     ui.label(egui::RichText::new("Input State").strong());
                     if data.waiting_for_key {
                         ui.label(
-                            egui::RichText::new("⏸ Waiting for key press...")
-                                .color(egui::Color32::YELLOW),
+                            egui::RichText::new("Waiting for key press...").color(theme::AMBER),
                         );
                     }
 
@@ -4214,7 +4178,7 @@ impl TabManager {
                                     let pressed = data.keys[key];
                                     let text = format!("{:X}", key);
                                     let color = if pressed {
-                                        egui::Color32::from_rgb(100, 255, 100) // Green when pressed
+                                        theme::GREEN // Green when pressed
                                     } else {
                                         egui::Color32::from_rgb(60, 60, 60) // Gray when not pressed
                                     };
@@ -4231,7 +4195,6 @@ impl TabManager {
                 } else {
                     ui.vertical_centered(|ui| {
                         ui.add_space(40.0);
-                        ui.label(egui::RichText::new("📝").size(48.0));
                         ui.add_space(10.0);
                         ui.heading("CHIP-8 Registers");
                         ui.add_space(10.0);
@@ -4337,7 +4300,7 @@ impl TabManager {
                 egui::Align2::CENTER_CENTER,
                 "Tilemap data not available",
                 egui::FontId::default(),
-                egui::Color32::GRAY,
+                theme::DIM,
             );
             return;
         }
@@ -4422,7 +4385,7 @@ impl TabManager {
             egui::Align2::LEFT_TOP,
             "Viewport",
             egui::FontId::proportional(10.0),
-            egui::Color32::YELLOW,
+            theme::AMBER,
         );
     }
 
@@ -4730,7 +4693,7 @@ impl TabManager {
     /// Render SNES tilemaps with visible window highlighting
     pub fn render_snes_tilemaps(&self, ui: &mut Ui, data: &SnesTileData) {
         // Header
-        ui.heading("📐 SNES Background Layers & Tilemaps");
+        ui.heading("SNES Background Layers & Tilemaps");
         ui.separator();
         ui.add_space(5.0);
 
@@ -4914,7 +4877,7 @@ impl TabManager {
                 egui::Align2::CENTER_CENTER,
                 "VRAM data not available",
                 egui::FontId::default(),
-                egui::Color32::GRAY,
+                theme::DIM,
             );
             return;
         }

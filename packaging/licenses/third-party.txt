@@ -273,6 +273,8 @@ They come with egui, https://github.com/emilk/egui
 - Noto Emoji: Copyright 2013 Google Inc. SIL Open Font License 1.1, further down
 - Ubuntu Light: Copyright 2011 Canonical Ltd. Ubuntu Font Licence 1.0, further down
 - emoji-icon-font: Copyright (c) 2014 John Slegers. MIT License, further down
+- Phosphor Icons, which come with egui-phosphor: Copyright (c) 2020 Phosphor Icons.
+  MIT License, further down
 
 The work in the Hack project is Copyright 2018 Source Foundry Authors and
 licensed under the MIT License

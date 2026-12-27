@@ -2,6 +2,7 @@
 
 use super::pcengine_tabs;
 use super::tabs::{SystemTileData, TabManager};
+use super::theme;
 use crate::rom_detect::SystemType;
 use egui::Ui;
 
@@ -77,49 +78,49 @@ impl InspectorTab {
     /// Get the display title for this tab
     pub fn title(&self) -> &'static str {
         match self {
-            InspectorTab::Log => "📋 Log",
-            InspectorTab::Memory => "💾 Memory",
-            InspectorTab::Debug => "🔧 Debug",
-            InspectorTab::Mounts => "💿 Mounts",
-            InspectorTab::Cartridge => "📦 Cartridge",
-            InspectorTab::NesTiles => "🎨 Tiles",
-            InspectorTab::NesPalettes => "🎨 Palettes",
-            InspectorTab::NesNametables => "🗺️ Nametables",
-            InspectorTab::NesSprite0Hit => "🎯 Sprite 0",
-            InspectorTab::GbTiles => "🎨 Tiles",
-            InspectorTab::GbPalettes => "🎨 Palettes",
-            InspectorTab::GbTilemaps => "🗺️ Tilemaps",
-            InspectorTab::GbaTiles => "🎨 Tiles",
-            InspectorTab::GbaPalettes => "🎨 Palettes",
-            InspectorTab::GbaOam => "👾 OAM",
-            InspectorTab::GbaBgLayers => "📐 BG Layers",
-            InspectorTab::SmsTiles => "🎨 Tiles",
-            InspectorTab::SmsPalettes => "🎨 Palettes",
-            InspectorTab::ColecoVisionTiles => "🎨 Tiles",
-            InspectorTab::ColecoVisionPalettes => "🎨 Palettes",
-            InspectorTab::ColecoVisionVdp => "📺 VDP",
-            InspectorTab::VdpTiles => "🎨 Tiles",
-            InspectorTab::VdpPalettes => "🎨 Palettes",
-            InspectorTab::MegaDriveTiles => "🎨 Tiles",
-            InspectorTab::MegaDrivePalettes => "🎨 Palettes",
-            InspectorTab::PcEngineTiles => "🎨 Tiles",
-            InspectorTab::PcEngineSprites => "👾 Sprites",
-            InspectorTab::PcEnginePalettes => "🎨 Palettes",
-            InspectorTab::SnesTiles => "🎨 Tiles",
-            InspectorTab::SnesPalettes => "🎨 Palettes",
-            InspectorTab::SnesLayers => "📐 Layers",
-            InspectorTab::Atari2600Playfield => "🎨 Playfield",
-            InspectorTab::Atari2600Sprites => "👾 Sprites",
-            InspectorTab::Atari2600Palette => "🎨 Palette",
-            InspectorTab::Atari2600Collision => "💥 Collision",
-            InspectorTab::Chip8Display => "📺 Display",
-            InspectorTab::Chip8Registers => "📝 Registers",
-            InspectorTab::PcBda => "🖥️ BDA/EBDA",
-            InspectorTab::Ps1Gpu => "🎮 GPU",
-            InspectorTab::C64Vic => "📺 VIC-II",
-            InspectorTab::C64Sid => "🎵 SID",
-            InspectorTab::N64Vi => "📺 VI",
-            InspectorTab::N64Rdp => "🖼️ RDP",
+            InspectorTab::Log => "Log",
+            InspectorTab::Memory => "Memory",
+            InspectorTab::Debug => "Debug",
+            InspectorTab::Mounts => "Mounts",
+            InspectorTab::Cartridge => "Cartridge",
+            InspectorTab::NesTiles => "Tiles",
+            InspectorTab::NesPalettes => "Palettes",
+            InspectorTab::NesNametables => "Nametables",
+            InspectorTab::NesSprite0Hit => "Sprite 0",
+            InspectorTab::GbTiles => "Tiles",
+            InspectorTab::GbPalettes => "Palettes",
+            InspectorTab::GbTilemaps => "Tilemaps",
+            InspectorTab::GbaTiles => "Tiles",
+            InspectorTab::GbaPalettes => "Palettes",
+            InspectorTab::GbaOam => "OAM",
+            InspectorTab::GbaBgLayers => "BG Layers",
+            InspectorTab::SmsTiles => "Tiles",
+            InspectorTab::SmsPalettes => "Palettes",
+            InspectorTab::ColecoVisionTiles => "Tiles",
+            InspectorTab::ColecoVisionPalettes => "Palettes",
+            InspectorTab::ColecoVisionVdp => "VDP",
+            InspectorTab::VdpTiles => "Tiles",
+            InspectorTab::VdpPalettes => "Palettes",
+            InspectorTab::MegaDriveTiles => "Tiles",
+            InspectorTab::MegaDrivePalettes => "Palettes",
+            InspectorTab::PcEngineTiles => "Tiles",
+            InspectorTab::PcEngineSprites => "Sprites",
+            InspectorTab::PcEnginePalettes => "Palettes",
+            InspectorTab::SnesTiles => "Tiles",
+            InspectorTab::SnesPalettes => "Palettes",
+            InspectorTab::SnesLayers => "Layers",
+            InspectorTab::Atari2600Playfield => "Playfield",
+            InspectorTab::Atari2600Sprites => "Sprites",
+            InspectorTab::Atari2600Palette => "Palette",
+            InspectorTab::Atari2600Collision => "Collision",
+            InspectorTab::Chip8Display => "Display",
+            InspectorTab::Chip8Registers => "Registers",
+            InspectorTab::PcBda => "BDA/EBDA",
+            InspectorTab::Ps1Gpu => "GPU",
+            InspectorTab::C64Vic => "VIC-II",
+            InspectorTab::C64Sid => "SID",
+            InspectorTab::N64Vi => "VI",
+            InspectorTab::N64Rdp => "RDP",
         }
     }
 
@@ -522,12 +523,12 @@ fn render_log_tab(ui: &mut Ui) {
                 scroll_area.show(ui, |ui| {
                     for msg in messages.iter() {
                         let color = match msg.level {
-                            LogLevel::Error => egui::Color32::from_rgb(255, 100, 100),
-                            LogLevel::Warn => egui::Color32::from_rgb(255, 200, 100),
-                            LogLevel::Info => egui::Color32::from_rgb(150, 200, 255),
-                            LogLevel::Debug => egui::Color32::from_rgb(200, 200, 200),
-                            LogLevel::Trace => egui::Color32::from_rgb(150, 150, 150),
-                            _ => egui::Color32::from_rgb(200, 200, 200),
+                            LogLevel::Error => theme::RED,
+                            LogLevel::Warn => theme::AMBER,
+                            LogLevel::Info => theme::BLUE,
+                            LogLevel::Debug => theme::TEXT,
+                            LogLevel::Trace => theme::DIM,
+                            _ => theme::TEXT,
                         };
 
                         ui.horizontal(|ui| {
@@ -569,7 +570,7 @@ fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
             if let Some(ref sys_data) = tab_manager.system_tile_data {
                 match sys_data {
                     crate::egui_ui::SystemTileData::SNES(snes_data) => {
-                        ui.heading("🎨 SNES Palette Viewer");
+                        ui.heading("SNES Palette Viewer");
                         ui.separator();
                         ui.add_space(10.0);
 
@@ -584,7 +585,7 @@ fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
                         tab_manager.render_snes_palettes(ui, snes_data);
                     }
                     crate::egui_ui::SystemTileData::Vdp(vdp) => {
-                        ui.heading(format!("🎨 {} Palette Viewer", vdp.system));
+                        ui.heading(format!("{} Palette Viewer", vdp.system));
                         ui.separator();
                         ui.add_space(10.0);
                         ui.label("16-Color Palette");
@@ -610,13 +611,13 @@ fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
                         });
                     }
                     crate::egui_ui::SystemTileData::GameBoy(gb_data) => {
-                        ui.heading("🎨 Game Boy Palette Viewer");
+                        ui.heading("Game Boy Palette Viewer");
                         ui.separator();
                         ui.add_space(10.0);
                         tab_manager.render_gb_palettes(ui, gb_data);
                     }
                     crate::egui_ui::SystemTileData::MegaDrive(md_data) => {
-                        ui.heading("🎮 Mega Drive Palette Viewer");
+                        ui.heading("Mega Drive Palette Viewer");
                         ui.separator();
                         ui.add_space(10.0);
                         ui.label("4 Palettes × 16 Colors (64 entries total)");
@@ -728,7 +729,7 @@ fn render_pc_bda_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
         .show(ui, |ui| {
             if let Some(ref bda_data) = tab_manager.pc_bda_data {
                 // Header
-                ui.heading("🖥️ PC BIOS Data Area (BDA) Inspector");
+                ui.heading("PC BIOS Data Area (BDA) Inspector");
                 ui.separator();
                 ui.add_space(10.0);
 
@@ -791,19 +792,11 @@ fn render_pc_bda_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                     .striped(true)
                     .show(ui, |ui| {
                         ui.label("Bit 0: Floppy drives installed");
-                        ui.label(if (eq & 0x0001) != 0 {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if (eq & 0x0001) != 0 { "Yes" } else { "No" });
                         ui.end_row();
 
                         ui.label("Bit 1: Math coprocessor");
-                        ui.label(if (eq & 0x0002) != 0 {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if (eq & 0x0002) != 0 { "Yes" } else { "No" });
                         ui.end_row();
 
                         ui.label("Bits 2-3: System RAM");
@@ -839,9 +832,9 @@ fn render_pc_bda_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                         ui.label("Bit 8: DMA controller (0 = present)");
                         ui.label(if (eq & 0x0100) == 0 {
-                            "✓ Present (bit = 0)"
+                            "Present (bit = 0)"
                         } else {
-                            "✗ Not present (bit = 1)"
+                            "Not present (bit = 1)"
                         });
                         ui.end_row();
 
@@ -850,19 +843,11 @@ fn render_pc_bda_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                         ui.end_row();
 
                         ui.label("Bit 12: Game port");
-                        ui.label(if (eq & 0x1000) != 0 {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if (eq & 0x1000) != 0 { "Yes" } else { "No" });
                         ui.end_row();
 
                         ui.label("Bit 13: Serial printer");
-                        ui.label(if (eq & 0x2000) != 0 {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if (eq & 0x2000) != 0 { "Yes" } else { "No" });
                         ui.end_row();
 
                         ui.label("Bits 14-15: Parallel ports");
@@ -1271,7 +1256,7 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
         .show(ui, |ui| {
             if let Some(ref cart_data) = tab_manager.cartridge_data {
                 // Header
-                ui.heading(format!("📦 {} Cartridge Information", cart_data.system_name));
+                ui.heading(format!("{} Cartridge Information", cart_data.system_name));
                 ui.separator();
                 ui.add_space(10.0);
 
@@ -1299,13 +1284,13 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                             ui.label(egui::RichText::new("Status:").strong());
                             if mount.mounted_file.is_some() {
                                 ui.label(
-                                    egui::RichText::new("✅ Mounted")
-                                        .color(egui::Color32::from_rgb(100, 200, 100)),
+                                    egui::RichText::new("Mounted")
+                                        .color(theme::GREEN),
                                 );
                             } else {
                                 ui.label(
-                                    egui::RichText::new("⚠️ Empty")
-                                        .color(egui::Color32::from_rgb(200, 200, 100)),
+                                    egui::RichText::new("Empty")
+                                        .color(theme::AMBER),
                                 );
                             }
                             ui.end_row();
@@ -1320,7 +1305,7 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                 ui.label(
                                     egui::RichText::new(filename)
                                         .monospace()
-                                        .color(egui::Color32::from_rgb(100, 200, 100)),
+                                        .color(theme::GREEN),
                                 );
                                 ui.end_row();
 
@@ -1458,9 +1443,9 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                         ui.add_space(5.0);
                         ui.label(
                             egui::RichText::new(
-                                "⚠ This ROM has known incorrect header information",
+                                "This ROM has known incorrect header information",
                             )
-                            .color(egui::Color32::from_rgb(255, 200, 100)),
+                            .color(theme::AMBER),
                         );
                         ui.add_space(5.0);
 
@@ -1498,12 +1483,12 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                                     "{}.{} ✓",
                                                     mapper, submapper
                                                 ))
-                                                .color(egui::Color32::from_rgb(100, 255, 100)),
+                                                .color(theme::GREEN),
                                             );
                                         } else {
                                             ui.label(
                                                 egui::RichText::new(format!("{} ✓", mapper))
-                                                    .color(egui::Color32::from_rgb(100, 255, 100)),
+                                                    .color(theme::GREEN),
                                             );
                                         }
                                     }
@@ -1520,7 +1505,7 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                     if let Some(ref mirroring) = cart_data.nes_mirroring {
                                         ui.label(
                                             egui::RichText::new(format!("{} ✓", mirroring))
-                                                .color(egui::Color32::from_rgb(100, 255, 100)),
+                                                .color(theme::GREEN),
                                         );
                                     }
                                     ui.end_row();
@@ -1544,9 +1529,9 @@ fn render_cartridge_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                         ui.add_space(5.0);
                         ui.label(
                             egui::RichText::new(
-                                "✓ Header information is correct (no database overrides needed)",
+                                "Header information is correct (no database overrides needed)",
                             )
-                            .color(egui::Color32::from_rgb(100, 255, 100)),
+                            .color(theme::GREEN),
                         );
                     }
 
@@ -1864,7 +1849,7 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
         .show(ui, |ui| {
             if let Some(ref data) = tab_manager.ps1_gpu_data {
                 // Header
-                ui.heading("🎮 PS1 GPU Inspector");
+                ui.heading("PS1 GPU Inspector");
                 ui.separator();
                 ui.add_space(10.0);
 
@@ -1882,11 +1867,7 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                         ui.end_row();
 
                         ui.label(egui::RichText::new("IRQ:").strong());
-                        ui.label(if data.irq {
-                            "✓ Active"
-                        } else {
-                            "✗ Inactive"
-                        });
+                        ui.label(if data.irq { "Active" } else { "Inactive" });
                         ui.end_row();
                     });
 
@@ -1946,17 +1927,17 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                         ui.label(egui::RichText::new("Interlace:").strong());
                         ui.label(if data.interlace {
-                            "✓ Enabled"
+                            "Enabled"
                         } else {
-                            "✗ Disabled"
+                            "Disabled"
                         });
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Display:").strong());
                         ui.label(if data.display_disabled {
-                            "✗ Disabled"
+                            "Disabled"
                         } else {
-                            "✓ Enabled"
+                            "Enabled"
                         });
                         ui.end_row();
                     });
@@ -2017,26 +1998,18 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                         ui.label(egui::RichText::new("Dithering:").strong());
                         ui.label(if data.dithering {
-                            "✓ Enabled"
+                            "Enabled"
                         } else {
-                            "✗ Disabled"
+                            "Disabled"
                         });
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Set Mask Bit:").strong());
-                        ui.label(if data.set_mask_bit {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if data.set_mask_bit { "Yes" } else { "No" });
                         ui.end_row();
 
                         ui.label(egui::RichText::new("Check Mask Bit:").strong());
-                        ui.label(if data.check_mask_bit {
-                            "✓ Yes"
-                        } else {
-                            "✗ No"
-                        });
+                        ui.label(if data.check_mask_bit { "Yes" } else { "No" });
                         ui.end_row();
                     });
 
@@ -2088,9 +2061,9 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                         ui.label(egui::RichText::new("VBlank:").strong());
                         ui.label(if data.in_vblank {
-                            "✓ In VBlank"
+                            "In VBlank"
                         } else {
-                            "✗ Active"
+                            "Active"
                         });
                         ui.end_row();
                     });
@@ -2138,35 +2111,23 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                 ui.end_row();
 
                                 ui.label("Bit 9: Dither 24→15 bit");
-                                ui.label(if (s >> 9) & 1 != 0 {
-                                    "✓ On"
-                                } else {
-                                    "✗ Off"
-                                });
+                                ui.label(if (s >> 9) & 1 != 0 { "On" } else { "Off" });
                                 ui.end_row();
 
                                 ui.label("Bit 10: Drawing to display");
                                 ui.label(if (s >> 10) & 1 != 0 {
-                                    "✓ Allowed"
+                                    "Allowed"
                                 } else {
-                                    "✗ Not allowed"
+                                    "Not allowed"
                                 });
                                 ui.end_row();
 
                                 ui.label("Bit 11: Set mask bit");
-                                ui.label(if (s >> 11) & 1 != 0 {
-                                    "✓ Yes"
-                                } else {
-                                    "✗ No"
-                                });
+                                ui.label(if (s >> 11) & 1 != 0 { "Yes" } else { "No" });
                                 ui.end_row();
 
                                 ui.label("Bit 12: Check mask bit");
-                                ui.label(if (s >> 12) & 1 != 0 {
-                                    "✓ Yes"
-                                } else {
-                                    "✗ No"
-                                });
+                                ui.label(if (s >> 12) & 1 != 0 { "Yes" } else { "No" });
                                 ui.end_row();
 
                                 ui.label("Bit 13: Interlace field");
@@ -2179,9 +2140,9 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                                 ui.label("Bit 15: Texture disable");
                                 ui.label(if (s >> 15) & 1 != 0 {
-                                    "✓ Disabled"
+                                    "Disabled"
                                 } else {
-                                    "✗ Enabled"
+                                    "Enabled"
                                 });
                                 ui.end_row();
 
@@ -2212,26 +2173,22 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                 ui.end_row();
 
                                 ui.label("Bit 22: Vertical interlace");
-                                ui.label(if (s >> 22) & 1 != 0 {
-                                    "✓ On"
-                                } else {
-                                    "✗ Off"
-                                });
+                                ui.label(if (s >> 22) & 1 != 0 { "On" } else { "Off" });
                                 ui.end_row();
 
                                 ui.label("Bit 23: Display enable");
                                 ui.label(if (s >> 23) & 1 != 0 {
-                                    "✗ Disabled"
+                                    "Disabled"
                                 } else {
-                                    "✓ Enabled"
+                                    "Enabled"
                                 });
                                 ui.end_row();
 
                                 ui.label("Bit 24: IRQ");
                                 ui.label(if (s >> 24) & 1 != 0 {
-                                    "✓ Active"
+                                    "Active"
                                 } else {
-                                    "✗ Inactive"
+                                    "Inactive"
                                 });
                                 ui.end_row();
 
@@ -2240,27 +2197,15 @@ fn render_ps1_gpu_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                                 ui.end_row();
 
                                 ui.label("Bit 26: Ready for CMD");
-                                ui.label(if (s >> 26) & 1 != 0 {
-                                    "✓ Ready"
-                                } else {
-                                    "✗ Busy"
-                                });
+                                ui.label(if (s >> 26) & 1 != 0 { "Ready" } else { "Busy" });
                                 ui.end_row();
 
                                 ui.label("Bit 27: Ready for VRAM");
-                                ui.label(if (s >> 27) & 1 != 0 {
-                                    "✓ Ready"
-                                } else {
-                                    "✗ Busy"
-                                });
+                                ui.label(if (s >> 27) & 1 != 0 { "Ready" } else { "Busy" });
                                 ui.end_row();
 
                                 ui.label("Bit 28: Ready for DMA");
-                                ui.label(if (s >> 28) & 1 != 0 {
-                                    "✓ Ready"
-                                } else {
-                                    "✗ Busy"
-                                });
+                                ui.label(if (s >> 28) & 1 != 0 { "Ready" } else { "Busy" });
                                 ui.end_row();
 
                                 ui.label("Bits 29-30: DMA direction");
@@ -2324,7 +2269,7 @@ fn render_nes_sprite0_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
 
                 let status = &nes.sprite0_status;
 
-                ui.heading("🎯 Sprite 0 Hit Debugger");
+                ui.heading("Sprite 0 Hit Debugger");
                 ui.separator();
                 ui.add_space(6.0);
 
@@ -2338,9 +2283,9 @@ fn render_nes_sprite0_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new("Hit flag active:").strong());
                         let hit_text = if status.hit_active {
-                            egui::RichText::new("✅ SET").color(egui::Color32::GREEN)
+                            egui::RichText::new("SET").color(theme::GREEN)
                         } else {
-                            egui::RichText::new("❌ CLEAR").color(egui::Color32::GRAY)
+                            egui::RichText::new("CLEAR").color(theme::DIM)
                         };
                         ui.label(hit_text);
                         ui.end_row();
@@ -2396,7 +2341,7 @@ fn render_nes_sprite0_tab(ui: &mut Ui, tab_manager: &mut TabManager) {
             }
 
             // ── Configuration ────────────────────────────────────────────────
-            ui.heading("⚙️ Hit Detection Configuration");
+            ui.heading("Hit Detection Configuration");
             ui.add_space(4.0);
             ui.label(
                 egui::RichText::new(
@@ -2557,12 +2502,12 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
             {
                 let r = &data.vic_regs;
 
-                ui.heading("📺 VIC-II State");
+                ui.heading("VIC-II State");
                 ui.separator();
                 ui.add_space(6.0);
 
                 // ---- Timing ----
-                egui::CollapsingHeader::new("⏱ Timing")
+                egui::CollapsingHeader::new("Timing")
                     .default_open(true)
                     .show(ui, |ui| {
                         let raster_irq_lo = r[0x12] as u32;
@@ -2589,7 +2534,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Display mode ----
-                egui::CollapsingHeader::new("🖥 Display Mode")
+                egui::CollapsingHeader::new("Display Mode")
                     .default_open(true)
                     .show(ui, |ui| {
                         let d011 = r[0x11];
@@ -2621,7 +2566,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                 ui.label(mode_name);
                                 ui.end_row();
                                 ui.strong("DEN:");
-                                ui.label(if den { "✅ On" } else { "❌ Off" });
+                                ui.label(if den { "On" } else { "Off" });
                                 ui.end_row();
                                 ui.strong("ECM:");
                                 ui.label(if ecm { "✅" } else { "❌" });
@@ -2650,7 +2595,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Colors ----
-                egui::CollapsingHeader::new("🎨 Colors")
+                egui::CollapsingHeader::new("Colors")
                     .default_open(true)
                     .show(ui, |ui| {
                         let border_idx = (r[0x20] & 0x0F) as usize;
@@ -2726,7 +2671,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Memory layout ----
-                egui::CollapsingHeader::new("💾 Memory Layout")
+                egui::CollapsingHeader::new("Memory Layout")
                     .default_open(true)
                     .show(ui, |ui| {
                         let d018 = r[0x18];
@@ -2753,7 +2698,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Sprites ----
-                egui::CollapsingHeader::new("👾 Sprites")
+                egui::CollapsingHeader::new("Sprites")
                     .default_open(false)
                     .show(ui, |ui| {
                         let sp_enable = r[0x15];
@@ -2826,7 +2771,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- IRQ ----
-                egui::CollapsingHeader::new("🔔 IRQ")
+                egui::CollapsingHeader::new("IRQ")
                     .default_open(false)
                     .show(ui, |ui| {
                         let irq_flag = r[0x19];
@@ -2869,7 +2814,7 @@ fn render_c64_vic_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Raw register dump ----
-                egui::CollapsingHeader::new("🔬 Raw VIC-II Registers ($D000–$D02E)")
+                egui::CollapsingHeader::new("Raw VIC-II Registers ($D000–$D02E)")
                     .default_open(false)
                     .show(ui, |ui| {
                         egui::Grid::new("vic_raw_regs")
@@ -2934,7 +2879,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
             {
                 let r = &data.sid_regs;
 
-                ui.heading("🎵 SID State");
+                ui.heading("SID State");
                 ui.separator();
                 ui.add_space(6.0);
 
@@ -3004,7 +2949,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                 ui.label(waveform_name(ctrl));
                                 ui.end_row();
                                 ui.strong("Gate:");
-                                ui.label(if gate { "✅ On" } else { "❌ Off" });
+                                ui.label(if gate { "On" } else { "Off" });
                                 ui.end_row();
                                 ui.strong("Sync:");
                                 ui.label(if sync { "✅" } else { "❌" });
@@ -3045,11 +2990,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                 rect.min,
                                 egui::vec2(rect.width() * frac, rect.height()),
                             );
-                            ui.painter().rect_filled(
-                                fill,
-                                2.0,
-                                egui::Color32::from_rgb(100, 200, 100),
-                            );
+                            ui.painter().rect_filled(fill, 2.0, theme::GREEN);
                             ui.label(format!("{}/15", sustain));
                         });
                     });
@@ -3058,7 +2999,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 }
 
                 // ---- Filter ----
-                egui::CollapsingHeader::new("🔀 Filter ($D415–$D418)")
+                egui::CollapsingHeader::new("Filter ($D415–$D418)")
                     .default_open(true)
                     .show(ui, |ui| {
                         let fc_lo = (r[0x15] & 0x07) as u16;
@@ -3132,11 +3073,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
                                 rect.min,
                                 egui::vec2(rect.width() * frac, rect.height()),
                             );
-                            ui.painter().rect_filled(
-                                fill,
-                                2.0,
-                                egui::Color32::from_rgb(100, 200, 255),
-                            );
+                            ui.painter().rect_filled(fill, 2.0, theme::BLUE);
                             ui.label(format!("{}/15", volume));
                         });
                     });
@@ -3144,7 +3081,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
                 ui.add_space(4.0);
 
                 // ---- Raw SID register dump ----
-                egui::CollapsingHeader::new("🔬 Raw SID Registers ($D400–$D41C)")
+                egui::CollapsingHeader::new("Raw SID Registers ($D400–$D41C)")
                     .default_open(false)
                     .show(ui, |ui| {
                         egui::Grid::new("sid_raw_regs")
@@ -3180,7 +3117,7 @@ fn render_c64_sid_tab(ui: &mut Ui, tab_manager: &TabManager) {
 }
 
 fn render_n64_vi_content(ui: &mut Ui, vi: &super::tabs::N64ViData) {
-    ui.heading("📺 Video Interface (VI)");
+    ui.heading("Video Interface (VI)");
     ui.separator();
     ui.add_space(4.0);
 
@@ -3198,11 +3135,7 @@ fn render_n64_vi_content(ui: &mut Ui, vi: &super::tabs::N64ViData) {
                 ui.end_row();
 
                 ui.label(egui::RichText::new("Display Enabled:").strong());
-                ui.label(if vi.display_enabled {
-                    "✅ Yes"
-                } else {
-                    "❌ No"
-                });
+                ui.label(if vi.display_enabled { "Yes" } else { "No" });
                 ui.end_row();
 
                 ui.label(egui::RichText::new("Resolution:").strong());
@@ -3345,7 +3278,7 @@ fn render_n64_rdp_tab(ui: &mut Ui, tab_manager: &TabManager) {
 }
 
 fn render_n64_rdp_content(ui: &mut Ui, rdp: &super::tabs::N64RdpData) {
-    ui.heading("🖼️ Reality Display Processor (RDP)");
+    ui.heading("Reality Display Processor (RDP)");
     ui.separator();
     ui.add_space(4.0);
 
@@ -3406,9 +3339,9 @@ fn render_n64_rdp_content(ui: &mut Ui, rdp: &super::tabs::N64RdpData) {
 
                 ui.label(egui::RichText::new("Z-Buffer:").strong());
                 ui.label(if rdp.zbuffer_enabled {
-                    "✅ Enabled"
+                    "Enabled"
                 } else {
-                    "❌ Disabled"
+                    "Disabled"
                 });
                 ui.end_row();
             });

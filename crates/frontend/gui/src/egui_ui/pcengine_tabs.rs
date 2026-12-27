@@ -80,7 +80,7 @@ fn tab(ui: &mut Ui, title: &str, contents: impl FnOnce(&mut Ui)) {
 /// The whole video memory as tiles
 pub fn tiles(ui: &mut Ui, data: &PcEngineTileData) {
     const COLUMNS: usize = 64;
-    tab(ui, "🎨 PC Engine Tiles", |ui| {
+    tab(ui, "PC Engine Tiles", |ui| {
         let chip = choose(ui, "Video controller", data.chips.len());
         let palette = choose(ui, "Palette", 32);
         ui.label(RichText::new("0 to 15 are for the background, 16 to 31 for sprites").weak());
@@ -108,7 +108,7 @@ pub fn sprites(ui: &mut Ui, data: &PcEngineTileData) {
     const COLUMNS: usize = 16;
     /// The largest sprite, and a line between them
     const CELL: [usize; 2] = [33, 65];
-    tab(ui, "👾 PC Engine Sprites", |ui| {
+    tab(ui, "PC Engine Sprites", |ui| {
         let chip = choose(ui, "Video controller", data.chips.len());
         ui.label(RichText::new("Point at a sprite for its place and size").weak());
         let sprites = data.sprites(chip);
@@ -160,7 +160,7 @@ fn describe(n: usize, sprite: &Sprite) -> String {
 
 /// All colours
 pub fn palettes(ui: &mut Ui, data: &PcEngineTileData) {
-    tab(ui, "🎨 PC Engine Palettes", |ui| {
+    tab(ui, "PC Engine Palettes", |ui| {
         ui.horizontal_top(|ui| {
             for (title, first) in [("Background", 0), ("Sprites", 256)] {
                 ui.vertical(|ui| {

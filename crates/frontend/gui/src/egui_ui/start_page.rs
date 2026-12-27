@@ -34,8 +34,7 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
         let icon = (height * 0.25).clamp(64.0, 200.0);
         ui.add(
             egui::Image::new(egui::include_image!("../../../../../assets/icon_256.png"))
-                .fit_to_exact_size(vec2(icon, icon))
-                .corner_radius(10.0),
+                .fit_to_exact_size(vec2(icon, icon)),
         );
         ui.add_space(height * 0.02);
         ui.label(

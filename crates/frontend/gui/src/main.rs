@@ -9,7 +9,7 @@ pub mod snapshot;
 mod system_adapter;
 pub mod window_backend;
 
-use egui_ui::EguiApp;
+use egui_ui::{EguiApp, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
     archive, atari2600_input, c64, display_filter, frame_pacing, hemu_project, input, loader,
@@ -23,7 +23,7 @@ use emu_frontend::{
 use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
-use settings::Settings;
+use settings::{Settings, SidePanel};
 use snapshot::Snapshot;
 use std::env;
 use std::fs;
@@ -1634,6 +1634,7 @@ fn main() {
     }
     egui_app.property_pane.gpu_name = gpu_name;
     egui_app.show_panels(settings.panels);
+    egui_app.show_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
@@ -1872,7 +1873,7 @@ fn main() {
             }
 
             egui_app.property_pane.machine_options =
-                if session.loaded && egui_app.property_pane.panels.machine {
+                if session.loaded && egui_app.side_panel() == SidePanel::Machine {
                     machine::options(&session.sys, session.runtime.c64_input)
                 } else {
                     Vec::new()
@@ -2219,9 +2220,21 @@ fn main() {
                         .status_bar
                         .set_message(format!("Filter: {}", filter.name()));
                 }
-                Command::ShowPanels(panels) => {
-                    egui_app.show_panels(panels);
-                    settings.panels = panels;
+                Command::Settings => egui_app.tab_manager.show_tab(Tab::Settings),
+                Command::CommandPalette => egui_app.command_palette.toggle(),
+                Command::ShowPanels(_) | Command::ShowSidePanel(_) | Command::ToggleSidePanel => {
+                    let side_panel = match action {
+                        Command::ShowPanels(panels) => {
+                            egui_app.show_panels(panels);
+                            settings.panels = panels;
+                            SidePanel::Machine
+                        }
+                        Command::ShowSidePanel(panel) => panel,
+                        _ if egui_app.side_panel() == SidePanel::Hidden => SidePanel::Machine,
+                        _ => SidePanel::Hidden,
+                    };
+                    egui_app.show_side_panel(side_panel);
+                    settings.side_panel = side_panel;
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {e}");
                     }
@@ -2293,7 +2306,7 @@ fn main() {
                     }
                 }
                 Command::About => {
-                    egui_app.tab_manager.show_about_tab();
+                    egui_app.tab_manager.show_tab(Tab::About);
                 }
                 Command::SetScaling(mode) => {
                     settings.scaling_mode = mode;

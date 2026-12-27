@@ -367,8 +367,10 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless Square Pixels is on
 - Filters - Look of an old screen (F11 for the next one)
 - Fullscreen, with or without the menus. Without them only the picture is shown; move the mouse to the top of the screen to reach the menus
-- Inspector - Panel with debugging tools
-- Property panels - Metrics, Machine, Controller Settings and Mount Points
+- Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
+- Side Panel - The panel to the left of the picture
+- Inspector - Panel at the bottom with debugging tools
+- Mount Points, Machine, Controller Settings and Metrics - Parts of the side panel. A mark shows the open ones
 - Input Configuration... - Keys and gamepad buttons
 - Screenshot (F4) - Save the picture as PNG
 
@@ -389,6 +391,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+R | Reset |
 | Ctrl+P | Pause or resume |
 | Ctrl+M | Mute |
+| Ctrl+Shift+P | Command palette |
+| Ctrl+, | Settings |
 | Tab (hold) | Run at 400% |
 | Ctrl+1 to Ctrl+5 | Save state in slot 1-5 |
 | Ctrl+Shift+1 to Ctrl+Shift+5 | Load state from slot 1-5 |
@@ -435,7 +439,7 @@ The GPU draws the filters at the resolution of the window. Scan lines and phosph
 
 Without a filter the picture has sharp pixels. In a window that is not a whole multiple of the picture, the edges between pixels are blended so that all pixels look equally large.
 
-**View → Property panels → Metrics** shows the GPU after **Display**. If it says `llvmpipe` or another program that draws on the CPU, install the driver of your graphics card.
+**View → Metrics** shows the GPU after **Display**. If it says `llvmpipe` or another program that draws on the CPU, install the driver of your graphics card.
 
 ### Screenshots (F4)
 

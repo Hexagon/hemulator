@@ -31,14 +31,43 @@ impl ScalingMode {
     }
 }
 
-/// Which panels are open to the right of the picture
+/// The panel to the left of the picture
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum SidePanel {
+    Hidden,
+    Machine,
+    SaveStates,
+    /// The user has not chosen, or a later version has
+    #[default]
+    #[serde(other)]
+    Unset,
+}
+
+/// Which parts of the panel for the machine are open
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Panels {
     pub metrics: bool,
     pub machine: bool,
     pub controller: bool,
     pub mounts: bool,
+}
+
+impl Panels {
+    fn any(self) -> bool {
+        self.metrics || self.machine || self.controller || self.mounts
+    }
+}
+
+impl Default for Panels {
+    fn default() -> Self {
+        Self {
+            metrics: false,
+            machine: true,
+            controller: false,
+            mounts: true,
+        }
+    }
 }
 
 /// Standard controller button mapping (for NES, SNES, GB, etc.)
@@ -345,6 +374,8 @@ pub struct Settings {
     #[serde(default)]
     pub panels: Panels,
     #[serde(default)]
+    pub side_panel: SidePanel,
+    #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
     #[serde(default, skip_serializing)] // Runtime only, not saved
     pub fullscreen: bool, // Fullscreen state
@@ -372,11 +403,11 @@ fn default_log_rate_limit() -> usize {
 }
 
 fn default_window_width() -> usize {
-    512 // 256 * 2 (default 2x scale)
+    1100
 }
 
 fn default_window_height() -> usize {
-    480 // 240 * 2 (default 2x scale)
+    700
 }
 
 fn default_volume() -> u8 {
@@ -391,8 +422,8 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             input: InputConfig::default(),
-            window_width: 512,  // 256 * 2 (default 2x scale)
-            window_height: 480, // 240 * 2 (default 2x scale)
+            window_width: default_window_width(),
+            window_height: default_window_height(),
             recent_files: Vec::new(),
             display_filter: DisplayFilter::default(),
             emulation_speed: 1.0,
@@ -400,6 +431,7 @@ impl Default for Settings {
             muted: false,
             scaling_mode: ScalingMode::default(),
             panels: Panels::default(),
+            side_panel: SidePanel::default(),
             square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,
@@ -420,6 +452,17 @@ fn project_key(project: &Path) -> String {
 }
 
 impl Settings {
+    /// The panel to begin with. A small window from an earlier version keeps its
+    /// room for the picture, unless parts of the panel were open there.
+    pub fn side_panel_at_start(&self) -> SidePanel {
+        let was_open = self.panels != Panels::default() && self.panels.any();
+        match self.side_panel {
+            SidePanel::Unset if was_open || self.window_width >= 900 => SidePanel::Machine,
+            SidePanel::Unset => SidePanel::Hidden,
+            panel => panel,
+        }
+    }
+
     /// Whether the user has let the machine of the project reach the local
     /// network
     pub fn allows_local_network(&self, project: &Path) -> bool {
@@ -634,8 +677,8 @@ mod tests {
         assert_eq!(settings.input.player2.l, "T");
         assert_eq!(settings.input.player2.r, "R");
         assert_eq!(settings.input.host_modifier, "RightCtrl");
-        assert_eq!(settings.window_width, 512);
-        assert_eq!(settings.window_height, 480);
+        assert_eq!(settings.window_width, 1100);
+        assert_eq!(settings.window_height, 700);
     }
 
     #[test]
@@ -783,12 +826,12 @@ fn test_settings_missing_fields_deserialize() {
     match result {
         Ok(settings) => {
             assert_eq!(
-                settings.window_width, 512,
-                "window_width should default to 512"
+                settings.window_width, 1100,
+                "window_width should default to 1100"
             );
             assert_eq!(
-                settings.window_height, 480,
-                "window_height should default to 480"
+                settings.window_height, 700,
+                "window_height should default to 700"
             );
             println!("Test passed: Missing fields use defaults correctly");
         }
@@ -810,12 +853,12 @@ fn test_settings_empty_json_deserialize() {
     match result {
         Ok(settings) => {
             assert_eq!(
-                settings.window_width, 512,
-                "window_width should default to 512"
+                settings.window_width, 1100,
+                "window_width should default to 1100"
             );
             assert_eq!(
-                settings.window_height, 480,
-                "window_height should default to 480"
+                settings.window_height, 700,
+                "window_height should default to 700"
             );
             assert_eq!(
                 settings.input.player1.a, "Z",
@@ -874,8 +917,8 @@ fn test_settings_roundtrip_with_saved_config() {
 
     // Step 1: First launch - no config.json exists
     let settings1 = Settings::load_from(&path).0;
-    assert_eq!(settings1.window_width, 512);
-    assert_eq!(settings1.window_height, 480);
+    assert_eq!(settings1.window_width, 1100);
+    assert_eq!(settings1.window_height, 700);
 
     // Step 2: Save settings (creates config.json)
     settings1.save_to(&path).unwrap();
@@ -886,11 +929,11 @@ fn test_settings_roundtrip_with_saved_config() {
     // Step 3: Second launch - load from config.json
     let settings2 = Settings::load_from(&path).0;
     assert_eq!(
-        settings2.window_width, 512,
+        settings2.window_width, 1100,
         "Loaded window_width should match saved value"
     );
     assert_eq!(
-        settings2.window_height, 480,
+        settings2.window_height, 700,
         "Loaded window_height should match saved value"
     );
     assert_eq!(settings2.input.player1.a, "Z");
@@ -915,11 +958,11 @@ fn test_settings_roundtrip_with_saved_config() {
     // Step 5: Third launch - should still work with missing fields
     let settings3 = Settings::load_from(&path).0;
     assert_eq!(
-        settings3.window_width, 512,
+        settings3.window_width, 1100,
         "Missing window_width should use default"
     );
     assert_eq!(
-        settings3.window_height, 480,
+        settings3.window_height, 700,
         "Missing window_height should use default"
     );
 

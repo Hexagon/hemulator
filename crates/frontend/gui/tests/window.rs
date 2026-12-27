@@ -2,10 +2,10 @@
 
 use egui::{Context, RawInput, Rect};
 use emu_frontend::rom_detect::SystemType;
-use emu_frontend::settings::{Panels, ScalingMode, Settings};
+use emu_frontend::settings::{Panels, ScalingMode, Settings, SidePanel};
 use emu_frontend::Session;
 use emu_gui::commands::Command;
-use emu_gui::egui_ui::EguiApp;
+use emu_gui::egui_ui::{EguiApp, Tab};
 use emu_gui::snapshot::Snapshot;
 
 /// Draw the window twice, since some parts get their size from the first time.
@@ -70,6 +70,7 @@ fn every_inspector_tab_of_every_system_is_drawn() {
             controller: true,
             mounts: true,
         });
+        app.show_side_panel(SidePanel::Machine);
         app.dock_layout.update_system(system);
         app.dock_layout.show_inspector();
         let tabs = app.dock_layout.inspector_state.iter_all_tabs();
@@ -83,6 +84,29 @@ fn every_inspector_tab_of_every_system_is_drawn() {
             assert!(texts.contains(tab.title()), "{system:?}: {texts}");
         }
     }
+}
+
+#[test]
+fn the_views_of_the_window_are_drawn() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    let check = |app: &mut EguiApp, expected: &str| {
+        let texts = draw(&ctx, app);
+        assert!(texts.contains(expected), "{expected} is not in:\n{texts}");
+    };
+    app.show_side_panel(SidePanel::Machine);
+    check(&mut app, "CONTROLLER SETTINGS");
+    app.menu_bar.save_slots = Some(vec![None; 5]);
+    app.show_side_panel(SidePanel::SaveStates);
+    check(&mut app, "Slot 5");
+    app.tab_manager.show_tab(Tab::Settings);
+    check(&mut app, "Square pixels");
+    app.tab_manager.show_tab(Tab::About);
+    check(&mut app, "MIT License");
+    app.command_palette.toggle();
+    check(&mut app, "Import Package...");
+    app.set_system_loaded(true, "NES");
+    check(&mut app, "Export as Package...");
 }
 
 #[test]
