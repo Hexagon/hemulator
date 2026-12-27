@@ -8,6 +8,7 @@ pub mod egui_ui;
 pub mod input_mapper;
 pub mod screen;
 pub mod shortcuts;
+pub mod snapshot;
 pub mod system_adapter;
 pub mod window_backend;
 

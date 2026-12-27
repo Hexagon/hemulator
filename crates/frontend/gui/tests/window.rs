@@ -1,0 +1,104 @@
+//! Draws the window with every system in it, without a screen or a GPU.
+
+use egui::{Context, RawInput, Rect};
+use emu_frontend::rom_detect::SystemType;
+use emu_frontend::settings::{Panels, ScalingMode, Settings};
+use emu_frontend::Session;
+use emu_gui::commands::Command;
+use emu_gui::egui_ui::EguiApp;
+use emu_gui::snapshot::Snapshot;
+
+/// Draw the window twice, since some parts get their size from the first time.
+/// Returns the texts in it.
+fn draw(ctx: &Context, app: &mut EguiApp) -> String {
+    let mut texts = String::new();
+    for _ in 0..2 {
+        texts.clear();
+        let size = [1280.0, 900.0].into();
+        ctx.begin_pass(RawInput {
+            screen_rect: Some(Rect::from_min_size(Default::default(), size)),
+            ..Default::default()
+        });
+        app.ui(ctx, ScalingMode::Fit);
+        let mut output = ctx.end_pass();
+        output.textures_delta.clear(); // There is no GPU to put them on
+        for shape in &output.shapes {
+            collect(&shape.shape, &mut texts);
+        }
+        assert!(!ctx.tessellate(output.shapes, 1.0).is_empty());
+    }
+    texts
+}
+
+fn collect(shape: &egui::Shape, texts: &mut String) {
+    match shape {
+        egui::Shape::Text(text) => {
+            texts.push_str(text.galley.text());
+            texts.push('\n');
+        }
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, texts)),
+        _ => {}
+    }
+}
+
+fn context() -> Context {
+    let ctx = Context::default();
+    egui_extras::install_image_loaders(&ctx);
+    ctx
+}
+
+#[test]
+fn the_start_page_offers_a_game() {
+    let texts = draw(&context(), &mut EguiApp::new());
+    for text in ["File", "Open Game...", "New PC..."] {
+        assert!(texts.contains(text), "{text} is not in:\n{texts}");
+    }
+}
+
+#[test]
+fn every_inspector_tab_of_every_system_is_drawn() {
+    let settings = Settings::default();
+    for system in SystemType::ALL {
+        let mut session = Session::new();
+        session.start_system(system, &settings);
+        let ctx = context();
+        let mut app = EguiApp::new();
+        app.set_system_loaded(true, system.name());
+        app.show_panels(Panels {
+            metrics: true,
+            machine: true,
+            controller: true,
+            mounts: true,
+        });
+        app.dock_layout.update_system(system);
+        app.dock_layout.show_inspector();
+        let tabs = app.dock_layout.inspector_state.iter_all_tabs();
+        let tabs: Vec<_> = tabs.map(|(_, tab)| tab.clone()).collect();
+        for tab in tabs {
+            app.tab_manager.show_snapshot(Snapshot::of(&session, 0x20));
+            let dock = &mut app.dock_layout.inspector_state;
+            let place = dock.find_tab(&tab).unwrap();
+            dock.set_active_tab(place).unwrap();
+            let texts = draw(&ctx, &mut app);
+            assert!(texts.contains(tab.title()), "{system:?}: {texts}");
+        }
+    }
+}
+
+#[test]
+fn commands_need_what_the_table_says() {
+    let mut app = EguiApp::new();
+    let run = |app: &mut EguiApp, command: Command| {
+        app.menu_bar.run(command);
+        app.menu_bar.take_action().is_some()
+    };
+    assert!(run(&mut app, Command::OpenGame));
+    assert!(!run(&mut app, Command::Reset));
+    assert!(!run(&mut app, Command::SaveState(1)));
+    app.set_system_loaded(true, "NES");
+    assert!(run(&mut app, Command::Reset));
+    assert!(!run(&mut app, Command::SaveState(1)));
+    app.menu_bar.save_slots = Some(vec![None; 5]);
+    assert!(run(&mut app, Command::SaveState(1)));
+    assert!(!run(&mut app, Command::EjectCartridge));
+}

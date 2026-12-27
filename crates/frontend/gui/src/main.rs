@@ -5,6 +5,7 @@ pub mod egui_ui;
 pub mod input_mapper;
 pub mod screen;
 pub mod shortcuts;
+pub mod snapshot;
 mod system_adapter;
 pub mod window_backend;
 
@@ -17,12 +18,13 @@ use emu_frontend::{
     session::{Mounted, Stop},
     settings,
     slots::*,
-    storage, EmulatorSystem, RuntimeState, Session,
+    storage, EmulatorSystem, Session,
 };
 use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
 use rom_detect::SystemType;
 use settings::Settings;
+use snapshot::Snapshot;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -618,7 +620,7 @@ fn create_disk_image(
     let message = format!("Created and mounted {}", name);
     egui_app.tab_manager.add_log(message.clone());
     egui_app.status_bar.set_message(message);
-    update_tab_mount_info(egui_app, sys, runtime_state);
+    update_tab_mount_info(egui_app, session);
 }
 
 /// Write a new disk to a file, which is replaced if it exists.
@@ -831,85 +833,24 @@ fn create_disk_from_cli(format: &str) -> Result<(emu_pc::NewHardDisk, String), S
     Ok((disk, format!("{} {} MB hard disk", kind, mb)))
 }
 
-fn update_tab_mount_info(
-    egui_app: &mut egui_ui::EguiApp,
-    sys: &EmulatorSystem,
-    runtime_state: &RuntimeState,
-) {
-    let mount_points = sys.mount_points();
-    let mount_info: Vec<egui_ui::MountInfo> = mount_points
-        .into_iter()
-        .map(|mp| {
-            let mounted_file = runtime_state.current_mounts.get(&mp.id).cloned();
-            egui_ui::MountInfo {
-                id: mp.id,
-                name: mp.name,
-                extensions: mp.extensions,
-                required: mp.required,
-                mounted_file,
-            }
-        })
-        .collect();
-    egui_app.tab_manager.update_mount_info(mount_info);
+fn update_tab_mount_info(egui_app: &mut EguiApp, session: &Session) {
+    egui_app
+        .tab_manager
+        .update_mount_info(snapshot::mounts(session));
 }
 
-/// Helper to configure UI state after system creation
-/// This consolidates common state updates that happen for all systems
-fn configure_system_ui(
-    egui_app: &mut egui_ui::EguiApp,
-    sys: &EmulatorSystem,
-    system_name: &str,
-    rom_loaded: &mut bool,
-    status_message: &str,
-    runtime_state: &RuntimeState,
-) {
-    *rom_loaded = true;
+/// Show a machine that has just been started.
+fn show_new_machine(egui_app: &mut EguiApp, session: &Session, message: String) {
+    let name = session.sys.display_name();
+    egui_app.tab_manager.clear_debug_state();
     // The last picture of the previous system
     egui_app.screen.clear();
     egui_app.property_pane.reset_choices();
-    egui_app.property_pane.system_name = system_name.to_string();
-    egui_app.status_bar.set_message(status_message.to_string());
-
-    // Update tab_manager state immediately so welcome screen shows correctly
-    egui_app.set_system_loaded(*rom_loaded, system_name);
-
-    // Update mount_info immediately so the welcome screen can check if cartridge is needed
-    update_tab_mount_info(egui_app, sys, runtime_state);
-}
-
-/// Helper function to create EnhancedDebugState from a Debugger
-fn create_enhanced_debug_state(
-    system_name: &str,
-    debugger: &dyn emu_core::debug::Debugger,
-    system: &EmulatorSystem,
-) -> system_adapter::EnhancedDebugState {
-    let cpu_state = debugger.get_cpu_state();
-    let memory_regions = debugger.get_memory_regions();
-
-    // Disassemble instructions around the current PC.
-    //
-    // Note: this is an *approximate* centering:
-    // - We start 32 bytes before PC (clamped to 0 via `saturating_sub`).
-    // - We request 20 instructions from that starting address.
-    //
-    // On CPUs with variable-length instructions (e.g. 1–3 bytes), this does
-    // not guarantee that PC will appear exactly in the middle of the rendered
-    // disassembly, and early addresses (PC < 32) cannot be centered at all.
-    // This trade-off keeps the implementation simple while still providing
-    // useful context around the current PC.
-    let pc = cpu_state.pc;
-    let disassembly = debugger.disassemble_range(pc.saturating_sub(32), 20);
-
-    let mut enhanced_state = system_adapter::EnhancedDebugState::new(system_name);
-    enhanced_state.cpu_state = Some(cpu_state);
-    enhanced_state.memory_regions = memory_regions;
-    enhanced_state.disassembly = disassembly;
-    enhanced_state.current_pc = pc;
-    enhanced_state.breakpoints = system.get_breakpoints();
-    enhanced_state.processors = debugger.processors();
-    enhanced_state.processor = debugger.processor();
-
-    enhanced_state
+    egui_app.property_pane.system_name = name.to_string();
+    egui_app.status_bar.set_message(message);
+    // At once, so that the start page knows if a cartridge is needed
+    egui_app.set_system_loaded(true, name);
+    update_tab_mount_info(egui_app, session);
 }
 
 /// Apply CLI debugging options to a system
@@ -1979,725 +1920,10 @@ fn main() {
             last_inspector_refresh = Some(Instant::now());
         }
 
-        // Update debug info if inspector is visible (contains Debug tab)
         if refresh_inspector {
-            use system_adapter::SystemDebugInfo;
-            let debug_info = match &session.sys {
-                EmulatorSystem::NES(s) => SystemDebugInfo::from_nes(&s.get_debug_info()),
-                EmulatorSystem::GameBoy(s) => SystemDebugInfo::from_gb(&s.debug_info()),
-                EmulatorSystem::GBA(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("GBA", debugger)
-                    } else {
-                        SystemDebugInfo::new("GBA".to_string())
-                    }
-                }
-                EmulatorSystem::Atari2600(s) => SystemDebugInfo::from_atari2600(&s.debug_info()),
-                EmulatorSystem::PC(s) => SystemDebugInfo::from_pc(&s.debug_info()),
-                EmulatorSystem::SNES(s) => SystemDebugInfo::from_snes(&s.get_debug_info()),
-                EmulatorSystem::N64(s) => SystemDebugInfo::from_n64(&s.get_debug_info()),
-                EmulatorSystem::SMS(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("Sega Master System", debugger)
-                    } else {
-                        SystemDebugInfo::new("Sega Master System".to_string())
-                    }
-                }
-                EmulatorSystem::Chip8(s) => SystemDebugInfo::from_chip8(&s.debug_info()),
-                EmulatorSystem::ColecoVision(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("ColecoVision", debugger)
-                    } else {
-                        SystemDebugInfo::new("ColecoVision".to_string())
-                    }
-                }
-                EmulatorSystem::SG1000(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger(session.sys.display_name(), debugger)
-                    } else {
-                        SystemDebugInfo::new(session.sys.display_name().to_string())
-                    }
-                }
-                EmulatorSystem::MSX(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger(session.sys.display_name(), debugger)
-                    } else {
-                        SystemDebugInfo::new(session.sys.display_name().to_string())
-                    }
-                }
-                EmulatorSystem::PS1(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("PS1", debugger)
-                    } else {
-                        SystemDebugInfo::new("PS1".to_string())
-                    }
-                }
-                EmulatorSystem::Saturn(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("Saturn", debugger)
-                    } else {
-                        SystemDebugInfo::new("Saturn".to_string())
-                    }
-                }
-                EmulatorSystem::GameAndWatch(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("Game & Watch", debugger)
-                    } else {
-                        SystemDebugInfo::new("Game & Watch".to_string())
-                    }
-                }
-                EmulatorSystem::NDS(s) => SystemDebugInfo::from_debugger("Nintendo DS", s.as_ref()),
-                EmulatorSystem::Atari5200(s) => SystemDebugInfo::from_atari5200(&s.debug_info()),
-                EmulatorSystem::Atari800(s) => {
-                    SystemDebugInfo::from_debugger(session.sys.display_name(), s.as_ref())
-                }
-                EmulatorSystem::Atari7800(s) => SystemDebugInfo::from_atari7800(&s.debug_info()),
-                EmulatorSystem::MegaDrive(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("Mega Drive", debugger)
-                    } else {
-                        SystemDebugInfo::new("Mega Drive".to_string())
-                    }
-                }
-                EmulatorSystem::PcEngine(s) => SystemDebugInfo::from_pcengine(&s.debug_info()),
-                EmulatorSystem::C64(s) => {
-                    if let Some(debugger) = s.debugger() {
-                        SystemDebugInfo::from_debugger("C64", debugger)
-                    } else {
-                        SystemDebugInfo::new("C64".to_string())
-                    }
-                }
-            };
-            egui_app.tab_manager.update_debug_info(debug_info);
-
-            // Populate enhanced debug state using the Debugger trait (if available)
-            use emu_core::debug::Debugger;
-            let enhanced_state_opt = match &session.sys {
-                EmulatorSystem::NES(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("NES", debugger, &session.sys))
-                }
-                EmulatorSystem::SMS(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("SMS", debugger, &session.sys))
-                }
-                EmulatorSystem::SNES(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("SNES", debugger, &session.sys))
-                }
-                EmulatorSystem::GameBoy(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Game Boy",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::GBA(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("GBA", debugger, &session.sys))
-                }
-                EmulatorSystem::Atari2600(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Atari 2600",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::PC(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("PC", debugger, &session.sys))
-                }
-                EmulatorSystem::N64(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("N64", debugger, &session.sys))
-                }
-                EmulatorSystem::Chip8(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "CHIP-8",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::ColecoVision(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "ColecoVision",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::SG1000(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        session.sys.display_name(),
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::MSX(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        session.sys.display_name(),
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::PS1(_) => None,
-                EmulatorSystem::Saturn(_) => None,
-                EmulatorSystem::GameAndWatch(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Game & Watch",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::NDS(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Nintendo DS",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::Atari5200(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Atari 5200",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::Atari800(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Atari 800",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::Atari7800(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Atari 7800",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::MegaDrive(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "Mega Drive",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::PcEngine(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state(
-                        "PC Engine",
-                        debugger,
-                        &session.sys,
-                    ))
-                }
-                EmulatorSystem::C64(s) => {
-                    let debugger: &dyn Debugger = s.as_ref();
-                    Some(create_enhanced_debug_state("C64", debugger, &session.sys))
-                }
-            };
-
-            if let Some(enhanced_state) = enhanced_state_opt {
-                egui_app
-                    .tab_manager
-                    .update_enhanced_debug_state(enhanced_state.clone());
-
-                // Update cached memory for the current view
-                let debugger: Option<&dyn Debugger> = match &session.sys {
-                    EmulatorSystem::NES(s) => Some(s.as_ref()),
-                    EmulatorSystem::SMS(s) => Some(s.as_ref()),
-                    EmulatorSystem::SNES(s) => Some(s.as_ref()),
-                    EmulatorSystem::GameBoy(s) => Some(s.as_ref()),
-                    EmulatorSystem::GBA(s) => Some(s.as_ref()),
-                    EmulatorSystem::Atari2600(s) => Some(s.as_ref()),
-                    EmulatorSystem::PC(s) => Some(s.as_ref()),
-                    EmulatorSystem::N64(s) => Some(s.as_ref()),
-                    EmulatorSystem::Chip8(s) => Some(s.as_ref()),
-                    EmulatorSystem::ColecoVision(s) => Some(s.as_ref()),
-                    EmulatorSystem::SG1000(s) => Some(s.as_ref()),
-                    EmulatorSystem::MSX(s) => Some(s.as_ref()),
-                    EmulatorSystem::PS1(_) => None,
-                    EmulatorSystem::Saturn(_) => None,
-                    EmulatorSystem::GameAndWatch(s) => Some(s.as_ref()),
-                    EmulatorSystem::NDS(s) => Some(s.as_ref()),
-                    EmulatorSystem::Atari5200(s) => Some(s.as_ref()),
-                    EmulatorSystem::Atari800(s) => Some(s.as_ref()),
-                    EmulatorSystem::Atari7800(s) => Some(s.as_ref()),
-                    EmulatorSystem::MegaDrive(s) => Some(s.as_ref()),
-                    EmulatorSystem::PcEngine(s) => Some(s.as_ref()),
-                    EmulatorSystem::C64(s) => Some(s.as_ref()),
-                };
-
-                if let Some(debugger) = debugger {
-                    // Read memory for the current view (512 bytes centered around current address)
-                    let memory_address = egui_app.tab_manager.memory_view_address;
-                    let bytes_to_read = 512;
-
-                    // Align to 16-byte boundary
-                    let aligned_address = (memory_address / 16) * 16;
-
-                    if let Some(memory_data) = debugger.read_memory(aligned_address, bytes_to_read)
-                    {
-                        egui_app
-                            .tab_manager
-                            .update_cached_memory(memory_data, aligned_address);
-                    }
-                }
-            }
-        }
-
-        // Update tile viewer data if inspector is visible (contains Tiles tab)
-        if refresh_inspector {
-            match &session.sys {
-                EmulatorSystem::NES(s) => {
-                    let nes_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::NES(egui_ui::NesTileData {
-                        chr_data: nes_data.chr_data,
-                        palette: nes_data.palette,
-                        master_palette: nes_data.master_palette,
-                        oam: nes_data.oam,
-                        vram: nes_data.vram,
-                        chr_is_ram: nes_data.chr_is_ram,
-                        ppuctrl: nes_data.ppuctrl,
-                        ppumask: nes_data.ppumask,
-                        scroll_x: nes_data.scroll_x,
-                        scroll_y: nes_data.scroll_y,
-                        mirroring: nes_data.mirroring,
-                        sprite0_status: nes_data.sprite0_status,
-                        sprite0_config: nes_data.sprite0_config,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-
-                    // Update cartridge info
-                    if let Some(cart_info) = s.get_cartridge_info() {
-                        let cart_data = egui_ui::CartridgeData {
-                            system_name: "NES".to_string(),
-                            crc32: cart_info.crc32,
-                            rom_size: cart_info.prg_size + cart_info.chr_size,
-                            nes_mapper: Some(cart_info.mapper),
-                            nes_submapper: Some(cart_info.submapper),
-                            nes_mapper_name: Some(cart_info.mapper_name),
-                            nes_mirroring: Some(cart_info.mirroring),
-                            nes_timing: Some(format!("{:?}", cart_info.timing)),
-                            nes_prg_size: Some(cart_info.prg_size),
-                            nes_chr_size: Some(cart_info.chr_size),
-                            nes_header_mapper: Some(cart_info.header_mapper),
-                            nes_header_submapper: Some(cart_info.header_submapper),
-                            nes_header_mirroring: Some(cart_info.header_mirroring),
-                            nes_db_mapper_override: cart_info.db_mapper_override,
-                            nes_db_mirroring_override: cart_info.db_mirroring_override,
-                            nes_board_name: cart_info.board_name,
-                            snes_has_smc_header: None,
-                            snes_mapping_mode: None,
-                            snes_chip_type: None,
-                        };
-                        egui_app.tab_manager.update_cartridge_data(cart_data);
-                    }
-                }
-                EmulatorSystem::GameBoy(s) => {
-                    let gb_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::GameBoy(egui_ui::GbTileData {
-                        vram_bank0: gb_data.vram_bank0,
-                        vram_bank1: gb_data.vram_bank1,
-                        oam: gb_data.oam,
-                        bg_palettes: gb_data.bg_palettes,
-                        obj_palettes: gb_data.obj_palettes,
-                        lcdc: gb_data.lcdc,
-                        scx: gb_data.scx,
-                        scy: gb_data.scy,
-                        wx: gb_data.wx,
-                        wy: gb_data.wy,
-                        is_cgb_mode: gb_data.is_cgb_mode,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::GBA(s) => {
-                    let gba_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::GBA(egui_ui::GbaTileData {
-                        vram: gba_data.vram,
-                        palette_ram: gba_data.palette_ram,
-                        oam: gba_data.oam,
-                        master_palette: gba_data.master_palette,
-                        dispcnt: gba_data.dispcnt,
-                        bg0cnt: gba_data.bg0cnt,
-                        bg1cnt: gba_data.bg1cnt,
-                        bg2cnt: gba_data.bg2cnt,
-                        bg3cnt: gba_data.bg3cnt,
-                        bg_scroll: gba_data.bg_scroll,
-                        bldcnt: gba_data.bldcnt,
-                        bldalpha: gba_data.bldalpha,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-
-                    // Update cartridge info if available
-                    if let Some(header) = s.cartridge_header() {
-                        let cart_data = egui_ui::CartridgeData {
-                            system_name: "GBA".to_string(),
-                            crc32: 0, // TODO: Calculate CRC32 if needed
-                            rom_size: s.rom_size(),
-                            nes_mapper: None,
-                            nes_submapper: None,
-                            nes_mapper_name: None,
-                            nes_mirroring: None,
-                            nes_timing: None,
-                            nes_prg_size: None,
-                            nes_chr_size: None,
-                            nes_header_mapper: None,
-                            nes_header_submapper: None,
-                            nes_header_mirroring: None,
-                            nes_db_mapper_override: false,
-                            nes_db_mirroring_override: false,
-                            nes_board_name: Some(format!(
-                                "{} - {}",
-                                header.title, header.game_code
-                            )),
-                            snes_has_smc_header: None,
-                            snes_mapping_mode: None,
-                            snes_chip_type: None,
-                        };
-                        egui_app.tab_manager.update_cartridge_data(cart_data);
-                    }
-                }
-                EmulatorSystem::SMS(s) => {
-                    let sms_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::SMS(egui_ui::SmsTileData {
-                        vram: sms_data.vram,
-                        cram: sms_data.cram,
-                        palette: sms_data.palette,
-                        registers: sms_data.registers,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::ColecoVision(s) => {
-                    let coleco_data = s.get_tile_viewer_data();
-                    let tile_data =
-                        egui_ui::SystemTileData::ColecoVision(egui_ui::ColecoVisionTileData {
-                            vram: coleco_data.vram,
-                            palette: coleco_data.palette,
-                            registers: coleco_data.registers,
-                        });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::SNES(s) => {
-                    let snes_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::SNES(egui_ui::SnesTileData {
-                        vram: snes_data.vram,
-                        cgram: snes_data.cgram,
-                        oam: snes_data.oam,
-                        palette: snes_data.palette,
-                        bg_mode: snes_data.bg_mode,
-                        screen_enabled: snes_data.screen_enabled,
-                        bg1sc: snes_data.bg1sc,
-                        bg2sc: snes_data.bg2sc,
-                        bg3sc: snes_data.bg3sc,
-                        bg4sc: snes_data.bg4sc,
-                        bg12nba: snes_data.bg12nba,
-                        bg34nba: snes_data.bg34nba,
-                        bg1_hofs: snes_data.bg1_hofs,
-                        bg1_vofs: snes_data.bg1_vofs,
-                        bg2_hofs: snes_data.bg2_hofs,
-                        bg2_vofs: snes_data.bg2_vofs,
-                        bg3_hofs: snes_data.bg3_hofs,
-                        bg3_vofs: snes_data.bg3_vofs,
-                        bg4_hofs: snes_data.bg4_hofs,
-                        bg4_vofs: snes_data.bg4_vofs,
-                        tm: snes_data.tm,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-
-                    // Update cartridge info
-                    if let Some(cart_info) = s.get_cartridge_info() {
-                        let cart_data = egui_ui::CartridgeData {
-                            system_name: "SNES".to_string(),
-                            crc32: cart_info.crc32,
-                            rom_size: cart_info.rom_size,
-                            nes_mapper: None,
-                            nes_submapper: None,
-                            nes_mapper_name: None,
-                            nes_mirroring: None,
-                            nes_timing: None,
-                            nes_prg_size: None,
-                            nes_chr_size: None,
-                            nes_header_mapper: None,
-                            nes_header_submapper: None,
-                            nes_header_mirroring: None,
-                            nes_db_mapper_override: false,
-                            nes_db_mirroring_override: false,
-                            nes_board_name: None,
-                            snes_has_smc_header: Some(cart_info.has_smc_header),
-                            snes_mapping_mode: Some(cart_info.mapping_mode),
-                            snes_chip_type: Some(cart_info.chip_type),
-                        };
-                        egui_app.tab_manager.update_cartridge_data(cart_data);
-                    }
-                }
-                EmulatorSystem::Atari2600(s) => {
-                    let inspector_data = s.get_inspector_data();
-                    let tile_data =
-                        egui_ui::SystemTileData::Atari2600(egui_ui::Atari2600TileData {
-                            pf0: inspector_data.pf0,
-                            pf1: inspector_data.pf1,
-                            pf2: inspector_data.pf2,
-                            playfield_reflect: inspector_data.playfield_reflect,
-                            playfield_score_mode: inspector_data.playfield_score_mode,
-                            playfield_priority: inspector_data.playfield_priority,
-                            grp0: inspector_data.grp0,
-                            grp1: inspector_data.grp1,
-                            player0_x: inspector_data.player0_x,
-                            player1_x: inspector_data.player1_x,
-                            player0_reflect: inspector_data.player0_reflect,
-                            player1_reflect: inspector_data.player1_reflect,
-                            nusiz0: inspector_data.nusiz0,
-                            nusiz1: inspector_data.nusiz1,
-                            enam0: inspector_data.enam0,
-                            enam1: inspector_data.enam1,
-                            missile0_x: inspector_data.missile0_x,
-                            missile1_x: inspector_data.missile1_x,
-                            enabl: inspector_data.enabl,
-                            ball_x: inspector_data.ball_x,
-                            ball_size: inspector_data.ball_size,
-                            colubk: inspector_data.colubk,
-                            colupf: inspector_data.colupf,
-                            colup0: inspector_data.colup0,
-                            colup1: inspector_data.colup1,
-                            master_palette: inspector_data.palette,
-                            cxm0p: inspector_data.cxm0p,
-                            cxm1p: inspector_data.cxm1p,
-                            cxp0fb: inspector_data.cxp0fb,
-                            cxp1fb: inspector_data.cxp1fb,
-                            cxm0fb: inspector_data.cxm0fb,
-                            cxm1fb: inspector_data.cxm1fb,
-                            cxblpf: inspector_data.cxblpf,
-                            cxppmm: inspector_data.cxppmm,
-                            vblank: inspector_data.vblank,
-                            vsync: inspector_data.vsync,
-                        });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::PC(s) => {
-                    // Update PC BDA data for inspector
-                    let bda_data = s.read_bda_inspector_data();
-                    let pc_bda = egui_ui::PcBdaData {
-                        equipment_word: bda_data.equipment_word,
-                        memory_size_kb: bda_data.memory_size_kb,
-                        video_mode: bda_data.video_mode,
-                        video_columns: bda_data.video_columns,
-                        num_serial_ports: bda_data.num_serial_ports,
-                        num_parallel_ports: bda_data.num_parallel_ports,
-                        num_hard_drives: bda_data.num_hard_drives,
-                        bda_raw: bda_data.bda_raw,
-                        ebda_raw: bda_data.ebda_raw,
-                        ebda_segment: bda_data.ebda_segment,
-                    };
-                    egui_app.tab_manager.update_pc_bda_data(pc_bda);
-                }
-                EmulatorSystem::Chip8(s) => {
-                    let inspector_data = s.get_inspector_data();
-                    let tile_data = egui_ui::SystemTileData::Chip8(egui_ui::Chip8TileData {
-                        v_registers: inspector_data.v_registers,
-                        i: inspector_data.i,
-                        pc: inspector_data.pc,
-                        sp: inspector_data.sp,
-                        stack: inspector_data.stack,
-                        delay_timer: inspector_data.delay_timer,
-                        sound_timer: inspector_data.sound_timer,
-                        display_plane0: inspector_data.display_plane0,
-                        display_plane1: inspector_data.display_plane1,
-                        display_width: inspector_data.display_width,
-                        display_height: inspector_data.display_height,
-                        mode: inspector_data.mode,
-                        selected_plane: inspector_data.selected_plane,
-                        high_res: inspector_data.high_res,
-                        waiting_for_key: inspector_data.waiting_for_key,
-                        keys: inspector_data.keys,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::PS1(s) => {
-                    let gpu_data = s.get_gpu_inspector_data();
-                    let ps1_gpu = egui_ui::Ps1GpuData {
-                        gpustat: gpu_data.gpustat,
-                        display_vram_x: gpu_data.display_vram_x,
-                        display_vram_y: gpu_data.display_vram_y,
-                        display_horiz_start: gpu_data.display_horiz_start,
-                        display_horiz_end: gpu_data.display_horiz_end,
-                        display_vert_start: gpu_data.display_vert_start,
-                        display_vert_end: gpu_data.display_vert_end,
-                        hres: gpu_data.hres_str,
-                        vres: gpu_data.vres_str,
-                        is_pal: gpu_data.is_pal,
-                        display_24bit: gpu_data.display_24bit,
-                        interlace: gpu_data.interlace,
-                        display_disabled: gpu_data.display_disabled,
-                        draw_area_left: gpu_data.draw_area_left,
-                        draw_area_top: gpu_data.draw_area_top,
-                        draw_area_right: gpu_data.draw_area_right,
-                        draw_area_bottom: gpu_data.draw_area_bottom,
-                        draw_offset_x: gpu_data.draw_offset_x,
-                        draw_offset_y: gpu_data.draw_offset_y,
-                        texpage_x: gpu_data.texpage_x,
-                        texpage_y: gpu_data.texpage_y,
-                        tex_depth: gpu_data.tex_depth_str,
-                        semi_transparency: gpu_data.semi_transparency_str,
-                        dithering: gpu_data.dithering,
-                        set_mask_bit: gpu_data.set_mask_bit,
-                        check_mask_bit: gpu_data.check_mask_bit,
-                        tex_window_mask_x: gpu_data.tex_window_mask_x,
-                        tex_window_mask_y: gpu_data.tex_window_mask_y,
-                        tex_window_offset_x: gpu_data.tex_window_offset_x,
-                        tex_window_offset_y: gpu_data.tex_window_offset_y,
-                        scanline: gpu_data.scanline,
-                        in_vblank: gpu_data.in_vblank,
-                        irq: gpu_data.irq,
-                    };
-                    egui_app.tab_manager.update_ps1_gpu_data(ps1_gpu);
-                }
-                EmulatorSystem::SG1000(s) => {
-                    let sg_data = s.get_tile_viewer_data();
-                    let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
-                        system: session.sys.display_name(),
-                        vram: sg_data.vram,
-                        palette: sg_data.palette,
-                        registers: sg_data.registers,
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::MSX(s) => {
-                    let (vram, palette, registers) = s.video_memory();
-                    let tile_data = egui_ui::SystemTileData::Vdp(egui_ui::VdpTileData {
-                        system: session.sys.display_name(),
-                        vram: vram.to_vec(),
-                        palette,
-                        registers: registers.to_vec(),
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::MegaDrive(s) => {
-                    let md_data = s.get_tile_viewer_data();
-                    let tile_data =
-                        egui_ui::SystemTileData::MegaDrive(egui_ui::MegaDriveTileData {
-                            vram: md_data.vram,
-                            cram: md_data.cram,
-                            palette: md_data.palette,
-                            registers: md_data.registers,
-                        });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::PcEngine(s) => {
-                    let chips = (0..).map_while(|n| s.video_memory(n));
-                    let chips = chips.map(|(vram, sprites)| (vram.to_vec(), sprites.to_vec()));
-                    let tile_data = egui_ui::SystemTileData::PcEngine(egui_ui::PcEngineTileData {
-                        chips: chips.collect(),
-                        colors: s.colors(),
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::C64(s) => {
-                    let info = s.debug_info();
-                    let tile_data = egui_ui::SystemTileData::C64(egui_ui::C64InspectorData {
-                        vic_regs: info.vic,
-                        sid_regs: info.sid,
-                        raster_line: info.raster as u32,
-                        total_cycles: s.get_total_cycles(),
-                    });
-                    egui_app.tab_manager.update_system_tile_data(tile_data);
-                }
-                EmulatorSystem::N64(n64) => {
-                    let vi_data = n64.get_vi_inspector_data();
-                    let rdp_data = n64.get_rdp_inspector_data();
-
-                    egui_app.tab_manager.update_n64_vi_data(egui_ui::N64ViData {
-                        status: vi_data.status,
-                        origin: vi_data.origin,
-                        width: vi_data.width,
-                        intr: vi_data.intr,
-                        current: vi_data.current,
-                        v_sync: vi_data.v_sync,
-                        h_sync: vi_data.h_sync,
-                        h_start: vi_data.h_start,
-                        v_start: vi_data.v_start,
-                        x_scale: vi_data.x_scale,
-                        y_scale: vi_data.y_scale,
-                        display_width: vi_data.display_width,
-                        display_height: vi_data.display_height,
-                        color_depth: vi_data.color_depth,
-                        display_enabled: vi_data.display_enabled,
-                        video_standard: vi_data.video_standard,
-                    });
-
-                    egui_app
-                        .tab_manager
-                        .update_n64_rdp_data(egui_ui::N64RdpData {
-                            status: rdp_data.status,
-                            color_image_addr: rdp_data.color_image_addr,
-                            color_image_width: rdp_data.color_image_width,
-                            color_image_size: rdp_data.color_image_size,
-                            zbuffer_enabled: rdp_data.zbuffer_enabled,
-                            renderer_name: rdp_data.renderer_name,
-                            rsp_halted: rdp_data.rsp_halted,
-                            rsp_pc: rdp_data.rsp_pc,
-                            dpc_start: rdp_data.dpc_start,
-                            dpc_end: rdp_data.dpc_end,
-                        });
-
-                    // Update cartridge data
-                    let debug = n64.get_debug_info();
-                    let cart_data = egui_ui::CartridgeData {
-                        system_name: "N64".to_string(),
-                        crc32: 0, // N64 ROM CRC requires specific algorithm; not computed yet
-                        rom_size: (debug.rom_size_mb * 1024.0 * 1024.0) as usize,
-                        nes_mapper: None,
-                        nes_submapper: None,
-                        nes_mapper_name: None,
-                        nes_mirroring: None,
-                        nes_timing: None,
-                        nes_prg_size: None,
-                        nes_chr_size: None,
-                        nes_header_mapper: None,
-                        nes_header_submapper: None,
-                        nes_header_mirroring: None,
-                        nes_db_mapper_override: false,
-                        nes_db_mirroring_override: false,
-                        nes_board_name: None,
-                        snes_has_smc_header: None,
-                        snes_mapping_mode: None,
-                        snes_chip_type: None,
-                    };
-                    egui_app.tab_manager.update_cartridge_data(cart_data);
-                }
-                _ => {
-                    // Other systems don't have tile viewers yet
-                }
-            }
-
-            // Update mount point information for Mounts tab
-            let mount_points = session.sys.mount_points();
-            let mount_info: Vec<egui_ui::MountInfo> = mount_points
-                .into_iter()
-                .map(|mp| {
-                    let mounted_file = session.runtime.current_mounts.get(&mp.id).cloned();
-                    egui_ui::MountInfo {
-                        id: mp.id,
-                        name: mp.name,
-                        extensions: mp.extensions,
-                        required: mp.required,
-                        mounted_file,
-                    }
-                })
-                .collect();
-            egui_app.tab_manager.update_mount_info(mount_info);
+            let address = egui_app.tab_manager.memory_view_address;
+            let snapshot = Snapshot::of(&session, address);
+            egui_app.tab_manager.show_snapshot(snapshot);
         }
 
         // Update menu bar system loaded state before rendering UI
@@ -2792,21 +2018,13 @@ fn main() {
                     match SystemType::from_name(&system_name) {
                         Some(system) => {
                             session.start_system(system, &settings);
-                            egui_app.tab_manager.clear_debug_state();
                             let message = match system {
                                 SystemType::C64 => {
                                     "New C64: mount the KERNAL, BASIC and character ROM".to_string()
                                 }
                                 _ => format!("Created new {} system", system.name()),
                             };
-                            configure_system_ui(
-                                &mut egui_app,
-                                &session.sys,
-                                system.name(),
-                                &mut session.loaded,
-                                &message,
-                                &session.runtime,
-                            );
+                            show_new_machine(&mut egui_app, &session, message);
                         }
                         None => egui_app
                             .status_bar
@@ -2979,7 +2197,7 @@ fn main() {
                                 .status_bar
                                 .set_message("Cartridge ejected".to_string());
                             egui_app.tab_manager.add_log(format!("Ejected {}", mp.name));
-                            update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
+                            update_tab_mount_info(&mut egui_app, &session);
                         }
                     }
                 }
@@ -3286,15 +2504,7 @@ fn main() {
                         eprintln!("Warning: Failed to save settings: {}", e);
                     }
                     egui_app.update_recent_files(settings.get_recent_files().to_vec());
-                    egui_app.tab_manager.clear_debug_state();
-                    configure_system_ui(
-                        &mut egui_app,
-                        &session.sys,
-                        session.sys.display_name(),
-                        &mut session.loaded,
-                        &message,
-                        &session.runtime,
-                    );
+                    show_new_machine(&mut egui_app, &session, message);
                 }
                 Err(e) => egui_app.status_bar.set_error(e),
             }
@@ -3303,15 +2513,7 @@ fn main() {
         if let Some(path) = project_to_open {
             match session.open_project(&path, &settings) {
                 Ok(opened) => {
-                    egui_app.tab_manager.clear_debug_state();
-                    configure_system_ui(
-                        &mut egui_app,
-                        &session.sys,
-                        session.sys.display_name(),
-                        &mut session.loaded,
-                        "",
-                        &session.runtime,
-                    );
+                    show_new_machine(&mut egui_app, &session, String::new());
                     let display = opened.display.as_ref();
                     if let Some(display) = display.filter(|_| !egui_backend.is_window_enlarged()) {
                         egui_backend.set_size(display.window_width, display.window_height);
@@ -3358,11 +2560,7 @@ fn main() {
                                     egui_app.tab_manager.add_log(line);
                                 }
                                 egui_app.status_bar.set_message(message);
-                                update_tab_mount_info(
-                                    &mut egui_app,
-                                    &session.sys,
-                                    &session.runtime,
-                                );
+                                update_tab_mount_info(&mut egui_app, &session);
                             }
                             Err(e) => egui_app.status_bar.set_error(e),
                         }
@@ -3379,7 +2577,7 @@ fn main() {
                             .tab_manager
                             .add_log(format!("Ejected {}", mount_id));
                         // Update mount_info so welcome screen shows ready state
-                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
+                        update_tab_mount_info(&mut egui_app, &session);
                     }
                 }
                 PropertyAction::CreateDisk(request) => {
@@ -3408,7 +2606,7 @@ fn main() {
                         egui_app
                             .status_bar
                             .set_message("Restarted with the new settings".to_string());
-                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
+                        update_tab_mount_info(&mut egui_app, &session);
                     }
                 }
                 PropertyAction::PressFreeze => {
@@ -3555,7 +2753,7 @@ fn main() {
                         egui_app
                             .tab_manager
                             .add_log(format!("Mounted {name} to {mount_id}"));
-                        update_tab_mount_info(&mut egui_app, &session.sys, &session.runtime);
+                        update_tab_mount_info(&mut egui_app, &session);
                     }
                     Err(e) => egui_app.status_bar.set_error(e),
                 },
