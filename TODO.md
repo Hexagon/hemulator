@@ -140,7 +140,6 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 
 ### Low
 - [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`
-- [ ] **Stray byte after an overlong line**: MARIA can draw one byte of a line it had no time to finish in the next one. — `crates/systems/atari7800/src/maria.rs`
 - [ ] **Inspector tabs**: palettes and display lists, as for the other systems. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
 
 ## PC Engine
