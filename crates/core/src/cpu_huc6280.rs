@@ -12,6 +12,7 @@
 //!
 //! See `docs/src/references/huc6280.md` for a reference of the chip.
 
+use crate::data_watch::{impl_watched, Watched};
 use serde::{Deserialize, Serialize};
 
 /// What the processor is connected to. Addresses are physical, with 21 bits.
@@ -39,6 +40,46 @@ pub trait BusHuc6280 {
 
     /// Run at 7.16 MHz, or at a quarter of that
     fn set_high_speed(&mut self, high: bool);
+
+    /// An instruction reads or writes data at the logical `address`. The access
+    /// itself is a call of its own. Only for breakpoints: see
+    /// [`crate::data_watch`].
+    #[inline(always)]
+    fn on_access(&self, _address: u16, _is_write: bool) {}
+}
+
+impl<B: BusHuc6280 + ?Sized> BusHuc6280 for Watched<'_, B> {
+    fn read(&mut self, address: u32) -> u8 {
+        self.memory.read(address)
+    }
+
+    fn write(&mut self, address: u32, val: u8) {
+        self.memory.write(address, val);
+    }
+
+    fn idle(&mut self) {
+        self.memory.idle();
+    }
+
+    fn write_video(&mut self, port: u8, val: u8) {
+        self.memory.write_video(port, val);
+    }
+
+    fn peek(&self, address: u32) -> u8 {
+        self.memory.peek(address)
+    }
+
+    fn interrupts(&self) -> u8 {
+        self.memory.interrupts()
+    }
+
+    fn set_high_speed(&mut self, high: bool) {
+        self.memory.set_high_speed(high);
+    }
+
+    fn on_access(&self, address: u16, is_write: bool) {
+        self.compare(address as u32, 1, 0xFFFF, is_write);
+    }
 }
 
 /// Bits of the interrupt lines, as in the registers of the interrupt controller
@@ -99,6 +140,8 @@ pub struct CpuHuc6280<B: BusHuc6280> {
     pub regs: Registers,
     pub bus: B,
 }
+
+impl_watched!(CpuHuc6280<BusHuc6280>, dyn BusHuc6280 + '_, bus, [regs]);
 
 /// What a read-modify-write instruction does
 #[derive(Clone, Copy)]
@@ -172,6 +215,12 @@ impl<B: BusHuc6280> CpuHuc6280<B> {
 
     #[inline]
     fn read(&mut self, address: u16) -> u8 {
+        self.bus.on_access(address, false);
+        self.read_bus(address)
+    }
+
+    #[inline]
+    fn read_bus(&mut self, address: u16) -> u8 {
         let val = self.bus.read(self.physical(address));
         self.sample_interrupts();
         val
@@ -179,6 +228,7 @@ impl<B: BusHuc6280> CpuHuc6280<B> {
 
     #[inline]
     fn write(&mut self, address: u16, val: u8) {
+        self.bus.on_access(address, true);
         self.bus.write(self.physical(address), val);
         self.sample_interrupts();
     }
@@ -202,7 +252,7 @@ impl<B: BusHuc6280> CpuHuc6280<B> {
 
     #[inline]
     fn fetch(&mut self) -> u8 {
-        let val = self.read(self.regs.pc);
+        let val = self.read_bus(self.regs.pc);
         self.regs.pc = self.regs.pc.wrapping_add(1);
         val
     }

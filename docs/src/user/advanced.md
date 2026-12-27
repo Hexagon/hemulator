@@ -58,7 +58,7 @@ hemu --write-breakpoint 0x0200 --trace-instructions --trace-dump-file trace.txt 
 **Trace features**:
 - Circular buffer keeps last N executed instructions
 - Breakpoints stop the machine before the instruction at the address, and trigger the trace dump. All systems but Nintendo DS have them. On the PC the address is linear, such as `0x7C00` for the boot sector. The N64 and the PC run slower while a breakpoint is set, since they go one instruction at a time
-- `--read-breakpoint` and `--write-breakpoint` stop the machine after the instruction that read or wrote the address. They follow the main CPU, with the addresses that the program uses, but not DMA or other processors. On Game & Watch the addresses are those of the memory tab. The N64, the PC and the PC Engine accept them, but do not stop yet
+- `--read-breakpoint` and `--write-breakpoint` stop the machine after the instruction that read or wrote the address. They follow the main CPU, with the addresses that the program uses, but not DMA or other processors. On Game & Watch the addresses are those of the memory tab. On the PC the addresses are linear. The N64 accepts them, but does not stop yet
 - Minimal performance overhead when enabled
 - Cross-system support (NES, GB, SMS, SNES, N64, Atari 2600, CHIP-8)
 

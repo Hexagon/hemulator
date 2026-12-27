@@ -1,7 +1,8 @@
 //! Picture, sound and keyboard of the whole computer
 
 use crate::{PcSystem, SoundCardType};
-use emu_core::breakpoint_check::check_breakpoint;
+use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
+use emu_core::breakpoints::Breakpoint;
 use emu_core::cpu_8086::CpuModel;
 use emu_core::cpu_8086::Memory8086;
 use emu_core::sound_check::assert_tone;
@@ -141,6 +142,8 @@ fn stops_at_breakpoints() {
     ];
     let stop = PcSystem::breakpoint_manager_mut;
     check_breakpoint(|| boot(&program), stop, 0x7C08, 5).unwrap();
+    check_data_breakpoint(|| boot(&program), stop, Breakpoint::new_read(0x600), 5).unwrap();
+    check_data_breakpoint(|| boot(&program), stop, Breakpoint::new_write(0x601), 5).unwrap();
 
     let mut system = boot(&program);
     system.add_breakpoint(0x7C08);

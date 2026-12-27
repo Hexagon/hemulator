@@ -295,7 +295,7 @@ impl PcEngineSystem {
         if self.instruction_tracer.is_enabled() {
             self.trace_instruction();
         }
-        self.cpu.step();
+        emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
     }
 }
 

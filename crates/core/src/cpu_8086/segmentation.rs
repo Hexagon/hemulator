@@ -183,9 +183,10 @@ impl<M: Memory8086> Cpu8086<M> {
         }
         let is_paged = self.cr0_high & paging::CR0_PG != 0;
         let mut value = 0;
+        let is_watched = self.is_data_watched();
         for i in 0..size {
             let at = self.linear(idx, self.offset_add(offset, i));
-            if self.debug_regs[7] & 0xFF != 0 {
+            if is_watched {
                 self.check_data_breakpoints(at, false);
             }
             let byte = if is_paged {
@@ -217,9 +218,10 @@ impl<M: Memory8086> Cpu8086<M> {
                 return;
             }
         }
+        let is_watched = self.is_data_watched();
         for i in 0..size {
             let at = self.linear(idx, self.offset_add(offset, i));
-            if self.debug_regs[7] & 0xFF != 0 {
+            if is_watched {
                 self.check_data_breakpoints(at, true);
             }
             let byte = (value >> (8 * i)) as u8;

@@ -294,7 +294,7 @@ Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; h
 ## Debugger
 
 ### Low
-- [ ] **Read and write breakpoints on the N64, PC and PC Engine**: they can be set, but nothing looks at them. The other systems use `watched_call!`. — `crates/core/src/data_watch.rs`, `crates/core/src/cpu_8086.rs`, `crates/core/src/cpu_huc6280.rs`, `crates/core/src/cpu_vr4300/`
+- [ ] **Read and write breakpoints on the N64**: they can be set, but nothing looks at them. The other systems use `watched_call!`. — `crates/core/src/data_watch.rs`, `crates/core/src/cpu_vr4300/`
 - [ ] **Nintendo DS**: no breakpoints and no Debug tab. — `crates/systems/nds/`
 - [ ] **Recompiler and breakpoints**: the N64 and the PC run one instruction at a time while any breakpoint is set. Blocks without a breakpoint could still run at full speed. — `crates/systems/n64/src/lib.rs`, `crates/systems/pc/src/lib.rs`
 

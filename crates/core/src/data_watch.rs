@@ -20,7 +20,8 @@
 //! instruction that used the data.
 //!
 //! The PS1 differs, since its CPU has a cache that takes too long to lend: see
-//! [`CpuR3000A::watching`](crate::cpu_mips_r3000a::CpuR3000A::watching).
+//! [`CpuR3000A::watching`](crate::cpu_mips_r3000a::CpuR3000A::watching). So does the
+//! PC: see [`Cpu8086::watch`](crate::cpu_8086::Cpu8086::watch).
 
 use crate::breakpoints::{Breakpoint, BreakpointManager, BreakpointType};
 use std::cell::RefCell;

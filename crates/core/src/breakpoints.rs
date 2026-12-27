@@ -56,7 +56,7 @@ impl Breakpoint {
 }
 
 /// Breakpoint manager
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct BreakpointManager {
     /// Set of active breakpoints
     breakpoints: HashSet<Breakpoint>,
