@@ -183,6 +183,13 @@ pub trait Ps2AuxDevice: Send {
     fn read(&mut self) -> Option<u8>;
     /// Reset the device to power-on state
     fn reset(&mut self);
+
+    // What the user does with a pointing device
+    /// Movement, dy positive towards the user
+    fn motion(&mut self, _dx: i32, _dy: i32) {}
+    fn buttons(&mut self, _left: bool, _right: bool, _middle: bool) {}
+    /// Steps of the wheel, positive towards the user
+    fn wheel(&mut self, _steps: i32) {}
 }
 
 /// Pending multi-byte keyboard command
@@ -582,6 +589,15 @@ impl Kbc8042 {
         self.aux = Some(device);
     }
 
+    /// Remove the device from the auxiliary port
+    pub fn detach_aux(&mut self) {
+        self.aux = None;
+    }
+
+    pub fn aux_mut(&mut self) -> Option<&mut (dyn Ps2AuxDevice + 'static)> {
+        self.aux.as_deref_mut()
+    }
+
     /// Whether an auxiliary device is attached
     pub fn has_aux(&self) -> bool {
         self.aux.is_some()
@@ -731,6 +747,8 @@ impl Kbc8042 {
             }
             PendingCommand::WriteAux => {
                 self.timeout = false;
+                // As with the keyboard, this turns the interface on again.
+                self.ram[0] &= !CMD_AUX_DISABLE;
                 match self.aux.as_mut() {
                     Some(aux) => aux.write(value),
                     None => {
@@ -1062,6 +1080,21 @@ mod tests {
         fn reset(&mut self) {
             self.0.clear();
         }
+    }
+
+    #[test]
+    fn a_command_turns_the_aux_port_on() {
+        let mut kbc = Kbc8042::new();
+        kbc.attach_aux(Box::new(crate::ps2_mouse::Ps2Mouse::new()));
+        kbc.write_command(0xA7);
+        kbc.write_command(0xD4);
+        kbc.write_data(0xFF);
+        let answers = std::array::from_fn(|_| {
+            kbc.advance(10_000_000);
+            kbc.refill();
+            read_byte(&mut kbc)
+        });
+        assert_eq!(answers, [Some(0xFA), Some(0xAA), Some(0x00)]);
     }
 
     #[test]

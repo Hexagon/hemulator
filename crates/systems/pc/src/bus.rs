@@ -20,6 +20,7 @@ use crate::serial::SerialPort;
 use crate::shared_folder::{SharedFolder, SyncReport};
 use crate::sound_bank;
 use crate::xms::XmsDriver;
+use emu_core::ata::bus_master::{self, BusMaster, DmaMemory};
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
@@ -35,6 +36,7 @@ use emu_core::modem::{Modem, ModemModel};
 use emu_core::optical::Disc;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
+use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
@@ -69,6 +71,16 @@ impl HardDisks<'_> {
     fn range(lba: u32, length: usize) -> std::ops::Range<usize> {
         let start = lba as usize * ata::SECTOR;
         start..start + length
+    }
+}
+
+impl DmaMemory for PcBus {
+    fn dma_read(&mut self, address: u32) -> u8 {
+        self.read(address)
+    }
+
+    fn dma_write(&mut self, address: u32, v: u8) {
+        self.write(address, v);
     }
 }
 
@@ -179,6 +191,38 @@ impl emu_core::options::OptionValue for SoundCardType {
         match self {
             Self::None => "None",
             Self::SoundBlaster16 => "Sound Blaster 16",
+        }
+        .into()
+    }
+
+    fn value(self) -> String {
+        format!("{self:?}")
+    }
+}
+
+/// How the mouse is connected
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MouseType {
+    /// Microsoft serial mouse on COM1
+    #[default]
+    Serial,
+    /// On the PS/2 port of the keyboard controller, with a wheel
+    Ps2,
+}
+
+impl MouseType {
+    pub const ALL: [Self; 2] = [Self::Serial, Self::Ps2];
+}
+
+impl emu_core::options::OptionValue for MouseType {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::Serial => "Serial (COM1)",
+            Self::Ps2 => "PS/2",
         }
         .into()
     }
@@ -355,6 +399,8 @@ pub struct PcBus {
     /// IDE channels of the AT: the hard disk on the first (ports 1F0-1F7 and
     /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15)
     ata: [AtaChannel; 2],
+    /// Their DMA, which the machine types with PCI have
+    ide_dma: [BusMaster; 2],
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
     /// Accesses to its ports that the processor has not waited for yet
@@ -506,6 +552,7 @@ impl PcBus {
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
             ata: Default::default(),
+            ide_dma: Default::default(),
             sound: None,
             sound_accesses: 0,
             game_port: GamePort::default(),
@@ -544,8 +591,7 @@ impl PcBus {
 
         bus.ata[1].set_cdrom(0);
 
-        // A Microsoft serial mouse on COM1, as Windows 3.1 setup expects
-        bus.serial[0].attach_mouse(SerialMouseModel::Microsoft);
+        bus.set_mouse_type(MouseType::Serial);
 
         bus
     }
@@ -616,8 +662,13 @@ impl PcBus {
     /// Give the machine a PCI bus with its devices, or none
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
-        let devices = || crate::pci::devices(self.video_adapter_type, card);
+        let has_dma = self.hardware.ide_dma;
+        let devices = || crate::pci::devices(self.video_adapter_type, card, has_dma);
         self.pci = present.then(devices);
+        for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
+            channel.set_dma(has_dma);
+            *dma = BusMaster::set_up();
+        }
         self.pci_configured();
         self.level_triggered = [0; 2];
     }
@@ -887,6 +938,7 @@ impl PcBus {
             };
             channel.advance(ns, &mut disk);
         }
+        self.run_ide_dma();
         if let Some(card) = &mut self.voodoo {
             card.advance(ns);
         }
@@ -952,6 +1004,25 @@ impl PcBus {
     }
 
     /// Connect another modem to COM2, or none
+    /// Connect a mouse in place of the one that is there
+    pub fn set_mouse_type(&mut self, mouse: MouseType) {
+        self.kbc.detach_aux();
+        self.serial[0].detach();
+        match mouse {
+            // Windows 3.1 Setup expects this one.
+            MouseType::Serial => self.serial[0].attach_mouse(SerialMouseModel::Microsoft),
+            MouseType::Ps2 => self.kbc.attach_aux(Box::new(Ps2Mouse::new())),
+        }
+    }
+
+    pub fn mouse_type(&self) -> MouseType {
+        if self.kbc.has_aux() {
+            MouseType::Ps2
+        } else {
+            MouseType::Serial
+        }
+    }
+
     pub fn set_modem(&mut self, modem: ModemType) {
         self.modem = modem;
         let modem = modem
@@ -1661,6 +1732,35 @@ impl PcBus {
         }
     }
 
+    /// The DMA of an IDE channel and its register at a port
+    fn ide_dma_port(&self, port: u16) -> Option<(usize, u16)> {
+        if !self.hardware.ide_dma {
+            return None;
+        }
+        let (first, _) = crate::pci::ide_dma(self.pci.as_ref()?)?;
+        let register = port.checked_sub(first)?;
+        let channel = (register / bus_master::PORTS) as usize;
+        (channel < self.ide_dma.len()).then_some((channel, register % bus_master::PORTS))
+    }
+
+    /// Move the data of the IDE drives that is ready for DMA
+    fn run_ide_dma(&mut self) {
+        if !self.hardware.ide_dma {
+            return;
+        }
+        let may_use_memory = || crate::pci::ide_dma(self.pci.as_ref()?).map(|(_, may)| may);
+        if self.ide_dma.iter().any(|dma| dma.is_active()) && may_use_memory() != Some(true) {
+            return;
+        }
+        let mut channels = std::mem::take(&mut self.ata);
+        let mut controllers = std::mem::take(&mut self.ide_dma);
+        for (dma, channel) in controllers.iter_mut().zip(&mut channels) {
+            dma.run(channel, self);
+        }
+        self.ata = channels;
+        self.ide_dma = controllers;
+    }
+
     /// The IDE channel if `port` is its 16-bit data port
     fn ata_data_port(&mut self, port: u16) -> Option<&mut AtaChannel> {
         match self.ata_port(port) {
@@ -1793,6 +1893,9 @@ impl PcBus {
             self.update_irq_lines();
             return v;
         }
+        if let Some((channel, register)) = self.ide_dma_port(port) {
+            return self.ide_dma[channel].read(register);
+        }
         if let Some((channel, register)) = self.ata_port(port) {
             let channel = &mut self.ata[channel];
             let v = match register {
@@ -1905,6 +2008,12 @@ impl PcBus {
             } else {
                 self.vga.io_write(port, val);
             }
+            return;
+        }
+        if let Some((channel, register)) = self.ide_dma_port(port) {
+            self.ide_dma[channel].write(register, val);
+            self.run_ide_dma();
+            self.update_irq_lines();
             return;
         }
         if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {

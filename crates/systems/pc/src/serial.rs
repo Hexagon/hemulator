@@ -118,6 +118,11 @@ impl SerialPort {
         self.device = SerialAttachment::Mouse(mouse);
     }
 
+    /// Take out what is in this port
+    pub fn detach(&mut self) {
+        self.device = SerialAttachment::None;
+    }
+
     pub fn mouse_mut(&mut self) -> Option<&mut SerialMouse> {
         match &mut self.device {
             SerialAttachment::Mouse(m) => Some(m),

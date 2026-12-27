@@ -71,6 +71,7 @@ pub mod pit_8254;
 pub mod pixel_aspect;
 pub mod ppi_8255;
 pub mod ppu;
+pub mod ps2_mouse;
 pub mod renderer;
 pub mod rtc_mc146818;
 pub mod rtc_rp5c01;

@@ -22,7 +22,7 @@ The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, seri
 | 8042 keyboard controller and keyboard | [`Kbc8042`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/kbc_8042.rs) | 60h, 64h | ✅ Scan code sets 1, 2 and 3, with or without translation |
 | MC146818A clock with CMOS RAM | [`Mc146818`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_mc146818.rs) | 70h-71h | ✅ 128 registers |
 | 82077AA floppy controller | [`Fdc82077`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/fdc_82077.rs) | 3F0h-3F5h, 3F7h | ✅ But sectors always have 512 bytes, and times are fixed values |
-| ATA channel with hard disks and ATAPI CD-ROM drives | [`AtaChannel`, `Cdrom`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/mod.rs) | 1F0h-1F7h and 3F6h, 170h-177h and 376h | ✅ PIO commands. No DMA, and times are fixed values |
+| ATA channel with hard disks and ATAPI CD-ROM drives | [`AtaChannel`, `Cdrom`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/mod.rs) | 1F0h-1F7h and 3F6h, 170h-177h and 376h | ✅ PIO commands, and DMA with [`BusMaster`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/bus_master.rs). Times are fixed values |
 | 8255 parallel ports | [`Ppi8255`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ppi_8255.rs) | Not in the PC; SC-3000 and MSX | ✅ Modes 0, 1 and 2 |
 | RP5C01 clock | [`Rp5c01`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_rp5c01.rs) | Not in the PC; MSX2 | ✅ With the output pin for the alarm and the pulses of 16 Hz and 1 Hz |
 
@@ -48,7 +48,7 @@ Characters take as long as the divisor and the format say, with a clock of 1.843
 
 ## 8042
 
-Status, the command byte, and the commands that programs use, with the A20 line and the CPU reset among them. The keyboard answers all its commands, sends keys in the set that the program has chosen (set 2 at first), and knows in set 3 which keys repeat and which report that they are released. With translation on, as the BIOS leaves it, the controller turns set 2 into set 1. A device on the second port implements `Ps2AuxDevice`; the PC does not connect one.
+Status, the command byte, and the commands that programs use, with the A20 line and the CPU reset among them. The keyboard answers all its commands, sends keys in the set that the program has chosen (set 2 at first), and knows in set 3 which keys repeat and which report that they are released. With translation on, as the BIOS leaves it, the controller turns set 2 into set 1. A device on the second port implements `Ps2AuxDevice`. That is `emu_core::ps2_mouse`, a mouse with three buttons and a wheel, on the machine types with PCI when it is chosen.
 
 ## MC146818A
 
@@ -62,7 +62,7 @@ A read or write that reaches the last sector before the DMA controller has count
 
 ## ATA and ATAPI
 
-A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has two hard disks on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
+A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. With a `BusMaster`, which is the DMA controller of a PCI chipset, both kinds of drive move their data to and from the memory without the CPU, along a table that software makes. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has two hard disks on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
 
 ## 8255
 

@@ -114,7 +114,7 @@ pub struct PcCpu {
 }
 
 /// Extended BIOS data area: 1 KB below 640 KB
-const EBDA_SEGMENT: u16 = 0x9FC0;
+pub(crate) const EBDA_SEGMENT: u16 = 0x9FC0;
 /// Where [`PcCpu::set_drive_table`] puts its tables of 16 bytes in it
 const DRIVE_TABLES: u16 = 0x60;
 
@@ -248,6 +248,17 @@ impl PcCpu {
     /// Check if the CPU is halted (e.g., waiting for keyboard input in INT 16h)
     pub fn is_halted(&self) -> bool {
         self.cpu.is_halted()
+    }
+
+    /// The time stamp counter of the Pentium
+    pub fn time_stamp(&self) -> u64 {
+        self.cpu.time_stamp()
+    }
+
+    /// Bring the counter in step with the clock of the machine. The time of BIOS
+    /// services, faults and slow devices is not in it by itself.
+    pub fn set_time_stamp(&mut self, cycles: u64) {
+        self.cpu.set_time_stamp(cycles);
     }
 
     /// Let time pass in which the CPU executes nothing
@@ -556,6 +567,11 @@ impl PcCpu {
                 self.cpu.ax = (self.cpu.ax & 0xFFFF_00FF) | (action as u32) << 8;
                 60
             }
+            crate::bios_mouse::TRAP_MOUSE_IRQ if crate::bios_mouse::is_irq_handler(ip) => {
+                self.cpu.ip = ip.wrapping_add(2) as u32;
+                self.bios_mouse_irq();
+                60
+            }
             TRAP_RTC_IRQ if (IRQ8_HANDLER..IRQ8_HANDLER + 0x10).contains(&ip) => {
                 self.cpu.ip = ip.wrapping_add(2) as u32;
                 // Reading register C acknowledges the RTC interrupt
@@ -746,6 +762,9 @@ impl PcCpu {
                 self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
             }
             self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
+            if self.cpu.memory.hardware().modern_bios {
+                self.set_interrupt_vector(0x74, BIOS_SEG, crate::bios_mouse::IRQ12_HANDLER);
+            }
         }
         // Data pointers rather than code
         self.set_interrupt_vector(0x1D, 0, 0);
@@ -915,7 +934,8 @@ impl PcCpu {
         // Bit 12: Game port
         // Bit 1: Math coprocessor
         let equipment_word: u16 = 0b0101_0100_0010_0001 // LPT1, game port, COM1+2, Floppy, CGA
-            | (self.cpu.has_fpu() as u16) << 1;
+            | (self.cpu.has_fpu() as u16) << 1
+            | self.pointing_device_flag();
         self.mem_write(0x410, (equipment_word & 0xFF) as u8);
         self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
 
@@ -1048,6 +1068,7 @@ impl PcCpu {
         for offset in 2..1024 {
             self.mem_write(ebda_base + offset, 0x00);
         }
+        self.start_mouse();
     }
 
     /// Resume after a CPU reset according to the CMOS shutdown code
@@ -2227,15 +2248,16 @@ impl PcCpu {
             equipment_flags |= 0b0000_0000_0000_0010;
         }
 
-        // Bits 2-3: 64K+ on a PC/XT. From the AT on, bit 2 stays clear: the
-        // mouse is on COM1, and the mouse driver of Windows 95 Setup looks no
-        // further once this bit promises a PS/2 mouse.
+        // Bits 2-3: 64K+ on a PC/XT. From the AT on, bit 2 is for a PS/2 mouse. It
+        // stays clear with a mouse on COM1: the mouse driver of Windows 95 Setup
+        // looks no further once this bit promises a PS/2 mouse.
         if matches!(
             self.cpu.model(),
             CpuModel::Intel8086 | CpuModel::Intel8088 | CpuModel::Intel80186 | CpuModel::Intel80188
         ) {
             equipment_flags |= 0b0000_0000_0000_1100;
         }
+        equipment_flags |= self.pointing_device_flag();
 
         // Bits 4-5: Initial video mode
         let video_mode_bits = match video_type {
@@ -3853,6 +3875,7 @@ impl PcCpu {
             0x88 => self.int15h_get_extended_memory_size(),
             0xC0 => self.int15h_get_system_configuration(),
             0xC1 => self.int15h_get_extended_bios_data_area(),
+            0xC2 if self.cpu.memory.kbc.has_aux() => self.mouse_bios(),
             0xC2 => self.int15h_pointing_device(),
             0xD8 => self.int15h_eisa_functions(),
             0xE8 => {
@@ -4317,7 +4340,7 @@ impl PcCpu {
     }
 
     /// INT 15h, AH=C2h - Pointing Device (PS/2 Mouse) Functions
-    /// Provides access to PS/2 mouse operations
+    /// without such a mouse, see [`crate::bios_mouse`]
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_pointing_device(&mut self) -> u32 {
         // AL = subfunction

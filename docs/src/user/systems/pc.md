@@ -79,7 +79,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the machine type, processor, memory, video adapter, 3D card, sound card, modem, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Machine Type
 
@@ -89,7 +89,7 @@ The machine type is the motherboard. It decides which parts fit, which chips the
 |---|---|---|---|---|
 | **XT** | 8086 to 80188 | up to 640 KB | CGA to VGA | No clock: DOS asks for the date and time. No CD-ROM drive or Sound Blaster 16 |
 | **AT** | 80286, 80386 | 512 KB to 16 MB | CGA to VGA | Clock, IDE controller |
-| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off |
+| **486 with PCI** | 486 models | 1 to 64 MB | EGA to SVGA | PCI bus for the SVGA adapter and 3D cards, starts from CDs, can turn itself off, DMA for the disks, PS/2 mouse |
 | **Pentium with PCI** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | As the 486 |
 | **Unrestricted** | All | All | All | Every part fits everywhere, also where no real PC had it |
 
@@ -181,9 +181,9 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
-- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). Click the picture to capture it, and press Ctrl+F10 to release it
+- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The machine types with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
-- **Serial ports**: COM1 with the mouse, and COM2 for the modem
+- **Serial ports**: COM1 with the serial mouse, and COM2 for the modem
 
 ## Project Files
 
@@ -218,6 +218,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
+| `mouse` | `Serial` | `Serial`, `Ps2` |
 | `internet_safe_mode` | `on` | `on`, `off` |
 | `internet_https_helper` | `on` | `on`, `off` |
 | `internet_small_pictures` | `on` | `on`, `off` |
@@ -232,8 +233,8 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: no network adapter, only the modem. Its provider has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
-- **Disks**: the IDE controller has no DMA. New hard disks can have up to 2 GB
-- **Ports**: no parallel port, light pen or PS/2 mouse
+- **Disks**: new hard disks can have up to 2 GB
+- **Ports**: no parallel port or light pen
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause

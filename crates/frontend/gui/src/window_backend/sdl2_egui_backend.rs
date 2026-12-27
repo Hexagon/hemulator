@@ -402,6 +402,8 @@ pub struct Sdl2EguiBackend {
     mouse_captured: bool,
     /// Relative motion collected since the last `take_mouse_motion`
     mouse_motion: (i32, i32),
+    /// Steps of the wheel since the last `take_mouse_wheel`, positive towards the user
+    mouse_wheel: i32,
     /// Left, right, middle button state while captured
     mouse_buttons: [bool; 3],
     /// Set when the user released the capture (Ctrl+F10 or focus loss)
@@ -566,6 +568,7 @@ impl Sdl2EguiBackend {
             keyboard_focus_lost: false,
             mouse_captured: false,
             mouse_motion: (0, 0),
+            mouse_wheel: 0,
             mouse_buttons: [false; 3],
             mouse_release_requested: false,
             game_controllers,
@@ -913,7 +916,11 @@ impl Sdl2EguiBackend {
                 }
                 true
             }
-            Event::MouseWheel { .. } => true,
+            Event::MouseWheel { y, direction, .. } => {
+                let is_flipped = *direction == sdl2::mouse::MouseWheelDirection::Flipped;
+                self.mouse_wheel += if is_flipped { *y } else { -y };
+                true
+            }
             // Ctrl+F10 releases the mouse (and is not passed to the guest)
             Event::KeyDown {
                 scancode: Some(Scancode::F10),
@@ -945,6 +952,7 @@ impl Sdl2EguiBackend {
         self.sdl_context.mouse().set_relative_mouse_mode(captured);
         self.mouse_captured = captured;
         self.mouse_motion = (0, 0);
+        self.mouse_wheel = 0;
         self.mouse_buttons = [false; 3];
     }
 
@@ -955,6 +963,11 @@ impl Sdl2EguiBackend {
     /// Relative mouse motion (dx, dy in window pixels) since the last call
     pub fn take_mouse_motion(&mut self) -> (i32, i32) {
         std::mem::take(&mut self.mouse_motion)
+    }
+
+    /// Steps of the wheel since the last call, positive towards the user
+    pub fn take_mouse_wheel(&mut self) -> i32 {
+        std::mem::take(&mut self.mouse_wheel)
     }
 
     /// Left, right and middle button state of the captured mouse
