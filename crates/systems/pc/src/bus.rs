@@ -890,9 +890,10 @@ impl PcBus {
         self.video_adapter_type
     }
 
-    /// Get the number of floppy drives installed
+    /// Number of floppy drives. A: and B: are there with or without a disk,
+    /// also for the controller and the setup in the CMOS memory.
     pub fn floppy_count(&self) -> u8 {
-        self.has_floppy(0) as u8 + self.has_floppy(1) as u8
+        2
     }
 
     /// Propagate device interrupt outputs to the PIC inputs
@@ -1906,6 +1907,12 @@ impl PcBus {
             *flag = false;
         }
         changed
+    }
+
+    /// Whether BIOS drive `drive` is on the floppy disk controller, with or
+    /// without a disk in it. The image of a boot floppy on a CD is not.
+    pub fn is_floppy_drive(&self, drive: u8) -> bool {
+        self.floppy_slot(drive).is_some() && (drive != 0 || self.cd_floppy.is_none())
     }
 
     pub fn has_floppy(&self, drive: u8) -> bool {

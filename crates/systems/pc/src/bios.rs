@@ -35,6 +35,9 @@ pub const SLAVE_EOI_HANDLER: u16 = 0x1850;
 /// A lone IRET and RETF used by the shutdown-code resume paths
 pub const IRET_INSTRUCTION: u16 = 0x1860;
 pub const RETF_INSTRUCTION: u16 = 0x1861;
+/// A second service stub for INT 13h, for when the motor of the floppy drive
+/// has been turned on, see `PcCpu::show_floppy_motor`
+pub const MOTOR_ON_STUB: u16 = 0x1864;
 /// Coprocessor error (IRQ 13)
 pub const IRQ13_HANDLER: u16 = 0x1870;
 /// Reset entry: checks the CMOS shutdown code before POST
@@ -163,6 +166,8 @@ fn write_hle_code(bios: &mut [u8]) {
     }
     bios[IRET_INSTRUCTION as usize] = 0xCF;
     bios[RETF_INSTRUCTION as usize] = 0xCB;
+    let stub = MOTOR_ON_STUB as usize;
+    bios[stub..stub + 3].copy_from_slice(&[HLE_TRAP_OPCODE, 0x13, 0xCF]);
     // Port program runner for services called from virtual-8086 mode
     let runner = crate::bios_io::RUNNER_OFFSET as usize;
     bios[runner..runner + crate::bios_io::RUNNER.len()].copy_from_slice(crate::bios_io::RUNNER);
