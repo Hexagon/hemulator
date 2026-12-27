@@ -186,9 +186,9 @@ impl Keyboard {
         self.bytes.clear();
     }
 
-    /// Check if ESC was pressed (for boot abort)
-    pub fn has_esc(&self) -> bool {
-        self.bytes.contains(&SCANCODE_ESC)
+    /// Whether the key with this scan code was pressed, for the POST screen
+    pub fn has(&self, scancode: u8) -> bool {
+        self.bytes.contains(&scancode)
     }
 }
 
@@ -409,7 +409,7 @@ mod tests {
         }
         assert_eq!(count, KEYBOARD_QUEUE_SIZE);
         kb.push(SCANCODE_ESC);
-        assert!(kb.has_esc());
+        assert!(kb.has(SCANCODE_ESC));
         kb.clear();
         assert!(!kb.has_data());
     }

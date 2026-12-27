@@ -188,10 +188,10 @@ mod boot_priority {
     /// Boot priority options
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
     pub enum BootPriority {
-        /// Boot from floppy first, then hard drive
+        /// Boot from floppy first, then hard drive, then the CD-ROM
         #[default]
         FloppyFirst,
-        /// Boot from hard drive first, then floppy
+        /// Boot from hard drive first, then floppy, then the CD-ROM
         HardDriveFirst,
         /// Boot from floppy only
         FloppyOnly,
@@ -217,8 +217,8 @@ mod boot_priority {
 
         fn label(self) -> String {
             match self {
-                Self::FloppyFirst => "Floppy, then hard disk",
-                Self::HardDriveFirst => "Hard disk, then floppy",
+                Self::FloppyFirst => "Floppy, then hard disk, then CD",
+                Self::HardDriveFirst => "Hard disk, then floppy, then CD",
                 Self::FloppyOnly => "Floppy only",
                 Self::HardDriveOnly => "Hard disk only",
                 Self::CdFirst => "CD, then floppy, then hard disk",
@@ -648,8 +648,14 @@ pub fn write_post_screen_to_vram(
     // Instructions at bottom
     let help_attr = 0x0B; // Bright cyan on black
     write_line(20, 2, "Mount disks: View > Mount Points", help_attr);
-    write_line(21, 2, "Press ESC to abort boot countdown", help_attr);
+    write_line(21, 2, "Press ESC to stop the countdown", help_attr);
     write_line(22, 2, "Save the machine: File > Save Project", help_attr);
+    write_line(
+        23,
+        2,
+        "Boot priority: View > Machine > Start from",
+        help_attr,
+    );
 
     // Bottom line (white on blue)
     write_line(24, 0, &" ".repeat(80), header_attr);
@@ -659,6 +665,15 @@ pub fn write_post_screen_to_vram(
         "No bootable disk found. The PC starts when you mount one.",
         header_attr,
     );
+}
+
+/// Tell on the POST screen that the user has stopped the countdown
+pub fn show_post_screen_stopped(vram: &mut [u8]) {
+    const LINE: usize = 0x18000 + 18 * 80 * 2;
+    let line = format!("{:^80}", "Stopped. Press Enter to start the PC");
+    for (cell, ch) in vram[LINE..].chunks_mut(2).zip(line.bytes()) {
+        cell.copy_from_slice(&[ch, 0x0E]); // Yellow on black
+    }
 }
 
 /// Update the boot countdown on the POST screen
@@ -769,22 +784,12 @@ pub fn update_post_screen_mounts(
     write_line(14, 18, boot_text, 0x0E);
 
     // Update bottom message based on disk availability
-    let header_attr = 0x1F;
-    if bootable {
-        write_line(
-            24,
-            2,
-            "Bootable drive detected - See countdown above  ",
-            header_attr,
-        );
+    let text = if bootable {
+        "Bootable drive detected"
     } else {
-        write_line(
-            24,
-            2,
-            "No bootable disk found. The PC starts when you mount one.",
-            header_attr,
-        );
-    }
+        "No bootable disk found. The PC starts when you mount one."
+    };
+    write_line(24, 2, &format!("{text:<78}"), 0x1F);
 }
 
 /// The BIOS of an unrestricted machine

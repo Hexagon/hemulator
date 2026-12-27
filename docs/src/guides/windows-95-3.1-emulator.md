@@ -55,7 +55,7 @@ Would you rather write the project file by hand? See [Project Files](../user/sys
 
 ## Install Windows 95
 
-Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**. If your CD is bootable, you need no boot floppy: choose a **Start from** with the CD first in **View → Machine**. Many Windows 95 CDs are not bootable; the start screen tells you. The PC starts from the CD again when Setup restarts it: choose the hard disk under **Start from** then, and press **Apply and restart**. Do not do it while Setup runs, because the PC restarts at once.
+Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. With an ATAPI driver and `MSCDEX` on the floppy it can also run from the CD, which you mount under **CD-ROM Drive**. If your CD is bootable, you need no boot floppy: a PC with a new hard disk starts from the CD, and from the hard disk when Setup has made that bootable. Many Windows 95 CDs are not bootable; the start screen tells you.
 
 1. **Check drive D:**. It should be the folder that `WIN95` is in. If you did not choose it in the New PC guide, press **Folder...** next to **Hard Drive D:** under **View → Mount Points**.
 2. **Check the boot floppy.** Its `CONFIG.SYS` should load `HIMEM.SYS`. Leave out `EMM386.EXE` and CD-ROM drivers.

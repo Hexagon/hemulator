@@ -275,7 +275,7 @@ All machines from the 80286 have an IDE controller with the hard disk and an ATA
 
 An XT uses its hard disks through the BIOS and has no CD-ROM drive.
 
-To start the PC from a bootable CD, which takes a motherboard with PCI or a generic PC, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
+The PC can start from a bootable CD if it has a motherboard with PCI or is a generic PC. The start screen shows whether the disc is bootable. A PC with a new hard disk, or one that cannot start, starts from the CD by itself, and from the hard disk when an operating system is installed there. To start from the CD anyway, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. Press Esc on the start screen to stop the countdown, and Enter to go on. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
 
 The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
 

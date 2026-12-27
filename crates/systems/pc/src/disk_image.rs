@@ -19,7 +19,8 @@
 //! (FAT size formula, cluster-size table, BPB layout); Phoenix "BIOS
 //! Enhanced Disk Drive Specification" 1.1 (LBA-assisted translation).
 
-use emu_core::fat::{format_fat, format_fat32, Bpb, Bpb32};
+use emu_core::disk_storage::DiskStorage;
+use emu_core::fat::{format_fat, format_fat32, has_no_system, Bpb, Bpb32};
 use emu_core::floppy::DiskFilesystem;
 
 /// Bytes per sector on every PC disk this module makes
@@ -181,6 +182,23 @@ pub(crate) fn hard_disk_with_root(
 ) -> Result<(Vec<u8>, usize), DiskImageError> {
     let disk = hard_disk(size_mb, Format::Fat16 { root_entries }, volume_serial)?;
     Ok((disk.into_image(), HD_SPT as usize * SECTOR))
+}
+
+/// Whether a hard disk is as [`new_hard_disk`] made it, or only has files on it:
+/// all it can do is to say that no operating system is installed.
+pub fn is_without_system(disk: &impl DiskStorage) -> bool {
+    /// The same in every version of [`MBR_CODE`], up to its first variable
+    const MBR_START: std::ops::Range<usize> = 0..32;
+    let Some(mbr) = disk.first_sector() else {
+        return false;
+    };
+    let active = mbr[0x1BE..0x1FE].chunks(16).find(|entry| entry[0] == 0x80);
+    let (Some(entry), true) = (active, mbr[MBR_START] == MBR_CODE[MBR_START]) else {
+        return false;
+    };
+    let start = u32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
+    let mut boot_sector = [0; SECTOR];
+    disk.read_at(start as u64 * SECTOR as u64, &mut boot_sector) && has_no_system(&boot_sector)
 }
 
 fn write_mbr(sector: &mut [u8], kind: u8, start: u32, sectors: u32, heads: u32, spt: u32) {
