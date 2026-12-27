@@ -241,7 +241,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the machine type **Pentium with ACPI**
-- **Windows 95 on Pentium with ACPI**: drive C: runs in MS-DOS compatibility mode, which is slower. Use **Pentium with PCI** for Windows 95 ([#1173](https://github.com/Hexagon/hemulator/issues/1173))
+- **Windows 95 moved to Pentium with ACPI**: Windows 95 is older than the chipset of this type. If it was installed with another type, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the type you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98, 2000 and XP** have not been tested
 - **Timing** is not cycle-accurate
 

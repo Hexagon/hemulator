@@ -450,6 +450,7 @@ When adding PC features:
 - **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`
 - **PCI IRQ Routing Table Specification** 1.0 (Microsoft), **Standard BIOS 32-bit Service Directory Proposal** 0.4 (Phoenix) and **System Management BIOS Reference Specification** 2.1 (DMTF): `bios_tables.rs`
 - **BIOS Enhanced Disk Drive Specification** 1.1 and 3.0 (Phoenix): INT 13h from 41h
+- **Microsoft Knowledge Base [Q151911](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM)**, MS-DOS Compatibility Mode Problems with PCI IDE Controllers: why Windows 95 loses its disk driver when an installation moves to the type Pentium with ACPI. `MSHDC.INF` of OSR2 has no PIIX4 (8086h:7111h), so `PCI.VXD` gives the secondary channel no ports unless the user turns it on. The identity and class code of the function are those of the data sheet, so there is nothing to change here (#1173)
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)
