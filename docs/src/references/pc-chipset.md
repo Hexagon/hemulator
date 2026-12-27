@@ -60,7 +60,7 @@ Time and date in BCD or binary, 12 or 24 hours, alarm, and interrupts that are p
 
 ## 82077AA
 
-Data goes through DMA or through the FIFO. The implemented commands are read, write, read track, verify, scan, format, read ID, seek, recalibrate, sense interrupt and drive status, specify, configure, version, dump registers, lock and perpendicular mode. Commands finish after a short, fixed delay, not after the time of a real drive.
+Data goes through DMA or through the FIFO. The implemented commands are read, write, read track, verify, scan, format, read ID, seek, recalibrate, sense interrupt and drive status, specify, configure, version, dump registers, lock and perpendicular mode. Commands finish after a short, fixed delay, not after the time of a real drive. In a drive without a disk, commands that read or write never finish, because the chip counts turns of the disk to know when to give up: software has to time out and reset it.
 
 A read or write that reaches the last sector before the DMA controller has counted down ends with the error "end of cylinder", as on the chip. A disk can only be read at its own data rate. Images have no place for the mark of deleted data, so the PC remembers it until the disk is removed.
 
