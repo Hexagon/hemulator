@@ -10,7 +10,7 @@ use crate::archive;
 use crate::hemu_project::absolute;
 use crate::rom_detect::{
     detect_rom_type_with_extension, is_pc_engine_disc, is_pc_engine_sector, is_ps1_bios_file,
-    is_saturn_disc, pc_disk_mount_target, SystemType,
+    is_saturn_disc, pc_disk_mount_target, SystemType, UnsupportedRomError,
 };
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
@@ -98,13 +98,8 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     let system = match request.system {
         Some(system) => system,
         None => {
-            let extension = path.extension().and_then(|e| e.to_str());
-            let is_cue = extension.is_some_and(|e| e.eq_ignore_ascii_case("cue"));
-            if let Some(system) = system_of_cue(&data, &path).filter(|_| is_cue) {
-                return load_game(system, &data, &path, request, settings).map_err(|e| failed(&e));
-            }
             let current = request.current.as_ref().map(|(sys, _)| sys.system_type());
-            detect_rom_type_with_extension(&data, extension, current).map_err(|e| failed(&e))?
+            system_of(&data, &path, current).map_err(|e| failed(&e))?
         }
     };
     match system {
@@ -113,6 +108,21 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
         _ => load_game(system, &data, &path, request, settings),
     }
     .map_err(|e| failed(&e))
+}
+
+/// The system that a game is for. `current` decides when it can be for several.
+pub fn system_of(
+    data: &[u8],
+    path: &Path,
+    current: Option<SystemType>,
+) -> Result<SystemType, UnsupportedRomError> {
+    let extension = path.extension().and_then(|e| e.to_str());
+    if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
+        if let Some(system) = system_of_cue(data, path) {
+            return Ok(system);
+        }
+    }
+    detect_rom_type_with_extension(data, extension, current)
 }
 
 /// The system that the disc of a CUE sheet is for, if its sectors tell

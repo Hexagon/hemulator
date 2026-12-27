@@ -4,8 +4,10 @@ use super::archive_dialog::ArchiveDialog;
 use super::command_palette::CommandPalette;
 use super::dock_layout::{DockLayout, InspectorTabViewer, MainTabViewer};
 use super::input_dialog::InputDialog;
+use super::library_tab::LibraryTab;
 use super::machine_view::{MachineId, MachineView};
 use super::menu_bar::MenuBar;
+use super::new_machine_dialog::NewMachineDialog;
 use super::new_pc_dialog::NewPcDialog;
 use super::package_dialog::PackageDialog;
 use super::property_pane::PropertyPane;
@@ -30,8 +32,10 @@ pub struct EguiApp {
     pub property_pane: PropertyPane,
     pub status_bar: StatusBarWidget,
     pub dock_layout: DockLayout,
+    pub library_tab: LibraryTab,
     settings_tab: SettingsTab,
     pub input_dialog: InputDialog,
+    pub new_machine_dialog: NewMachineDialog,
     pub new_pc_dialog: NewPcDialog,
     pub archive_dialog: ArchiveDialog,
     pub package_dialog: PackageDialog,
@@ -59,8 +63,10 @@ impl EguiApp {
             property_pane: PropertyPane::new(),
             status_bar: StatusBarWidget::new(),
             dock_layout: DockLayout::new(),
+            library_tab: LibraryTab::default(),
             settings_tab: SettingsTab::default(),
             input_dialog: InputDialog::default(),
+            new_machine_dialog: NewMachineDialog::default(),
             new_pc_dialog: NewPcDialog::default(),
             archive_dialog: ArchiveDialog::default(),
             package_dialog: PackageDialog::default(),
@@ -148,10 +154,10 @@ impl EguiApp {
 
     /// Machines whose tabs have been closed since the last call. They are gone from the
     /// window.
-    pub fn take_closed(&mut self) -> Vec<MachineId> {
+    pub fn take_closed(&mut self) -> Vec<MachineView> {
         let closed = std::mem::take(&mut self.closed);
-        self.machines.retain(|view| !closed.contains(&view.id));
-        closed
+        let is_closed = |view: &mut MachineView| closed.contains(&view.id);
+        self.machines.extract_if(.., is_closed).collect()
     }
 
     /// Whether the user has asked for an empty tab since the last call
@@ -194,6 +200,7 @@ impl EguiApp {
     /// Update recent files list for the menu
     pub fn update_recent_files(&mut self, recent_files: Vec<String>) {
         self.tab_manager.recent_files.clone_from(&recent_files);
+        self.library_tab.set_recent(&recent_files);
         self.menu_bar.set_recent_files(recent_files);
     }
 
@@ -256,6 +263,10 @@ impl EguiApp {
             if let Some(command) = self.command_palette.show(ctx, &items) {
                 self.menu_bar.run(command);
             }
+        }
+
+        if let Some(command) = self.new_machine_dialog.show(ctx) {
+            self.menu_bar.run(command);
         }
 
         ctx.root_ui(|ui| {
@@ -343,6 +354,7 @@ impl EguiApp {
                     }
                     let mut viewer = MainTabViewer {
                         tab_manager: &mut self.tab_manager,
+                        library_tab: &mut self.library_tab,
                         settings_tab: &mut self.settings_tab,
                         menu_bar: &self.menu_bar,
                         property_pane: &mut self.property_pane,

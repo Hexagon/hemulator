@@ -1,6 +1,7 @@
 //! Tabs in the middle of the window and in the panel at the bottom
 
 use super::inspector_tabs::{get_tabs_for_system, render_inspector_tab, InspectorTab};
+use super::library_tab::LibraryTab;
 use super::machine_view::{MachineId, MachineView};
 use super::menu_bar::MenuBar;
 use super::property_pane::PropertyPane;
@@ -147,6 +148,7 @@ impl<'a> TabViewer for InspectorTabViewer<'a> {
 /// Tabs in the middle of the window: the picture, and what is opened beside it
 pub struct MainTabViewer<'a> {
     pub tab_manager: &'a mut TabManager,
+    pub library_tab: &'a mut LibraryTab,
     pub settings_tab: &'a mut SettingsTab,
     pub menu_bar: &'a MenuBar,
     pub property_pane: &'a mut PropertyPane,
@@ -170,6 +172,7 @@ impl TabViewer for MainTabViewer<'_> {
     fn id(&mut self, tab: &mut Self::Tab) -> egui::Id {
         match tab {
             Tab::Machine(id) => egui::Id::unique(("machine", *id)),
+            Tab::Library => egui::Id::unique("library"),
             Tab::Settings => egui::Id::unique("settings"),
             Tab::About => egui::Id::unique("about"),
         }
@@ -181,6 +184,7 @@ impl TabViewer for MainTabViewer<'_> {
                 let view = self.machine(*id);
                 view.map(|view| view.tab_title()).unwrap_or_default().into()
             }
+            Tab::Library => format!("{}  Library", icons::BOOKS).into(),
             Tab::Settings => format!("{}  Settings", icons::GEAR).into(),
             Tab::About => format!("{}  About", icons::INFO).into(),
         }
@@ -194,6 +198,12 @@ impl TabViewer for MainTabViewer<'_> {
                 };
                 view.visible = true;
                 self.tab_manager.picture(ui, view, self.scaling_mode);
+            }
+            Tab::Library => {
+                let command = self.library_tab.ui(ui);
+                if command.is_some() {
+                    self.tab_manager.pending_menu_action = command;
+                }
             }
             Tab::Settings => {
                 let pane = &mut *self.property_pane;

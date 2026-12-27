@@ -59,8 +59,8 @@ impl Shared {
     }
 }
 
-/// The screen of the emulated system
-#[derive(Default)]
+/// The screen of the emulated system. A clone shows the same.
+#[derive(Default, Clone)]
 pub struct Screen {
     shared: Arc<Mutex<Shared>>,
     frame: Option<Arc<Frame>>,
@@ -125,6 +125,11 @@ impl Screen {
             self.pixel_aspect
         };
         (frame[0] / frame[1] * pixel) as f32
+    }
+
+    /// Width of a pixel of the frame divided by its height
+    pub fn pixel_aspect(&self) -> f64 {
+        self.pixel_aspect
     }
 
     /// Why the picture or the filter cannot be drawn, once for each problem

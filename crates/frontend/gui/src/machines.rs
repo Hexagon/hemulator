@@ -2,12 +2,13 @@
 
 use crate::audio_out::{system_gain, AudioQueue};
 use crate::egui_ui::{EguiApp, MachineId, MachineView, Tab};
+use crate::screen::Screen;
 use crate::snapshot;
 use egui_dock::DockState;
 use emu_frontend::input::PadState;
 use emu_frontend::session::{SavedMachine, Stop};
 use emu_frontend::settings::Settings;
-use emu_frontend::{storage, EmulatorSystem, Runner, Session};
+use emu_frontend::{library, storage, EmulatorSystem, Runner, Session};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -117,6 +118,18 @@ impl Machine {
         }
         is_seen
     }
+}
+
+/// Keep the picture on the screen of a machine for the library.
+pub fn save_picture(app: &mut EguiApp, session: &Session, screen: &Screen) {
+    let (Some(frame), Some(game)) = (screen.frame(), session.main_file()) else {
+        return;
+    };
+    if let Err(e) = library::save_picture(&game, frame, screen.pixel_aspect()) {
+        app.tab_manager
+            .add_log(format!("The picture for the library was not saved: {e}"));
+    }
+    app.library_tab.forget_picture(Some(&game));
 }
 
 /// The tabs with machines, for the next time the program starts

@@ -4,41 +4,14 @@ use super::command_palette::{self, Item};
 use super::theme::icons;
 use crate::commands::{Command, Needs, COMMANDS};
 use crate::display_filter::DisplayFilter;
+use crate::rom_detect::SystemType;
 use crate::settings::{Panels, ScalingMode, SidePanel};
 use crate::shortcuts;
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, Ui};
 
-/// Systems of the New Project menu: name and description
-const SYSTEMS: [(&str, &str); 24] = [
-    ("NES", "Nintendo Entertainment System"),
-    ("Game Boy", "Game Boy / Game Boy Color"),
-    ("GBA", "Game Boy Advance"),
-    ("Atari 2600", "Atari 2600"),
-    ("Atari 5200", "Atari 5200 SuperSystem"),
-    ("Atari 7800", "Atari 7800 ProSystem"),
-    ("Atari 8-bit", "Atari 400/800, XL and XE home computers"),
-    ("SMS", "Sega Master System"),
-    ("Game Gear", "Sega Game Gear"),
-    ("Mega Drive", "Sega Mega Drive / Genesis"),
-    ("PC Engine", "PC Engine / TurboGrafx-16 and SuperGrafx"),
-    ("Saturn", "Sega Saturn"),
-    ("C64", "Commodore 64"),
-    ("ColecoVision", "ColecoVision"),
-    ("SG-1000", "Sega SG-1000"),
-    ("SC-3000", "Sega SC-3000 home computer"),
-    ("MSX", "MSX home computer"),
-    ("MSX2", "MSX2 home computer"),
-    ("CHIP-8", "CHIP-8 / Super-CHIP / XO-CHIP"),
-    (
-        "Game & Watch",
-        "Nintendo Game & Watch and other LCD handhelds (Sharp SM5xx)",
-    ),
-    ("SNES", "Super Nintendo Entertainment System"),
-    ("N64", "Nintendo 64"),
-    ("PS1", "Sony PlayStation"),
-    ("PC", "IBM PC/XT Compatible"),
-];
+/// Recent files in the menu
+const MENU_FILES: usize = 10;
 
 /// Speeds to choose from, in percent
 const SPEEDS: [i32; 5] = [25, 50, 100, 200, 400];
@@ -218,9 +191,14 @@ impl MenuBar {
             let command = Command::OpenRecentFile(path.clone());
             add(format!("Open Recent: {name}"), path, command);
         }
-        for (name, description) in SYSTEMS {
+        for system in SystemType::ALL {
+            let name = system.name();
             let command = Command::NewSystem(name.to_string());
-            add(format!("New Project: {name}"), description, command);
+            add(
+                format!("New Project: {name}"),
+                system.description(),
+                command,
+            );
         }
         for filter in DisplayFilter::ALL {
             let title = format!("Filter: {}", filter.name());
@@ -274,16 +252,20 @@ impl MenuBar {
 
                     // Two columns, so that the list fits in a small window
                     ui.columns_const(|columns: &mut [Ui; 2]| {
-                        for (i, (name, description)) in SYSTEMS.iter().enumerate() {
-                            let ui = &mut columns[i * 2 / SYSTEMS.len()];
-                            if ui.button(*name).on_hover_text(*description).clicked() {
+                        for (i, system) in SystemType::ALL.into_iter().enumerate() {
+                            let ui = &mut columns[i * 2 / SystemType::ALL.len()];
+                            let name = system.name();
+                            let button = ui.button(name);
+                            if button.on_hover_text(system.description()).clicked() {
                                 self.pending_action = Some(Command::NewSystem(name.to_string()));
                                 ui.close();
                             }
                         }
                     });
                 });
+                self.entry(ui, Command::NewMachine);
                 self.entry(ui, Command::NewPc);
+                self.entry(ui, Command::Library);
                 self.entry(ui, Command::NewTab);
                 self.entry(ui, Command::CloseMachine);
 
@@ -294,7 +276,7 @@ impl MenuBar {
                     if self.recent_files.is_empty() {
                         ui.label(egui::RichText::new("No recent files").weak());
                     } else {
-                        for file_path in &self.recent_files.clone() {
+                        for file_path in self.recent_files.clone().iter().take(MENU_FILES) {
                             // Extract filename from path
                             let display_name = std::path::Path::new(file_path)
                                 .file_name()

@@ -398,6 +398,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+M | Mute |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+, | Settings |
+| Ctrl+L | Library |
 | Ctrl+T | New tab |
 | Ctrl+Page Down, Ctrl+Page Up | Next machine, previous machine |
 | Tab (hold) | Run at 400% |

@@ -55,6 +55,16 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
                 "Load a saved .hemu project",
                 Command::OpenProject,
             ),
+            (
+                "Library",
+                "Your games and projects, with pictures",
+                Command::Library,
+            ),
+            (
+                "New Machine...",
+                "Choose a system, and see what it needs",
+                Command::NewMachine,
+            ),
         ] {
             let button = Button::new(RichText::new(text).size(16.0))
                 .shortcut_text(shortcuts::label(&command, None));
@@ -63,15 +73,9 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
             }
             ui.add_space(4.0);
         }
-        let button = Button::new(RichText::new("New PC...").size(16.0)).shortcut_text("");
-        let hover = "Set up a PC for DOS or Windows, with a hard disk";
-        if wide_button(ui, button).on_hover_text(hover).clicked() {
-            action = Some(Command::NewPc);
-        }
 
         ui.add_space(height * 0.03);
         if recent_files.is_empty() {
-            ui.label(RichText::new("File > New Project starts a system without a game").weak());
             return;
         }
         ui.label(RichText::new("Recent Files").strong());

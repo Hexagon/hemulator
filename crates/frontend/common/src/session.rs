@@ -437,8 +437,8 @@ impl Session {
         slots::load_state_from_slot(&mut self.sys, hash, &self.runtime, slot)
     }
 
-    /// Name of its project, game or disk. Empty without any.
-    pub fn title(&self) -> String {
+    /// Its project, game or disk
+    pub fn main_file(&self) -> Option<PathBuf> {
         let project = self.runtime.current_project_path.as_deref();
         let rank = |id: &str| {
             let disks = ["HardDrive", "FloppyA"].iter().position(|disk| *disk == id);
@@ -448,8 +448,15 @@ impl Session {
         let main = mounts
             .filter_map(|(id, file)| Some((rank(id)?, Path::new(file))))
             .min();
-        let file = project.or(main.map(|(_, file)| file));
-        let name = file.and_then(Path::file_stem).unwrap_or_default();
+        project
+            .or(main.map(|(_, file)| file))
+            .map(Path::to_path_buf)
+    }
+
+    /// Name of its project, game or disk. Empty without any.
+    pub fn title(&self) -> String {
+        let file = self.main_file().unwrap_or_default();
+        let name = file.file_stem().unwrap_or_default();
         name.to_string_lossy().into_owned()
     }
 

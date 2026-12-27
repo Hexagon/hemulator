@@ -349,6 +349,9 @@ impl InputConfig {
     }
 }
 
+/// The library shows all of them, and the menu the first ones.
+const MAX_RECENT_FILES: usize = 24;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Settings {
     // Input configuration supporting multiple players
@@ -360,7 +363,7 @@ pub struct Settings {
     #[serde(default = "default_window_height")]
     pub window_height: usize,
     #[serde(default)]
-    pub recent_files: Vec<String>, // List of recently opened ROM files (max 10)
+    pub recent_files: Vec<String>, // List of recently opened ROM files (max MAX_RECENT_FILES)
     #[serde(default)]
     pub display_filter: DisplayFilter,
     #[serde(default = "default_emulation_speed", skip_serializing)] // Runtime only, not saved
@@ -375,6 +378,9 @@ pub struct Settings {
     pub panels: Panels,
     #[serde(default)]
     pub side_panel: SidePanel,
+    /// Where to look for games
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub library_folders: Vec<String>,
     /// Open the machines of the last time at the start
     #[serde(default = "default_reopen_machines")]
     pub reopen_machines: bool,
@@ -439,6 +445,7 @@ impl Default for Settings {
             scaling_mode: ScalingMode::default(),
             panels: Panels::default(),
             side_panel: SidePanel::default(),
+            library_folders: Vec::new(),
             reopen_machines: default_reopen_machines(),
             square_pixels: false,
             fullscreen: false,
@@ -553,7 +560,6 @@ impl Settings {
     }
 
     /// Add a file to the recent files list
-    /// Keeps only the most recent 10 files
     pub fn add_recent_file(&mut self, file_path: String) {
         // Remove the file if it already exists (to move it to the front)
         self.recent_files.retain(|f| f != &file_path);
@@ -561,10 +567,7 @@ impl Settings {
         // Add to the front
         self.recent_files.insert(0, file_path);
 
-        // Keep only the most recent 10
-        if self.recent_files.len() > 10 {
-            self.recent_files.truncate(10);
-        }
+        self.recent_files.truncate(MAX_RECENT_FILES);
     }
 
     /// Get the list of recent files

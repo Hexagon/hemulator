@@ -44,11 +44,12 @@ const fn ctrl_shift(key: Key, command: Command) -> Shortcut {
     }
 }
 
-static SHORTCUTS: [Shortcut; 24] = [
+static SHORTCUTS: [Shortcut; 25] = [
     ctrl(Key::O, Command::OpenGame),
     ctrl_shift(Key::O, Command::OpenProject),
     ctrl(Key::S, Command::SaveProject),
     ctrl(Key::T, Command::NewTab),
+    ctrl(Key::L, Command::Library),
     ctrl(Key::PageDown, Command::NextMachine),
     ctrl(Key::PageUp, Command::PreviousMachine),
     ctrl(Key::R, Command::Reset),
