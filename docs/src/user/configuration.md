@@ -18,9 +18,10 @@ The Inspector provides several tabs with debugging information:
 - **Log**: Live message capture with level controls (error, warn, info, debug, trace)
 - **Debug**: CPU state, memory viewer, disassembly (3-panel comprehensive view)
 - **Memory**: Memory regions and hex dump viewer
+- **Cartridge** or **Mounts**: The files of the system
 
 **System-Specific Tabs** (automatically shown based on loaded ROM):
-- **NES**: Tiles, Palettes, Nametables
+- **NES**: Tiles, Palettes, Nametables, Sprite 0
 - **PC Engine**: Tiles, Sprites, Palettes
 - **PC**: BDA/EBDA (BIOS Data Area)
 - Additional tabs appear for other systems as appropriate

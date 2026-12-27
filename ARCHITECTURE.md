@@ -18,7 +18,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[Atari 800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari800/README.md)**: Atari 400/800, XL and XE implementation
 - **[Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md)**: Atari 7800 implementation
 - **[C64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/c64/README.md)**: Commodore 64 implementation
-- **[CHIP-8](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP / Mega-CHIP implementation
+- **[CHIP-8](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP implementation
 - **[SMS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sms/README.md)**: Sega Master System implementation
 - **[ColecoVision](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md)**: ColecoVision implementation
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
@@ -30,7 +30,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**: Nintendo 64 implementation
 - **[PS1](https://github.com/Hexagon/hemulator/blob/main/crates/systems/ps1/README.md)**: Sony PlayStation 1 implementation
 - **[PC Engine](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx implementation
-- **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: IBM PC/XT implementation
+- **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: PC implementation, from the XT to the Pentium MMX
 
 
 ## Overview
@@ -94,7 +94,8 @@ Hemulator implements several CPU architectures as generic components:
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
 | `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
-| `cpu_68000` | Motorola 68000 | Mega Drive | [68000](https://hemulator.56k.guru/references/68000/) |
+| `cpu_68000` | Motorola 68000 | Mega Drive, Saturn sound | [68000](https://hemulator.56k.guru/references/68000/) |
+| `cpu_sh2` | Hitachi SH-2 (SH7604) | Saturn | [SH-2](https://hemulator.56k.guru/references/sh2/) |
 | `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/) |
 | `cpu_mips_r3000a` | MIPS R3000A | PlayStation | [R3000A](https://hemulator.56k.guru/references/r3000a/) |
 | `cpu_vr4300` | NEC VR4300 / MIPS R4300i with TLB, caches and FPU; block engine and recompiler | Nintendo 64 | [VR4300](https://hemulator.56k.guru/references/mips-r4300i/) |
@@ -171,7 +172,7 @@ The debugger subsystem provides a unified interface for system introspection, de
 - `ExecutionTrace`: Instruction + post-execution CPU state
 
 **Instruction Tracer (`crates/core/src/instruction_tracer.rs`)**:
-- Circular buffer for execution history (default: 10 million instructions)
+- Circular buffer for execution history (default: 10,000 instructions)
 - Configurable at runtime (enable/disable, buffer size)
 - Dump to file with formatted output
 - Zero overhead when disabled
@@ -223,18 +224,23 @@ impl Debugger for MySystem {
 |--------|--------|------------------|
 | **NES** | ✅ Complete | Full memory map, comprehensive tests |
 | **Game Boy** | ✅ Complete | All memory without side effects, IME/HALT flags, bank registers |
+| **GBA** | ✅ Complete | ARM and Thumb disassembly, full memory map |
+| **Nintendo DS** | ✅ Complete | Both processors, each with its own breakpoints and trace |
 | **SNES** | ✅ Complete | M/X flag tracking for accurate disassembly, 24-bit addressing |
 | **Atari 2600** | ✅ Complete | TIA registers, 13-bit address space |
 | **Atari 5200, Atari 800** | ✅ Complete | Registers, all memory without side effects |
+| **Atari 7800** | ✅ Complete | 6502 state, memory map |
 | **C64** | ✅ Complete | Memory regions of the PLA, chip registers without side effects |
 | **Mega Drive** | ✅ Complete | 68000 with prefetch, memory of the Z80 and the VDP |
 | **Saturn** | ✅ Complete | Master SH-2 with its peripherals, memory of all chips |
+| **PC Engine** | ✅ Complete | HuC6280 state, memory map |
+| **PS1** | ✅ Complete | R3000A state, memory map |
 | **CHIP-8** | ✅ Complete | Variable memory size, all variants |
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |
 | **SG-1000** | ✅ Complete | Z80 full state |
 | **MSX** | ✅ Complete | Z80 full state, regions of the selected slots |
-| **Game & Watch** | ✅ Complete | Chip and LCD state |
+| **Game & Watch** | ✅ Complete | Chip and LCD state. No instruction trace |
 | **N64** | ✅ Complete | 32 GPRs, CP0 registers, MIPS disassembly |
 | **PC** | ✅ Complete | BDA/EBDA regions, segment addressing, mode-specific regions |
 
@@ -252,9 +258,10 @@ The debugger is exposed through the Inspector dock in the GUI:
     - Auto-scrolls with PC
 
 - **System-Specific Tabs**: Each system can add custom debug views
-  - NES: Tiles, Palettes, Nametables, OAM
-  - Game Boy: Tiles, Palettes, VRAM banks
-  - PC: BDA/EBDA inspector, video memory
+  - NES: Tiles, Palettes, Nametables, Sprite 0
+  - Game Boy: Tiles, Palettes, Tilemaps
+  - PC: BDA/EBDA
+  - `get_tabs_for_system` has the full list
 
 #### Command-Line Debug Tools
 
@@ -308,7 +315,7 @@ fn test_memory_regions() {
 
 #### Future Enhancements
 
-- **Watchpoints**: Break on memory read/write
+- **Data breakpoints on the N64**: the other systems stop when an address is read or written, see `data_watch.rs`
 - **Conditional Breakpoints**: Break on register values
 - **Trace Analysis**: Statistical analysis of execution traces
 - **Symbol Support**: Load symbol files for human-readable debugging
@@ -444,11 +451,7 @@ System (state management) → Renderer trait → implementations
 
 - **N64**: no renderer trait; the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
   
-- **PC**: `VideoAdapter` trait (text/graphics modes)
-  - `SoftwareCgaAdapter`: CGA text mode
-  - `CgaGraphicsAdapter`: CGA graphics modes
-  - `SoftwareEgaAdapter`: EGA modes
-  - `SoftwareVgaAdapter`: VGA modes
+- **PC**: no renderer trait; the adapters in `emu_core` (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, and the 3D cards in `voodoo`) draw line by line as the beam moves
   
 ## Data Flow
 
@@ -573,10 +576,11 @@ The GUI frontend (`crates/frontend/gui/`) provides a modern cross-platform inter
 │  │   │   └─ Memory (generic memory viewer)                   │
 │  │   └─ System-Specific Tabs (dynamic):                      │
 │  │       ├─ NES: Tiles, Palettes, Nametables                 │
-│  │       ├─ GB: Tiles, Palettes                              │
+│  │       ├─ GB: Tiles, Palettes, Tilemaps                    │
 │  │       ├─ SMS: Tiles, Palettes                             │
 │  │       ├─ SNES: Tiles, Palettes, Layers                    │
-│  │       └─ PC: BDA/EBDA Inspector                           │
+│  │       ├─ PC: BDA/EBDA                                     │
+│  │       └─ and more: see get_tabs_for_system                │
 │  ├─ Property Pane (right, resizable, moveable)               │
 │  │   └─ Machine Metrics, Settings, Mounts, Save States       │
 │  └─ Status Bar (bottom, fixed)                               │
@@ -651,7 +655,6 @@ For user-facing controls and features, see the [User Manual](https://hemulator.5
 
 ## Future Architecture Improvements
 
-- **Pluggable Renderers**: Adopt renderer pattern for PPU-based systems (NES, GB, SNES)
 - **Audio Mixing**: Unified audio mixing architecture
 - **Network**: Link cable emulation, netplay support
 
