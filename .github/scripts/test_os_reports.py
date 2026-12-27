@@ -44,7 +44,7 @@ class OperatingSystems(unittest.TestCase):
         o.add(self.systems, 5, o.read_report(issue(name="example os 2")))
         self.assertEqual(list(self.systems[0]["types"]), ["IBM AT (80286)", "Generic (no limits)"])
         self.assertEqual(o.matrix(self.systems).splitlines()[-1],
-                         "| **Example OS 2** | – | ✅ | ? | ? | ? | ? | ? | 🟡 |")
+                         "| **Example OS 2** | – | ✅ | ? | ? | ? | ? | ? | ? | 🟡 |")
         with self.assertRaises(g.Invalid):
             o.add(self.systems, 5, o.read_report(issue()))
 

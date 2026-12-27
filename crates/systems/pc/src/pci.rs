@@ -5,6 +5,10 @@
 //! card are on the bus too. Those with ACPI have the 430TX and the PIIX4, which
 //! adds power management.
 //!
+//! The type with the 420ZX, for the 486, has the 82424ZX and the 82378ZB. That is an
+//! ISA bridge alone: the IDE channels are on the ISA bus, where no PCI function
+//! tells of them.
+//!
 //! The type with the 440FX has the 82441FX and the PIIX3, with the devices where
 //! open BIOSes such as SeaBIOS look for them.
 //!
@@ -20,6 +24,9 @@
 //! - Intel 82437VX (290553) and 82371SB PIIX3 (290550) data sheets
 //! - Intel 82441FX PMC (290549) data sheet
 //! - Intel 82439TX (290559) and 82371AB PIIX4 (290562) data sheets
+//! - Intel 82378ZB SIO (290571) data sheet
+//! - 86Box, `intel_4x0.c` and the ASUS PCI/I-486SP3G: registers of the 82424ZX after
+//!   a reset, and which slot has which interrupt line
 //! - Cirrus Logic, CL-GD5446 Technical Reference Manual, chapter 7
 
 use crate::bus::{PcBus, VideoAdapterType};
@@ -72,16 +79,30 @@ pub const COMMON_PLACES: Places = Places::new(7, 8, 0);
 /// for this chipset expect
 const PLACES_440FX: Places = Places::new(1, 2, 1);
 
+/// The slots of the 486 count down from device 6.
+const PLACES_420ZX: Places = Places {
+    isa_bridge: function_number(2, 0),
+    ide: function_number(2, 1),
+    power: function_number(2, 3),
+    display: function_number(6, 0),
+    accelerator: function_number(5, 0),
+    network: function_number(4, 0),
+    irq_slots: [6, 5, 4, 3],
+    first_line: 0,
+};
+
 pub fn places(hardware: &Hardware) -> &'static Places {
     if hardware.is_440fx {
         &PLACES_440FX
+    } else if hardware.is_420zx {
+        &PLACES_420ZX
     } else {
         &COMMON_PLACES
     }
 }
 
 /// First of the seven registers of the host bridge for shadow memory. They are
-/// the same in the 430 and 440 chipsets.
+/// the same in the 420, 430 and 440 chipsets.
 const SHADOW: u8 = 0x59;
 
 /// Where the BIOS maps the display memory
@@ -120,20 +141,32 @@ pub fn devices(
         class,
         revision: 0,
     };
+    // The 82378ZB is older than the classes: it has zero there.
+    let isa_class = if hardware.is_420zx { 0 } else { 0x06_0100 };
     // The machine types with ACPI have newer chips with the same registers.
     let (host_id, isa_id, ide_id) = if hardware.acpi {
         (0x7100, 0x7110, 0x7111)
     } else if hardware.is_440fx {
         (0x1237, 0x7000, 0x7010)
+    } else if hardware.is_420zx {
+        // No IDE
+        (0x0483, 0x0484, 0)
     } else {
         (0x7030, 0x7000, 0x7010)
     };
-    let mut host = Function::new(identity(INTEL, host_id, 0x06_0000));
+    let mut host = Function::new(Identity {
+        // The 82424TX has revision 0.
+        revision: hardware.is_420zx as u8,
+        ..identity(INTEL, host_id, 0x06_0000)
+    });
     host.set(0x04, &[0x06, 0x00, 0x00, 0x02]);
     // Shadow memory
     host.set_writable(SHADOW as usize, &[0xFF; 7]);
 
-    let mut isa = Function::new(identity(INTEL, isa_id, 0x06_0100)).multifunction();
+    let mut isa = Function::new(identity(INTEL, isa_id, isa_class));
+    if !hardware.is_420zx {
+        isa = isa.multifunction();
+    }
     isa.set(0x04, &[0x07, 0x00, 0x00, 0x02]);
     // The interrupt lines go nowhere
     isa.set(0x60, &[0x80; 4]);
@@ -159,11 +192,10 @@ pub fn devices(
     ide.set_writable(0x04, &[0x05]);
     ide.set_writable(0x40, &[0xFF; 4]);
 
-    let mut functions = vec![
-        (HOST_BRIDGE, host),
-        (places.isa_bridge, isa),
-        (places.ide, ide),
-    ];
+    let mut functions = vec![(HOST_BRIDGE, host), (places.isa_bridge, isa)];
+    if !hardware.is_420zx {
+        functions.push((places.ide, ide));
+    }
     if hardware.acpi {
         let mut power = Function::new(identity(INTEL, 0x7113, 0x06_8000));
         power.set(0x04, &[0x01, 0x00, 0x80, 0x02]);

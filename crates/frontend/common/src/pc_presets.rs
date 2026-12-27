@@ -56,7 +56,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "DOS gaming",
         hardware: "486DX2, 16 MB, VGA, Sound Blaster 16",
         machine: &[
-            ("machine_type", "Pci486"),
+            ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
@@ -75,7 +75,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "Windows 3.1",
         hardware: "486DX2, 16 MB, VGA, Sound Blaster 16, modem",
         machine: &[
-            ("machine_type", "Pci486"),
+            ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
@@ -94,7 +94,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         name: "Windows 95",
         hardware: "486DX2, 32 MB, SVGA, Sound Blaster 16, modem",
         machine: &[
-            ("machine_type", "Pci486"),
+            ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
             ("memory_kb", "32768"),
             ("video_mode", "SVGA"),
