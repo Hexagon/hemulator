@@ -264,8 +264,8 @@ impl PcSystem {
 
     /// Rebuild the machine with another CPU, memory size and video adapter, as
     /// when the owner of a real PC swaps parts and switches it on again. The
-    /// motherboard, a BIOS ROM, inserted media (with their unsaved changes), the sound card, the 3D
-    /// card, the modem and the boot priority are kept.
+    /// motherboard, a BIOS ROM, inserted media (with their unsaved changes), the
+    /// sound card, the 3D card, the modem and the boot priority are kept.
     pub fn reconfigure(&mut self, cpu_model: CpuModel, memory_kb: u32, video: VideoAdapterType) {
         self.rebuild(self.machine_type(), cpu_model, memory_kb, video);
     }

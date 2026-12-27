@@ -137,6 +137,8 @@ enum Next {
 pub struct Fdc82077 {
     dor: u8,
     data_rate: u8,
+    /// See [`Fdc82077::set_any_rate`]
+    any_rate: bool,
     phase: Phase,
     command: Vec<u8>,
     result: Vec<u8>,
@@ -182,6 +184,7 @@ impl Fdc82077 {
         let mut f = Self {
             dor: 0x0C,
             data_rate: 0,
+            any_rate: false,
             phase: Phase::Command,
             command: Vec::new(),
             result: Vec::new(),
@@ -557,10 +560,16 @@ impl Fdc82077 {
         }
     }
 
+    /// Read every disk, whatever rate is chosen: a card for the PC and XT has no
+    /// register for it, and gets its clock from the drive.
+    pub fn set_any_rate(&mut self, any: bool) {
+        self.any_rate = any;
+    }
+
     /// The controller can read the disk at the chosen data rate
     fn rate_fits(&self, geometry: FloppyGeometry) -> bool {
         let rate = Self::data_rate_for(geometry);
-        self.data_rate == rate || (self.data_rate, rate) == (1, 2)
+        self.any_rate || self.data_rate == rate || (self.data_rate, rate) == (1, 2)
     }
 
     /// Run a command that moves sectors, by DMA or through the FIFO
@@ -1159,6 +1168,11 @@ mod tests {
         cmd(&mut f, &[0x46, 0, 0, 0, 1, 2, 18, 0x1B, 0xFF]);
         run(&mut f, &mut h);
         assert_eq!(results(&mut f)[..3], [0x40, 0x01, 0]);
+        // A card without the register
+        f.set_any_rate(true);
+        cmd(&mut f, &[0x4A, 0x00]);
+        run(&mut f, &mut h);
+        assert_eq!(results(&mut f)[..2], [0, 0]);
     }
 
     #[test]

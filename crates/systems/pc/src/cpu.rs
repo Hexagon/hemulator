@@ -727,6 +727,12 @@ impl PcCpu {
             self.cpu.memory.pic.init_pc_at(0xB8, 0x9E);
         } else {
             self.cpu.memory.pic.init_pc_xt(0xBC);
+            // The keyboard runs, and DMA channel 0 refreshes the memory: read,
+            // with automatic start over after 64 KB
+            for (port, value) in [(0x61, 0x48), (0x0B, 0x58), (0x01, 0xFF), (0x01, 0xFF)] {
+                self.cpu.memory.io_write(port, value);
+            }
+            self.cpu.memory.io_write(0x0A, 0x00);
         }
 
         self.cpu.memory.init_cmos(self.cpu.has_fpu());

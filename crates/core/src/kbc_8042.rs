@@ -639,6 +639,13 @@ impl Kbc8042 {
         self.output
     }
 
+    /// Empty the output buffer without reading it, as a pulse on bit 7 of port 61h
+    /// does with the shift register of the XT
+    pub fn clear_data(&mut self) {
+        self.read_data();
+        self.output = 0;
+    }
+
     /// Peek the output buffer without clearing OBF
     pub fn peek_data(&self) -> u8 {
         self.output

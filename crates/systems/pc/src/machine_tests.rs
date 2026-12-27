@@ -111,6 +111,37 @@ fn the_xt_has_switches() {
     assert_eq!(bus.io_read(0x61), 0xB0);
 }
 
+/// What the self-test of a BIOS for the XT looks at
+#[test]
+fn the_xt_refreshes_memory_and_resets_the_keyboard() {
+    let mut sys = machine(MACHINES[0]);
+    let bus = sys.cpu.bus_mut();
+    for (port, value) in [(0x0B, 0x58), (0x01, 0xFF), (0x01, 0xFF), (0x0A, 0x00)] {
+        bus.io_write(port, value);
+    }
+    let count = |bus: &mut PcBus| {
+        bus.io_write(0x0C, 0);
+        u16::from_le_bytes([bus.io_read(0x01), bus.io_read(0x01)])
+    };
+    let before = count(bus);
+    let tick = |bus: &mut PcBus| bus.tick(47_727, 4_772_727);
+    tick(bus);
+    // 10 ms with 66 refreshes a millisecond
+    assert!((660..=666).contains(&before.wrapping_sub(count(bus))));
+
+    bus.io_write(0x61, 0xC8);
+    bus.io_write(0x61, 0x48);
+    assert_eq!(bus.io_read(0x60), 0);
+    bus.io_write(0x61, 0x08);
+    tick(bus);
+    tick(bus);
+    bus.io_write(0x61, 0x48);
+    tick(bus);
+    assert_eq!(bus.io_read(0x60), 0xAA);
+    bus.io_write(0x61, 0xC8);
+    assert_eq!(bus.io_read(0x60), 0);
+}
+
 #[test]
 fn the_bios_has_the_functions_of_the_machine() {
     use MachineType::*;
