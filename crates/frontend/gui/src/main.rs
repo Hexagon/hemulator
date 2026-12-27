@@ -2195,7 +2195,7 @@ impl CliArgs {
         eprintln!("                           with its files, and gets what the PC changes");
         eprintln!("  --create-blank-disk <path> <format>");
         eprintln!("                           Create a ready-to-use disk image: 360k, 720k,");
-        eprintln!("                           1.2m, 1.44m (FAT12) or 8m-2g (FAT16 hard disk,");
+        eprintln!("                           1.2m, 1.44m (FAT12) or 8m-127g (hard disk,");
         eprintln!("                           e.g. 504m); add -raw for an unformatted image");
         eprintln!();
         eprintln!("Logging Options:");
@@ -2244,7 +2244,8 @@ impl CliArgs {
         eprintln!();
         eprintln!("Disk formats:");
         eprintln!("  360k, 720k, 1.2m, 1.44m  Floppy disks, FAT12-formatted");
-        eprintln!("  8m ... 2g (e.g. 504m)    Hard disks: partitioned, FAT16, ready as C:");
+        eprintln!("  8m ... 127g (e.g. 504m)  Hard disks: partitioned, ready as C:. FAT16 up to");
+        eprintln!("                           2g, FAT32 above");
         eprintln!("  <format>-raw             Unformatted (all zeros), for FDISK/FORMAT");
         eprintln!();
         eprintln!("Examples:");
