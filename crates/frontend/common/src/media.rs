@@ -436,7 +436,7 @@ fn claim_files(sys: &EmulatorSystem, runtime_state: &mut RuntimeState) -> Vec<St
             let file = path.and_then(Path::file_name).unwrap_or_default();
             format!(
                 "Changes to {} are not saved: another machine uses {}",
-                point.name,
+                point.name.trim_end_matches(':'),
                 file.to_string_lossy()
             )
         })
