@@ -100,6 +100,12 @@ pub struct NesBus {
 /// sampled. Tuned against blargg's ppu_vbl_nmi tests.
 const ACCESS_PHASE_DOTS: u32 = 2;
 
+// SAFETY: What is shared in here is the mapper, between the bus and the callbacks of its
+// PPU. `connect_mapper` makes all of these references, no other code can set the
+// callbacks, and none of the references is given out. So they always go to another
+// thread together with the bus.
+unsafe impl Send for NesBus {}
+
 impl NesBus {
     pub fn new(ppu: Ppu) -> Self {
         Self {

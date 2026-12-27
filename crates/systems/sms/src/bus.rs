@@ -15,8 +15,6 @@ use crate::psg::SmsPsg;
 use crate::vdp::Vdp;
 use emu_core::cpu_z80::MemoryZ80;
 use emu_core::logging::{log, LogCategory, LogLevel};
-use std::cell::RefCell;
-use std::rc::Rc;
 
 // ---------------------------------------------------------------------------
 // Mapper type enum
@@ -290,13 +288,13 @@ pub struct SmsMemory {
     #[serde(with = "emu_core::serde_state::blob_inline")]
     ram: [u8; 0x2000],
 
-    // Shared VDP reference
+    // VDP, which has a state of its own
     #[serde(skip)]
-    vdp: Rc<RefCell<Vdp>>,
+    pub(crate) vdp: Vdp,
 
-    // Shared PSG reference
+    // PSG, which has a state of its own
     #[serde(skip)]
-    psg: Rc<RefCell<SmsPsg>>,
+    pub(crate) psg: SmsPsg,
 
     // --------------- Mapper --------------------------------------------------
     /// Active mapper type.
@@ -374,7 +372,7 @@ pub struct SmsMemory {
 
 impl SmsMemory {
     /// Create a new SMS memory bus.
-    pub fn new(rom: Vec<u8>, vdp: Rc<RefCell<Vdp>>, psg: Rc<RefCell<SmsPsg>>) -> Self {
+    pub fn new(rom: Vec<u8>, vdp: Vdp, psg: SmsPsg) -> Self {
         let mapper_type = detect_mapper(&rom);
         let num_banks = rom.len().div_ceil(0x4000).max(1);
         let num_8k_banks = rom.len().div_ceil(0x2000).max(1);
@@ -429,7 +427,7 @@ impl SmsMemory {
     }
 
     /// Create a new Game Gear memory bus.
-    pub fn new_game_gear(rom: Vec<u8>, vdp: Rc<RefCell<Vdp>>, psg: Rc<RefCell<SmsPsg>>) -> Self {
+    pub fn new_game_gear(rom: Vec<u8>, vdp: Vdp, psg: SmsPsg) -> Self {
         let mut bus = Self::new(rom, vdp, psg);
         bus.is_game_gear = true;
         bus
@@ -619,8 +617,8 @@ impl SmsMemory {
     pub fn restore(&mut self, mut state: SmsMemory) {
         state.rom = std::mem::take(&mut self.rom);
         state.bios = std::mem::take(&mut self.bios);
-        state.vdp = Rc::clone(&self.vdp);
-        state.psg = Rc::clone(&self.psg);
+        state.vdp = std::mem::take(&mut self.vdp);
+        state.psg = std::mem::take(&mut self.psg);
         *self = state;
     }
 
@@ -1079,18 +1077,18 @@ impl MemoryZ80 for SmsMemory {
             p if (0x40..=0x7F).contains(&p) => {
                 if p & 0x01 == 0 {
                     // Even port: V-counter
-                    self.vdp.borrow().read_vcounter()
+                    self.vdp.read_vcounter()
                 } else {
                     // Odd port: H-counter
-                    self.vdp.borrow().read_hcounter()
+                    self.vdp.read_hcounter()
                 }
             }
             // 0x80-0xBF: VDP ports (bit 0 determines data vs control)
             p if (0x80..=0xBF).contains(&p) => {
                 if p & 0x01 == 0 {
-                    self.vdp.borrow_mut().read_data()
+                    self.vdp.read_data()
                 } else {
-                    self.vdp.borrow_mut().read_status()
+                    self.vdp.read_status()
                 }
             }
             // 0xC0-0xFF: Controller ports
@@ -1113,7 +1111,7 @@ impl MemoryZ80 for SmsMemory {
             }
             _ => 0xFF,
         };
-        let value = match self.psg.borrow().fm_control() {
+        let value = match self.psg.fm_control() {
             // The unit and the controller ports pull the lines down together
             Some(control) if port == 0xF2 => value & control,
             _ => value,
@@ -1131,7 +1129,7 @@ impl MemoryZ80 for SmsMemory {
         let port = port as u8;
         match port {
             0x01..=0x05 if self.is_game_gear => self.link_port.write(port, val),
-            0x06 if self.is_game_gear => self.psg.borrow_mut().set_stereo(val),
+            0x06 if self.is_game_gear => self.psg.set_stereo(val),
             // The start button cannot be written
             0x00 if self.is_game_gear => {}
             // 0x00-0x3F: Memory/IO control registers
@@ -1148,25 +1146,23 @@ impl MemoryZ80 for SmsMemory {
                     self.io_control = val;
                     let (new_th_a, new_th_b) = Self::th_levels(val);
                     if (old_th_a && !new_th_a) || (old_th_b && !new_th_b) {
-                        self.vdp
-                            .borrow_mut()
-                            .latch_h_counter(self.cycle_in_scanline);
+                        self.vdp.latch_h_counter(self.cycle_in_scanline);
                     }
                 }
             }
             // 0x40-0x7F: PSG write
             p if (0x40..=0x7F).contains(&p) => {
-                self.psg.borrow_mut().write(val);
+                self.psg.write(val);
             }
             // 0x80-0xBF: VDP ports
             p if (0x80..=0xBF).contains(&p) => {
                 if p & 0x01 == 0 {
-                    self.vdp.borrow_mut().write_data(val);
+                    self.vdp.write_data(val);
                 } else {
-                    self.vdp.borrow_mut().write_control(val);
+                    self.vdp.write_control(val);
                 }
             }
-            0xF0..=0xF2 => self.psg.borrow_mut().write_fm(port, val),
+            0xF0..=0xF2 => self.psg.write_fm(port, val),
             _ => {}
         }
     }
@@ -1182,8 +1178,8 @@ mod tests {
     use crate::psg::SmsPsg;
 
     fn make_mem(rom: Vec<u8>) -> SmsMemory {
-        let vdp = Rc::new(RefCell::new(Vdp::new()));
-        let psg = Rc::new(RefCell::new(SmsPsg::new()));
+        let vdp = Vdp::new();
+        let psg = SmsPsg::new();
         SmsMemory::new(rom, vdp, psg)
     }
 

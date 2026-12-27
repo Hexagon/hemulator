@@ -1,7 +1,7 @@
 //! What a cartridge can add to how the PPU makes the background. MMC5 sits on the
 //! bus of the PPU and answers in place of its memory.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// The screens of nametable memory: the two of the console, and those of the
 /// cartridge
@@ -22,7 +22,7 @@ const ATTRIBUTES: usize = 0x3C0;
 /// Follows from the registers of the cartridge, so it is not in save states
 #[derive(Debug, Default)]
 pub struct Expansion {
-    pub chr_rom: Rc<[u8]>,
+    pub chr_rom: Arc<[u8]>,
     /// The patterns of the background when sprites are 8x16, if they have others
     pub background: Vec<u8>,
     /// Reads through $2007 see the patterns of the background

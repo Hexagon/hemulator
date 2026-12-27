@@ -13,8 +13,6 @@ use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::rc::Rc;
 use thiserror::Error;
 
 /// SMS emulator errors
@@ -48,10 +46,6 @@ pub struct SmsSystem {
     // CPU
     pub(crate) cpu: CpuZ80<SmsMemory>,
 
-    // Shared components
-    vdp: Rc<RefCell<Vdp>>,
-    psg: Rc<RefCell<SmsPsg>>,
-
     // Timing
     cycles: u64,
     total_cycles: u64,
@@ -82,22 +76,19 @@ const SAVE_STATE_VERSION: u32 = 2;
 impl SmsSystem {
     /// Create a new SMS system
     pub fn new() -> Self {
-        // Create shared components
-        let vdp = Rc::new(RefCell::new(Vdp::new()));
-        let psg = Rc::new(RefCell::new(SmsPsg::new()));
-        psg.borrow_mut().set_fm(true);
+        let vdp = Vdp::new();
+        let mut psg = SmsPsg::new();
+        psg.set_fm(true);
 
         // Create empty ROM
         let rom = vec![0; 0x8000];
-        let memory = SmsMemory::new(rom, Rc::clone(&vdp), Rc::clone(&psg));
+        let memory = SmsMemory::new(rom, vdp, psg);
 
         // Create CPU
         let cpu = CpuZ80::new(memory);
 
         Self {
             cpu,
-            vdp,
-            psg,
             cycles: 0,
             total_cycles: 0,
             timing_mode: emu_core::apu::TimingMode::Ntsc,
@@ -114,17 +105,15 @@ impl SmsSystem {
 
     /// Create a new Game Gear system
     pub fn new_game_gear() -> Self {
-        let vdp = Rc::new(RefCell::new(Vdp::new_game_gear()));
-        let psg = Rc::new(RefCell::new(SmsPsg::new_game_gear()));
+        let vdp = Vdp::new_game_gear();
+        let psg = SmsPsg::new_game_gear();
 
         let rom = vec![0; 0x8000];
-        let memory = SmsMemory::new_game_gear(rom, Rc::clone(&vdp), Rc::clone(&psg));
+        let memory = SmsMemory::new_game_gear(rom, vdp, psg);
         let cpu = CpuZ80::new(memory);
 
         Self {
             cpu,
-            vdp,
-            psg,
             cycles: 0,
             total_cycles: 0,
             timing_mode: emu_core::apu::TimingMode::Ntsc, // GG is always NTSC
@@ -249,7 +238,7 @@ impl System for SmsSystem {
             C::lle("Video", "VDP 315-5124/5246"),
             C::lle(
                 "Audio",
-                if self.psg.borrow().has_fm() {
+                if self.cpu.memory.psg.has_fm() {
                     "SN76489, YM2413"
                 } else {
                     "SN76489"
@@ -266,11 +255,11 @@ impl System for SmsSystem {
         self.cpu.reset();
         self.cpu.memory.power_on();
         {
-            let mut vdp = self.vdp.borrow_mut();
+            let vdp = &mut self.cpu.memory.vdp;
             vdp.set_pal(matches!(self.timing_mode, emu_core::apu::TimingMode::Pal));
             vdp.reset();
         }
-        self.psg.borrow_mut().reset();
+        self.cpu.memory.psg.reset();
         self.cycles = 0;
         self.nmi_pending = false;
         self.total_cycles = 0;
@@ -306,7 +295,7 @@ impl System for SmsSystem {
                 let nmi_cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.cycles += nmi_cycles as u64;
                 self.total_cycles += nmi_cycles as u64;
-                self.psg.borrow_mut().run(nmi_cycles);
+                self.cpu.memory.psg.run(nmi_cycles);
             }
 
             if !self.cpu.halted && self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
@@ -320,7 +309,7 @@ impl System for SmsSystem {
                 emu_core::watched_call!(self.breakpoint_manager, self.cpu.step()) as u64;
             self.cycles += cpu_cycles;
             self.total_cycles += cpu_cycles;
-            self.psg.borrow_mut().run(cpu_cycles as u32);
+            self.cpu.memory.psg.run(cpu_cycles as u32);
 
             // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
@@ -331,7 +320,7 @@ impl System for SmsSystem {
             }
 
             let scanline = (self.cycles / CYCLES_PER_LINE) % self.lines();
-            self.vdp.borrow_mut().set_scanline(scanline as u16);
+            self.cpu.memory.vdp.set_scanline(scanline as u16);
 
             // Update cycle-in-scanline on the bus so TH transitions can latch H-counter
             let cycle_in_scanline = (self.cycles % CYCLES_PER_LINE) as u32;
@@ -342,12 +331,12 @@ impl System for SmsSystem {
             // the VDP:  /INT = (frame_pending AND IE0) OR (line_pending AND IE1).
             // The ISR reads the status register to identify the interrupt type,
             // which clears ALL pending flags and de-asserts /INT.
-            if self.vdp.borrow().irq_line_active() {
+            if self.cpu.memory.vdp.irq_line_active() {
                 let irq_cycles =
                     emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
                 self.cycles += irq_cycles as u64;
                 self.total_cycles += irq_cycles as u64;
-                self.psg.borrow_mut().run(irq_cycles);
+                self.cpu.memory.psg.run(irq_cycles);
             }
         }
 
@@ -356,7 +345,7 @@ impl System for SmsSystem {
         }
 
         // Get frame from VDP
-        let frame = self.vdp.borrow().get_frame().clone();
+        let frame = self.cpu.memory.vdp.get_frame().clone();
 
         Ok(frame)
     }
@@ -371,8 +360,8 @@ impl System for SmsSystem {
                 "timing_mode": self.timing_mode,
                 "cpu": self.cpu.save_state(),
                 "memory": serde_json::to_value(&self.cpu.memory)?,
-                "vdp": serde_json::to_value(&*self.vdp.borrow())?,
-                "psg": self.psg.borrow().get_state(),
+                "vdp": serde_json::to_value(&self.cpu.memory.vdp)?,
+                "psg": self.cpu.memory.psg.get_state(),
             }))
         };
         state().unwrap_or_default()
@@ -392,15 +381,15 @@ impl System for SmsSystem {
         let timing_mode = emu_core::apu::TimingMode::deserialize(&state["timing_mode"])?;
         let memory = SmsMemory::deserialize(&state["memory"])?;
         let vdp = Vdp::deserialize(&state["vdp"])?;
-        if !memory.fits(&self.cpu.memory) || !vdp.fits(&self.vdp.borrow()) {
+        if !memory.fits(&self.cpu.memory) || !vdp.fits(&self.cpu.memory.vdp) {
             return Err(serde_json::Error::custom(
                 "the save state is for another cartridge",
             ));
         }
-        self.psg.borrow_mut().set_state(&state["psg"])?;
+        self.cpu.memory.psg.set_state(&state["psg"])?;
         self.cpu.load_state(&state["cpu"]);
         self.cpu.memory.restore(memory);
-        *self.vdp.borrow_mut() = vdp;
+        self.cpu.memory.vdp = vdp;
         self.cycles = cycles;
         self.nmi_pending = false;
         self.total_cycles = total_cycles;
@@ -416,7 +405,7 @@ impl System for SmsSystem {
         if self.is_game_gear {
             return Vec::new();
         }
-        let has_fm = self.psg.borrow().has_fm();
+        let has_fm = self.cpu.memory.psg.has_fm();
         vec![MachineOption::new("fm_sound", "FM sound unit", has_fm).restarts()]
     }
 
@@ -425,8 +414,8 @@ impl System for SmsSystem {
             "fm_sound" if !self.is_game_gear => {
                 let has_fm = parse(id, value)?;
                 // Games look for it when they start
-                if has_fm != self.psg.borrow().has_fm() {
-                    self.psg.borrow_mut().set_fm(has_fm);
+                if has_fm != self.cpu.memory.psg.has_fm() {
+                    self.cpu.memory.psg.set_fm(has_fm);
                     self.reset();
                 }
             }
@@ -572,7 +561,7 @@ impl SmsSystem {
     /// This method generates the requested number of audio samples by clocking
     /// the SN76489 PSG audio chip.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.psg.borrow_mut().generate_samples(count)
+        self.cpu.memory.psg.generate_samples(count)
     }
 
     /// Set timing mode (NTSC/PAL) for the system
@@ -580,9 +569,10 @@ impl SmsSystem {
     /// This updates both the system timing and PSG's clock rate to match the selected mode.
     pub fn set_timing(&mut self, timing: emu_core::apu::TimingMode) {
         self.timing_mode = timing;
-        self.psg.borrow_mut().set_timing(timing);
-        self.vdp
-            .borrow_mut()
+        self.cpu.memory.psg.set_timing(timing);
+        self.cpu
+            .memory
+            .vdp
             .set_pal(matches!(timing, emu_core::apu::TimingMode::Pal));
     }
 
@@ -612,7 +602,7 @@ impl SmsSystem {
 
     /// Get tile viewer data for debugging
     pub fn get_tile_viewer_data(&self) -> TileViewerData {
-        self.vdp.borrow().get_tile_viewer_data()
+        self.cpu.memory.vdp.get_tile_viewer_data()
     }
 }
 
@@ -869,8 +859,8 @@ mod tests {
 
         // Enable VDP frame interrupts by setting bit 5 of register 1
         // Use VDP control port to write register 1
-        system.vdp.borrow_mut().write_control(0x20); // First byte: value
-        system.vdp.borrow_mut().write_control(0x81); // Second byte: register 1
+        system.cpu.memory.vdp.write_control(0x20); // First byte: value
+        system.cpu.memory.vdp.write_control(0x81); // Second byte: register 1
 
         // Execute initial instructions
         system.cpu.step(); // EI
@@ -889,10 +879,10 @@ mod tests {
 
         // Execute step_frame which should trigger the interrupt via VDP
         // Set scanline to 192 to trigger frame interrupt
-        system.vdp.borrow_mut().set_scanline(192);
+        system.cpu.memory.vdp.set_scanline(192);
 
         // Check if interrupt is pending
-        let interrupt_pending = system.vdp.borrow().frame_interrupt_pending();
+        let interrupt_pending = system.cpu.memory.vdp.frame_interrupt_pending();
         assert!(
             interrupt_pending,
             "Frame interrupt should be pending at scanline 192"
@@ -1224,13 +1214,13 @@ mod tests {
         system.load_rom(vec![0; 0x8000]);
 
         // Write to VDP registers and VRAM
-        system.vdp.borrow_mut().write_control(0x20); // Register value
-        system.vdp.borrow_mut().write_control(0x81); // Write to register 1
+        system.cpu.memory.vdp.write_control(0x20); // Register value
+        system.cpu.memory.vdp.write_control(0x81); // Write to register 1
 
         // Write to VRAM
-        system.vdp.borrow_mut().write_control(0x00); // Address low
-        system.vdp.borrow_mut().write_control(0x40); // Address high (VRAM write)
-        system.vdp.borrow_mut().write_data(0x42);
+        system.cpu.memory.vdp.write_control(0x00); // Address low
+        system.cpu.memory.vdp.write_control(0x40); // Address high (VRAM write)
+        system.cpu.memory.vdp.write_data(0x42);
 
         // Get tile viewer data to verify state
         let data_before = system.get_tile_viewer_data();
@@ -1239,7 +1229,7 @@ mod tests {
         let state = system.save_state();
 
         // Modify VDP state
-        system.vdp.borrow_mut().reset();
+        system.cpu.memory.vdp.reset();
 
         // Load state
         system.load_state(&state).unwrap();
@@ -1271,7 +1261,7 @@ mod tests {
                     system.reset();
                     // A tone and noise, since the ROMs may be silent
                     for data in [0x84, 0x1A, 0x92, 0xE5, 0xF4] {
-                        system.psg.borrow_mut().write(data);
+                        system.cpu.memory.psg.write(data);
                     }
                     for frame in 0..frames {
                         step(&mut system, frame);
@@ -1489,7 +1479,7 @@ mod tests {
         assert_eq!(system.get_timing(), TimingMode::Pal);
         // VDP is_pal must match the restored timing mode
         assert!(
-            system.vdp.borrow().get_pal(),
+            system.cpu.memory.vdp.get_pal(),
             "VDP is_pal should be true after restoring PAL save state"
         );
     }
@@ -1503,15 +1493,15 @@ mod tests {
 
         // Switch to PAL so is_pal=true propagates to VDP
         system.set_timing(TimingMode::Pal);
-        assert!(system.vdp.borrow().get_pal());
+        assert!(system.cpu.memory.vdp.get_pal());
 
         // Full round-trip: save → NTSC → load
         let state = system.save_state();
         system.set_timing(TimingMode::Ntsc);
-        assert!(!system.vdp.borrow().get_pal());
+        assert!(!system.cpu.memory.vdp.get_pal());
         system.load_state(&state).unwrap();
         assert!(
-            system.vdp.borrow().get_pal(),
+            system.cpu.memory.vdp.get_pal(),
             "VDP is_pal must be restored to true after load"
         );
     }

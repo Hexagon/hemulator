@@ -15,8 +15,6 @@ use emu_core::types::Frame;
 use emu_core::{MountKind, MountPointInfo, System};
 use serde_json::Value;
 use std::borrow::Cow;
-use std::cell::RefCell;
-use std::rc::Rc;
 use thiserror::Error;
 
 /// SG-1000 emulator errors
@@ -70,10 +68,6 @@ pub struct Sg1000System {
     // CPU
     pub(crate) cpu: CpuZ80<Sg1000Memory>,
 
-    // Shared components
-    vdp: Rc<RefCell<Tms9918a>>,
-    psg: Rc<RefCell<Sg1000Psg>>,
-
     model: Model,
     /// Video standard: TMS9918A (NTSC) or TMS9929A (PAL). The CPU clock is the same.
     timing: TimingMode,
@@ -99,15 +93,12 @@ impl Sg1000System {
 
     /// Create a given machine
     pub fn with_model(model: Model) -> Self {
-        // Create shared components
-        let vdp = Rc::new(RefCell::new(Tms9918a::new()));
-        let psg = Rc::new(RefCell::new(Sg1000Psg::new()));
-        let memory = Sg1000Memory::new(model, Rc::clone(&vdp), Rc::clone(&psg));
+        let vdp = Tms9918a::new();
+        let psg = Sg1000Psg::new();
+        let memory = Sg1000Memory::new(model, vdp, psg);
 
         Self {
             cpu: CpuZ80::new(memory),
-            vdp,
-            psg,
             model,
             timing: TimingMode::Ntsc,
             cycles: 0,
@@ -132,7 +123,7 @@ impl Sg1000System {
     /// Select the video standard: PAL machines draw 313 lines instead of 262
     pub fn set_timing(&mut self, timing: TimingMode) {
         self.timing = timing;
-        self.vdp.borrow_mut().set_lines_per_frame(self.lines());
+        self.cpu.memory.vdp.set_lines_per_frame(self.lines());
         self.frame_cycles %= self.cycles_per_frame();
     }
 
@@ -208,12 +199,12 @@ impl Sg1000System {
         self.cycles += cycles as u64;
         self.frame_cycles += cycles;
         self.cpu.memory.now = self.cycles;
-        self.psg.borrow_mut().run(cycles);
+        self.cpu.memory.psg.run(cycles);
     }
 
     /// Get tile viewer data for debugging
     pub fn get_tile_viewer_data(&self) -> TileViewerData {
-        let (vram, palette, registers) = self.vdp.borrow().get_tile_viewer_data();
+        let (vram, palette, registers) = self.cpu.memory.vdp.get_tile_viewer_data();
         TileViewerData {
             vram,
             palette,
@@ -273,7 +264,7 @@ impl System for Sg1000System {
 
         while self.frame_cycles < cycles_per_frame {
             if !self.cpu.halted && self.breakpoint_manager.stops_at(self.cpu.pc as u32) {
-                return Ok(self.vdp.borrow().get_frame().clone());
+                return Ok(self.cpu.memory.vdp.get_frame().clone());
             }
             let pc_before = self.cpu.pc as u32;
             let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
@@ -289,14 +280,14 @@ impl System for Sg1000System {
 
             // Advance the VDP beam (renders lines as they complete)
             let line = (self.frame_cycles / CYCLES_PER_LINE) as u16 % self.lines();
-            self.vdp.borrow_mut().set_scanline(line);
+            self.cpu.memory.vdp.set_scanline(line);
 
             if std::mem::take(&mut self.nmi_pending) {
                 let cycles = emu_core::watched_call!(self.breakpoint_manager, self.cpu.nmi());
                 self.advance(cycles);
             }
             // The VDP holds /INT low until the program reads its status
-            if self.vdp.borrow().interrupt_line() {
+            if self.cpu.memory.vdp.interrupt_line() {
                 let cycles =
                     emu_core::watched_call!(self.breakpoint_manager, self.cpu.interrupt(0xFF));
                 self.advance(cycles);
@@ -305,14 +296,14 @@ impl System for Sg1000System {
         self.frame_cycles -= cycles_per_frame;
         self.cpu.memory.recorder.update(self.cycles);
 
-        Ok(self.vdp.borrow().get_frame().clone())
+        Ok(self.cpu.memory.vdp.get_frame().clone())
     }
 
     fn reset(&mut self) {
         self.cpu.reset();
         self.cpu.memory.reset();
-        self.vdp.borrow_mut().reset();
-        self.psg.borrow_mut().reset();
+        self.cpu.memory.vdp.reset();
+        self.cpu.memory.psg.reset();
         self.cycles = 0;
         self.frame_cycles = 0;
         self.nmi_pending = false;
@@ -421,8 +412,8 @@ impl System for Sg1000System {
             "cycles": self.cycles,
             "frame_cycles": self.frame_cycles,
             "cpu": self.cpu.save_state(),
-            "vdp": self.vdp.borrow().get_state(),
-            "psg": self.psg.borrow().get_state(),
+            "vdp": self.cpu.memory.vdp.get_state(),
+            "psg": self.cpu.memory.psg.get_state(),
             "memory": self.cpu.memory.get_state(),
         })
     }
@@ -446,12 +437,12 @@ impl System for Sg1000System {
 
         // Load VDP state
         if let Some(vdp_state) = state.get("vdp") {
-            self.vdp.borrow_mut().set_state(vdp_state)?;
+            self.cpu.memory.vdp.set_state(vdp_state)?;
         }
 
         // Load PSG state
         if let Some(psg_state) = state.get("psg") {
-            self.psg.borrow_mut().set_state(psg_state)?;
+            self.cpu.memory.psg.set_state(psg_state)?;
         }
 
         // Load memory state
@@ -487,7 +478,7 @@ impl Sg1000System {
     /// This method generates the requested number of audio samples by clocking
     /// the SN76489 PSG audio chip.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        self.psg.borrow_mut().generate_samples(count)
+        self.cpu.memory.psg.generate_samples(count)
     }
 
     /// Get resolution for the renderer
@@ -709,7 +700,7 @@ mod tests {
                     let mut system = Sg1000System::with_model(model);
                     system.mount("Cartridge", &rom).unwrap();
                     for data in [0x84, 0x1A, 0x92, 0xE5, 0xF4] {
-                        system.psg.borrow_mut().write(data);
+                        system.cpu.memory.psg.write(data);
                     }
                     run(&mut system, frames);
                     system
