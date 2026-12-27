@@ -63,6 +63,8 @@ pub enum Command {
     Fullscreen,
     FullscreenWithGui,
     ToggleInspector,
+    /// The inspector to the right of the picture, or below it
+    MoveInspector,
     SetDisplayFilter(DisplayFilter),
     NextFilter,
     /// Another panel to the left of the picture, or none
@@ -115,7 +117,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 37] = [
+pub static COMMANDS: [Entry; 38] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -297,6 +299,12 @@ pub static COMMANDS: [Entry; 37] = [
         Needs::Nothing,
         "Inspector",
         "Toggle Inspector panel (Debug, Log, Tiles)",
+    ),
+    entry(
+        Command::MoveInspector,
+        Needs::Nothing,
+        "Inspector Beside the Picture",
+        "The inspector to the right of the picture, or below it",
     ),
     entry(
         Command::ConfigureInput,

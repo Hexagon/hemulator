@@ -1,7 +1,7 @@
 //! System-specific Inspector tabs
 
 use super::pcengine_tabs;
-use super::tabs::{SystemTileData, TabManager};
+use super::tabs::{swatches, SystemTileData, TabManager};
 use super::theme;
 use crate::rom_detect::SystemType;
 use egui::Ui;
@@ -358,15 +358,11 @@ pub fn render_inspector_tab(tab: &InspectorTab, ui: &mut Ui, tab_manager: &mut T
     }
 }
 
-/// Render the Log tab with actual log messages from the logging system
+/// The messages of the program and the machines, and what is to be logged
 fn render_log_tab(ui: &mut Ui) {
-    use egui::ScrollArea;
     use emu_core::logging::{LogCategory, LogConfig, LogLevel};
 
-    let log_config = LogConfig::global();
-
-    // Define levels array once for reuse
-    let levels = [
+    const LEVELS: [(LogLevel, &str); 6] = [
         (LogLevel::Off, "Off"),
         (LogLevel::Error, "Error"),
         (LogLevel::Warn, "Warn"),
@@ -374,8 +370,7 @@ fn render_log_tab(ui: &mut Ui) {
         (LogLevel::Debug, "Debug"),
         (LogLevel::Trace, "Trace"),
     ];
-
-    let categories = [
+    const CATEGORIES: [(LogCategory, &str); 6] = [
         (LogCategory::CPU, "CPU"),
         (LogCategory::Bus, "Bus"),
         (LogCategory::PPU, "PPU"),
@@ -384,305 +379,137 @@ fn render_log_tab(ui: &mut Ui) {
         (LogCategory::Stubs, "Stubs"),
     ];
 
-    // Use horizontal layout: controls on left, log messages on right
-    ui.horizontal_top(|ui| {
-        // Left panel: Logging configuration (40% width)
-        let left_width = ui.available_width() * 0.4;
-        ui.allocate_ui_with_layout(
-            egui::vec2(left_width, ui.available_height()),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                ScrollArea::vertical()
-                    .id_salt("inspector_log_config_scroll")
-                    .auto_shrink([false; 2])
-                    .show(ui, |ui| {
-                        // Top section: Log level controls
-                        ui.heading("Logging Configuration");
-                        ui.separator();
-                        ui.add_space(5.0);
-
-                        // Global log level
-                        ui.label(egui::RichText::new("Global Level:").strong());
-                        ui.add_space(5.0);
-
-                        let global_level = log_config.get_global_level();
-
-                        ui.vertical(|ui| {
-                            for (level, name) in &levels {
-                                if ui.selectable_label(global_level == *level, *name).clicked() {
-                                    log_config.set_global_level(*level);
-                                }
-                            }
-                        });
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(10.0);
-
-                        // Category-specific log levels
-                        ui.heading("Component-Specific Levels");
-                        ui.add_space(5.0);
-                        ui.label("Override global level:");
-                        ui.add_space(10.0);
-
-                        egui::Grid::new("inspector_log_category_grid")
-                            .num_columns(7)
-                            .spacing([10.0, 8.0])
-                            .striped(true)
-                            .show(ui, |ui| {
-                                // Header row
-                                ui.label("");
-                                for (_, name) in &levels {
-                                    ui.label(*name);
-                                }
-                                ui.end_row();
-
-                                // Category rows
-                                for (category, name) in &categories {
-                                    ui.label(format!("{}:", name));
-                                    let current_level = log_config.get_level(*category);
-
-                                    for (level, _) in &levels {
-                                        if ui
-                                            .selectable_label(current_level == *level, "•")
-                                            .clicked()
-                                        {
-                                            log_config.set_level(*category, *level);
-                                        }
-                                    }
-                                    ui.end_row();
-                                }
-                            });
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(10.0);
-
-                        // Rate limit configuration
-                        ui.heading("Rate Limiting");
-                        ui.add_space(5.0);
-                        ui.label("Max logs/sec per category:");
-                        ui.add_space(10.0);
-
-                        let mut rate_limit = log_config.get_rate_limit() as i32;
-                        let slider = egui::Slider::new(&mut rate_limit, 1..=1000)
-                            .text("logs/sec")
-                            .logarithmic(true);
-
-                        if ui.add(slider).changed() {
-                            log_config.set_rate_limit(rate_limit as usize);
-                        }
-
-                        ui.add_space(5.0);
-                        ui.label(format!(
-                            "Current: {} logs/sec per category",
-                            log_config.get_rate_limit()
-                        ));
-                        ui.label("When exceeded, logs are dropped.");
-
-                        ui.add_space(10.0);
-                        ui.separator();
-                        ui.add_space(10.0);
-
-                        // Info section
-                        ui.heading("About Logging");
-                        ui.add_space(5.0);
-                        ui.label("Messages are written to stderr by default.");
-                        ui.label("Use --log-file <path> to log to a file.");
-                        ui.label("Category levels override global level.");
-                        ui.label("Set to 'Off' to use global level.");
-                    });
-            },
-        );
-
-        ui.separator();
-
-        // Right panel: Log messages (60% width)
-        ui.vertical(|ui| {
-            ui.heading("Log Messages");
-            ui.add_space(5.0);
-
-            let messages = log_config.get_messages();
-            if messages.is_empty() {
-                ui.label(egui::RichText::new("No log messages yet").weak());
-                ui.add_space(5.0);
-                ui.label(
-                    egui::RichText::new("Enable logging levels on the left to see messages")
-                        .weak()
-                        .italics(),
-                );
-            } else {
-                // Show messages in a scrollable area
-                let available_height = ui.available_height() - 40.0; // Reserve space for buttons
-                let scroll_area = egui::ScrollArea::vertical()
-                    .id_salt("inspector_log_messages_scroll")
-                    .auto_shrink([false; 2])
-                    .max_height(available_height)
-                    .stick_to_bottom(true); // Auto-scroll to bottom on new messages
-
-                scroll_area.show(ui, |ui| {
-                    for msg in messages.iter() {
-                        let color = match msg.level {
-                            LogLevel::Error => theme::RED,
-                            LogLevel::Warn => theme::AMBER,
-                            LogLevel::Info => theme::BLUE,
-                            LogLevel::Debug => theme::TEXT,
-                            LogLevel::Trace => theme::DIM,
-                            _ => theme::TEXT,
-                        };
-
-                        ui.horizontal(|ui| {
-                            if let Some(category) = msg.category {
-                                ui.colored_label(color, format!("[{category:?}]"));
-                            }
-                            ui.label(&msg.message);
-                        });
+    /// Returns the level that the user picked. `off` is the name of the first.
+    fn choose(ui: &mut Ui, name: &str, level: LogLevel, off: &str) -> Option<LogLevel> {
+        let label = ui.label(name);
+        let names = LEVELS.map(|(level, name)| match level {
+            LogLevel::Off => (level, off),
+            _ => (level, name),
+        });
+        let shown = names.iter().find(|(other, _)| *other == level);
+        let mut picked = None;
+        egui::ComboBox::from_id_salt(("log_level", name))
+            .selected_text(shown.map_or("", |(_, name)| *name))
+            .show_ui(ui, |ui| {
+                for (other, name) in names {
+                    if ui.selectable_label(other == level, name).clicked() {
+                        picked = Some(other);
                     }
-                });
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        picked
+    }
 
-                ui.add_space(5.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Clear Messages").clicked() {
-                        log_config.clear_messages();
+    let config = LogConfig::global();
+    let messages = config.get_messages();
+    let id = ui.scope_id().with("log_parts");
+    let mut parts: bool = ui.data(|data| data.get_temp(id)).unwrap_or(false);
+
+    ui.horizontal_wrapped(|ui| {
+        if let Some(level) = choose(ui, "Level", config.get_global_level(), "Off") {
+            config.set_global_level(level);
+        }
+        ui.toggle_value(&mut parts, "By part...")
+            .on_hover_text("Another level for the CPU, the bus and other parts");
+        if ui.button("Clear").clicked() {
+            config.clear_messages();
+        }
+        if ui.button("Copy").clicked() {
+            let lines = messages.iter().map(|message| match message.category {
+                Some(category) => format!("[{category:?}] {}", message.message),
+                None => message.message.clone(),
+            });
+            ui.ctx().copy_text(lines.collect::<Vec<_>>().join("\n"));
+        }
+    });
+    ui.data_mut(|data| data.insert_temp(id, parts));
+    if parts {
+        ui.horizontal_wrapped(|ui| {
+            for (category, name) in CATEGORIES {
+                let level = config.get_level(category);
+                if let Some(level) = choose(ui, name, level, "As the level") {
+                    config.set_level(category, level);
+                }
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            let label = ui.label("Most messages per second from each part");
+            let mut limit = config.get_rate_limit();
+            let slider = egui::Slider::new(&mut limit, 1..=1000).logarithmic(true);
+            if ui.add(slider).labelled_by(label.id).changed() {
+                config.set_rate_limit(limit);
+            }
+        });
+    }
+    ui.separator();
+
+    if messages.is_empty() {
+        ui.weak("No messages. Choose a level to see what the machine does.");
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("log_messages")
+        .auto_shrink([false; 2])
+        .stick_to_bottom(true)
+        .show(ui, |ui| {
+            for message in &messages {
+                let color = match message.level {
+                    LogLevel::Error => theme::RED,
+                    LogLevel::Warn => theme::AMBER,
+                    LogLevel::Info => theme::BLUE,
+                    LogLevel::Trace => theme::DIM,
+                    _ => theme::TEXT,
+                };
+                ui.horizontal_wrapped(|ui| {
+                    if let Some(category) = message.category {
+                        ui.colored_label(color, format!("[{category:?}]"));
                     }
-                    if ui.button("Copy to Clipboard").clicked() {
-                        // Build a formatted string of all log messages
-                        let log_text = messages
-                            .iter()
-                            .map(|msg| match msg.category {
-                                Some(category) => format!("[{category:?}] {}", msg.message),
-                                None => msg.message.clone(),
-                            })
-                            .collect::<Vec<_>>()
-                            .join("\n");
-                        ui.ctx().copy_text(log_text);
-                    }
+                    ui.label(&message.message);
                 });
             }
         });
-    });
 }
 
-/// Render the Palettes tab (for systems with palette support)
+/// The colors that the machine uses now
 fn render_palettes_tab(ui: &mut Ui, tab_manager: &TabManager) {
-    use egui::ScrollArea;
-
-    let available_height = ui.available_height();
-    ScrollArea::vertical()
+    let Some(data) = &tab_manager.system_tile_data else {
+        ui.weak("Open a game to see its colors.");
+        return;
+    };
+    egui::ScrollArea::both()
         .auto_shrink([false; 2])
-        .max_height(available_height)
-        .show(ui, |ui| {
-            if let Some(ref sys_data) = tab_manager.system_tile_data {
-                match sys_data {
-                    crate::egui_ui::SystemTileData::SNES(snes_data) => {
-                        ui.heading("SNES Palette Viewer");
-                        ui.separator();
-                        ui.add_space(10.0);
-
-                        ui.label(format!(
-                            "Total Colors: {} (16 palettes × 16 colors)",
-                            snes_data.palette.len()
-                        ));
-                        ui.label(format!("CGRAM Size: {} bytes", snes_data.cgram.len()));
-                        ui.add_space(10.0);
-
-                        // Render palettes using the TabManager method
-                        tab_manager.render_snes_palettes(ui, snes_data);
-                    }
-                    crate::egui_ui::SystemTileData::Vdp(vdp) => {
-                        ui.heading(format!("{} Palette Viewer", vdp.system));
-                        ui.separator();
-                        ui.add_space(10.0);
-                        ui.label("16-Color Palette");
-                        ui.add_space(5.0);
-                        ui.horizontal_wrapped(|ui| {
-                            for (i, &color) in vdp.palette.iter().enumerate() {
-                                let r = ((color >> 16) & 0xFF) as u8;
-                                let g = ((color >> 8) & 0xFF) as u8;
-                                let b = (color & 0xFF) as u8;
-                                let rect_size = egui::vec2(24.0, 24.0);
-                                let (rect, response) =
-                                    ui.allocate_exact_size(rect_size, egui::Sense::hover());
-                                ui.painter().rect_filled(
-                                    rect,
-                                    2.0,
-                                    egui::Color32::from_rgb(r, g, b),
-                                );
-                                response.on_hover_text(format!(
-                                    "Color {}: #{:02X}{:02X}{:02X}",
-                                    i, r, g, b
-                                ));
-                            }
-                        });
-                    }
-                    crate::egui_ui::SystemTileData::GameBoy(gb_data) => {
-                        ui.heading("Game Boy Palette Viewer");
-                        ui.separator();
-                        ui.add_space(10.0);
-                        tab_manager.render_gb_palettes(ui, gb_data);
-                    }
-                    crate::egui_ui::SystemTileData::MegaDrive(md_data) => {
-                        ui.heading("Mega Drive Palette Viewer");
-                        ui.separator();
-                        ui.add_space(10.0);
-                        ui.label("4 Palettes × 16 Colors (64 entries total)");
-                        ui.add_space(5.0);
-                        for palette_idx in 0..4usize {
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    egui::RichText::new(format!("Palette {}:", palette_idx))
-                                        .monospace(),
-                                );
-                                for color_idx in 0..16usize {
-                                    let entry_idx = palette_idx * 16 + color_idx;
-                                    if entry_idx < md_data.palette.len() {
-                                        let color = md_data.palette[entry_idx];
-                                        let r = ((color >> 16) & 0xFF) as u8;
-                                        let g = ((color >> 8) & 0xFF) as u8;
-                                        let b = (color & 0xFF) as u8;
-                                        let rect_size = egui::vec2(16.0, 16.0);
-                                        let (rect, response) =
-                                            ui.allocate_exact_size(rect_size, egui::Sense::hover());
-                                        ui.painter().rect_filled(
-                                            rect,
-                                            0.0,
-                                            egui::Color32::from_rgb(r, g, b),
-                                        );
-                                        response.on_hover_text(format!(
-                                            "P{}·{}: #{:02X}{:02X}{:02X}",
-                                            palette_idx, color_idx, r, g, b
-                                        ));
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    _ => {
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(40.0);
-                            ui.label(egui::RichText::new("🎨").size(48.0));
-                            ui.add_space(10.0);
-                            ui.heading("Palettes");
-                            ui.add_space(10.0);
-                            ui.label("System palette viewer");
-                            ui.label(
-                                egui::RichText::new("Available for NES, Game Boy, SMS, and SNES")
-                                    .weak(),
-                            );
-                        });
-                    }
-                }
-            } else {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
-                    ui.label(egui::RichText::new("🎨").size(48.0));
-                    ui.add_space(10.0);
-                    ui.heading("Palettes");
-                    ui.add_space(10.0);
-                    ui.label("System palette viewer");
-                    ui.label(egui::RichText::new("Load a ROM to see palette data").weak());
-                });
+        .show(ui, |ui| match data {
+            SystemTileData::NES(data) => {
+                ui.strong("Background");
+                tab_manager.render_palettes(ui, data, 0);
+                ui.add_space(8.0);
+                ui.strong("Sprites");
+                tab_manager.render_palettes(ui, data, 4);
             }
+            SystemTileData::GameBoy(data) => tab_manager.render_gb_palettes(ui, data),
+            SystemTileData::GBA(data) => {
+                let (background, sprites) = data
+                    .master_palette
+                    .split_at(data.master_palette.len().min(256));
+                swatches(ui, "Background", background, 16);
+                swatches(ui, "Sprites", sprites, 16);
+            }
+            SystemTileData::SMS(data) => {
+                let (background, sprites) = data.palette.split_at(data.palette.len().min(16));
+                swatches(ui, "Background", background, 16);
+                swatches(ui, "Sprites", sprites, 16);
+            }
+            SystemTileData::ColecoVision(data) => swatches(ui, "", &data.palette, 16),
+            SystemTileData::Vdp(data) => swatches(ui, "", &data.palette, 16),
+            SystemTileData::MegaDrive(data) => swatches(ui, "", &data.palette, 16),
+            SystemTileData::SNES(data) => tab_manager.render_snes_palettes(ui, data),
+            // They have tabs of their own for it.
+            SystemTileData::PcEngine(_)
+            | SystemTileData::Atari2600(_)
+            | SystemTileData::Chip8(_)
+            | SystemTileData::C64(_) => {}
         });
 }
 

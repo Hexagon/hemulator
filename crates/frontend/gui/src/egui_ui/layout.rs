@@ -327,9 +327,17 @@ impl EguiApp {
             }
 
             if self.dock_layout.inspector_visible {
-                Panel::bottom("inspector_dock")
-                    .default_size(250.0)
-                    .min_size(100.0)
+                let panel = if self.menu_bar.inspector_beside {
+                    let width = ui.available_width();
+                    Panel::right("inspector_beside")
+                        .default_size(width * 0.45)
+                        .size_range(200.0_f32.min(width * 0.5)..=width * 0.8)
+                } else {
+                    Panel::bottom("inspector_dock")
+                        .default_size(250.0)
+                        .min_size(100.0)
+                };
+                panel
                     .resizable(true)
                     .frame(fill(theme::PANEL))
                     .show(ui, |ui| {

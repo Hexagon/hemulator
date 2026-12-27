@@ -48,6 +48,7 @@ pub struct MenuBar {
     pub save_slots_of: Option<String>,
     /// The machines are opened again at the next start
     pub reopen_machines: bool,
+    pub inspector_beside: bool,
     /// When each slot was saved, or `None` for a system without save states
     pub save_slots: Option<Vec<Option<String>>>,
     /// Name of the key that has to be held for shortcuts, on systems with a keyboard
@@ -71,6 +72,7 @@ impl MenuBar {
             single_mount_system: false,
             save_slots_of: None,
             reopen_machines: true,
+            inspector_beside: false,
             save_slots: None,
             shortcut_host_key: None,
         }
@@ -431,6 +433,10 @@ impl MenuBar {
                 self.entry(ui, Command::CommandPalette);
                 self.entry(ui, Command::ToggleSidePanel);
                 self.entry(ui, Command::ToggleInspector);
+                if choice(ui, self.inspector_beside, "Inspector Beside the Picture").clicked() {
+                    self.run(Command::MoveInspector);
+                    ui.close();
+                }
 
                 ui.separator();
 

@@ -1658,6 +1658,7 @@ fn main() {
     egui_app.show_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.reopen_machines = settings.reopen_machines;
+    egui_app.menu_bar.inspector_beside = settings.inspector_beside;
     egui_app.menu_bar.volume = settings.volume;
     egui_app.menu_bar.muted = settings.muted;
     // Initialize menu bar display filter state from settings
@@ -2594,6 +2595,14 @@ fn main() {
                             "Fullscreen disabled"
                         };
                         egui_app.status_bar.set_message(msg.to_string());
+                    }
+                }
+                Command::MoveInspector => {
+                    settings.inspector_beside = !settings.inspector_beside;
+                    egui_app.menu_bar.inspector_beside = settings.inspector_beside;
+                    egui_app.dock_layout.show_inspector();
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
                     }
                 }
                 Command::ToggleInspector => {

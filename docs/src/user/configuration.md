@@ -42,14 +42,14 @@ Each game, project or system that you open gets a tab of its own. An empty tab i
 
 ## Inspector Panel
 
-The Inspector is a dockable panel at the bottom of the window that provides debugging tools and system information. Toggle it with **View → Inspector** from the menu.
+The Inspector is a panel with debugging tools for the active machine. Show or hide it with Ctrl+J, the icon at the left edge or **View → Inspector**. It is below the picture; **View → Inspector Beside the Picture** moves it to the right of it, where it gets more height.
 
 The Inspector provides several tabs with debugging information:
 
 **Generic Tabs** (available for all systems):
-- **Log**: Live message capture with level controls (error, warn, info, debug, trace)
-- **Debug**: CPU state, memory viewer, disassembly (3-panel comprehensive view)
-- **Memory**: Memory regions and hex dump viewer
+- **Log**: Messages from the program and the machines. Choose a level (error, warn, info, debug, trace) for everything, or with **By part...** for one part, such as the CPU
+- **Debug**: Registers, flags, disassembly, breakpoints and trace
+- **Memory**: The memory in hexadecimal and as text. Choose a region or type an address; the mouse wheel goes on in the memory
 - **Cartridge** or **Mounts**: The files of the system
 
 **System-Specific Tabs** (automatically shown based on loaded ROM):
