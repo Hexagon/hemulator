@@ -330,7 +330,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 
 **Printer status**: bit 7 = ready, 6 = acknowledge, 5 = out of paper, 4 = selected, 3 = error, 0 = timeout.
 
-**Hemulator**: 17h always answers that the printer is ready, but nothing is printed. 18h returns to the caller.
+**Hemulator**: 17h prints on LPT1, the only port with a printer. 18h returns to the caller.
 
 ## INT 1Ah - Time and Date
 

@@ -220,6 +220,16 @@ impl PcSystem {
         bios
     }
 
+    /// What the printer on LPT1 has printed since the last call. A document ends
+    /// when nothing comes for a few seconds; `all` ends the current one now.
+    pub fn take_printed(&mut self, all: bool) -> Vec<emu_core::printer::Document> {
+        let printer = &mut self.cpu.bus_mut().printer;
+        if all {
+            printer.finish_document();
+        }
+        printer.take_documents()
+    }
+
     /// Whether the operating system turned the machine off. A reset turns it on.
     pub fn is_off(&self) -> bool {
         self.cpu.bus().is_off()
@@ -4677,6 +4687,56 @@ mod serial_tests {
         assert_eq!(read(&sys, 0x506), 1, "transmit timed out");
         assert_eq!(read(&sys, 0x504), 0x41);
         assert_ne!(read(&sys, 0x505) & 0x80, 0, "timeout bit");
+    }
+
+    #[test]
+    fn int17h_prints_on_lpt1() {
+        let program = [
+            0xFB, // STI
+            0xB4, 0x01, 0xBA, 0x00, 0x00, 0xCD, 0x17, // MOV AH,1; MOV DX,0; INT 17h
+            0xBE, 0x00, 0x7D, // MOV SI,7D00h
+            0xAC, // L: LODSB
+            0x08, 0xC0, 0x74, 0x06, // OR AL,AL; JZ E
+            0xB4, 0x00, 0xCD, 0x17, // MOV AH,0; INT 17h
+            0xEB, 0xF5, // JMP L
+            0xBA, 0x01, 0x00, // E: MOV DX,1
+            0xB4, 0x02, 0xCD, 0x17, // MOV AH,2; INT 17h: no LPT2
+            0xA3, 0x02, 0x05, // MOV [0502h],AX
+            0xBA, 0x00, 0x00, 0xB4, 0x02, 0xCD, 0x17, // LPT1
+            0xA3, 0x00, 0x05, // MOV [0500h],AX
+            0xEB, 0xFE, // JMP $
+        ];
+        let mut sys = system_with_program(&program);
+        let text = b"First line\r\nand the \x81bung\r\n\x0C\0";
+        for (i, &b) in text.iter().enumerate() {
+            sys.cpu.bus_mut().write(0x7D00 + i as u32, b);
+        }
+        frames(&mut sys, 5);
+        assert_eq!(sys.cpu.bus().read(0x501) & 0x39, 0x10, "selected, no error");
+        assert_eq!(sys.cpu.bus().read(0x503), 2, "AH stays without a port");
+        assert!(sys.take_printed(false).is_empty(), "more may come");
+        let documents = sys.take_printed(true);
+        assert_eq!(documents.len(), 1);
+        assert_eq!(documents[0].text(), "First line\nand the übung\n");
+    }
+
+    #[test]
+    fn the_printer_raises_irq_7() {
+        let mut sys = PcSystem::with_cpu_model(CpuModel::Intel80286);
+        let bus = sys.cpu.bus_mut();
+        for (port, value) in [(0x20, 0x11), (0x21, 8), (0x21, 4), (0x21, 1), (0x21, 0)] {
+            bus.io_write(port, value);
+        }
+        bus.io_write(0x378, b'A');
+        bus.io_write(0x37A, 0x1D);
+        bus.io_write(0x37A, 0x1C);
+        let requests = |bus: &mut PcBus| {
+            bus.io_write(0x20, 0x0A);
+            bus.io_read(0x20)
+        };
+        assert_eq!(requests(bus) & 0x80, 0);
+        bus.tick(1000, 8_000_000);
+        assert_eq!(requests(bus) & 0x80, 0x80);
     }
 
     #[test]

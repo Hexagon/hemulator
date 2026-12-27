@@ -37,9 +37,11 @@ use emu_core::media::MediaChanges;
 use emu_core::modem::{Modem, ModemModel};
 use emu_core::ne2000::Ne2000;
 use emu_core::optical::Disc;
+use emu_core::parallel_port::ParallelPort;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::piix4_power::PowerManagement;
+use emu_core::printer::Printer;
 use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
@@ -231,6 +233,10 @@ impl emu_core::options::OptionValue for MouseType {
     }
 }
 
+/// The registers of the parallel port LPT1
+pub(crate) const LPT1: u16 = 0x378;
+const LPT1_END: u16 = LPT1 + 2;
+
 /// The modem on COM2
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ModemType {
@@ -399,6 +405,12 @@ pub struct PcBus {
     pub cga: Cga,
     /// Serial ports: COM1 (3F8, IRQ 4) and COM2 (2F8, IRQ 3), 16550A UARTs
     pub serial: [SerialPort; 2],
+    /// Parallel port LPT1 (378h, IRQ 7). Not in older save states.
+    #[serde(default)]
+    parallel: ParallelPort,
+    /// The printer on LPT1
+    #[serde(default)]
+    pub printer: Printer,
     modem: ModemType,
     /// Settings of the internet provider that answers the modem
     #[serde(skip)]
@@ -603,6 +615,8 @@ impl PcBus {
             vga: Self::initial_vga(VideoAdapterType::Cga),
             cga: Self::initial_cga(),
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
+            parallel: ParallelPort::new(),
+            printer: Printer::new(),
             modem: ModemType::None,
             internet: SharedSettings::default(),
             network: NetworkSettings::default(),
@@ -904,7 +918,7 @@ impl PcBus {
         if let Some(line) = self.pci_irq_raised.take_if(|line| Some(*line) != pci_irq) {
             self.pic.set_irq(line, false);
         }
-        self.update_isa_irq_lines();
+        self.update_isa_irq_lines(pci_irq);
         if let Some(line) = pci_irq {
             // Only this line follows the register for level triggered lines:
             // the others worked without it before a device used the register.
@@ -930,12 +944,17 @@ impl PcBus {
         line.filter(|_| card.irq())
     }
 
-    fn update_isa_irq_lines(&mut self) {
+    fn update_isa_irq_lines(&mut self, pci: Option<u8>) {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(6, self.fdc.irq());
         for port in &self.serial {
             self.pic.set_irq(port.irq, port.irq_line());
         }
+        let sound = self.sound.as_ref().and_then(|sound| sound.irq());
+        self.pic.set_irq(
+            7,
+            self.parallel.interrupt() || sound == Some(7) || pci == Some(7),
+        );
         if !self.hardware.at_chips {
             // The other lines are not in the slots, and nothing else is there.
             self.pic.set_irq(2, !self.cga_active() && self.vga.irq());
@@ -949,11 +968,10 @@ impl PcBus {
         self.pic.set_irq(13, self.fpu_error);
         // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
         let video = !self.cga_active() && self.vga.irq();
-        let sound = self.sound.as_ref().and_then(|sound| sound.irq());
         self.pic
             .set_irq(9, video || sound == Some(9) || self.power.irq());
         if self.sound.is_some() {
-            for line in [5, 7, 10] {
+            for line in [5, 10] {
                 self.pic.set_irq(line, sound == Some(line));
             }
         }
@@ -1053,6 +1071,7 @@ impl PcBus {
         for port in &mut self.serial {
             port.advance(ns);
         }
+        self.parallel.advance(ns, &mut self.printer);
         if self.fdc.busy() {
             let mut fdc = std::mem::take(&mut self.fdc);
             fdc.advance(ns, self);
@@ -1276,6 +1295,7 @@ impl PcBus {
         for port in &mut self.serial {
             port.reset();
         }
+        self.parallel.reset(&mut self.printer);
         self.set_modem(self.modem);
         self.build_network_card();
         self.port92 = 0;
@@ -1584,13 +1604,21 @@ impl PcBus {
                 modem.plug_in(Box::new(Provider::new(self.internet.clone())));
             }
         }
+        self.take_printed_from(running);
         self.network = running.network.clone();
         self.connect_network(self.network.connection);
+    }
+
+    /// Take what the printer of `other`, which this machine replaces, has printed
+    fn take_printed_from(&mut self, other: &mut PcBus) {
+        other.printer.finish_document();
+        self.printer.add_documents(other.printer.take_documents());
     }
 
     /// Move the inserted media, their unsaved-change flags and the boot
     /// priority to `other` (used when the machine is rebuilt)
     pub fn move_media_to(&mut self, other: &mut PcBus) {
+        other.take_printed_from(self);
         other.floppy_a = self.floppy_a.take();
         other.floppy_b = self.floppy_b.take();
         other.hard_drives = std::mem::take(&mut self.hard_drives);
@@ -2215,6 +2243,11 @@ impl PcBus {
             0xC0..=0xDF => self.dma[1].read(((port - 0xC0) >> 1) as u8),
             // The adapter does not look at the lowest address lines; programs use 201h
             0x200..=0x207 => self.game_port.read(),
+            LPT1..=LPT1_END => {
+                let value = self.parallel.read((port - LPT1) as u8, &self.printer);
+                self.update_irq_lines();
+                value
+            }
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize],
             // Floppy disk controller
             0x3F0..=0x3F5 | 0x3F7 => {
@@ -2341,6 +2374,11 @@ impl PcBus {
                 self.write_dma(0, port as u8, val);
             }
             0x200..=0x207 => self.game_port.write(),
+            LPT1..=LPT1_END => {
+                let register = (port - LPT1) as u8;
+                self.parallel.write(register, val, &mut self.printer);
+                self.update_irq_lines();
+            }
             0xC0..=0xDF => self.write_dma(1, ((port - 0xC0) >> 1) as u8, val),
             0x80..=0x8F => self.dma_page[(port - 0x80) as usize] = val,
             // Floppy disk controller

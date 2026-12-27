@@ -247,6 +247,16 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 - **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The machine types with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 with the serial mouse, and COM2 for the modem
+- **Printer**: a printer is always connected to LPT1, see [Printing](#printing)
+
+### Printing
+
+The PC has a parallel port (LPT1 at 378h, IRQ 7) with a printer that saves what it prints as files. Print from any DOS program, or with `COPY FILE.TXT PRN`. In Windows, add the printer **Generic / Text Only** on LPT1.
+
+A few seconds after the last character, the document is saved in `printouts/pc/` in the data folder, which **Help → Open Data Folder** shows. The log has the name of the file.
+
+- Text is saved as a `.txt` file. Bold, underlined and other codes for Epson printers are left out, and so are pictures. A form feed stays between two pages
+- PostScript is saved as it is, in a `.ps` file. To print pictures and fonts from Windows, add a PostScript printer such as the **Apple LaserWriter**, and open the file with a PostScript viewer
 
 ## Project Files
 
@@ -301,7 +311,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
-- **Ports**: no parallel port or light pen
+- **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
 - **Video**: no monochrome adapter. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Keyboard**: the Pause key does not pause
