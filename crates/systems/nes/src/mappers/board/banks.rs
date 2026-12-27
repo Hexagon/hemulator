@@ -100,6 +100,13 @@ impl Banks {
         self.chr_rom.get(index % size).copied().unwrap_or(0)
     }
 
+    /// A bank of 1 KB of the pattern ROM. It is empty if there is no ROM.
+    pub fn chr_bank(&self, bank: usize) -> &[u8] {
+        let count = (self.chr_rom.len() / CHR_WINDOW).max(1);
+        let start = bank % count * CHR_WINDOW;
+        self.chr_rom.get(start..start + CHR_WINDOW).unwrap_or(&[])
+    }
+
     /// The 8 KB bank at `address`
     pub fn prg_bank(&self, address: u16) -> usize {
         self.prg[(address as usize - 0x8000) / PRG_WINDOW]

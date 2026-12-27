@@ -1,6 +1,7 @@
 //! Boards that are made of the same parts: windows into the ROMs ([`Banks`]), and
 //! a chip that moves them
 
+mod bandai;
 mod banks;
 mod flash;
 mod fme7;
@@ -9,6 +10,7 @@ mod mmc1;
 mod mmc2;
 mod mmc5;
 mod namco108;
+mod namco163;
 #[cfg(test)]
 mod tests;
 mod vrc;
@@ -16,6 +18,7 @@ mod vrc;
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::ppu::Ppu;
 use banks::Banks;
+pub use namco163::RAM_SIZE as CHIP_RAM_SIZE;
 
 /// What the cartridge does at $6000-$7FFF
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +27,11 @@ pub enum Low {
     Ram(u8),
     ReadOnlyRam(u8),
     Rom(u8),
+    /// Some bits of a byte. Nothing drives the others.
+    Bits {
+        value: u8,
+        mask: u8,
+    },
     Nothing,
 }
 
@@ -37,12 +45,14 @@ pub struct Board {
 
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 enum Chip {
+    Bandai(bandai::Bandai),
     Latch(latch::Latch),
     Fme7(fme7::Fme7),
     Mmc1(mmc1::Mmc1),
     Mmc2(mmc2::Mmc2),
     Mmc5(Box<mmc5::Mmc5>),
     Namco108(namco108::Namco108),
+    Namco163(Box<namco163::Namco163>),
     Vrc1(vrc::Vrc1),
     Vrc3(vrc::Vrc3),
     Vrc4(vrc::Vrc4),
@@ -67,6 +77,13 @@ impl Board {
             1 | 155 => Chip::Mmc1(Default::default()),
             5 => Chip::Mmc5(Default::default()),
             9 | 10 => Chip::Mmc2(Default::default()),
+            16 | 153 | 159 => Chip::Bandai(bandai::Bandai::new(
+                (number, submapper),
+                cart.prg_rom.len(),
+                submapper != 0,
+                cart.has_battery,
+            )),
+            19 => Chip::Namco163(Default::default()),
             21 | 22 | 23 | 25 => Chip::Vrc4(Default::default()),
             24 | 26 => Chip::Vrc6(Default::default()),
             69 => Chip::Fme7(Default::default()),
@@ -80,11 +97,13 @@ impl Board {
         let mut banks = Banks::new(cart, chr_ram);
         ppu.set_mirroring(banks.header_mirroring);
         match &mut chip {
+            Chip::Bandai(chip) => chip.power_on(&mut banks),
             Chip::Latch(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc1(chip) => chip.power_on(submapper, &mut banks, ppu),
             Chip::Mmc2(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc5(chip) => chip.power_on(&mut banks, ppu),
             Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
+            Chip::Namco163(chip) => chip.power_on(&mut banks, ppu),
             Chip::Fme7(chip) => chip.power_on(&mut banks),
             Chip::Vrc1(chip) => chip.power_on(&mut banks),
             Chip::Vrc3(chip) => chip.power_on(&mut banks),
@@ -116,7 +135,11 @@ impl Board {
             .flash
             .as_ref()
             .is_none_or(|flash| flash.is_valid());
-        if kind(self) != kind(old) || !is_flash_valid {
+        let chip_fits = match (&self.chip, &old.chip) {
+            (Chip::Bandai(new), Chip::Bandai(old)) => new.fits(old),
+            _ => true,
+        };
+        if kind(self) != kind(old) || !is_flash_valid || !chip_fits {
             return false;
         }
         let old_program = std::mem::take(&mut old.banks.prg_rom);
@@ -130,8 +153,10 @@ impl Board {
 
     pub fn show_chr(&self, ppu: &mut Ppu) {
         self.banks.show_chr(ppu);
-        if let Chip::Mmc5(chip) = &self.chip {
-            chip.connect(&self.banks, ppu);
+        match &self.chip {
+            Chip::Mmc5(chip) => chip.connect(&self.banks, ppu),
+            Chip::Namco163(chip) => chip.connect(&self.banks, ppu),
+            _ => {}
         }
     }
 
@@ -156,12 +181,44 @@ impl Board {
         }
     }
 
+    /// The contents of the EEPROM that the game saves in, if the board has one
+    pub fn eeprom(&self) -> Option<&[u8]> {
+        match &self.chip {
+            Chip::Bandai(chip) => chip.eeprom().map(|eeprom| eeprom.data()),
+            _ => None,
+        }
+    }
+
+    pub fn load_eeprom(&mut self, contents: &[u8]) {
+        if let Chip::Bandai(chip) = &mut self.chip {
+            if let Some(eeprom) = chip.eeprom_mut() {
+                eeprom.data_mut().copy_from_slice(contents);
+            }
+        }
+    }
+
+    /// RAM in the chip that the battery keeps with that at $6000
+    pub fn chip_ram(&self) -> Option<[u8; CHIP_RAM_SIZE]> {
+        match &self.chip {
+            Chip::Namco163(chip) => Some(chip.ram()),
+            _ => None,
+        }
+    }
+
+    pub fn load_chip_ram(&mut self, contents: &[u8]) {
+        if let Chip::Namco163(chip) = &mut self.chip {
+            chip.load_ram(contents);
+        }
+    }
+
     pub fn read_prg(&self, address: u16) -> u8 {
         self.banks.read_prg(address)
     }
 
     pub fn low(&self, address: u16) -> Low {
         match &self.chip {
+            Chip::Bandai(chip) => chip.low(),
+            Chip::Namco163(chip) => chip.low(address),
             Chip::Fme7(chip) => chip.low(address, &self.banks),
             Chip::Mmc1(chip) => chip.low(self.number, &self.banks),
             Chip::Mmc5(chip) => chip.ram(address).unwrap_or(Low::Nothing),
@@ -181,6 +238,7 @@ impl Board {
     pub fn read_register(&mut self, address: u16, ppu: &Ppu) -> Option<u8> {
         match &mut self.chip {
             Chip::Mmc5(chip) => chip.read(address, ppu),
+            Chip::Namco163(chip) => chip.read(address),
             _ => None,
         }
     }
@@ -208,6 +266,8 @@ impl Board {
         match &mut self.chip {
             Chip::Latch(chip) => chip.write(board, address, value, banks, ppu),
             Chip::Mmc5(chip) => chip.write(address, value, banks, ppu),
+            Chip::Bandai(chip) => chip.write(self.submapper, address, value, banks, ppu),
+            Chip::Namco163(chip) => chip.write(self.submapper, address, value, banks, ppu),
             _ if address < 0x8000 => {}
             Chip::Fme7(chip) => chip.write(address, value, banks, ppu),
             Chip::Mmc1(chip) => chip.write(self.submapper, address, value, instruction, banks, ppu),
@@ -222,6 +282,8 @@ impl Board {
 
     pub fn clock(&mut self, cycles: u32) {
         match &mut self.chip {
+            Chip::Bandai(chip) => chip.clock(cycles),
+            Chip::Namco163(chip) => chip.clock(cycles),
             Chip::Fme7(chip) => chip.clock(cycles),
             Chip::Vrc3(chip) => chip.clock(cycles),
             Chip::Vrc4(chip) => chip.clock(cycles),
@@ -250,6 +312,8 @@ impl Board {
 
     pub fn irq(&self) -> bool {
         match &self.chip {
+            Chip::Bandai(chip) => chip.irq,
+            Chip::Namco163(chip) => chip.irq,
             Chip::Fme7(chip) => chip.irq,
             Chip::Mmc5(chip) => chip.irq(),
             Chip::Vrc3(chip) => chip.irq,
@@ -264,6 +328,7 @@ impl Board {
         match &mut self.chip {
             Chip::Mmc5(chip) => chip.sound(cycles),
             Chip::Vrc6(chip) => chip.sound(cycles),
+            Chip::Namco163(chip) => chip.sound(self.submapper, cycles),
             _ => 0.0,
         }
     }

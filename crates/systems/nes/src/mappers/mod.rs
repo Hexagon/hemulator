@@ -15,7 +15,7 @@ mod uxrom;
 
 pub use axrom::Axrom;
 pub use bnrom::Bnrom;
-use board::{Board, Low};
+use board::{Board, Low, CHIP_RAM_SIZE};
 pub use camerica::Camerica;
 pub use cnrom::Cnrom;
 pub use colordreams::ColorDreams;
@@ -54,6 +54,8 @@ pub fn name(mapper: u16) -> &'static str {
         10 => "MMC4/FxROM",
         11 => "Color Dreams",
         13 => "CPROM",
+        16 | 153 | 159 => "Bandai FCG/LZ93D50",
+        19 => "Namco 129/163",
         21 | 23 | 25 => "VRC2/VRC4",
         22 => "VRC2a",
         24 | 26 => "VRC6",
@@ -106,6 +108,35 @@ impl Mapper {
     pub fn load_flash(&mut self, contents: &[u8]) {
         if let Mapper::Board(board) = self {
             board.load_flash(contents);
+        }
+    }
+
+    /// The contents of the EEPROM that the game saves in, if there is one
+    pub fn eeprom(&self) -> Option<&[u8]> {
+        match self {
+            Mapper::Board(board) => board.eeprom(),
+            _ => None,
+        }
+    }
+
+    /// Continue with other contents of the same size.
+    pub fn load_eeprom(&mut self, contents: &[u8]) {
+        if let Mapper::Board(board) = self {
+            board.load_eeprom(contents);
+        }
+    }
+
+    /// RAM in a chip that the battery keeps with that at $6000
+    pub fn chip_ram(&self) -> Option<[u8; CHIP_RAM_SIZE]> {
+        match self {
+            Mapper::Board(board) => board.chip_ram(),
+            _ => None,
+        }
+    }
+
+    pub fn load_chip_ram(&mut self, contents: &[u8]) {
+        if let Mapper::Board(board) = self {
+            board.load_chip_ram(contents);
         }
     }
 

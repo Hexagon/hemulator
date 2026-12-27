@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
+The NES emulator is **fully working** with 58 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -15,7 +15,7 @@ The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting t
   - 56 illegal/undocumented opcodes (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA)
 - ✅ **PPU (2C02)** - Full PPU emulation with background, sprites, scrolling
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
-- ✅ **Mappers** - 54 mappers
+- ✅ **Mappers** - 58 mappers
 - ✅ **Controllers** - Full input support
 - ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **Battery saves** - PRG RAM at $6000-$7FFF of cartridges with the battery flag, as the `SaveRam` mount point (8 KB)
@@ -35,6 +35,8 @@ The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting t
 | 9, 10 | MMC2 and MMC4 |
 | 11, 144 | Color Dreams |
 | 13 | CPROM |
+| 16, 153, 159 | Bandai FCG-1/2 and LZ93D50, which can save to an EEPROM |
+| 19 | Namco 129 and 163, with its sound |
 | 21, 22, 23, 25 | Konami VRC2 and VRC4 |
 | 24, 26 | Konami VRC6, with its sound |
 | 30 | UNROM 512 (homebrew), which can save to its flash memory |
@@ -52,10 +54,12 @@ The NES emulator is **fully working** with 54 mappers. 84 of 92 text-reporting t
 
 A cartridge with another board is refused with a message that names its mapper.
 
-Boards made of simple logic, and the chips by Konami, Sunsoft and Namco, share
+Boards made of simple logic, and the chips by Bandai, Konami, Sunsoft and Namco, share
 one implementation in `src/mappers/board/`: `banks.rs` has the memory and its
 windows, and each chip only moves them. What MMC5 adds to the background is in
-`src/expansion.rs`. A new board is an entry in `latch.rs` or a
+`src/expansion.rs`; Namco 163 uses `Ppu::connect_tables` to swap patterns and
+nametables. Its channels are mixed as their mean, and are 12 dB louder than those of
+the console, or more if a submapper says so. A new board is an entry in `latch.rs` or a
 new chip there.
 
 ## Architecture
@@ -367,8 +371,8 @@ The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the det
 
 ## Future Improvements
 
-- Expansion audio of Sunsoft 5B, Namco 163 and VRC7
-- More boards: Namco 129/163, VRC7, Bandai FCG, Taito, Irem G-101/H3001
+- Expansion audio of Sunsoft 5B and VRC7
+- More boards: VRC7, Namco 175/340 (210), Bandai Datach (157), Taito, Irem G-101/H3001
 
 ## Contributing
 
