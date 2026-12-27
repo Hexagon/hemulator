@@ -25,8 +25,9 @@
 //! - Intel 82441FX PMC (290549) data sheet
 //! - Intel 82439TX (290559) and 82371AB PIIX4 (290562) data sheets
 //! - Intel 82378ZB SIO (290571) data sheet
-//! - 86Box, `intel_4x0.c` and the ASUS PCI/I-486SP3G: registers of the 82424ZX after
-//!   a reset, and which slot has which interrupt line
+//! - ASUS PCI/I-486SP3G: which slot has which interrupt line. The IDs of the
+//!   82424ZX and what its registers have after a reset are as other emulators have
+//!   them, since its data sheet was not found.
 //! - Cirrus Logic, CL-GD5446 Technical Reference Manual, chapter 7
 
 use crate::bus::{PcBus, VideoAdapterType};
