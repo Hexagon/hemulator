@@ -12,6 +12,7 @@ nav_order: 2
 ## Ways to Help
 
 - **Report a game**: play it and send a [game report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well. Working games go on the [compatibility list](../compatibility/index.md).
+- **Report an operating system** on the PC with the [form for those](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml). It goes on the [list of operating systems](../compatibility/operating-systems.md).
 - **Report a bug** in the program: say which system and version, and what you expected. Use the [bug report form](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 - **Suggest or add a feature**, fix a bug, or improve performance.
 - **Correct the documentation**: every page has an "Edit this page" link at the bottom.

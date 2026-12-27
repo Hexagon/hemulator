@@ -17,9 +17,9 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem or a network card, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
 
-**Does not work yet**: network cards. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
+The [list of operating systems](../compatibility/operating-systems.md) shows what runs on each PC type. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
 ## What You Need
 

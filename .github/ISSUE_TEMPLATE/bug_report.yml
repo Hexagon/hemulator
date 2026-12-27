@@ -1,5 +1,5 @@
 name: 🐛 Bug Report
-description: Something in the program itself is wrong. For how a game runs, use Game Report
+description: Something in the program itself is wrong. For how a game or an operating system runs, use the reports for those
 title: "[Bug]: "
 labels: ["bug"]
 body:
@@ -8,7 +8,7 @@ body:
       value: |
         Thanks for reporting a bug! Please provide as much detail as possible to help us fix it.
 
-        Is it about how one game runs? The [Game Report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) is shorter and made for that.
+        Is it about how one game runs? The [Game Report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml) is shorter and made for that, and so is the [Operating System Report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) for DOS, Windows, Linux and others on the PC.
 
   - type: dropdown
     id: system

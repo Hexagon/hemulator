@@ -6,3 +6,6 @@ contact_links:
   - name: 🎮 Game Compatibility
     url: https://hemulator.56k.guru/compatibility/
     about: See which games players have reported as working
+  - name: 💿 Operating Systems on the PC
+    url: https://hemulator.56k.guru/compatibility/operating-systems/
+    about: See which versions of DOS, Windows, Linux and others run, for each PC type

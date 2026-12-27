@@ -7,4 +7,9 @@ article img { max-width: 100%; height: auto; }
   .game-list th:nth-child(1) { width: 40%; }
   .game-list th:nth-child(2) { width: 23%; }
   .game-list th:nth-child(3) { width: 20%; }
+  .os-overview table, .os-list table { display: table; }
+  .os-list table { table-layout: fixed; }
+  .os-list th:nth-child(1) { width: 25%; }
+  .os-list th:nth-child(2) { width: 20%; }
+  .os-list th:nth-child(3) { width: 12%; }
 }
