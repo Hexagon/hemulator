@@ -345,8 +345,8 @@ pub struct PcBus {
     boot_program: (u8, u16),
     /// How the PC started, if it was from a CD
     cd_started: Option<CdBoot>,
-    /// Floppy image on the CD that is drive A: for the BIOS
-    cd_floppy: Option<Vec<u8>>,
+    /// Disk image on the CD that is drive A: or the first hard disk for the BIOS
+    cd_disk: Option<Vec<u8>>,
     /// Programmable Interval Timer (8253/8254)
     pub pit: Pit,
     machine: MachineType,
@@ -536,7 +536,7 @@ impl PcBus {
             boot_sector_loaded: false,
             boot_program: (0, 0),
             cd_started: None,
-            cd_floppy: None,
+            cd_disk: None,
             pit,
             machine: MachineType::default(),
             hardware: MachineType::default().hardware(CpuModel::default()),
@@ -1197,14 +1197,20 @@ impl PcBus {
 
     /// Number of hard disks
     pub fn hard_drive_count(&self) -> u8 {
-        self.hard_drives.iter().flatten().count() as u8
+        let on_cd = self.cd_disk_drive() == Some(0x80);
+        self.hard_drives.iter().flatten().count() as u8 + u8::from(on_cd)
     }
 
     /// Which hard disk has a BIOS drive number. A second disk alone is the first
     /// for the BIOS.
     pub fn hard_drive_index(&self, drive: u8) -> Option<usize> {
         let mut present = (0..2).filter(|i| self.hard_drives[*i].is_some());
-        present.nth(drive.checked_sub(0x80)? as usize)
+        // A hard disk image on the CD that the PC started from is the first
+        let first = match self.cd_disk_drive() {
+            Some(0x80) => 0x81,
+            _ => 0x80,
+        };
+        present.nth(drive.checked_sub(first)? as usize)
     }
 
     /// Reset the bus to initial state
@@ -1243,7 +1249,7 @@ impl PcBus {
                                    // XMS driver state is preserved across resets (like hardware)
         self.boot_sector_loaded = false;
         self.cd_started = None;
-        self.cd_floppy = None;
+        self.cd_disk = None;
     }
 
     /// Set boot priority
@@ -1275,7 +1281,7 @@ impl PcBus {
         }
 
         self.cd_started = None;
-        self.cd_floppy = None;
+        self.cd_disk = None;
         let Some(drive) = self.boot_disk() else {
             log(LogCategory::Bus, LogLevel::Info, || {
                 "No bootable disk found".to_string()
@@ -1287,10 +1293,9 @@ impl PcBus {
         let (drive, segment, program) = match (drive, self.cd_boot(), self.cd_drive().disc()) {
             (CD_DRIVE, Some(boot), Some(disc)) => {
                 let program = boot.program(disc);
-                self.cd_floppy = boot.floppy(disc);
+                self.cd_disk = boot.disk(disc);
                 self.cd_started = Some(boot);
-                let drive = if self.cd_floppy.is_some() { 0 } else { drive };
-                (drive, boot.segment, program)
+                (boot.drive(), boot.segment, program)
             }
             _ => {
                 let sector = self
@@ -1301,6 +1306,9 @@ impl PcBus {
         };
         for (address, byte) in ((segment as u32) << 4..).zip(program) {
             Memory8086::write(self, address, byte);
+        }
+        if self.cd_disk_drive() == Some(0x80) {
+            self.write(BDA_HARD_DRIVE_COUNT, self.hard_drive_count());
         }
         self.boot_sector_loaded = true;
         self.boot_program = (drive, segment);
@@ -1342,20 +1350,31 @@ impl PcBus {
 
     /// How the PC has started from a CD, for INT 13h, AH=4Bh
     pub fn cd_specification(&self) -> Option<[u8; 0x13]> {
-        Some(self.cd_started?.specification(self.cd_floppy.is_some()))
+        Some(self.cd_started?.specification(self.cd_disk.is_some()))
     }
 
-    /// The real floppy drives are A: and B: again
-    pub fn end_cd_floppy(&mut self) {
-        self.cd_floppy = None;
+    /// BIOS drive of the disk image on the CD that the PC started from: 00h or 80h
+    fn cd_disk_drive(&self) -> Option<u8> {
+        let boot = self.cd_started.filter(|_| self.cd_disk.is_some())?;
+        Some(boot.drive())
+    }
+
+    /// The real drives have their usual numbers again
+    pub fn end_cd_disk(&mut self) {
+        let is_hard_disk = self.cd_disk_drive() == Some(0x80);
+        self.cd_disk = None;
+        if is_hard_disk {
+            self.write(BDA_HARD_DRIVE_COUNT, self.hard_drive_count());
+        }
     }
 
     /// The floppy drive (0 or 1) behind a BIOS drive number. A floppy image on
     /// the CD that the PC started from is A:, and the real A: is B: then.
     fn floppy_slot(&self, drive: u8) -> Option<usize> {
-        match (drive, &self.cd_floppy) {
-            (0 | 1, None) => Some(drive as usize),
-            (1, Some(_)) => Some(0),
+        match (drive, self.cd_disk_drive()) {
+            (0, Some(0)) => None,
+            (1, Some(0)) => Some(0),
+            (0 | 1, _) => Some(drive as usize),
             _ => None,
         }
     }
@@ -1588,8 +1607,8 @@ impl PcBus {
         fn disk<T: DiskStorage>(image: &Option<T>) -> Option<&dyn DiskStorage> {
             image.as_ref().map(|image| image as _)
         }
-        if drive == 0 && self.cd_floppy.is_some() {
-            return disk(&self.cd_floppy);
+        if self.cd_disk_drive() == Some(drive) {
+            return disk(&self.cd_disk);
         }
         match self.floppy_slot(drive) {
             Some(0) => disk(&self.floppy_a),
@@ -1761,9 +1780,9 @@ impl PcBus {
         }
     }
 
-    /// Whether a BIOS drive is the CD-ROM drive or the floppy on its disc
+    /// Whether a BIOS drive is the CD-ROM drive or the disk image on its disc
     pub fn is_on_cd(&self, drive: u8) -> bool {
-        drive >= CD_DRIVE || (drive == 0 && self.cd_floppy.is_some())
+        drive >= CD_DRIVE || self.cd_disk_drive() == Some(drive)
     }
 
     /// Perform a disk write operation

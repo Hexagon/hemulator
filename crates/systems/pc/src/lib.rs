@@ -2134,12 +2134,55 @@ mod tests {
             assert_eq!(bus.disk_write(&request, &[0; 512]), 0x03);
             assert_eq!(bus.disk_write_lba(0, 0, 1, &[0; 512]), 0x03);
             assert_eq!(bus.floppy_count(), 2);
-            bus.end_cd_floppy();
+            bus.end_cd_disk();
             assert!(bus.floppy_a() == Some(&floppy[..]));
             assert_eq!(bus.disk_image(0).unwrap().size(), floppy.len() as u64);
             assert!(bus.disk_image(1).is_none());
             // A write to B: is one to the real floppy
             assert!(sys.modified_media("FloppyA").is_none());
+        }
+    }
+
+    /// The hard disk on the CD is 80h, and the real one is 81h until the program
+    /// ends the emulation
+    #[test]
+    fn starts_from_a_cd_with_a_hard_disk_image() {
+        for (drive, value) in [(0x80, 0xCD), (0x81, 0xF1)] {
+            let mut sys = PcSystem::new();
+            let mut disk = vec![0; 20 << 20];
+            disk[0x100] = 0xF1;
+            sys.mount("HardDrive", &disk).unwrap();
+            let mut image = read_program(drive);
+            image.resize(512, 0);
+            // A partition up to cylinder 3, head 15, sector 63
+            image[0x1BE..0x1CE]
+                .copy_from_slice(&[0x80, 1, 1, 0, 6, 15, 63, 3, 63, 0, 0, 0, 0x81, 0x0F, 0, 0]);
+            image[510..].copy_from_slice(&[0x55, 0xAA]);
+            let cd = crate::cd_boot::test_cd(4, 1, &image);
+            sys.mount("CDROM", &cd).unwrap();
+            sys.set_boot_priority(crate::BootPriority::CdFirst);
+            assert!(runs_until(&mut sys, value));
+            assert_eq!(sys.cpu.bus().read_ram(0x601), 0x80);
+
+            let bus = sys.cpu.bus_mut();
+            assert_eq!(bus.disk_write_lba(0x80, 0, 1, &[0; 512]), 0x03);
+            let on_cd = bus.disk_image(0x80).unwrap();
+            assert_eq!(on_cd.size(), 4 * 16 * 63 * 512);
+            assert_eq!(crate::disk::disk_geometry(0x80, on_cd), (4, 63, 16));
+            let packet = bus.cd_specification().unwrap();
+            assert_eq!([packet[1], packet[2]], [4, 0x80]);
+            assert_eq!(packet[0x10..], [3, 63, 15]);
+            assert_eq!([bus.hard_drive_count(), bus.read_ram(0x475)], [2, 2]);
+            assert_eq!(bus.floppy_count(), 0);
+
+            bus.end_cd_disk();
+            let first = bus.disk_image(0x80).unwrap();
+            assert_eq!(first.size(), disk.len() as u64);
+            assert_eq!(first.first_sector().unwrap(), disk[..512]);
+            assert!(bus.disk_image(0x81).is_none());
+            assert_eq!([bus.hard_drive_count(), bus.read_ram(0x475)], [1, 1]);
+            assert_eq!(bus.cd_specification().unwrap()[2], 0xE0);
+            assert!(sys.modified_media("HardDrive").is_none());
         }
     }
 

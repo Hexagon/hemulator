@@ -12,14 +12,19 @@ const BOOT_RECORD: u32 = 17;
 /// The default entry in the boot catalog of a CD
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CdBoot {
-    /// 0: no emulation, 1 to 3: a floppy of 1.2, 1.44 or 2.88 MB
+    /// 0: no emulation, 1 to 3: a floppy of 1.2, 1.44 or 2.88 MB, 4: a hard disk
     pub media: u8,
     /// Where the start program goes
     pub segment: u16,
     /// Sectors of 512 bytes to load
     pub sectors: u16,
-    /// First CD sector of the start program or the floppy image
+    /// First CD sector of the start program or the disk image
     pub lba: u32,
+    /// Of the image: the last cylinder, the sectors (with the upper bits of the
+    /// cylinder) and the last head
+    geometry: [u8; 3],
+    /// Bytes of the image
+    length: usize,
 }
 
 impl CdBoot {
@@ -38,34 +43,55 @@ impl CdBoot {
             return None;
         }
         let word = |at| u16::from_le_bytes([entry[at], entry[at + 1]]);
+        let media = entry[1] & 0x0F;
+        let lba = u32::from_le_bytes(entry[8..12].try_into().ok()?);
+        let first = sector(disc, lba)?;
+        let (geometry, kilobytes) = match media {
+            0 => ([0; 3], 0),
+            1 => ([79, 15, 1], 1200),
+            2 => ([79, 18, 1], 1440),
+            3 => ([79, 36, 1], 2880),
+            // The disk ends with its only partition
+            4 => {
+                let partition = &first[0x1BE..0x1CE];
+                let word = |at| u32::from_le_bytes([0usize, 1, 2, 3].map(|i| partition[at + i]));
+                let sectors = u64::from(word(8)) + u64::from(word(12));
+                let on_disc = u64::from(disc.leadout().saturating_sub(lba)) * 4;
+                let kilobytes = sectors.min(on_disc).div_ceil(2) as usize;
+                ([partition[7], partition[6], partition[5]], kilobytes)
+            }
+            _ => return None,
+        };
         let boot = Self {
-            media: entry[1] & 0x0F,
+            media,
             segment: match word(2) {
                 0 => 0x07C0,
                 segment => segment,
             },
             sectors: word(6).max(1),
-            lba: u32::from_le_bytes(entry[8..12].try_into().ok()?),
+            lba,
+            geometry,
+            length: kilobytes * 1024,
         };
-        // TODO: emulation of a hard disk (4)
-        let first = sector(disc, boot.lba)?;
-        let bootable = match boot.media {
-            0 => true,
-            1..=3 => crate::disk::is_bootable(0, &first[..512]),
-            _ => false,
+        let bootable = match boot.drive() {
+            CD_DRIVE => true,
+            drive => boot.length > 0 && crate::disk::is_bootable(drive, &first[..512]),
         };
         bootable.then_some(boot)
     }
 
-    /// The floppy that the BIOS shows as drive A:
-    pub fn floppy(&self, disc: &Disc) -> Option<Vec<u8>> {
-        let kilobytes = match self.media {
-            1 => 1200,
-            2 => 1440,
-            3 => 2880,
-            _ => return None,
-        };
-        Some(self.read(disc, kilobytes * 1024))
+    /// BIOS drive that the PC starts from
+    pub fn drive(&self) -> u8 {
+        match self.media {
+            0 => CD_DRIVE,
+            4 => 0x80,
+            _ => 0,
+        }
+    }
+
+    /// The floppy or hard disk that the BIOS shows as its first one
+    pub fn disk(&self, disc: &Disc) -> Option<Vec<u8>> {
+        (self.media != 0).then(|| self.read(disc, self.length))
     }
 
     /// The program that the PC starts
@@ -93,22 +119,11 @@ impl CdBoot {
         let mut packet = [0; 0x13];
         packet[0] = 0x13;
         packet[1] = self.media;
-        packet[2] = if active && self.media != 0 {
-            0
-        } else {
-            CD_DRIVE
-        };
+        packet[2] = if active { self.drive() } else { CD_DRIVE };
         packet[4..8].copy_from_slice(&self.lba.to_le_bytes());
         packet[0x0C..0x0E].copy_from_slice(&self.segment.to_le_bytes());
         packet[0x0E..0x10].copy_from_slice(&self.sectors.to_le_bytes());
-        // Last cylinder, sectors and last head
-        let geometry = match self.media {
-            1 => [79, 15, 1],
-            2 => [79, 18, 1],
-            3 => [79, 36, 1],
-            _ => [0; 3],
-        };
-        packet[0x10..].copy_from_slice(&geometry);
+        packet[0x10..].copy_from_slice(&self.geometry);
         packet
     }
 }
@@ -150,9 +165,13 @@ mod tests {
         let boot = find(test_cd(0, 4, &[0xF4])).unwrap();
         assert_eq!((boot.segment, boot.sectors, boot.lba), (0x07C0, 4, 20));
         assert!(find(test_cd(2, 1, &[0xFA, 0xF4, 1, 2])).is_some());
-        // An empty floppy, a hard disk and a disc without a boot record
+        // An empty floppy, a hard disk without partitions, an unknown kind and a
+        // disc without a boot record
         assert_eq!(find(test_cd(2, 1, &[])), None);
-        assert_eq!(find(test_cd(4, 1, &[0xFA, 0xF4])), None);
+        let mut empty_disk = [0; 512];
+        empty_disk[510..].copy_from_slice(&[0x55, 0xAA]);
+        assert_eq!(find(test_cd(4, 1, &empty_disk)), None);
+        assert_eq!(find(test_cd(5, 1, &[0xFA, 0xF4])), None);
         assert_eq!(find(vec![0; 64 * 1024]), None);
         // A catalog outside the disc
         let mut image = test_cd(0, 4, &[0xF4]);

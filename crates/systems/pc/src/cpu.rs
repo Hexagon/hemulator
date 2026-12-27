@@ -3594,7 +3594,7 @@ impl PcCpu {
     }
 
     /// INT 13h, AH=4Bh: how the PC started from the CD. AL=0 also ends the
-    /// emulation of a floppy, AL=1 does not.
+    /// emulation of a floppy or hard disk, AL=1 does not.
     fn int13h_cd_boot(&mut self) -> u32 {
         let function = self.cpu.ax as u8;
         let packet = self.cpu.memory.cd_specification();
@@ -3604,7 +3604,7 @@ impl PcCpu {
             return 51;
         };
         if function == 0 {
-            self.cpu.memory.end_cd_floppy();
+            self.cpu.memory.end_cd_disk();
         }
         for (i, byte) in (0..).zip(packet) {
             let offset = (self.cpu.si as u16).wrapping_add(i);
@@ -5435,7 +5435,7 @@ mod tests {
         assert_eq!(result[..4], [0x1A, 0, 4, 0], "removable");
         assert_eq!(result[16..], [0xB4, 5, 0, 0, 0, 0, 0, 0, 0, 8]);
 
-        cpu.cpu.memory.end_cd_floppy();
+        cpu.cpu.memory.end_cd_disk();
         assert_eq!(format(&mut cpu, 0x00).1, 0, "the real drive");
         cpu.cpu.memory.eject_disc();
         assert_eq!(parameters(&mut cpu, 0x1E), (0x80, 1), "no disc");

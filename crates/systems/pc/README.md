@@ -374,7 +374,7 @@ PC systems can boot from different devices. Set boot priority in:
 - **Property Panel**: **View → Machine** → "Start from"
 - **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`, `"CdFirst"`, `"CdOnly"`)
 
-Bootable CDs (El Torito) start without emulation or with a floppy image, which is a read-only A: for INT 13h.
+Bootable CDs (El Torito) start without emulation, or with a floppy or hard disk image, which is a read-only A: or first hard disk for INT 13h.
 
 ### Workflow Examples
 
