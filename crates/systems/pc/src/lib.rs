@@ -3915,8 +3915,9 @@ mod freedos_regression {
         let path = std::env::temp_dir().join(name);
         let disk = new_hard_disk(size_mb, DiskFilesystem::Fat, 0x2026_1227).unwrap();
         std::fs::write(&path, &disk.start).unwrap();
-        let file = std::fs::OpenOptions::new().write(true).open(&path);
-        file.unwrap().set_len(disk.size).unwrap();
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        emu_core::disk_storage::allow_holes(&file);
+        file.set_len(disk.size).unwrap();
         path
     }
 

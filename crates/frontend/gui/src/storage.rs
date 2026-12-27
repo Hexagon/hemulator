@@ -8,6 +8,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use emu_core::disk_storage::allow_holes;
+
 /// Environment variable that names the folder for [`data_dir`]
 const DATA_DIR_VARIABLE: &str = "HEMU_DATA_DIR";
 
@@ -143,49 +145,6 @@ pub fn write_start(file: &mut File, start: &[u8], size: u64) -> io::Result<()> {
     copy_with_holes(&mut &*start, file)?;
     file.set_len(size)
 }
-
-/// Let a file have holes. Windows needs to be told: otherwise a write near the end
-/// of a new disk of many gigabytes first fills all that is before it. Not all file
-/// systems have holes, and the file is right without them too.
-#[cfg(windows)]
-fn allow_holes(file: &File) {
-    use std::ffi::c_void;
-    use std::os::windows::io::AsRawHandle;
-    use std::ptr::{null, null_mut};
-
-    const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn DeviceIoControl(
-            device: *mut c_void,
-            code: u32,
-            input: *const c_void,
-            input_size: u32,
-            output: *mut c_void,
-            output_size: u32,
-            returned: *mut u32,
-            overlapped: *mut c_void,
-        ) -> i32;
-    }
-    let mut returned = 0;
-    // SAFETY: the handle is open for as long as `file` is borrowed. The function
-    // takes no input or output buffer for this code, and `returned` outlives it.
-    unsafe {
-        DeviceIoControl(
-            file.as_raw_handle(),
-            FSCTL_SET_SPARSE,
-            null(),
-            0,
-            null_mut(),
-            0,
-            &mut returned,
-            null_mut(),
-        );
-    }
-}
-
-#[cfg(not(windows))]
-fn allow_holes(_: &File) {}
 
 /// Rename a file that cannot be read to `<name>.broken` (or `.broken2`, ...),
 /// so that a new file does not overwrite it. Returns the new path.
