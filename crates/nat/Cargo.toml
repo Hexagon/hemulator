@@ -21,6 +21,11 @@ socket2 = "0.6"
 [target.'cfg(windows)'.dependencies]
 # The name servers of the host
 ipconfig = { version = "0.3", default-features = false }
+# Ping
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+] }
 
 [lints]
 workspace = true

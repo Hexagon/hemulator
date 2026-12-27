@@ -29,6 +29,7 @@ mod access;
 pub mod dns;
 mod fragments;
 mod open;
+#[cfg_attr(windows, path = "ping_windows.rs")]
 mod ping;
 mod router;
 
