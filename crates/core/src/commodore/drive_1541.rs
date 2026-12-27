@@ -524,7 +524,16 @@ impl Drive1541 {
     /// A drive with its ROM ($C000-$FFFF), connected to a computer that counts
     /// its time in cycles of `host_clock` Hz. The device number is 8 to 11.
     pub fn new(rom: &[u8; ROM_SIZE], device: u8, host_clock: u32) -> Self {
-        let board = Board::new(rom.to_vec(), device & 3);
+        Self::with_board(Board::new(rom.to_vec(), device & 3), host_clock)
+    }
+
+    /// A new drive with the ROM and the device number of this one, and no disk
+    pub fn another(&self, host_clock: u32) -> Self {
+        let board = self.cpu.memory.0.borrow();
+        Self::with_board(Board::new(board.rom.clone(), board.device), host_clock)
+    }
+
+    fn with_board(board: Board, host_clock: u32) -> Self {
         let mut drive = Self {
             cpu: Cpu6502::new(DriveBus(RefCell::new(board))),
             host_clock,

@@ -91,7 +91,7 @@ pub fn load(
     data: &[u8],
     path: &str,
     rom_file: Option<&str>,
-    current: Option<&mut C64System>,
+    current: Option<&C64System>,
     settings: &Settings,
 ) -> Result<Loaded, String> {
     let extension = Path::new(path).extension().unwrap_or_default();
@@ -112,7 +112,7 @@ pub fn load(
                 // They come from the same system, so all of them are known.
                 let _ = loaded.system.set_machine_option(option.id, &option.value);
             }
-            loaded.system.take_roms(current);
+            loaded.system.copy_roms(current);
         }
         _ => {
             let saved = settings.machine.get(SystemType::C64.id());

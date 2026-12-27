@@ -1,5 +1,6 @@
 //! Tab manager for left panel
 
+use super::machine_view::{InspectorState, MachineId, MachineView};
 use super::pixel_canvas::PixelCanvas;
 use super::start_page;
 use super::theme::{self, icons};
@@ -15,9 +16,9 @@ use std::rc::Rc;
 /// Application version constant
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
-    Emulator,
+    Machine(MachineId),
     Settings,
     About,
 }
@@ -490,8 +491,9 @@ pub struct TabManager {
     /// The pointer on the emulated picture in this frame, for light guns and
     /// pens: its position from 0.0 to 1.0, and whether the first button is down
     pub emulator_pointer: Option<([f32; 2], bool)>,
-    pub log_messages: Vec<String>,
     requested_tab: Option<Tab>,
+    /// The one that gets the input
+    pub active_machine: MachineId,
     pub debug_info: Option<SystemDebugInfo>,
     pub enhanced_debug_state: Option<EnhancedDebugState>,
     pub system_tile_data: Option<SystemTileData>,
@@ -532,6 +534,22 @@ pub struct TabManager {
     pub nes_sprite0_config: emu_nes::Sprite0Config,
 }
 
+/// Draw the picture in the middle of a widget, which may be larger. The picture starts
+/// and ends at whole pixels, or it gets blurred. Returns where it is.
+fn paint_picture(
+    ui: &Ui,
+    screen: &Screen,
+    response: &egui::Response,
+    size: egui::Vec2,
+) -> egui::Rect {
+    let pixels_per_point = ui.pixels_per_point();
+    let to_pixels = |v: egui::Vec2| (v * pixels_per_point).round() / pixels_per_point;
+    let corner = response.rect.center() - size / 2.0;
+    let picture = egui::Rect::from_min_size(to_pixels(corner.to_vec2()).to_pos2(), to_pixels(size));
+    screen.paint(ui.painter(), picture);
+    picture
+}
+
 /// Position of a point in a rectangle, from 0.0 to 1.0
 fn position_in(rect: egui::Rect, point: egui::Pos2) -> Option<[f32; 2]> {
     let position = (point - rect.min) / rect.size();
@@ -548,8 +566,8 @@ impl TabManager {
         Self {
             emulator_clicked: false,
             emulator_pointer: None,
-            log_messages: Vec::new(),
             requested_tab: None,
+            active_machine: 0,
             debug_info: None,
             enhanced_debug_state: None,
             system_tile_data: None,
@@ -581,12 +599,9 @@ impl TabManager {
         }
     }
 
+    /// Add a line to the log tab.
     pub fn add_log(&mut self, message: String) {
-        self.log_messages.push(message);
-        // Keep only last 1000 messages
-        if self.log_messages.len() > 1000 {
-            self.log_messages.remove(0);
-        }
+        emu_core::logging::LogConfig::global().add_note(message);
     }
 
     /// Show what was copied out of the machine. A part that it does not have stays
@@ -641,6 +656,16 @@ impl TabManager {
         self.pending_debug_action.take()
     }
 
+    /// Put away what the user has set for the machine, and bring that of another.
+    pub fn swap_inspector(&mut self, state: &mut InspectorState) {
+        std::mem::swap(&mut self.trace_active, &mut state.trace_active);
+        std::mem::swap(&mut self.trace_filename, &mut state.trace_filename);
+        std::mem::swap(&mut self.memory_view_address, &mut state.memory_address);
+        let heard = state.muted_gb_channels.map(|muted| !muted);
+        state.muted_gb_channels = self.gb_audio_channels.map(|heard| !heard);
+        self.gb_audio_channels = heard;
+    }
+
     /// Clear all debug and inspector state
     ///
     /// This prevents stale debug data from a previous system/ROM from being displayed
@@ -668,49 +693,30 @@ impl TabManager {
         self.memory_view_address = 0;
     }
 
-    /// Name of the tab with the picture
-    pub fn picture_title(&self) -> String {
-        if self.system_loaded {
-            let icon = match self.system_name.as_str() {
-                "PC" => icons::DESKTOP,
-                _ => icons::GAME_CONTROLLER,
-            };
-            format!("{icon}  {}", self.system_name)
-        } else {
-            format!("{}  Welcome", icons::HOUSE)
-        }
-    }
-
     /// The tab to go to, once
     pub fn take_requested_tab(&mut self) -> Option<Tab> {
         self.requested_tab.take()
     }
 
     /// The picture, or the start page while there is none
-    pub fn picture(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
-        if screen.frame().is_some() {
+    pub fn picture(&mut self, ui: &mut Ui, view: &MachineView, scaling_mode: ScalingMode) {
+        if view.screen.frame().is_some() {
             let area = ui.max_rect();
             ui.painter().rect_filled(area, 0.0, egui::Color32::BLACK);
         }
-        self.render_emulator_tab(ui, screen, scaling_mode);
+        self.render_emulator_tab(ui, view, scaling_mode);
     }
 
-    fn render_emulator_tab(&mut self, ui: &mut Ui, screen: &Screen, scaling_mode: ScalingMode) {
-        // Check if a system is loaded but needs a cartridge (required mount not satisfied)
-        let needs_cartridge = self.system_loaded
-            && self.mount_info.iter().any(|m| {
-                m.required
-                    && m.mounted_file.is_none()
-                    && (m.id.to_lowercase().contains("cartridge")
-                        || m.id.to_lowercase().contains("rom"))
-            });
+    fn render_emulator_tab(&mut self, ui: &mut Ui, view: &MachineView, scaling_mode: ScalingMode) {
+        let screen = &view.screen;
+        let needs_cartridge = view.needs_cartridge();
 
         // Show emulator view only if there is a picture AND don't need a cartridge
         // Otherwise show welcome/ready screen
         let frame = match screen.frame() {
             Some(frame) if !needs_cartridge => frame,
             _ if needs_cartridge => {
-                if start_page::cartridge_page(ui, &self.system_name) {
+                if start_page::cartridge_page(ui, &view.system_name) {
                     self.pending_action = Some(TabAction::SelectCartridge);
                 }
                 return;
@@ -742,18 +748,14 @@ impl TabManager {
             };
 
             let response = ui.allocate_response(display_size, egui::Sense::click());
+            let picture = paint_picture(ui, screen, &response, display_size);
+            // Only the active machine gets the input.
+            if view.id != self.active_machine {
+                return;
+            }
             if response.clicked() {
                 self.emulator_clicked = true;
             }
-            // The widget may be larger than the picture, which is centered. The
-            // picture starts and ends at whole pixels, or it gets blurred.
-            let to_pixels = |v: egui::Vec2| (v * pixels_per_point).round() / pixels_per_point;
-            let corner = response.rect.center() - display_size / 2.0;
-            let picture = egui::Rect::from_min_size(
-                to_pixels(corner.to_vec2()).to_pos2(),
-                to_pixels(display_size),
-            );
-            screen.paint(ui.painter(), picture);
             self.emulator_pointer = response
                 .hover_pos()
                 .and_then(|pos| position_in(picture, pos))

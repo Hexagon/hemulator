@@ -96,6 +96,9 @@ pub fn dock_style(ui: &egui::Ui, background: Color32, margin: i8) -> egui_dock::
         look.corner_radius = CornerRadius::ZERO;
         look.outline_color = LINE;
     }
+    // Shows which of the tabs side by side is active
+    tab.focused.outline_color = BLUE;
+    tab.focused_with_kb_focus.outline_color = BLUE;
     tab.tab_body.bg_fill = background;
     tab.tab_body.stroke = Stroke::NONE;
     tab.tab_body.inner_margin = Margin::same(margin);

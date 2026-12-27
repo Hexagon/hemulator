@@ -30,6 +30,7 @@
 //! });
 //! ```
 
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -267,7 +268,8 @@ impl RateLimiter {
 /// a `SystemTime` field or formatted timestamp string.
 #[derive(Debug, Clone)]
 pub struct LogMessage {
-    pub category: LogCategory,
+    /// None for what the frontend has to tell
+    pub category: Option<LogCategory>,
     pub level: LogLevel,
     pub message: String,
     pub timestamp: Instant,
@@ -477,17 +479,26 @@ impl LogConfig {
     /// Add a message to the GUI buffer (internal use)
     fn capture_message(&self, category: LogCategory, level: LogLevel, message: String) {
         if self.gui_capture_enabled.load(Ordering::Relaxed) {
-            let mut buffer = self.message_buffer.lock().unwrap();
-            buffer.push_back(LogMessage {
-                category,
-                level,
-                message,
-                timestamp: Instant::now(),
-            });
-            // Keep only last 1000 messages
-            if buffer.len() > 1000 {
-                buffer.pop_front();
-            }
+            self.keep_message(Some(category), level, message);
+        }
+    }
+
+    /// Add what the frontend has to tell to the messages for the GUI
+    pub fn add_note(&self, message: String) {
+        self.keep_message(None, LogLevel::Info, message);
+    }
+
+    fn keep_message(&self, category: Option<LogCategory>, level: LogLevel, message: String) {
+        let mut buffer = self.message_buffer.lock().unwrap();
+        buffer.push_back(LogMessage {
+            category,
+            level,
+            message,
+            timestamp: Instant::now(),
+        });
+        // Keep only last 1000 messages
+        if buffer.len() > 1000 {
+            buffer.pop_front();
         }
     }
 
@@ -496,6 +507,10 @@ impl LogConfig {
     /// This is an internal method used by the public log() function.
     /// Uses async I/O for file logging to prevent blocking.
     fn write_message(&self, category: LogCategory, level: LogLevel, message: &str) {
+        let message = &MACHINE.with_borrow(|machine| match machine.as_str() {
+            "" => message.to_string(),
+            machine => format!("{machine}: {message}"),
+        });
         // Capture for GUI if enabled
         self.capture_message(category, level, message.to_string());
 
@@ -517,6 +532,20 @@ impl LogConfig {
             eprintln!("{}", message);
         }
     }
+}
+
+thread_local! {
+    static MACHINE: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Begin what this thread logs from now on with the name of a machine, for when several
+/// run. An empty name takes it away.
+pub fn set_machine(name: &str) {
+    MACHINE.with_borrow_mut(|machine| {
+        if machine != name {
+            *machine = name.to_string();
+        }
+    });
 }
 
 /// Log a message with the specified category and level

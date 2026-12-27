@@ -73,6 +73,8 @@ pub struct MenuBar {
     pub single_mount_system: bool, // Whether system has only one mount point
     /// Hash of the game that the save slots belong to
     pub save_slots_of: Option<String>,
+    /// The machines are opened again at the next start
+    pub reopen_machines: bool,
     /// When each slot was saved, or `None` for a system without save states
     pub save_slots: Option<Vec<Option<String>>>,
     /// Name of the key that has to be held for shortcuts, on systems with a keyboard
@@ -95,6 +97,7 @@ impl MenuBar {
             side_panel: SidePanel::default(),
             single_mount_system: false,
             save_slots_of: None,
+            reopen_machines: true,
             save_slots: None,
             shortcut_host_key: None,
         }
@@ -281,6 +284,8 @@ impl MenuBar {
                     });
                 });
                 self.entry(ui, Command::NewPc);
+                self.entry(ui, Command::NewTab);
+                self.entry(ui, Command::CloseMachine);
 
                 ui.separator();
 

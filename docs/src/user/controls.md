@@ -398,6 +398,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | Ctrl+M | Mute |
 | Ctrl+Shift+P | Command palette |
 | Ctrl+, | Settings |
+| Ctrl+T | New tab |
+| Ctrl+Page Down, Ctrl+Page Up | Next machine, previous machine |
 | Tab (hold) | Run at 400% |
 | Ctrl+1 to Ctrl+5 | Save state in slot 1-5 |
 | Ctrl+Shift+1 to Ctrl+Shift+5 | Load state from slot 1-5 |

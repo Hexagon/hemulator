@@ -375,6 +375,9 @@ pub struct Settings {
     pub panels: Panels,
     #[serde(default)]
     pub side_panel: SidePanel,
+    /// Open the machines of the last time at the start
+    #[serde(default = "default_reopen_machines")]
+    pub reopen_machines: bool,
     #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
     #[serde(default, skip_serializing)] // Runtime only, not saved
@@ -414,6 +417,10 @@ fn default_volume() -> u8 {
     100
 }
 
+fn default_reopen_machines() -> bool {
+    true
+}
+
 fn default_emulation_speed() -> f64 {
     1.0 // Normal speed
 }
@@ -432,6 +439,7 @@ impl Default for Settings {
             scaling_mode: ScalingMode::default(),
             panels: Panels::default(),
             side_panel: SidePanel::default(),
+            reopen_machines: default_reopen_machines(),
             square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,

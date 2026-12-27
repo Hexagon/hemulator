@@ -19,11 +19,12 @@ enum Setting {
     MouseSpeed,
     Buttons,
     SidePanel,
+    Reopen,
     DataFolder,
 }
 
 /// Group, name, description, and other words that find it
-const SETTINGS: [(Setting, &str, &str, &str, &str); 10] = [
+const SETTINGS: [(Setting, &str, &str, &str, &str); 11] = [
     (
         Setting::Filter,
         "Display",
@@ -74,6 +75,13 @@ const SETTINGS: [(Setting, &str, &str, &str, &str); 10] = [
         "Side panel",
         "The panel to the left of the picture, with the media and hardware of the machine.",
         "bar hide show",
+    ),
+    (
+        Setting::Reopen,
+        "Window",
+        "Open the last machines at start",
+        "The machines are turned on again, they do not go on where they were.",
+        "restore tabs session",
     ),
     (
         Setting::DataFolder,
@@ -220,6 +228,11 @@ fn control(
             let mut on = menu.side_panel != SidePanel::Hidden;
             let changed = ui.checkbox(&mut on, "Show the side panel").changed();
             changed.then_some(Command::ToggleSidePanel)
+        }
+        Setting::Reopen => {
+            let mut on = menu.reopen_machines;
+            let changed = ui.checkbox(&mut on, "Open the machines again").changed();
+            changed.then_some(Command::ToggleReopenMachines)
         }
         Setting::DataFolder => {
             let clicked = ui.button("Open Data Folder").clicked();

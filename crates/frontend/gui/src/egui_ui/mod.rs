@@ -13,6 +13,7 @@ mod dock_layout;
 pub mod input_dialog;
 mod inspector_tabs;
 mod layout;
+mod machine_view;
 pub mod menu_bar;
 pub mod new_pc_dialog;
 pub mod package_dialog;
@@ -27,6 +28,7 @@ mod tabs;
 pub mod theme;
 
 pub use layout::EguiApp;
+pub use machine_view::{InspectorState, MachineId, MachineView};
 pub use pcengine_tabs::PcEngineTileData;
 pub use property_pane::{InputConfigSource, PropertyAction};
 pub use tabs::{

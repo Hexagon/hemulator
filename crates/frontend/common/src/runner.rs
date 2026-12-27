@@ -206,6 +206,7 @@ impl Shared {
         session: &mut Session,
         play: &mut impl FnMut(SystemType, &[i16], usize),
     ) -> Option<Instant> {
+        emu_core::logging::set_machine(&session.label);
         let update = session.update_files();
         {
             let mut news = lock(&self.news);

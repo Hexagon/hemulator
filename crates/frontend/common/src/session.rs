@@ -6,7 +6,7 @@
 //! sound.
 
 use crate::frame_pacing;
-use crate::hemu_project::DisplaySettings;
+use crate::hemu_project::{absolute, DisplaySettings, HemuProject};
 use crate::loader::{self, Request};
 use crate::media::{self, flush_disk_images, MediaFiles, Update};
 use crate::rom_detect::SystemType;
@@ -30,6 +30,8 @@ pub struct Session {
     pub runtime: RuntimeState,
     /// How many times as fast as the real machine it runs. It is paused at 0.
     pub speed: f64,
+    /// What the lines that it logs begin with, for when several machines run
+    pub label: String,
     /// Run as many frames as there is time for
     pub benchmark: bool,
     files: MediaFiles,
@@ -87,6 +89,16 @@ pub struct OpenedProject {
     pub display: Option<DisplaySettings>,
     /// What could not be restored, for the user
     pub problems: Vec<String>,
+}
+
+/// A machine that is to be there the next time the program starts, also if it has not
+/// been saved as a project
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SavedMachine {
+    /// The machine as it was, with absolute paths
+    project: HemuProject,
+    /// The file of its project
+    path: Option<PathBuf>,
 }
 
 /// What [`Session::set_options`] did
@@ -165,6 +177,7 @@ impl Session {
             rom_hash: None,
             runtime: RuntimeState::new(),
             speed: 1.0,
+            label: String::new(),
             benchmark: false,
             files: MediaFiles::new(),
             log: Vec::new(),
@@ -192,18 +205,47 @@ impl Session {
         settings: &Settings,
     ) -> Result<(PathBuf, String), String> {
         self.save_media();
+        // A machine that the user has just asked for has nothing to pass on.
+        let current = (self.loaded && system.is_none()).then_some((&self.sys, &self.runtime));
+        let game = Self::load_game(path, system, bios, current, settings)?;
+        Ok(self.start_game(game))
+    }
+
+    /// Start a game beside another machine, which passes on what it has of its own, such
+    /// as the ROMs of a C64.
+    pub fn open_game_like(
+        &mut self,
+        other: &Session,
+        path: &Path,
+        bios: Option<&Path>,
+        settings: &Settings,
+    ) -> Result<(PathBuf, String), String> {
+        let current = other.loaded.then_some((&other.sys, &other.runtime));
+        let game = Self::load_game(path, None, bios, current, settings)?;
+        Ok(self.start_game(game))
+    }
+
+    fn load_game(
+        path: &Path,
+        system: Option<SystemType>,
+        bios: Option<&Path>,
+        current: Option<(&EmulatorSystem, &RuntimeState)>,
+        settings: &Settings,
+    ) -> Result<loader::Loaded, String> {
         let request = Request {
             path,
             system,
-            // A machine that the user has just asked for has nothing to pass on.
-            current: (self.loaded && system.is_none()).then_some((&mut self.sys, &self.runtime)),
+            current,
             bios,
         };
-        let game = loader::load(request, settings)?;
+        loader::load(request, settings)
+    }
+
+    fn start_game(&mut self, game: loader::Loaded) -> (PathBuf, String) {
         let path = game.path.clone();
         let message = game.start(&mut self.sys, &mut self.runtime, &mut self.rom_hash);
         self.loaded = true;
-        Ok((path, message))
+        (path, message)
     }
 
     /// Start the machine of a project. After an error the last one goes on as before.
@@ -222,6 +264,39 @@ impl Session {
             display: opened.display,
             problems: opened.problems,
         })
+    }
+
+    /// What [`Self::reopen`] needs to build the machine again
+    pub fn describe(&self, settings: &Settings) -> SavedMachine {
+        let dir = Path::new(".");
+        let mut project = project::capture(&self.sys, &self.runtime, settings, (0, 0), dir);
+        for file in project.mounts.values_mut() {
+            *file = absolute(Path::new(file)).to_string_lossy().into_owned();
+        }
+        if self.runtime.display_filter.is_none() {
+            project.display = None;
+        }
+        SavedMachine {
+            project,
+            path: self.runtime.current_project_path.clone(),
+        }
+    }
+
+    /// Build a machine from an earlier run of the program. It has just been turned on.
+    /// Returns what could not be restored, for the user.
+    pub fn reopen(
+        &mut self,
+        saved: SavedMachine,
+        settings: &Settings,
+    ) -> Result<Vec<String>, String> {
+        self.save_media();
+        let path = saved.path.as_deref();
+        let opened = project::build(saved.project, Path::new("."), path, settings)?;
+        self.sys = opened.sys;
+        self.runtime = opened.runtime_state;
+        self.rom_hash = opened.rom_hash;
+        self.loaded = true;
+        Ok(opened.problems)
     }
 
     /// Save the machine as a project, which it belongs to from now on. `window` is the
@@ -360,6 +435,22 @@ impl Session {
     pub fn load_state(&mut self, slot: u8) -> Result<String, String> {
         let hash = self.rom_hash.as_deref();
         slots::load_state_from_slot(&mut self.sys, hash, &self.runtime, slot)
+    }
+
+    /// Name of its project, game or disk. Empty without any.
+    pub fn title(&self) -> String {
+        let project = self.runtime.current_project_path.as_deref();
+        let rank = |id: &str| {
+            let disks = ["HardDrive", "FloppyA"].iter().position(|disk| *disk == id);
+            project::game_mount(id).or(disks.map(|rank| 100 + rank))
+        };
+        let mounts = self.runtime.current_mounts.iter();
+        let main = mounts
+            .filter_map(|(id, file)| Some((rank(id)?, Path::new(file))))
+            .min();
+        let file = project.or(main.map(|(_, file)| file));
+        let name = file.and_then(Path::file_stem).unwrap_or_default();
+        name.to_string_lossy().into_owned()
     }
 
     /// Whether there is anything to run
@@ -522,6 +613,20 @@ mod tests {
         session.runtime.stopped = true;
         session.benchmark = true;
         assert!(session.run(|_| panic!()).is_none());
+    }
+
+    #[test]
+    fn a_machine_is_built_again_from_its_description() {
+        let settings = Settings::default();
+        let session = nes();
+        let text = serde_json::to_string(&session.describe(&settings)).unwrap();
+        let mut again = Session::new();
+        let saved = serde_json::from_str(&text).unwrap();
+        assert!(again.reopen(saved, &settings).unwrap().is_empty());
+        assert_eq!(again.rom_hash, session.rom_hash);
+        assert_eq!(again.title(), "test");
+        assert!(again.can_run() && again.runtime.current_project_path.is_none());
+        assert!(again.runtime.display_filter.is_none());
     }
 
     #[test]
