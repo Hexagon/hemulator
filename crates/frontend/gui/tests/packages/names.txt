@@ -65,6 +65,7 @@ filter SharpLcd
 filter SonyTrinitron
 filter VgaMonitor
 mount atari2600 Cartridge
+mount atari2600 SaveRam
 mount atari5200 BIOS
 mount atari5200 Cartridge
 mount atari7800 BIOS
