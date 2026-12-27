@@ -234,7 +234,7 @@ Floppy drives need time to start: on an error, reset with 00h and try again, at 
 
 **CHS to LBA**: `LBA = (cylinder × heads + head) × sectors per track + sector − 1`. Sectors count from 1, cylinders and heads from 0.
 
-**Hemulator**: all of the above except 09h-11h and 4Bh, for floppies and two hard disks (80h and 81h). 05h succeeds for floppies but does not erase anything. The machine types XT and AT have no functions from 41h.
+**Hemulator**: all of the above except 09h-11h, for floppies and two hard disks (80h and 81h). A PC that started from a disk image on a CD has that image as 00h or 80h, write-protected, and the real drives have the next numbers until 4Bh ends it. 05h succeeds for floppies but does not erase anything. The machine types XT and AT have no functions from 41h.
 
 ## INT 14h - Serial Port
 

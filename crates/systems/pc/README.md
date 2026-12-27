@@ -373,7 +373,7 @@ PC systems can boot from different devices. Set boot priority in:
 - **Property Panel**: **View → Machine** → "Start from"
 - **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`, `"CdFirst"`, `"CdOnly"`)
 
-Bootable CDs (El Torito) start without emulation or with a floppy image, which is a read-only A: for INT 13h.
+Bootable CDs (El Torito) start without emulation, or with the image of a floppy or a hard disk. For INT 13h the image is a read-only drive 00h or 80h, and the real drives have the next numbers until the program ends the emulation (AH=4Bh, AL=0). The size of a hard disk image comes from its partition table, so it needs one. The image is read from the disc when the PC reads it, and a save state holds only that it is in use.
 
 ### Workflow Examples
 
@@ -459,6 +459,7 @@ When adding PC features:
 - **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`
 - **PCI IRQ Routing Table Specification** 1.0 (Microsoft), **Standard BIOS 32-bit Service Directory Proposal** 0.4 (Phoenix) and **System Management BIOS Reference Specification** 2.1 (DMTF): `bios_tables.rs`
 - **BIOS Enhanced Disk Drive Specification** 1.1 and 3.0 (Phoenix): INT 13h from 41h
+- **"El Torito" Bootable CD-ROM Format Specification**, version 1.0 (Phoenix and IBM): `cd_boot.rs`; QEMU with SeaBIOS as reference for a CD with a hard disk image
 - **Microsoft Knowledge Base [Q151911](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/151/911.HTM)**, MS-DOS Compatibility Mode Problems with PCI IDE Controllers: why Windows 95 loses its disk driver when an installation moves to the type Pentium with ACPI. `MSHDC.INF` of OSR2 has no PIIX4 (8086h:7111h), so `PCI.VXD` gives the secondary channel no ports unless the user turns it on. The identity and class code of the function are those of the data sheet, so there is nothing to change here (#1173)
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)
