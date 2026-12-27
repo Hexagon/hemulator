@@ -9,6 +9,9 @@
 //! begin and end where they did, and cost the same clock cycles, so a
 //! machine runs the same with native code as without.
 //!
+//! The code of a block ends with a jump to the code of the next block when
+//! the run loop would go on to that block: see [`Native`].
+//!
 //! Code is compiled on a background thread. Until it arrives the handlers
 //! run the block, so nothing depends on when that is.
 
@@ -18,6 +21,7 @@ use crate::codegen::{CodeSpace, Compiler};
 use cranelift_codegen::ir::condcodes::IntCC;
 use cranelift_codegen::ir::types::{I32, I64, I8};
 use cranelift_codegen::ir::{AbiParam, InstBuilder, MemFlagsData, SigRef, Signature, Value};
+use cranelift_codegen::isa::CallConv;
 use cranelift_frontend::FunctionBuilder;
 use cranelift_module::FuncId;
 use std::mem::offset_of;
@@ -42,13 +46,15 @@ thread_local! {
 /// Memory for code. When it is nearly full, all code is thrown away.
 const CODE_SPACE: usize = if cfg!(test) { 4 << 20 } else { 64 << 20 };
 
-/// `(cpu, rounds) -> flow | index of the operation that gave it << 8 |
-/// rounds left << 32`
+/// The way into native code: `(cpu, code of a block) -> flow | index of the
+/// operation that gave it << 8`
 ///
-/// A block that jumps to itself, and calls no handler, goes around in its
-/// code: at most `rounds` times in all, which is not 0. The rounds left
-/// count the one that ended. Other blocks run once and give `rounds` back.
-pub(super) type Native = unsafe extern "C" fn(*mut u8, u64) -> u64;
+/// The code of a block goes on to the code of the next one by itself when
+/// the run loop would do the same: the time is not up, no code was changed,
+/// and the block has a link to a block that has code. So the result is
+/// about the block that `Fast::current` names, and `Fast::run_cycles` is
+/// the time before that block.
+pub(super) type Native = unsafe extern "C" fn(*mut u8, usize) -> u64;
 
 /// What native code does for an operation. The numbers are those of the
 /// handlers' parameters: operand size in bytes, operation, condition code.
@@ -82,6 +88,9 @@ pub(super) enum Kind {
     PushReg(u32),
     PushImm(u32),
     PopReg(u32),
+    /// CALL and RET within the segment
+    CallNear(u32),
+    RetNear(u32),
 }
 
 /// An operation of a block, for the compiler
@@ -102,8 +111,6 @@ pub(super) struct Request {
 pub(super) struct Reply {
     block: u32,
     generation: u32,
-    /// The code goes around by itself
-    loops: bool,
 }
 
 /// Where native code finds things in a `Cpu8086<M>`
@@ -126,11 +133,27 @@ struct Layout {
     pages: i32,
     ram: i32,
     ram_len: i32,
+    run_cycles: i32,
+    extra_cycles: i32,
+    budget: i32,
+    current: i32,
+    /// The blocks: where they are and how many
+    block_base: i32,
+    block_count: i32,
+    /// The size of a block, and where things are in it
+    block_size: i32,
+    block_links: i32,
+    block_generation: i32,
+    block_native: i32,
+    block_len: i32,
     /// [`call_handler`] for this `M`
     call: usize,
 }
 
 pub(super) struct Jit {
+    /// A [`Native`]
+    pub(super) enter: usize,
+    _stubs: CodeSpace,
     compiler: Compiler<Request, Reply>,
     /// Handlers that native code replaces, by their address
     kinds: HashMap<usize, Kind>,
@@ -192,12 +215,40 @@ impl Jit {
             pages: at(offset_of!(Fast<M>, pages) + offset_of!(Pages, pages)),
             ram: at(offset_of!(Fast<M>, ram)),
             ram_len: at(offset_of!(Fast<M>, ram_len)),
+            run_cycles: at(offset_of!(Fast<M>, run_cycles)),
+            extra_cycles: at(offset_of!(Fast<M>, extra_cycles)),
+            budget: at(offset_of!(Fast<M>, budget)),
+            current: at(offset_of!(Fast<M>, current)),
+            block_base: at(offset_of!(Fast<M>, block_base)),
+            block_count: at(offset_of!(Fast<M>, block_count)),
+            block_size: size_of::<Block<M>>() as i32,
+            block_links: offset_of!(Block<M>, links) as i32,
+            block_generation: offset_of!(Block<M>, generation) as i32,
+            block_native: offset_of!(Block<M>, native) as i32,
+            block_len: offset_of!(Block<M>, len) as i32,
             call: call_handler::<M> as *const () as usize,
         };
         let compiler = Compiler::start("x86-jit", CODE_SPACE, move |space, request| {
             compile(space, layout, request)
         })?;
+        // The way in is never thrown away, so it has memory of its own
+        let mut stubs = CodeSpace::new(1 << 16)?;
+        let mut signature = Signature::new(stubs.convention()?);
+        signature.params = vec![AbiParam::new(I64); 2];
+        signature.returns.push(AbiParam::new(I64));
+        let enter = stubs.define_stub(signature, |fb, p| {
+            let block = fb.import_signature(block_signature());
+            let call = fb.ins().call_indirect(block, p[1], &[p[0]]);
+            let result = fb.inst_results(call)[0];
+            fb.ins().return_(&[result]);
+        })?;
+        if !stubs.finish() {
+            return None;
+        }
+        let enter = stubs.address(enter)?;
         Some(Box::new(Self {
+            enter,
+            _stubs: stubs,
             compiler,
             kinds,
             #[cfg(test)]
@@ -273,7 +324,6 @@ impl Jit {
             };
             if block.generation == reply.generation && block.key != u64::MAX {
                 block.native.set(code);
-                block.loops.set(reply.loops);
             }
         }
     }
@@ -296,9 +346,9 @@ fn compile(
     request: Request,
 ) -> (Reply, Option<(FuncId, usize)>) {
     // A block of native instructions changes nothing that the run loop
-    // looks at between two blocks, but for the mark of changed code, so a
-    // jump to its own start can stay in the code. A jump to the start has
-    // distance 0.
+    // looks at between two blocks, but for the time and the mark of changed
+    // code, so a jump to its own start can stay in the code. A jump to the
+    // start has distance 0.
     let pure = request.items.iter().all(|item| item.kind != Kind::Call);
     let loops = pure
         && request.items.last().is_some_and(|item| {
@@ -315,28 +365,29 @@ fn compile(
     let reply = Reply {
         block: request.block,
         generation: request.generation,
-        loops,
     };
     let Some(host) = space.convention() else {
         return (reply, None);
     };
-    let mut signature = Signature::new(host);
-    signature.params = vec![AbiParam::new(I64); 2];
-    signature.returns.push(AbiParam::new(I64));
-    let code = space.define(signature, |mut fb, config| {
+    let code = space.define(block_signature(), |mut fb, config| {
         let entry = fb.create_block();
         fb.append_block_params_for_function_params(entry);
         fb.switch_to_block(entry);
-        let (cpu, mut rounds) = (fb.block_params(entry)[0], fb.block_params(entry)[1]);
+        let cpu = fb.block_params(entry)[0];
+        let current = fb.ins().iconst(I32, i64::from(request.block as i32));
+        fb.ins().store(flags(), current, cpu, layout.current);
+        // A block that goes around keeps the time before the round at hand
+        // in a register, and stores it when it leaves
         let mut head = None;
         if loops {
             let block = fb.create_block();
-            fb.append_block_param(block, I64);
-            fb.ins().jump(block, &[rounds.into()]);
+            fb.append_block_param(block, I32);
+            let before = fb.ins().load(I32, flags(), cpu, layout.run_cycles);
+            fb.ins().jump(block, &[before.into()]);
             fb.switch_to_block(block);
-            rounds = fb.block_params(block)[0];
-            head = Some(block);
+            head = Some((block, fb.block_params(block)[0]));
         }
+        let block = fb.import_signature(block_signature());
         let mut call = Signature::new(host);
         call.params = vec![AbiParam::new(I64); 3];
         call.returns.push(AbiParam::new(I64));
@@ -346,7 +397,9 @@ fn compile(
             cpu,
             layout,
             call,
-            rounds,
+            block,
+            n: request.block,
+            cycles: 0,
             head,
         };
         translator.block(&request.items);
@@ -354,6 +407,15 @@ fn compile(
         translator.fb.finalize(config);
     });
     (reply, code)
+}
+
+/// The code of a block: `(cpu) -> flow | index of the operation << 8`, with
+/// the calling convention that lets one block end with a jump to the next
+fn block_signature() -> Signature {
+    let mut signature = Signature::new(CallConv::Tail);
+    signature.params.push(AbiParam::new(I64));
+    signature.returns.push(AbiParam::new(I64));
+    signature
 }
 
 fn flags() -> MemFlagsData {
@@ -373,16 +435,21 @@ struct Translator<'a> {
     cpu: Value,
     layout: Layout,
     call: SigRef,
-    /// The rounds left, with this one
-    rounds: Value,
-    /// Where a block that goes around starts again
-    head: Option<cranelift_codegen::ir::Block>,
+    block: SigRef,
+    /// The number of the block
+    n: u32,
+    /// The clock cycles of the block up to and with the operation at hand
+    cycles: u32,
+    /// Where a block that goes around starts again, and the time before the
+    /// round at hand
+    head: Option<(cranelift_codegen::ir::Block, Value)>,
 }
 
 impl Translator<'_> {
     fn block(&mut self, items: &[Item]) {
         for (i, item) in items.iter().enumerate() {
             let op = &item.op;
+            self.cycles = u32::from(op.cycles);
             match item.kind {
                 Kind::Call => {
                     let flow = self.call(item);
@@ -492,6 +559,48 @@ impl Translator<'_> {
                         t.put(w, at, v);
                         t.move_sp(0u32.wrapping_sub(w));
                     });
+                }
+                Kind::CallNear(w) => {
+                    // The handler, which is called if the stack is no plain
+                    // RAM, never says NEXT
+                    self.jump_check(i, op.imm, op.mask);
+                    let offset = self.stack_top(0u32.wrapping_sub(w));
+                    self.with_memory(item, i, SEG_SS as u8, offset, w, true, |t, at| {
+                        let ip = t.load(t.layout.ip);
+                        let next = t.constant(op.next as u32);
+                        let back = t.fb.ins().iadd(ip, next);
+                        t.put(w, at, back);
+                        t.move_sp(0u32.wrapping_sub(w));
+                        t.jump(i, op.imm, op.mask, op.reg, false);
+                        let dead = t.fb.create_block();
+                        t.fb.switch_to_block(dead);
+                    });
+                    self.leave(NEXT, 0);
+                    return;
+                }
+                Kind::RetNear(w) => {
+                    let offset = self.stack_top(0);
+                    self.with_memory(item, i, SEG_SS as u8, offset, w, false, |t, at| {
+                        let to = t.get(w, at);
+                        let wide = t.fb.ins().uextend(I64, to);
+                        let end = t.fb.ins().load(I64, flags(), t.cpu, t.layout.code_end);
+                        let inside = t.fb.ins().icmp(IntCC::UnsignedLessThan, wide, end);
+                        let (go, bail) = (t.fb.create_block(), t.fb.create_block());
+                        t.fb.set_cold_block(bail);
+                        t.fb.ins().brif(inside, go, &[], bail, &[]);
+                        t.fb.switch_to_block(bail);
+                        t.leave(BAIL, i);
+                        t.fb.switch_to_block(go);
+                        t.move_sp(w.wrapping_add(op.imm));
+                        t.store(to, t.layout.ip);
+                        let none = t.fb.ins().iconst(I64, 2);
+                        t.fb.ins().store(flags(), none, t.cpu, t.layout.link);
+                        t.leave(JUMP, i);
+                        let dead = t.fb.create_block();
+                        t.fb.switch_to_block(dead);
+                    });
+                    self.leave(NEXT, 0);
+                    return;
                 }
                 Kind::PopReg(w) => {
                     let offset = self.stack_top(0);
@@ -958,52 +1067,72 @@ impl Translator<'_> {
         self.jump(i, op.next as u32, u32::MAX, op.scale, false);
     }
 
+    /// `Cpu8086::may_jump_relative`: leave with BAIL unless the target is in
+    /// the code segment
+    fn jump_check(&mut self, i: usize, to: u32, mask: u32) {
+        let ip = self.load(self.layout.ip);
+        let to = self.constant(to);
+        let to = self.fb.ins().iadd(ip, to);
+        let target = self.and(to, mask);
+        let wide = self.fb.ins().uextend(I64, target);
+        let end = self
+            .fb
+            .ins()
+            .load(I64, flags(), self.cpu, self.layout.code_end);
+        let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, wide, end);
+        let (go, bail) = (self.fb.create_block(), self.fb.create_block());
+        self.fb.set_cold_block(bail);
+        self.fb.ins().brif(inside, go, &[], bail, &[]);
+        self.fb.switch_to_block(bail);
+        self.leave(BAIL, i);
+        self.fb.switch_to_block(go);
+    }
+
     /// `Cpu8086::jump_relative`, after `Cpu8086::may_jump_relative` if
     /// `checked`. Ends the block.
     fn jump(&mut self, i: usize, to: u32, mask: u32, link: u8, checked: bool) {
+        if checked {
+            self.jump_check(i, to, mask);
+        }
         let to_constant = to;
         let ip = self.load(self.layout.ip);
         let to = self.constant(to);
         let to = self.fb.ins().iadd(ip, to);
         let target = self.and(to, mask);
-        if checked {
-            let wide = self.fb.ins().uextend(I64, target);
-            let end = self
-                .fb
-                .ins()
-                .load(I64, flags(), self.cpu, self.layout.code_end);
-            let inside = self.fb.ins().icmp(IntCC::UnsignedLessThan, wide, end);
-            let (go, bail) = (self.fb.create_block(), self.fb.create_block());
-            self.fb.set_cold_block(bail);
-            self.fb.ins().brif(inside, go, &[], bail, &[]);
-            self.fb.switch_to_block(bail);
-            self.leave(BAIL, i);
-            self.fb.switch_to_block(go);
+        // What the run loop looks at before it goes on to the next block:
+        // the time is not up, and no code was changed. Only handlers that
+        // native code has no part in add time of their own or change code,
+        // and a block that goes around has none of them.
+        let now = match self.head {
+            Some((_, before)) => self.fb.ins().iadd_imm_s(before, i64::from(self.cycles)),
+            None => {
+                let before = self.load(self.layout.run_cycles);
+                let extra = self.load(self.layout.extra_cycles);
+                let now = self.fb.ins().iadd_imm_s(before, i64::from(self.cycles));
+                self.fb.ins().iadd(now, extra)
+            }
+        };
+        let budget = self.load(self.layout.budget);
+        let mut early = self.fb.ins().icmp(IntCC::UnsignedLessThan, now, budget);
+        if mask != u32::MAX {
+            // An address that wrapped has no link
+            let direct = self.fb.ins().icmp(IntCC::Equal, target, to);
+            early = self.fb.ins().band(early, direct);
         }
-        if let (Some(head), 0) = (self.head, to_constant) {
-            // To its own start: go around, unless this was the last round
-            // or the address wrapped
-            let one = self.fb.ins().iconst(I64, 1);
-            let left = self.fb.ins().isub(self.rounds, one);
-            let more = self.fb.ins().icmp_imm_u(IntCC::NotEqual, left, 0);
-            let changed = self
-                .fb
-                .ins()
-                .load(I8, flags(), self.cpu, self.layout.code_changed);
-            let same = self.fb.ins().icmp_imm_u(IntCC::Equal, changed, 0);
-            let more = self.fb.ins().band(more, same);
-            let around = if mask == u32::MAX {
-                more
-            } else {
-                let same = self.fb.ins().icmp(IntCC::Equal, target, ip);
-                self.fb.ins().band(more, same)
-            };
+        if let (Some((head, _)), 0) = (self.head, to_constant) {
+            // To its own start: go around
             let out = self.fb.create_block();
-            self.fb.ins().brif(around, head, &[left.into()], out, &[]);
+            self.fb.ins().brif(early, head, &[now.into()], out, &[]);
             self.fb.switch_to_block(out);
         }
+        let changed = self
+            .fb
+            .ins()
+            .load(I8, flags(), self.cpu, self.layout.code_changed);
+        let same = self.fb.ins().icmp_imm_u(IntCC::Equal, changed, 0);
+        let on = self.fb.ins().band(early, same);
         let known = self.fb.ins().iconst(I64, i64::from(link));
-        let link = if mask == u32::MAX {
+        let link_now = if mask == u32::MAX {
             known
         } else {
             let none = self.fb.ins().iconst(I64, 2);
@@ -1012,8 +1141,75 @@ impl Translator<'_> {
         };
         self.fb
             .ins()
-            .store(flags(), link, self.cpu, self.layout.link);
+            .store(flags(), link_now, self.cpu, self.layout.link);
         self.store(target, self.layout.ip);
+        if link < 2 {
+            self.chain(i, usize::from(link), on, now, target);
+        } else {
+            self.leave(JUMP, i);
+        }
+    }
+
+    /// End the block with a jump to the code of the block that link `link`
+    /// leads to, if the run loop would run that block next (`on` says what
+    /// is known so far) and it has code. Otherwise return JUMP to the run
+    /// loop, with everything as it would be without this.
+    fn chain(&mut self, i: usize, link: usize, on: Value, now: Value, ip: Value) {
+        let l = self.layout;
+        let (look, go, out) = (
+            self.fb.create_block(),
+            self.fb.create_block(),
+            self.fb.create_block(),
+        );
+        // The link: a block that exists
+        let base = self.fb.ins().load(I64, flags(), self.cpu, l.block_base);
+        let pair = l.block_links + (link * size_of::<Cell<(u32, u32)>>()) as i32;
+        let from = self
+            .fb
+            .ins()
+            .iadd_imm_s(base, i64::from(self.n) * i64::from(l.block_size));
+        let to = self
+            .fb
+            .ins()
+            .load(I32, flags(), from, pair + offset_of!((u32, u32), 0) as i32);
+        let generation =
+            self.fb
+                .ins()
+                .load(I32, flags(), from, pair + offset_of!((u32, u32), 1) as i32);
+        let to = self.fb.ins().uextend(I64, to);
+        let count = self.fb.ins().load(I64, flags(), self.cpu, l.block_count);
+        let exists = self.fb.ins().icmp(IntCC::UnsignedLessThan, to, count);
+        let on = self.fb.ins().band(on, exists);
+        self.fb.ins().brif(on, look, &[], out, &[]);
+        // That is still the one the link was made for, has code, and ends
+        // inside the code segment
+        self.fb.switch_to_block(look);
+        let next = self.fb.ins().imul_imm_s(to, i64::from(l.block_size));
+        let next = self.fb.ins().iadd(base, next);
+        let is = self.fb.ins().load(I32, flags(), next, l.block_generation);
+        let valid = self.fb.ins().icmp(IntCC::Equal, is, generation);
+        let code = self.fb.ins().load(I64, flags(), next, l.block_native);
+        let has_code = self.fb.ins().icmp_imm_u(IntCC::NotEqual, code, 0);
+        let len = self.fb.ins().load(I32, flags(), next, l.block_len);
+        let len = self.fb.ins().uextend(I64, len);
+        let ip = self.fb.ins().uextend(I64, ip);
+        let end = self.fb.ins().iadd(ip, len);
+        let limit = self.fb.ins().load(I64, flags(), self.cpu, l.code_end);
+        let inside = self
+            .fb
+            .ins()
+            .icmp(IntCC::UnsignedLessThanOrEqual, end, limit);
+        let ok = self.fb.ins().band(valid, has_code);
+        let ok = self.fb.ins().band(ok, inside);
+        self.fb.ins().brif(ok, go, &[], out, &[]);
+        self.fb.switch_to_block(go);
+        self.store(now, l.run_cycles);
+        let zero = self.constant(0);
+        self.store(zero, l.extra_cycles);
+        self.fb
+            .ins()
+            .return_call_indirect(self.block, code, &[self.cpu]);
+        self.fb.switch_to_block(out);
         self.leave(JUMP, i);
     }
 
@@ -1053,10 +1249,10 @@ impl Translator<'_> {
         self.give(result);
     }
 
-    /// Return `result` and the rounds left
     fn give(&mut self, result: Value) {
-        let rounds = self.fb.ins().ishl_imm_u(self.rounds, 32);
-        let result = self.fb.ins().bor(result, rounds);
+        if let Some((_, before)) = self.head {
+            self.store(before, self.layout.run_cycles);
+        }
         self.fb.ins().return_(&[result]);
     }
 }

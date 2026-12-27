@@ -112,10 +112,6 @@ struct Block<M: Memory8086> {
     /// Its native code, a [`jit::Native`], or 0
     #[cfg(x86_jit)]
     native: Cell<usize>,
-    /// Its native code goes around by itself when the block jumps to its
-    /// own start
-    #[cfg(x86_jit)]
-    loops: Cell<bool>,
     /// Runs without native code
     #[cfg(x86_jit)]
     heat: Cell<u16>,
@@ -409,6 +405,19 @@ pub(super) struct Fast<M: Memory8086> {
     ram: usize,
     #[cfg(x86_jit)]
     ram_len: usize,
+    /// For native code, which goes from block to block by itself: the
+    /// budget of the run, the block whose code returned, where the blocks
+    /// are and how many, and the way into the code (a [`jit::Native`])
+    #[cfg(x86_jit)]
+    budget: u32,
+    #[cfg(x86_jit)]
+    current: u32,
+    #[cfg(x86_jit)]
+    block_base: usize,
+    #[cfg(x86_jit)]
+    block_count: usize,
+    #[cfg(x86_jit)]
+    enter: usize,
     pages: Pages,
     map_version: u32,
     /// `None` while `run` works with them
@@ -427,8 +436,17 @@ pub(super) struct Fast<M: Memory8086> {
 /// there is a recompiler, instead of some of them
 #[cfg(test)]
 pub(super) fn compile_every_block() {
+    compile_blocks(1);
+}
+
+/// Let the tests of this thread compile one block in `every`, or none if
+/// that is 0
+#[cfg(test)]
+pub(super) fn compile_blocks(every: u32) {
     #[cfg(x86_jit)]
-    jit::EVERY.set(1);
+    jit::EVERY.set(every);
+    #[cfg(not(x86_jit))]
+    let _ = every;
 }
 
 /// The decoded code in a save state: the keys of the blocks
@@ -505,6 +523,16 @@ impl<M: Memory8086> Default for Fast<M> {
             ram: 0,
             #[cfg(x86_jit)]
             ram_len: 0,
+            #[cfg(x86_jit)]
+            budget: 0,
+            #[cfg(x86_jit)]
+            current: 0,
+            #[cfg(x86_jit)]
+            block_base: 0,
+            #[cfg(x86_jit)]
+            block_count: 0,
+            #[cfg(x86_jit)]
+            enter: 0,
         }
     }
 }
@@ -563,6 +591,10 @@ impl<M: Memory8086> Cpu8086<M> {
 
     fn run_blocks(&mut self, blocks: &mut Blocks<M>, budget: u32) -> u32 {
         let mut cycles = 0;
+        #[cfg(x86_jit)]
+        {
+            self.fast.budget = budget;
+        }
         // The block and link that lead to the next block
         let mut from: Option<(u32, usize)> = None;
         loop {
@@ -585,7 +617,8 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             // Follow the links between blocks as long as possible
             loop {
-                let block = &blocks.blocks[n as usize];
+                #[cfg_attr(not(x86_jit), allow(unused_mut))]
+                let mut block = &blocks.blocks[n as usize];
                 if self.ip as u64 + block.len as u64 > self.fast.code_end {
                     // `step` goes on to the end of the segment
                     return cycles;
@@ -603,26 +636,23 @@ impl<M: Memory8086> Cpu8086<M> {
                 if native != 0 {
                     #[cfg(x86_jit)]
                     {
+                        self.fast.block_base = blocks.blocks.as_ptr() as usize;
+                        self.fast.block_count = blocks.blocks.len();
                         // SAFETY: the code was compiled from this block for
                         // this type of CPU, and lives until the next reset
                         // of the compiler, which takes it from the blocks
-                        // first.
-                        // As many rounds as the loop here would give it
-                        // before the budget ends
-                        let round = block.ops[block.ops.len() - 1].1.cycles as u32;
-                        let rounds = if block.loops.get() && round != 0 {
-                            budget.saturating_sub(cycles).div_ceil(round).max(1)
-                        } else {
-                            1
-                        };
+                        // first. The same holds for the blocks it goes on
+                        // to, and no block is added or removed meanwhile.
                         let result = unsafe {
-                            let code = std::mem::transmute::<usize, jit::Native>(native);
-                            code(std::ptr::from_mut(self).cast(), rounds as u64)
+                            let enter = std::mem::transmute::<usize, jit::Native>(self.fast.enter);
+                            enter(std::ptr::from_mut(self).cast(), native)
                         };
+                        // The code may have gone on to other blocks
+                        n = self.fast.current;
+                        block = &blocks.blocks[n as usize];
+                        cycles = self.fast.run_cycles;
                         flow = result as u8 as Flow;
-                        last = &block.ops[(result >> 8) as u16 as usize].1;
-                        cycles += (rounds - (result >> 32) as u32) * round;
-                        self.fast.run_cycles = cycles;
+                        last = &block.ops[(result >> 8) as usize].1;
                     }
                 } else {
                     for (handler, op) in &block.ops {
@@ -771,6 +801,7 @@ impl<M: Memory8086> Cpu8086<M> {
             .jit
             .get_or_insert_with(|| jit::Jit::start::<M>(Self::native_kinds()));
         if let Some(jit) = jit {
+            self.fast.enter = jit.enter;
             jit.request(n, &blocks.blocks[n as usize]);
             if cfg!(test) {
                 jit.collect(blocks, true);
@@ -788,7 +819,6 @@ impl<M: Memory8086> Cpu8086<M> {
         if jit.is_full() {
             for block in &blocks.blocks {
                 block.native.set(0);
-                block.loops.set(false);
                 block.heat.set(0);
             }
             jit.reset();
