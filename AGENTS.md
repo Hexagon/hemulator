@@ -74,7 +74,9 @@ Take open issues in this order, by their labels:
 5. `bug` with `priority: low`
 6. `enhancement` with `priority: low`
 
-Skip issues labelled `blocked`. If an issue depends on another open issue, take that one first.
+Skip issues labelled `blocked`, and issues assigned to someone else. If an issue depends on another open issue, take that one first.
+
+**Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else.
 
 The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
 
