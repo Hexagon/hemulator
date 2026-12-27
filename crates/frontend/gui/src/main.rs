@@ -1632,6 +1632,11 @@ impl EmulatorSystem {
         }
     }
 
+    /// Whether a program turned the machine off
+    fn is_off(&self) -> bool {
+        matches!(self, EmulatorSystem::PC(sys) if sys.is_off())
+    }
+
     /// The breakpoint that stopped the last frame before its end
     fn check_breakpoint(&self) -> Option<u32> {
         match self {
@@ -5875,6 +5880,10 @@ fn main() {
                                 .status_bar
                                 .set_message(format!("Paused at the breakpoint at ${pc:04X}"));
                             break;
+                        }
+                        if sys.is_off() {
+                            let message = "The PC is off. Reset starts it";
+                            egui_app.status_bar.set_message(message.to_string());
                         }
                     }
                     Err(e) => {

@@ -164,12 +164,19 @@ fn the_bios_has_the_functions_of_the_machine() {
         let has_extensions = !matches!(kind, Xt | At);
         let (ah, carry) = call(0x15, 0xE801, 0);
         assert_eq!((ah, carry) != NONE, has_extensions, "{kind:?}: E801h");
-        let expected = if has_extensions {
-            (0x30, false)
-        } else {
-            (1, true)
+        let is_modern = matches!(kind, Pci486 | PciPentium);
+        let expected = match kind {
+            Xt | At => (1, true),
+            Unrestricted => (0x30, false),
+            _ => (0x21, false),
         };
         assert_eq!(call(0x13, 0x4100, 0x55AA), expected, "{kind:?}");
+
+        // Power management, and the data area of the BIOS below 640 KB
+        assert_eq!(call(0x15, 0x5300, 0) == (1, false), is_modern, "{kind:?}");
+        assert_eq!(call(0x15, 0xC100, 0) == (0, false), is_modern, "{kind:?}");
+        let (kb, _) = bios_call(&mut sys, 0x12, 0, 0, false);
+        assert_eq!(kb, if is_modern { 639 } else { 640 }, "{kind:?}");
 
         // The clock: the XT leaves the registers and the flags alone.
         for carry in [false, true] {
@@ -182,7 +189,7 @@ fn the_bios_has_the_functions_of_the_machine() {
         }
         // The PCI BIOS
         let (_, carry) = bios_call(&mut sys, 0x1A, 0xB101, 0, true);
-        assert_eq!(!carry, matches!(kind, Pci486 | PciPentium), "{kind:?}");
+        assert_eq!(!carry, is_modern, "{kind:?}");
         // The number of functions for the 101-key keyboard
         let (ax, _) = bios_call(&mut sys, 0x16, 0x0900, 0, false);
         assert_eq!(ax == 0x0930, kind != Xt, "{kind:?}");
@@ -360,4 +367,210 @@ fn parts_follow_the_type() {
     assert_eq!(sys.machine_type(), MachineType::Xt);
     sys.unmount("BIOS").unwrap();
     assert_eq!(sys.cpu.bus().read(0xFFFFE), 0xFE);
+}
+
+/// Tables that systems look for by their name, and which must add up to zero
+#[test]
+fn the_rom_has_the_tables_of_the_machine() {
+    let sum = |bytes: &[u8]| bytes.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+    for config in MACHINES {
+        let sys = machine(config);
+        let bus = sys.cpu.bus();
+        let rom: Vec<u8> = (0xF_0000..=0xF_FFFF).map(|at| bus.read(at)).collect();
+        let find = |name: &[u8]| rom.chunks(16).position(|chunk| chunk.starts_with(name));
+        let names: [(&[u8], usize); 3] = [(b"$PIR", 32 + 4 * 16), (b"_32_", 16), (b"_SM_", 31)];
+        for (name, size) in names {
+            let at = find(name).map(|paragraph| paragraph * 16);
+            let is_modern = matches!(config.0, MachineType::Pci486 | MachineType::PciPentium);
+            assert_eq!(at.is_some(), is_modern, "{config:?}");
+            assert!(at.is_none_or(|at| sum(&rom[at..at + size]) == 0));
+        }
+        // The descriptions are as many and as long as the entry says.
+        if let Some(entry) = find(b"_SM_").map(|paragraph| &rom[paragraph * 16..]) {
+            assert_eq!(sum(&entry[16..31]), 0);
+            let word = |at| u16::from_le_bytes([entry[at], entry[at + 1]]) as usize;
+            let mut at = word(24);
+            let end = at + word(22);
+            let mut count = 0;
+            while at < end {
+                at += rom[at + 1] as usize;
+                at += rom[at..].windows(2).position(|two| two == [0, 0]).unwrap() + 2;
+                count += 1;
+            }
+            assert_eq!((at, count), (end, word(28)));
+        }
+    }
+}
+
+/// A program in protected mode finds the PCI BIOS and calls it, and asks the power
+/// management for the battery.
+#[test]
+fn the_bios_has_entries_for_protected_mode() {
+    // Assembled for 1000h: a flat code and data segment, then
+    //   EAX = "$PCI", EBX = 0, CALL FAR 8:F9000h, results at 2000h
+    //   EAX = B101h, CALL FAR 8:(EBX + EDX), EDX and flags at 2010h
+    //   EAX = 530Ah, EBX = 1, CALL FAR 8:F9020h, EAX and flags at 2018h
+    const PROGRAM: [u8; 181] = [
+        0xFA, 0x0F, 0x01, 0x16, 0x97, 0x10, 0x0F, 0x20, 0xC0, 0x0C, 0x01, 0x0F, 0x22, 0xC0, 0x66,
+        0xEA, 0x16, 0x10, 0x00, 0x00, 0x08, 0x00, 0x66, 0xB8, 0x10, 0x00, 0x8E, 0xD8, 0x8E, 0xD0,
+        0xBC, 0x00, 0x30, 0x00, 0x00, 0xB8, 0x24, 0x50, 0x43, 0x49, 0x31, 0xDB, 0xFF, 0x1D, 0x85,
+        0x10, 0x00, 0x00, 0xA3, 0x00, 0x20, 0x00, 0x00, 0x89, 0x1D, 0x04, 0x20, 0x00, 0x00, 0x89,
+        0x0D, 0x08, 0x20, 0x00, 0x00, 0x89, 0x15, 0x0C, 0x20, 0x00, 0x00, 0x8D, 0x04, 0x13, 0xA3,
+        0x8B, 0x10, 0x00, 0x00, 0xB8, 0x01, 0xB1, 0x00, 0x00, 0xFF, 0x1D, 0x8B, 0x10, 0x00, 0x00,
+        0x89, 0x15, 0x10, 0x20, 0x00, 0x00, 0x9C, 0x8F, 0x05, 0x14, 0x20, 0x00, 0x00, 0xB8, 0x0A,
+        0x53, 0x00, 0x00, 0xBB, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x1D, 0x91, 0x10, 0x00, 0x00, 0xA3,
+        0x18, 0x20, 0x00, 0x00, 0x9C, 0x8F, 0x05, 0x1C, 0x20, 0x00, 0x00, 0xEB, 0xFE, 0x00, 0x90,
+        0x0F, 0x00, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x00, 0x20, 0x90, 0x0F, 0x00, 0x08,
+        0x00, 0x17, 0x00, 0x9D, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x9A, 0xCF, 0x00, 0xFF, 0xFF, 0x00, 0x00, 0x00, 0x92, 0xCF,
+        0x00,
+    ];
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 16384));
+    sys.cpu.bios_post();
+    for (address, byte) in (0x1000..).zip(PROGRAM) {
+        sys.cpu.bus_mut().write(address, byte);
+    }
+    start(&mut sys, &[0xEA, 0x00, 0x10, 0x00, 0x00]);
+    for _ in 0..100 {
+        sys.cpu.step();
+    }
+    let read = |at| u32::from_le_bytes(std::array::from_fn(|i| sys.cpu.bus().read(at + i as u32)));
+    assert_eq!(
+        [0x2000, 0x2004, 0x2008].map(read),
+        [0x4943_5000, 0xF_0000, 0x1_0000]
+    );
+    assert_eq!((read(0x2010), read(0x2014) & 1), (0x2049_4350, 0));
+    // Not connected
+    assert_eq!((read(0x2018), read(0x201C) & 1), (0x030A, 1));
+}
+
+#[test]
+fn power_management_turns_the_machine_off() {
+    let mut sys = machine((MachineType::Pci486, CpuModel::Intel80486, 8192));
+    sys.cpu.bios_post();
+    #[rustfmt::skip]
+    start(&mut sys, &[
+        0xB8, 0x01, 0x53, // MOV AX,5301h: connect
+        0x31, 0xDB, // XOR BX,BX
+        0xCD, 0x15, // INT 15h
+        0xB8, 0x07, 0x53, // MOV AX,5307h: set the state
+        0xBB, 0x01, 0x00, // of all devices
+        0xB9, 0x03, 0x00, // to off
+        0xCD, 0x15, // INT 15h
+        0xEB, 0xFE,
+    ]);
+    for _ in 0..50 {
+        sys.cpu.step();
+    }
+    assert!(sys.is_off());
+    let cycles = sys.cycles;
+    let frame = sys.step_frame().unwrap();
+    assert!(frame.pixels.iter().all(|pixel| pixel & 0xFF_FFFF == 0));
+    assert_eq!(sys.cycles, cycles);
+    sys.reset();
+    assert!(!sys.is_off());
+}
+
+/// Programs get the real size of the disk, also beyond 1,024 cylinders.
+#[test]
+fn a_large_disk_has_its_real_size() {
+    let mut sys = machine((MachineType::Pci486, CpuModel::Intel80486, 8192));
+    sys.mount("HardDrive", &vec![0; 3 << 30]).unwrap();
+    // DS:SI = 0:0 has 1Eh, the size of the buffer.
+    let (ax, carry) = {
+        sys.cpu.bios_post();
+        #[rustfmt::skip]
+        start(&mut sys, &[
+            0xBE, 0x00, 0x20, // MOV SI,2000h
+            0xC7, 0x04, 0x1E, 0x00, // MOV WORD [SI],1Eh
+            0xB4, 0x48, // MOV AH,48h
+            0xB2, 0x80, // MOV DL,80h
+            0xCD, 0x13, // INT 13h
+            0xEB, 0xFE,
+        ]);
+        for _ in 0..30 {
+            sys.cpu.step();
+        }
+        let regs = sys.cpu.get_registers();
+        (regs.ax >> 8 & 0xFF, regs.flags & 1)
+    };
+    assert_eq!((ax, carry), (0, 0));
+    let bus = sys.cpu.bus();
+    let dword = |at| u32::from_le_bytes(std::array::from_fn(|i| bus.read(at + i as u32)));
+    assert_eq!(dword(0x2010), 6 << 20);
+    // The table of the drive: the first port, and a sum of zero
+    let pointer = dword(0x201A);
+    let table = (pointer >> 16 << 4) + (pointer & 0xFFFF);
+    assert_eq!(dword(table), 0x03F6_01F0);
+    let sum = (0..16).fold(0u8, |sum, i| sum.wrapping_add(bus.read(table + i)));
+    assert_eq!(sum, 0);
+}
+
+/// Linux takes its time from the counter of the Pentium, and waits with HLT.
+#[test]
+fn the_time_stamp_counter_runs_during_hlt() {
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 8192));
+    sys.boot_delay_frames = 0;
+    sys.step_frame().unwrap();
+    #[rustfmt::skip]
+    start(&mut sys, &[
+        0x0F, 0x31, // RDTSC
+        0x66, 0x89, 0xC3, // MOV EBX,EAX
+        0xFB, // STI
+        0xF4, // HLT until the timer
+        0xF4,
+        0x0F, 0x31, // RDTSC
+        0x66, 0x29, 0xD8, // SUB EAX,EBX
+        0xFA, // CLI
+        0xEB, 0xFE,
+    ]);
+    for _ in 0..10 {
+        sys.step_frame().unwrap();
+    }
+    let ticks = sys.cpu.get_registers().ax as f64 / (sys.cpu_speed_mhz() * 1e6) * 18.2;
+    assert!((1.0..2.1).contains(&ticks), "{ticks} timer ticks");
+}
+
+/// X servers that use the VESA BIOS only accept INT 10h in the ROM of the adapter.
+#[test]
+fn the_video_adapter_has_its_rom_on_new_machines() {
+    const VIDEO_ROM: u32 = 0xC_0000;
+    for setup in MACHINES {
+        let mut sys = machine(setup);
+        sys.cpu.bios_post();
+        let modern = matches!(setup.0, MachineType::Pci486 | MachineType::PciPentium);
+        let bus = sys.cpu.bus();
+        let segment = u16::from_le_bytes([bus.read(0x42), bus.read(0x43)]);
+        assert_eq!(segment, if modern { 0xC000 } else { 0xF000 }, "{setup:?}");
+        let signature = [bus.read(VIDEO_ROM), bus.read(VIDEO_ROM + 1)];
+        assert_eq!(signature == [0x55, 0xAA], modern, "{setup:?}");
+        if modern {
+            let size = bus.read(VIDEO_ROM + 2) as u32 * 512;
+            let sum = (0..size).fold(0u8, |sum, i| sum.wrapping_add(bus.read(VIDEO_ROM + i)));
+            assert_eq!(sum, 0);
+            // Get the mode, through the ROM
+            assert_eq!(bios_call(&mut sys, 0x10, 0x0F00, 0, false).0, 0x5003);
+        }
+    }
+}
+
+/// A RAM disk that starts a floppy image takes its memory from the top, and says so
+/// in the BIOS data area.
+#[test]
+fn the_memory_size_is_that_of_the_bios_data_area() {
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 8192));
+    sys.cpu.bios_post();
+    #[rustfmt::skip]
+    start(&mut sys, &[
+        0xCD, 0x12, // INT 12h
+        0x89, 0xC3, // MOV BX,AX
+        0x83, 0x2E, 0x13, 0x04, 0x03, // SUB WORD [413h],3
+        0xCD, 0x12, // INT 12h
+        0xEB, 0xFE,
+    ]);
+    for _ in 0..30 {
+        sys.cpu.step();
+    }
+    let regs = sys.cpu.get_registers();
+    assert_eq!((regs.bx as u16, regs.ax as u16), (639, 636));
 }

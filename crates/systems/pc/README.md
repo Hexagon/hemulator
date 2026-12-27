@@ -133,8 +133,14 @@ correctly. `VideoAdapterType` selects the adapter.
 - `vbe.rs`: INT 10h AH=4Fh (VESA) and the AH=12h functions of Cirrus Logic. The
   functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC)
   are not supported.
-- `pci.rs`: the PCI devices of the machine and the PCI BIOS. There is no BIOS32
-  service directory.
+- `pci.rs`: the PCI devices of the machine and the PCI BIOS.
+- `bios_tables.rs`: what the BIOS of the machine types with PCI has for later
+  systems: the PCI interrupt routing table, the BIOS32 service directory, SMBIOS 2.1
+  and a video ROM at C0000h (X servers only call INT 10h there). In protected mode
+  the trap opcodes cannot work, so the entries write to port B2h, the port that
+  makes a real chipset run the BIOS, and `management_interrupt` does the work.
+- `apm.rs`: Advanced Power Management 1.2. A PC that is turned off stays off until
+  it is reset.
 - CPU writes are also mirrored into the flat buffer so text-reading tools
   (inspector, tests) keep working.
 
@@ -434,6 +440,9 @@ When adding PC features:
 - **Sound Blaster Series Hardware Programming Guide**, second edition (Creative Labs, 1996), and the [disassembled firmware of DSP 2.02](https://github.com/schlae/sb-firmware) for ADPCM
 - **SoundFont Technical Specification** 2.04 and **General MIDI System Level 1**, for the synthesizer
 - **[GLaBIOS](https://github.com/640-KB/GLaBIOS)**: the source of an open BIOS for the XT, for the 8255, the reset of the keyboard and the memory refresh
+- **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`
+- **PCI IRQ Routing Table Specification** 1.0 (Microsoft), **Standard BIOS 32-bit Service Directory Proposal** 0.4 (Phoenix) and **System Management BIOS Reference Specification** 2.1 (DMTF): `bios_tables.rs`
+- **BIOS Enhanced Disk Drive Specification** 1.1 and 3.0 (Phoenix): INT 13h from 41h
 - **Architecture**: [ARCHITECTURE.md](../../../ARCHITECTURE.md)
 - **User Manual**: [User Manual](https://hemulator.56k.guru/user/systems/pc/)
 - **Contributing**: [Contributing Guide](https://hemulator.56k.guru/developer/contributing/)

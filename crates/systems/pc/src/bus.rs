@@ -379,6 +379,11 @@ pub struct PcBus {
     fpu_ignore_error: bool,
     /// CPU reset requested by the keyboard controller or port 0x92
     reset_request: bool,
+    is_off: bool,
+    /// Port B2h was written
+    management_request: bool,
+    /// Ports B2h and B3h, which programs use to talk to the BIOS
+    management: [u8; 2],
     /// Sub-nanosecond remainder when converting CPU cycles to RTC time
     rtc_ns_remainder: u64,
     /// Emulated time since power-on in nanoseconds (drives the port 61h
@@ -397,6 +402,23 @@ pub struct PcBus {
     /// Clock cycles of the processor that no device has been told of yet
     /// ([`Self::add_cycles`])
     unsettled_cycles: u32,
+}
+
+/// How the IDE drive itself describes a hard disk. It has at most 16 heads; the
+/// BIOS shows more of them if it translates.
+pub(crate) fn ide_geometry(image: &[u8]) -> DiskGeometry {
+    let total = (image.len() / ata::SECTOR).min(1 << 28) as u32;
+    let (sectors, heads) = match crate::disk::disk_geometry(0x80, image) {
+        (_, sectors, heads @ 1..=16) => (sectors, heads),
+        _ => (63, 16),
+    };
+    let cylinders = total / (sectors as u32 * heads as u32);
+    DiskGeometry {
+        cylinders: cylinders.clamp(1, 16383) as u16,
+        heads,
+        sectors,
+        total,
+    }
 }
 
 impl PcBus {
@@ -495,6 +517,9 @@ impl PcBus {
             fpu_error: false,
             fpu_ignore_error: false,
             reset_request: false,
+            is_off: false,
+            management_request: false,
+            management: [0; 2],
             rtc_ns_remainder: 0,
             elapsed_ns: 0,
             waiting_ns: 0,
@@ -551,6 +576,11 @@ impl PcBus {
         self.set_pci(self.pci.is_some());
     }
 
+    /// Emulated time since the machine was made
+    pub fn elapsed_ns(&self) -> u64 {
+        self.elapsed_ns
+    }
+
     pub fn machine(&self) -> MachineType {
         self.machine
     }
@@ -565,6 +595,22 @@ impl PcBus {
         self.hardware = machine.hardware(cpu);
         self.fdc.set_any_rate(!self.hardware.at_chips);
         self.set_pci(self.hardware.pci);
+    }
+
+    /// Turn the machine off, as the power management does. Only a reset turns it on
+    /// again.
+    pub fn turn_off(&mut self) {
+        self.is_off = true;
+    }
+
+    pub fn is_off(&self) -> bool {
+        self.is_off
+    }
+
+    /// Whether a program wrote to the management port since the last call. The
+    /// BIOS has an entry for protected mode there, see `bios_tables`.
+    pub fn take_management_request(&mut self) -> bool {
+        std::mem::take(&mut self.management_request)
     }
 
     /// Give the machine a PCI bus with its devices, or none
@@ -1024,6 +1070,7 @@ impl PcBus {
         self.fpu_error = false;
         self.fpu_ignore_error = false;
         self.reset_request = false;
+        self.is_off = false;
         self.disk_controller.reset();
         for channel in &mut self.ata {
             channel.reset();
@@ -1358,22 +1405,7 @@ impl PcBus {
     /// Connect the hard disks to their IDE channel, or remove them
     fn connect_hard_drives(&mut self) {
         for (i, image) in self.hard_drives.iter().enumerate() {
-            let geometry = image.as_deref().map(|image| {
-                let total = (image.len() / ata::SECTOR).min(1 << 28) as u32;
-                // The drive has at most 16 heads. The BIOS shows more of them if
-                // the disk was partitioned with such a translation.
-                let (sectors, heads) = match crate::disk::disk_geometry(0x80, image) {
-                    (_, sectors, heads @ 1..=16) => (sectors, heads),
-                    _ => (63, 16),
-                };
-                let cylinders = total / (sectors as u32 * heads as u32);
-                DiskGeometry {
-                    cylinders: cylinders.clamp(1, 16383) as u16,
-                    heads,
-                    sectors,
-                    total,
-                }
-            });
+            let geometry = image.as_deref().map(ide_geometry);
             self.ata[0].set_disk(i, geometry);
         }
     }
@@ -1569,7 +1601,7 @@ impl PcBus {
     /// Perform a disk read operation using LBA
     ///
     /// The sectors of the CD-ROM (drive E0h) have 2048 bytes.
-    pub fn disk_read_lba(&mut self, drive: u8, lba: u32, count: u8, buffer: &mut [u8]) -> u8 {
+    pub fn disk_read_lba(&mut self, drive: u8, lba: u32, count: u16, buffer: &mut [u8]) -> u8 {
         if drive == CD_DRIVE {
             return self.cd_read(lba, buffer);
         }
@@ -1600,7 +1632,7 @@ impl PcBus {
     }
 
     /// Perform a disk write operation using LBA
-    pub fn disk_write_lba(&mut self, drive: u8, lba: u32, count: u8, buffer: &[u8]) -> u8 {
+    pub fn disk_write_lba(&mut self, drive: u8, lba: u32, count: u16, buffer: &[u8]) -> u8 {
         if self.is_on_cd(drive) {
             return 0x03; // Write protect error
         }
@@ -1781,6 +1813,7 @@ impl PcBus {
                 self.dma[0].read(port as u8)
             }
             0x61 if !self.hardware.at_chips => self.port61,
+            0xB2 | 0xB3 if self.hardware.modern_bios => self.management[port as usize & 1],
             0x62 if !self.hardware.at_chips => self.xt_port_62(),
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
@@ -1938,6 +1971,10 @@ impl PcBus {
                 self.port61 = val;
                 self.pit.set_speaker_gate(val & 0x01 != 0);
                 self.pit.set_speaker_data(val & 0x02 != 0);
+            }
+            0xB2 | 0xB3 if self.hardware.modern_bios => {
+                self.management[port as usize & 1] = val;
+                self.management_request |= port == 0xB2;
             }
             // An input of the 8255
             0x60 if !self.hardware.at_chips => {}

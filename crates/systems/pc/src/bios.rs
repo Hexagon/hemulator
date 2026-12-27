@@ -246,7 +246,8 @@ pub fn generate_minimal_bios(hardware: &Hardware) -> Vec<u8> {
     // called for every key
     let feature_byte_1 = match model_byte {
         0xFE => 0x00, // An 8086 class machine
-        _ => 0x70,
+        // Bit 2: extended BIOS data area
+        _ => 0x70 | (hardware.modern_bios as u8) << 2,
     };
 
     // Default handler for unused interrupt vectors: a lone IRET at

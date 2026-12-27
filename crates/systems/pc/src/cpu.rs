@@ -108,6 +108,28 @@ pub struct PcCpu {
     pending_port_program: Option<Vec<crate::bios_io::IoOp>>,
     /// A BIOS or DOS service ran in Rust ([`Self::take_used_bios`])
     used_bios: bool,
+    /// When INT 15h AH=86h returns, while a program waits in it
+    wait_until: Option<u64>,
+    pub(crate) apm: crate::apm::Apm,
+}
+
+/// Extended BIOS data area: 1 KB below 640 KB
+const EBDA_SEGMENT: u16 = 0x9FC0;
+/// Where [`PcCpu::set_drive_table`] puts its tables of 16 bytes in it
+const DRIVE_TABLES: u16 = 0x60;
+
+/// What the functions of INT 13h with block numbers are to transfer
+struct DiskPacket {
+    sectors: u16,
+    lba: u32,
+    buffer: DiskBuffer,
+}
+
+#[derive(Clone, Copy)]
+enum DiskBuffer {
+    Flat(u32),
+    /// Offset and segment
+    Segmented(u16, u16),
 }
 
 impl PcCpu {
@@ -175,6 +197,8 @@ impl PcCpu {
             pending_port_program: None,
             serial_deadline: None,
             used_bios: false,
+            wait_until: None,
+            apm: Default::default(),
         }
     }
 
@@ -224,6 +248,11 @@ impl PcCpu {
     /// Check if the CPU is halted (e.g., waiting for keyboard input in INT 16h)
     pub fn is_halted(&self) -> bool {
         self.cpu.is_halted()
+    }
+
+    /// Let time pass in which the CPU executes nothing
+    pub fn idle(&mut self, cycles: u32) {
+        self.cpu.idle(cycles);
     }
 
     /// Check if the CPU is halted by a HLT instruction (wakes on hardware interrupt)
@@ -317,7 +346,11 @@ impl PcCpu {
                     return self.hle_trap(trap, ip);
                 }
             }
-            return self.cpu.step();
+            let cycles = self.cpu.step();
+            if self.cpu.memory.take_management_request() {
+                self.management_interrupt();
+            }
+            return cycles;
         }
         let cs = self.cpu.cs;
         let ip = self.cpu.ip;
@@ -697,6 +730,10 @@ impl PcCpu {
         for &n in HLE_SERVICES {
             self.set_interrupt_vector(n, BIOS_SEG, service_stub(n));
         }
+        if self.cpu.memory.hardware().modern_bios {
+            use crate::bios_tables::{VIDEO_ENTRY, VIDEO_ROM_SEGMENT};
+            self.set_interrupt_vector(0x10, VIDEO_ROM_SEGMENT, VIDEO_ENTRY);
+        }
         self.set_interrupt_vector(0x08, BIOS_SEG, IRQ0_HANDLER);
         self.set_interrupt_vector(0x09, BIOS_SEG, IRQ1_HANDLER);
         for v in 0x0A..=0x0F {
@@ -742,12 +779,55 @@ impl PcCpu {
         self.vga_set_mode(0x03);
     }
 
+    /// How to reach a hard disk without the BIOS, for INT 13h AH=48h (the device
+    /// parameter table extension of EDD-1.1)
+    fn set_drive_table(&mut self, drive: u8) {
+        if !self.cpu.memory.hardware().modern_bios {
+            return;
+        }
+        const LBA: u8 = 0x10;
+        const TRANSLATED: u8 = 0x08;
+        const REVISION: u8 = 0x11;
+        let index = drive & 1;
+        let translated = self.cpu.memory.disk_image(drive).is_some_and(|image| {
+            let shape = crate::bus::ide_geometry(image);
+            crate::disk::disk_geometry(drive, image).2 != shape.heads || shape.cylinders > 1024
+        });
+        let options = LBA | if translated { TRANSLATED } else { 0 };
+        // Ports 1F0h and 3F6h, the drive with LBA, IRQ 14, one sector per
+        // interrupt, no DMA, PIO mode 0 timing
+        let mut table = [
+            0xF0,
+            0x01,
+            0xF6,
+            0x03,
+            0xE0 | index << 4,
+            0,
+            14,
+            1,
+            0,
+            0,
+            options,
+            0,
+            0,
+            0,
+            REVISION,
+            0,
+        ];
+        let sum = table.iter().fold(0u8, |sum, byte| sum.wrapping_add(*byte));
+        table[15] = sum.wrapping_neg();
+        let base = ((EBDA_SEGMENT as u32) << 4) + (DRIVE_TABLES + 16 * index as u16) as u32;
+        for (address, byte) in (base..).zip(table) {
+            self.mem_write(address, byte);
+        }
+    }
+
     /// The parameter tables of the hard disks, which INT 41h and INT 46h point
     /// at. They are in the extended BIOS data area, as on real machines. An XT has
     /// none, and gets them in the vectors above BFh, which BASIC in ROM used.
     fn set_hard_disk_tables(&mut self) {
         let (segment, tables) = if self.cpu.memory.hardware().at_chips {
-            (0x9FC0, [(0x80, 0x41, 0x3D), (0x81, 0x46, 0x4D)])
+            (EBDA_SEGMENT, [(0x80, 0x41, 0x3D), (0x81, 0x46, 0x4D)])
         } else {
             (0x0030, [(0x80, 0x41, 0x00), (0x81, 0x46, 0x10)])
         };
@@ -766,6 +846,7 @@ impl PcCpu {
             for (address, byte) in (base..).zip(table) {
                 self.mem_write(address, byte);
             }
+            self.set_drive_table(drive);
             self.set_interrupt_vector(vector, segment, offset);
         }
     }
@@ -821,7 +902,7 @@ impl PcCpu {
         // We'll place it at top of conventional memory minus 1KB
         // An XT has none; the word is the port of a fourth printer there.
         let at_chips = self.cpu.memory.hardware().at_chips;
-        let ebda_segment = if at_chips { 0x9FC0u16 } else { 0 }; // Standard location: 639KB mark
+        let ebda_segment = if at_chips { EBDA_SEGMENT } else { 0 }; // Standard location: 639KB mark
         self.mem_write(0x40E, (ebda_segment & 0xFF) as u8);
         self.mem_write(0x40F, ((ebda_segment >> 8) & 0xFF) as u8);
 
@@ -839,7 +920,7 @@ impl PcCpu {
         self.mem_write(0x411, ((equipment_word >> 8) & 0xFF) as u8);
 
         // Memory size in KB at 0x0040:0x0013 (conventional memory, max 640KB)
-        let memory_kb = self.cpu.memory.memory_kb().min(640);
+        let memory_kb = self.base_memory_kb();
         self.mem_write(0x413, (memory_kb & 0xFF) as u8);
         self.mem_write(0x414, ((memory_kb >> 8) & 0xFF) as u8);
 
@@ -957,7 +1038,7 @@ impl PcCpu {
 
         // Initialize Extended BIOS Data Area (EBDA) at 0x9FC0:0x0000
         // This is critical for Windows and Linux boot
-        let ebda_base = 0x9FC00u32; // Physical address (segment 0x9FC0)
+        let ebda_base = (EBDA_SEGMENT as u32) << 4;
 
         // First word of EBDA should contain its size in KB (1KB = 0x0001)
         self.mem_write(ebda_base, 0x01);
@@ -2196,6 +2277,18 @@ impl PcCpu {
         51
     }
 
+    /// Conventional memory that programs can use. The extended BIOS data area is
+    /// not part of it, except on the machines that always counted it.
+    fn base_memory_kb(&self) -> u32 {
+        let bus = &self.cpu.memory;
+        let kb = bus.conventional_memory_kb();
+        if bus.hardware().modern_bios {
+            kb.min(EBDA_SEGMENT as u32 / 64)
+        } else {
+            kb
+        }
+    }
+
     /// Handle INT 12h - Get Memory Size
     /// Returns the amount of conventional memory in KB in AX
     #[allow(dead_code)] // Called dynamically based on interrupt number
@@ -2203,11 +2296,15 @@ impl PcCpu {
         // Skip the INT 12h instruction (2 bytes: 0xCD 0x12)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);
 
-        // Get conventional memory size from bus (max 640KB)
-        let memory_kb = self.cpu.memory.conventional_memory_kb() as u16;
+        // The BIOS data area has the size. Programs that stay below 640 KB, such as
+        // the RAM disk that starts floppy images, make it smaller.
+        let memory_kb = match self.read_word_linear(0x413) {
+            0 => self.base_memory_kb(), // No self-test has run
+            kb => kb as u32,
+        };
 
         // Return conventional memory size in AX
-        self.cpu.ax = memory_kb as u32;
+        self.cpu.ax = memory_kb;
 
         // Clear carry flag (success)
         self.set_carry_flag(false);
@@ -3054,9 +3151,11 @@ impl PcCpu {
             // BX = 0xAA55 (signature)
             self.cpu.bx = 0xAA55u32;
 
-            // AH = major version (01h = 1.x, 20h = 2.0, 21h = 2.1, 30h = 3.0)
-            // Let's report version 3.0 (full EDD 3.0 support)
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x30 << 8);
+            // AH = version: 21h = EDD-1.1, 30h = EDD-3.0. The older machines have
+            // always said the latter, without its longer answers from AH=48h.
+            let modern = self.cpu.memory.hardware().modern_bios;
+            let version = if modern { 0x21 } else { 0x30 };
+            self.cpu.ax = (self.cpu.ax & 0x00FF) | (version << 8);
 
             // CX = API subset support bitmap
             // Bit 0 = extended disk access functions (AH=42h-44h, 47h, 48h)
@@ -3081,225 +3180,176 @@ impl PcCpu {
         ((self.cpu.ds as u32) << 4) + (self.cpu.si & 0xFFFF)
     }
 
+    /// The packet at DS:SI that the functions with block numbers take
+    fn disk_packet(&self) -> Option<DiskPacket> {
+        const SIZE: u8 = 0x10;
+        const SIZE_WITH_FLAT_ADDRESS: u8 = 0x18;
+        let at = self.ds_si();
+        let number = |offset: u32, bytes: u32| {
+            let byte = |i| (self.mem_read(at + offset + i) as u64) << (8 * i);
+            (0..bytes).map(byte).sum::<u64>()
+        };
+        let size = self.mem_read(at);
+        if size < SIZE {
+            return None;
+        }
+        let pointer = number(4, 4) as u32;
+        let buffer = if pointer == !0 && size >= SIZE_WITH_FLAT_ADDRESS {
+            DiskBuffer::Flat(u32::try_from(number(16, 8)).ok()?)
+        } else {
+            DiskBuffer::Segmented(pointer as u16, (pointer >> 16) as u16)
+        };
+        Some(DiskPacket {
+            sectors: number(2, 2) as u16,
+            lba: u32::try_from(number(8, 8)).ok()?,
+            buffer,
+        })
+    }
+
+    /// Finish a function that took a [`DiskPacket`]: status in AH, and in the
+    /// packet how many sectors were transferred
+    fn end_disk_packet(&mut self, status: u8, sectors: u16) -> u32 {
+        if status == 0 {
+            self.cpu.ax = self.cpu.ax & 0xFFFF_0000 | sectors as u32 & 0xFF;
+        } else {
+            log(LogCategory::Interrupts, LogLevel::Debug, || {
+                format!("INT 13h: status {status:02X}h for a block address")
+            });
+            self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | (status as u32) << 8;
+        }
+        self.set_carry_flag(status != 0);
+        51
+    }
+
     /// INT 13h, AH=42h: Extended Read (LBA)
     fn int13h_extended_read(&mut self) -> u32 {
-        // DS:SI = pointer to Disk Address Packet (DAP)
-        // DL = drive number
-
-        let drive = (self.cpu.dx & 0xFF) as u8;
-
-        // Read DAP structure from memory
-        let dap_addr = self.ds_si();
-
-        // DAP structure:
-        // Offset 0: Size of DAP (10h or 18h)
-        // Offset 1: Reserved (0)
-        // Offset 2-3: Number of blocks to transfer (word)
-        // Offset 4-7: Transfer buffer (segment:offset)
-        // Offset 8-15: Starting absolute block number (LBA, qword)
-
-        let dap_size = self.mem_read(dap_addr);
-        if dap_size < 0x10 {
-            // Invalid DAP size
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Error
-            self.set_carry_flag(true);
-            return 51;
-        }
-
-        let num_sectors =
-            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
-
-        let buffer_offset =
-            u16::from_le_bytes([self.mem_read(dap_addr + 4), self.mem_read(dap_addr + 5)]);
-
-        let buffer_segment =
-            u16::from_le_bytes([self.mem_read(dap_addr + 6), self.mem_read(dap_addr + 7)]);
-
-        // Read LBA (64-bit, but we only support 32-bit LBA for now)
-        let lba = u32::from_le_bytes([
-            self.mem_read(dap_addr + 8),
-            self.mem_read(dap_addr + 9),
-            self.mem_read(dap_addr + 10),
-            self.mem_read(dap_addr + 11),
-        ]);
-
-        // Read sectors using LBA. Those of a CD-ROM have 2048 bytes.
+        let drive = self.cpu.dx as u8;
+        let Some(packet) = self.disk_packet() else {
+            return self.end_disk_packet(0x01, 0);
+        };
+        // The sectors of a CD-ROM have 2048 bytes.
         let sector_size = if drive >= 0xE0 { 2048 } else { 512 };
-        let buffer_size = (num_sectors as usize) * sector_size;
-        let mut buffer = vec![0u8; buffer_size];
-
-        // Perform LBA read
-        let status = self
-            .cpu
-            .memory
-            .disk_read_lba(drive, lba, num_sectors as u8, &mut buffer);
-
-        // Copy to memory at buffer_segment:buffer_offset
-        if status == 0x00 {
-            for (i, &byte) in buffer.iter().enumerate() {
-                let offset = buffer_offset.wrapping_add(i as u16);
-                self.cpu.write_byte(buffer_segment, offset, byte);
+        let (sectors, memory) = (packet.sectors, &mut self.cpu.memory);
+        let mut data = vec![0u8; sectors as usize * sector_size];
+        let status = memory.disk_read_lba(drive, packet.lba, sectors, &mut data);
+        if status == 0 {
+            for (i, byte) in data.into_iter().enumerate() {
+                match packet.buffer {
+                    DiskBuffer::Flat(at) => self.mem_write(at.wrapping_add(i as u32), byte),
+                    DiskBuffer::Segmented(offset, segment) => {
+                        let offset = offset.wrapping_add(i as u16);
+                        self.cpu.write_byte(segment, offset, byte)
+                    }
+                }
             }
-
-            // Update DAP with actual number of sectors transferred
-            self.mem_write(dap_addr + 2, (num_sectors & 0xFF) as u8);
-            self.mem_write(dap_addr + 3, ((num_sectors >> 8) & 0xFF) as u8);
         }
-
-        // Set return values according to INT 13h Extensions specification
-        // On success: AH = 0x00, AL = number of sectors transferred, CF = 0
-        // On error: AH = error code, AL = undefined, CF = 1
-        if status == 0x00 {
-            // Success: Set AX = (AH=0x00, AL=sectors_transferred)
-            // Clear high bits and set only the low 16 bits
-            self.cpu.ax = (self.cpu.ax & 0xFFFF0000) | (num_sectors as u32 & 0xFFFF);
-            self.set_carry_flag(false);
-        } else {
-            // Error: AH = status code, preserve AL, set CF
-            log(LogCategory::Interrupts, LogLevel::Debug, || {
-                format!("INT 13h AH=42h: error status {status:02X}h")
-            });
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | ((status as u32) << 8);
-            self.set_carry_flag(true);
-        }
-
-        51
+        self.end_disk_packet(status, sectors)
     }
 
     /// INT 13h, AH=43h: Extended Write (LBA)
     fn int13h_extended_write(&mut self) -> u32 {
-        // AL = write flags (bit 0: verify after write)
-        // DS:SI = pointer to Disk Address Packet (DAP)
-        // DL = drive number
-
-        let drive = (self.cpu.dx & 0xFF) as u8;
-        let _verify = (self.cpu.ax & 0x01) != 0;
-
-        // Read DAP structure
-        let dap_addr = self.ds_si();
-
-        let dap_size = self.mem_read(dap_addr);
-        if dap_size < 0x10 {
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
-            self.set_carry_flag(true);
-            return 51;
-        }
-
-        let num_sectors =
-            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
-
-        let buffer_offset =
-            u16::from_le_bytes([self.mem_read(dap_addr + 4), self.mem_read(dap_addr + 5)]);
-
-        let buffer_segment =
-            u16::from_le_bytes([self.mem_read(dap_addr + 6), self.mem_read(dap_addr + 7)]);
-
-        let lba = u32::from_le_bytes([
-            self.mem_read(dap_addr + 8),
-            self.mem_read(dap_addr + 9),
-            self.mem_read(dap_addr + 10),
-            self.mem_read(dap_addr + 11),
-        ]);
-
-        // Read data from memory
-        let buffer_size = (num_sectors as usize) * 512;
-        let mut buffer = vec![0u8; buffer_size];
-        for (i, byte) in buffer.iter_mut().enumerate() {
-            let offset = buffer_offset.wrapping_add(i as u16);
-            *byte = self.cpu.read_byte(buffer_segment, offset);
-        }
-
-        // Perform LBA write
-        let status = self
-            .cpu
-            .memory
-            .disk_write_lba(drive, lba, num_sectors as u8, &buffer);
-
-        // Set return values
-        // AH = status, AL = sectors transferred
-        if status == 0x00 {
-            // Success: AL = sectors transferred, AH = 0
-            self.cpu.ax = (num_sectors & 0xFF) as u32;
-        } else {
-            // Error: AH = status code, AL preserved
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | ((status as u32) << 8);
-        }
-        self.set_carry_flag(status != 0x00);
-
-        51
+        let drive = self.cpu.dx as u8;
+        let Some(packet) = self.disk_packet() else {
+            return self.end_disk_packet(0x01, 0);
+        };
+        let bytes = 0..packet.sectors as u32 * 512;
+        let data: Vec<u8> = bytes
+            .map(|i| match packet.buffer {
+                DiskBuffer::Flat(at) => self.mem_read(at.wrapping_add(i)),
+                DiskBuffer::Segmented(offset, segment) => {
+                    self.cpu.read_byte(segment, offset.wrapping_add(i as u16))
+                }
+            })
+            .collect();
+        let (sectors, memory) = (packet.sectors, &mut self.cpu.memory);
+        let status = memory.disk_write_lba(drive, packet.lba, sectors, &data);
+        self.end_disk_packet(status, sectors)
     }
 
-    /// INT 13h, AH=44h: Extended Verify (LBA)
+    /// INT 13h, AH=44h: Extended Verify (LBA). A sector that exists is good.
     fn int13h_extended_verify(&mut self) -> u32 {
-        // DS:SI = pointer to Disk Address Packet
-        // DL = drive number
-
-        let dap_addr = self.ds_si();
-
-        let dap_size = self.mem_read(dap_addr);
-        if dap_size < 0x10 {
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8);
-            self.set_carry_flag(true);
-            return 51;
-        }
-
-        let num_sectors =
-            u16::from_le_bytes([self.mem_read(dap_addr + 2), self.mem_read(dap_addr + 3)]);
-
-        // For verify, we just report success without actually reading
-        // In a real system, this would read and verify sectors
-
-        // AH = 0 (success), AL = number of sectors verified (low byte)
-        self.cpu.ax = (num_sectors & 0xFF) as u32;
-        self.set_carry_flag(false);
-
-        51
+        let drive = self.cpu.dx as u8;
+        let Some(packet) = self.disk_packet() else {
+            return self.end_disk_packet(0x01, 0);
+        };
+        let bus = &self.cpu.memory;
+        let total = match drive {
+            crate::cd_boot::CD_DRIVE => bus.cd_sectors().map(|sectors| sectors as u64),
+            _ => bus.disk_image(drive).map(|image| image.len() as u64 / 512),
+        };
+        let end = packet.lba as u64 + packet.sectors as u64;
+        let status = match total {
+            None => 0x80,                       // Not ready
+            Some(total) if end > total => 0x04, // Sector not found
+            Some(_) => 0,
+        };
+        self.end_disk_packet(status, packet.sectors)
     }
 
-    /// INT 13h, AH=48h: Get Extended Drive Parameters
+    /// INT 13h, AH=48h: Get Extended Drive Parameters. These are of the drive
+    /// itself: its real size, and the geometry without translation.
     fn int13h_get_extended_params(&mut self) -> u32 {
         use crate::cd_boot::CD_DRIVE;
-        use crate::disk::DiskController;
         const SIZE: u16 = 0x1A;
+        /// With a pointer to the table of [`Self::set_drive_tables`]
+        const SIZE_WITH_TABLE: u16 = 0x1E;
         const GEOMETRY_VALID: u16 = 2;
         const REMOVABLE: u16 = 4;
 
         // DS:SI = pointer to result buffer
         // DL = drive number
-        let drive = (self.cpu.dx & 0xFF) as u8;
-        let buffer = ((self.cpu.ds as u32) << 4) + (self.cpu.si & 0xFFFF);
-
-        let parameters = if drive == CD_DRIVE {
-            let sectors = self.cpu.memory.cd_sectors().ok_or(0x80); // Not ready
-            sectors.map(|sectors| (REMOVABLE, [0; 3], sectors as u64, 2048))
-        } else {
-            DiskController::get_drive_params(drive, self.cpu.memory.disk_image(drive))
-                .map(|(cylinders, sectors, heads)| {
-                    let geometry = [cylinders as u32, heads as u32, sectors as u32];
-                    let total = geometry.iter().map(|&n| n as u64).product();
-                    (GEOMETRY_VALID, geometry, total, 512)
-                })
-                .ok_or(0x01)
+        let drive = self.cpu.dx as u8;
+        let buffer = self.ds_si();
+        let bus = &self.cpu.memory;
+        let parameters = match (drive, bus.disk_image(drive)) {
+            (CD_DRIVE, _) => {
+                let sectors = bus.cd_sectors().ok_or(0x80); // Not ready
+                sectors.map(|sectors| (REMOVABLE, [0; 3], sectors as u64, 2048))
+            }
+            (0x80.., Some(image)) => {
+                let shape = crate::bus::ide_geometry(image);
+                let geometry = [
+                    shape.cylinders as u32,
+                    shape.heads as u32,
+                    shape.sectors as u32,
+                ];
+                Ok((GEOMETRY_VALID, geometry, shape.total as u64, 512))
+            }
+            (_, Some(image)) => {
+                let (cylinders, sectors, heads) = crate::disk::disk_geometry(drive, image);
+                let geometry = [cylinders as u32, heads as u32, sectors as u32];
+                let total = geometry.iter().map(|&n| n as u64).product();
+                Ok((GEOMETRY_VALID, geometry, total, 512))
+            }
+            _ => Err(0x01),
         };
+        let has_table = drive >= 0x80 && drive != CD_DRIVE && bus.hardware().modern_bios;
         // The caller gives the size of its buffer in the first word
         let space = u16::from_le_bytes([self.mem_read(buffer), self.mem_read(buffer + 1)]);
         let parameters = parameters.and_then(|p| if space < SIZE { Err(0x01) } else { Ok(p) });
         match parameters {
             Ok((flags, geometry, total, bytes_per_sector)) => {
-                let mut result = Vec::with_capacity(SIZE as usize);
-                result.extend(SIZE.to_le_bytes());
+                let with_table = has_table && space >= SIZE_WITH_TABLE;
+                let size = if with_table { SIZE_WITH_TABLE } else { SIZE };
+                let mut result = Vec::with_capacity(size as usize);
+                result.extend(size.to_le_bytes());
                 result.extend(flags.to_le_bytes());
                 result.extend(geometry.iter().flat_map(|n| n.to_le_bytes()));
                 result.extend(u64::to_le_bytes(total));
                 result.extend(u16::to_le_bytes(bytes_per_sector));
+                if with_table {
+                    let offset = DRIVE_TABLES + 16 * (drive as u16 - 0x80);
+                    result.extend(offset.to_le_bytes());
+                    result.extend(EBDA_SEGMENT.to_le_bytes());
+                }
                 for (address, byte) in (buffer..).zip(result) {
                     self.mem_write(address, byte);
                 }
-                self.cpu.ax &= 0x00FF; // Success
+                self.cpu.ax &= 0xFFFF_00FF; // Success
                 self.set_carry_flag(false);
             }
             Err(status) => {
-                self.cpu.ax = (self.cpu.ax & 0x00FF) | (status << 8);
+                self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | (status << 8);
                 self.set_carry_flag(true);
             }
         }
@@ -3797,6 +3847,7 @@ impl PcCpu {
             0x41 => self.int15h_wait_on_external_event(),
             0x4F => self.int15h_keyboard_intercept(),
             0x84 => self.int15h_joystick(),
+            0x53 if hardware.modern_bios => self.apm_bios(),
             0x86 => self.int15h_wait(),
             0x87 => self.int15h_extended_memory_block_move(),
             0x88 => self.int15h_get_extended_memory_size(),
@@ -4114,6 +4165,27 @@ impl PcCpu {
         51
     }
 
+    /// The memory map of INT 15h AX=E820h: start, length and type of each area
+    fn memory_map(&self) -> Vec<(u64, u64, u32)> {
+        const RAM: u32 = 1;
+        const RESERVED: u32 = 2;
+        const ROM: u64 = 0xF_0000;
+        let bus = &self.cpu.memory;
+        let base = self.base_memory_kb() as u64 * 1024;
+        let mut map = vec![(0, base, RAM)];
+        if bus.hardware().modern_bios {
+            map.push((base, 0xA_0000 - base, RESERVED));
+            map.push((ROM, 0x1_0000, RESERVED));
+        } else {
+            map.push((0xA_0000, 0x6_0000, RESERVED));
+        }
+        let extended = bus.extended_memory_kb() as u64 * 1024;
+        if extended > 0 {
+            map.push((0x10_0000, extended, RAM));
+        }
+        map
+    }
+
     /// INT 15h, AX=E820h - Query System Address Map
     /// Returns memory map entries (CRITICAL for Linux boot)
     #[allow(dead_code)] // Called from handle_int15h
@@ -4140,56 +4212,14 @@ impl PcCpu {
             return 51;
         }
 
-        // Continuation value
         let entry_index = self.cpu.bx;
-
-        // Get memory sizes from bus
-        let conventional_kb = self.cpu.memory.conventional_memory_kb();
-        let extended_kb = self.cpu.memory.extended_memory_kb();
-
-        // Define memory map entries
-        // Entry format: base_low (4), base_high (4), length_low (4), length_high (4), type (4) = 20 bytes
-        // Type 1 = Available RAM, Type 2 = Reserved/In use
-
-        let entries: Vec<(u64, u64, u32)> = vec![
-            // Entry 0: Conventional memory (0x00000000 - 0x0009FFFF) - 640KB max
-            (0x00000000, (conventional_kb as u64) * 1024, 1), // Type 1 (available)
-            // Entry 1: VGA/BIOS reserved (0x000A0000 - 0x000FFFFF) - 384KB
-            (0x000A0000, 0x00060000, 2), // Type 2 (reserved)
-            // Entry 2: Extended memory (1MB+)
-            // Only include if we have extended memory
-            (0x00100000, (extended_kb as u64) * 1024, 1), // Type 1 (available)
-        ];
-
-        // Filter out entries with zero length (if no extended memory)
-        let valid_entry_index = if entry_index == 0 {
-            0
-        } else if entry_index == 1 {
-            1
-        } else if entry_index == 2 && extended_kb > 0 {
-            2
-        } else {
-            // No more entries
+        let entries = self.memory_map();
+        let Some(&(base, length, entry_type)) = entries.get(entry_index as usize) else {
             self.cpu.bx = 0;
             self.set_carry_flag(true);
             return 51;
         };
-
-        // Check if this is the last valid entry
-        let is_last = if extended_kb > 0 {
-            valid_entry_index >= 2
-        } else {
-            valid_entry_index >= 1
-        };
-
-        if valid_entry_index >= entries.len() as u32 {
-            // No more entries
-            self.cpu.bx = 0;
-            self.set_carry_flag(true);
-            return 51;
-        }
-
-        let (base, length, entry_type) = entries[valid_entry_index as usize];
+        let is_last = entry_index as usize + 1 == entries.len();
 
         // Write entry to ES:DI
         let buffer_addr = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
@@ -4235,7 +4265,7 @@ impl PcCpu {
         emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
             format!(
                 "INT 15h E820h: Entry {} - base=0x{:016X} len=0x{:016X} type={}",
-                valid_entry_index, base, length, entry_type
+                entry_index, base, length, entry_type
             )
         });
 
@@ -4258,24 +4288,31 @@ impl PcCpu {
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_wait(&mut self) -> u32 {
         // CX:DX = interval in microseconds
-        // This should delay for the specified time
-        // For now, we just return success immediately
-        // A proper implementation would track cycles or use a timer
-
-        self.set_carry_flag(false); // CF=0 means success
+        let now = self.cpu.memory.elapsed_ns();
+        let interval = (self.cpu.cx as u64 & 0xFFFF) << 16 | self.cpu.dx as u64 & 0xFFFF;
+        let end = *self.wait_until.get_or_insert(now + interval * 1000);
+        if self.hle_from_stub && now < end {
+            // Again, with interrupts on
+            self.cpu.ip = self.cpu.ip.wrapping_sub(2);
+            self.cpu.flags |= 0x0200;
+            return 51;
+        }
+        self.wait_until = None;
+        self.set_carry_flag(false);
         51
     }
 
-    /// INT 15h, AH=C1h - Get Extended BIOS Data Area Segment
-    /// Returns the segment address of the Extended BIOS Data Area (EBDA)
+    /// INT 15h, AH=C1h - Get Extended BIOS Data Area Segment, in ES
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_get_extended_bios_data_area(&mut self) -> u32 {
-        // Returns: ES = segment of EBDA
-        // The EBDA is typically located at the top of conventional memory
-        // For compatibility, we return "not supported"
-
-        self.set_carry_flag(true); // CF=1 means function not supported
-        self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x86 << 8); // AH = 0x86 (function not supported)
+        let has_area = self.cpu.memory.hardware().modern_bios;
+        if has_area {
+            self.cpu.es = EBDA_SEGMENT;
+            self.cpu.ax &= 0xFFFF_00FF;
+        } else {
+            self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | 0x8600; // Not supported
+        }
+        self.set_carry_flag(!has_area);
         51
     }
 
