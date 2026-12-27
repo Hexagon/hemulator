@@ -1,7 +1,7 @@
 ---
 title: "NES"
 seo_title: "NES Emulator: Mappers, Saves and Limitations | Hemulator"
-description: "How NES games run in Hemulator: the 54 supported mappers, battery saves, NTSC and PAL, and the cartridge boards that do not work yet."
+description: "How NES games run in Hemulator: the 58 supported mappers, battery saves, NTSC and PAL, and the cartridge boards that do not work yet."
 parent: "Supported Systems"
 nav_order: 1
 ---
@@ -10,7 +10,7 @@ nav_order: 1
 
 **Status**: ✅ Fully Working
 
-Most NES games run, with 54 mappers. 84 of 92 test ROMs that report as text pass.
+Most NES games run, with 58 mappers. 84 of 92 test ROMs that report as text pass.
 
 ## Files
 
@@ -20,7 +20,7 @@ Most NES games run, with 54 mappers. 84 of 92 test ROMs that report as text pass
 
 - Full PPU (video) and APU (audio) emulation
 - Save states (**State** menu)
-- Battery saves for cartridges whose header has the battery flag, kept in `saves/<rom_hash>/saveram.srm`
+- Battery saves for cartridges whose header has the battery flag or whose board has an EEPROM, kept in `saves/<rom_hash>/saveram.srm`
 - NTSC and PAL timing modes (auto-detected)
 - Controller support with customizable key mappings
 
@@ -40,6 +40,8 @@ These are supported:
 | 9, 10 | MMC2 and MMC4 |
 | 11, 144 | Color Dreams |
 | 13 | CPROM |
+| 16, 153, 159 | Bandai FCG-1/2 and LZ93D50, which can save to an EEPROM |
+| 19 | Namco 129 and 163, with its sound |
 | 21, 22, 23, 25 | Konami VRC2 and VRC4 |
 | 24, 26 | Konami VRC6, with its sound |
 | 30 | UNROM 512 (homebrew), which can save to its flash memory |
@@ -61,6 +63,6 @@ A cartridge with another board is refused with a message that names its mapper.
 
 - **Timing Model**: CPU, PPU and APU are cycle-accurate (NMI hijacking, OAM DMA alignment, DMC). Background/sprite content is still fetched per scanline, so mid-scanline scroll or bank changes show on the next line
 - **Remaining test ROM failures**: OAMDATA reads during sprite evaluation, DMC DMA bus conflicts, odd-frame dot skip edge case (see TODO.md)
-- **Unsupported boards**: games with, for example, Namco 129/163, Konami VRC7, Bandai FCG, Taito or Irem G-101/H3001 boards do not start
+- **Unsupported boards**: games with, for example, Konami VRC7, Namco 175/340, Bandai Datach, Taito or Irem G-101/H3001 boards do not start
 
 For technical details, see [crates/systems/nes/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/nes/README.md).

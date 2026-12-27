@@ -528,7 +528,7 @@ impl NesSystem {
 
         // Now nothing can go wrong
         self.timing = timing;
-        self.has_battery = has_battery;
+        self.has_battery = has_battery || nb.has_eeprom();
         self.cartridge_info = Some(cartridge_info);
         self.save_file.detach();
         self.cpu.set_pc((reset_hi << 8) | reset_lo);
@@ -537,14 +537,10 @@ impl NesSystem {
         Ok(())
     }
 
-    /// RAM that the battery of the cartridge keeps, or its flash memory
+    /// RAM that the battery of the cartridge keeps, or its flash memory or EEPROM
     fn save_ram(&self) -> Option<Cow<'_, [u8]>> {
         let bus = self.cpu.bus().filter(|_| self.has_battery)?;
-        Some(if bus.has_flash() {
-            Cow::Owned(bus.saved_memory())
-        } else {
-            Cow::Borrowed(&bus.wram)
-        })
+        Some(bus.saved_memory())
     }
 
     /// Load a ROM from byte data
@@ -986,7 +982,7 @@ impl System for NesSystem {
         if mount_point_id == SAVE_RAM {
             let bus = self.cpu.bus_mut().filter(|_| self.has_battery);
             let bus = bus.ok_or(NesError::NoBattery)?;
-            let mut memory = bus.saved_memory();
+            let mut memory = bus.saved_memory().into_owned();
             // Part of a program would not run
             if bus.has_flash() && !data.is_empty() && data.len() != memory.len() {
                 return Err(NesError::SaveSize {
@@ -994,7 +990,11 @@ impl System for NesSystem {
                     actual: data.len(),
                 });
             }
-            self.save_file.attach(&mut memory, data);
+            let start = bus.saved_file_start(data.len());
+            for (byte, &saved) in memory[start..].iter_mut().zip(data) {
+                *byte = saved;
+            }
+            self.save_file.attach(&mut memory, &[]);
             bus.load_saved_memory(memory);
             return Ok(());
         }
@@ -1123,6 +1123,100 @@ mod tests {
         write(&mut sys, 7);
         assert_ne!(sys.cpu.bus().unwrap().read(0x6123), 7);
     }
+    fn image(mapper: u8, flags: u8, prg: u8, chr: u8) -> Vec<u8> {
+        let mut rom = vec![0u8; 16 + prg as usize * 0x4000 + chr as usize * 0x2000];
+        let mappers = [mapper << 4 | flags, mapper & 0xF0];
+        rom[..8].copy_from_slice(&[b'N', b'E', b'S', 0x1A, prg, chr, mappers[0], mappers[1]]);
+        rom
+    }
+
+    /// Bandai boards, whose old headers may not mention a battery
+    #[test]
+    fn eeprom_is_saved() {
+        for (mapper, size) in [(16, 0x100), (159, 0x80)] {
+            let machine = || {
+                let mut sys = NesSystem::default();
+                sys.mount("Cartridge", &image(mapper, 0, 16, 1)).unwrap();
+                sys
+            };
+            let write = |sys: &mut NesSystem, value: u8| {
+                let mut lines = |clock: u8, data: u8| {
+                    let bus = sys.cpu.bus_mut().unwrap();
+                    bus.write(0x800D, clock << 5 | data << 6);
+                };
+                for (clock, data) in [(0, 1), (1, 1), (1, 0), (0, 0)] {
+                    lines(clock, data);
+                }
+                // At address 0, where the byte is its own mirror
+                let control: &[u8] = if mapper == 16 { &[0xA0, 0] } else { &[0] };
+                for byte in control.iter().chain([&value]) {
+                    for place in (0..8).rev() {
+                        let bit = byte >> place & 1;
+                        for clock in [0, 1, 0] {
+                            lines(clock, bit);
+                        }
+                    }
+                    for clock in [0, 1, 0] {
+                        lines(clock, 1);
+                    }
+                }
+                for (clock, data) in [(0, 0), (1, 0), (1, 1)] {
+                    lines(clock, data);
+                }
+            };
+            emu_core::state_check::check_save_file(machine, write).unwrap();
+            let mut sys = machine();
+            assert_eq!(sys.save_ram().unwrap().len(), size);
+            write(&mut sys, 0x5A);
+            let state = sys.save_state();
+            let mut other = machine();
+            other.load_state(&state).unwrap();
+            assert_eq!(other.save_ram(), sys.save_ram());
+            assert_ne!(other.save_ram(), machine().save_ram());
+            // A state with another chip does not fit
+            let broken = state.to_string().replace("\"C02\"", "\"X24c01\"");
+            if mapper == 16 {
+                let broken = serde_json::from_str(&broken).unwrap();
+                assert!(machine().load_state(&broken).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn ram_in_the_namco_163_is_saved() {
+        let machine = || {
+            let mut sys = NesSystem::default();
+            sys.mount("Cartridge", &image(19, 2, 16, 16)).unwrap();
+            sys
+        };
+        let write = |address: u8| {
+            move |sys: &mut NesSystem, value: u8| {
+                let bus = sys.cpu.bus_mut().unwrap();
+                for (register, value) in [(0xF800, address), (0x4800, value)] {
+                    bus.write(register, value);
+                }
+            }
+        };
+        emu_core::state_check::check_save_file(machine, write(5)).unwrap();
+        // In both kinds of memory
+        let mut sys = machine();
+        write(5)(&mut sys, 0x5A);
+        let bus = sys.cpu.bus_mut().unwrap();
+        bus.write(0x6001, 1);
+        bus.write(0xF800, 0x40);
+        bus.write(0x6001, 2);
+        let saved = sys.save_ram().unwrap().into_owned();
+        assert_eq!((saved.len(), saved[1], saved[0x2005]), (0x2080, 2, 0x5A));
+        // A file with only the RAM in the chip, as other emulators make
+        let mut sys = machine();
+        sys.mount(SAVE_RAM, &saved[0x2000..]).unwrap();
+        assert_eq!(sys.save_ram().unwrap()[0x2005], 0x5A);
+        // States have it, and the nametables
+        let mut other = machine();
+        other.load_state(&sys.save_state()).unwrap();
+        assert_eq!(other.save_ram(), sys.save_ram());
+    }
+
     /// UNROM 512, where the battery flag stands for flash memory
     #[test]
     fn flash_memory_is_saved() {

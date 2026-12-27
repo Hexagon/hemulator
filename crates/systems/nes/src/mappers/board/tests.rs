@@ -642,3 +642,246 @@ fn mmc5_has_two_pulses_and_a_level() {
     machine.write(&[(0x5015, 0), (0x5011, 255)]);
     assert_eq!(machine.board.sound(10), 0.5);
 }
+
+/// Send bits to the EEPROM of a Bandai board, as a program does
+struct Eeprom<'a> {
+    machine: &'a mut Machine,
+}
+
+impl Eeprom<'_> {
+    fn lines(&mut self, clock: bool, data: bool) {
+        let value = (clock as u8) << 5 | (data as u8) << 6;
+        self.machine.write(&[(0x800D, value)]);
+    }
+
+    fn start(&mut self) {
+        for (clock, data) in [(false, true), (true, true), (true, false), (false, false)] {
+            self.lines(clock, data);
+        }
+    }
+
+    fn stop(&mut self) {
+        for (clock, data) in [(false, false), (true, false), (true, true)] {
+            self.lines(clock, data);
+        }
+    }
+
+    fn bit(&mut self, data: bool) -> bool {
+        self.lines(false, data);
+        self.lines(true, data);
+        // Let go of the data line, and read
+        let read = matches!(
+            self.machine.board.low(0x6000),
+            Low::Bits {
+                value: 0x10,
+                mask: 0x10
+            }
+        );
+        self.lines(false, data);
+        read
+    }
+
+    fn send(&mut self, byte: u8, lowest_first: bool) {
+        for place in 0..8 {
+            let place = if lowest_first { place } else { 7 - place };
+            self.bit(byte >> place & 1 != 0);
+        }
+        assert!(!self.bit(true), "the chip confirms {byte:02X}");
+    }
+
+    fn receive(&mut self, lowest_first: bool) -> u8 {
+        let byte = (0..8).fold(0, |byte, place| {
+            let place = if lowest_first { place } else { 7 - place };
+            byte | (self.bit(true) as u8) << place
+        });
+        self.bit(true);
+        byte
+    }
+}
+
+#[test]
+fn bandai_boards_select_banks_and_count_cycles() {
+    // The registers are at $6000 with FCG-1/2 and at $8000 with LZ93D50
+    for (submapper, base, other) in [(4, 0x6000, 0x8000), (5, 0x8000, 0x6000)] {
+        let mut machine = Machine::new(16, submapper, 256, 256);
+        for register in 0..8 {
+            machine.write(&[(base + register, 0x50 + register as u8)]);
+        }
+        machine.write(&[(base + 8, 5), (base + 9, 1), (other + 8, 9)]);
+        assert_eq!(machine.prg(), [10, 11, 30, 31]);
+        assert_eq!(machine.chr(), chr_8k(10));
+        assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+        machine.write(&[(base + 0xB, 0x34), (base + 0xC, 0x12), (base + 0xA, 1)]);
+        assert_eq!(machine.cycles_to_irq(), 0x1235);
+        machine.write(&[(base + 0xA, 0)]);
+        assert!(!machine.board.irq());
+    }
+    // Without a submapper it can be either
+    let mut machine = Machine::new(16, 0, 256, 256);
+    machine.write(&[(0x6008, 2)]);
+    assert_eq!(machine.prg()[0], 4);
+    machine.write(&[(0x8008, 3)]);
+    assert_eq!(machine.prg()[0], 6);
+    // Only LZ93D50 has a latch
+    machine.write(&[(0x800B, 100), (0x800C, 0), (0x800A, 1), (0x800B, 5)]);
+    assert_eq!(machine.cycles_to_irq(), 101);
+    machine.write(&[(0x600B, 100), (0x600C, 0), (0x600A, 1), (0x600B, 5)]);
+    assert_eq!(machine.cycles_to_irq(), 6);
+}
+
+#[test]
+fn bandai_boards_have_an_eeprom() {
+    let mut machine = Machine::new(16, 0, 256, 256);
+    let mut eeprom = Eeprom {
+        machine: &mut machine,
+    };
+    eeprom.start();
+    for byte in [0xA0, 0x21, 0x5A] {
+        eeprom.send(byte, false);
+    }
+    eeprom.stop();
+    eeprom.start();
+    eeprom.send(0xA0, false);
+    eeprom.send(0x21, false);
+    eeprom.start();
+    eeprom.send(0xA1, false);
+    assert_eq!(eeprom.receive(false), 0x5A);
+    eeprom.stop();
+    assert_eq!(machine.board.eeprom().unwrap()[0x21], 0x5A);
+    assert_eq!(machine.board.eeprom().unwrap().len(), 0x100);
+
+    let mut machine = Machine::new(159, 0, 256, 256);
+    let mut eeprom = Eeprom {
+        machine: &mut machine,
+    };
+    eeprom.start();
+    eeprom.send(0x21, true);
+    eeprom.send(0x5A, true);
+    eeprom.stop();
+    eeprom.start();
+    eeprom.send(0x21 | 0x80, true);
+    assert_eq!(eeprom.receive(true), 0x5A);
+    eeprom.stop();
+    assert_eq!(machine.board.eeprom().unwrap().len(), 0x80);
+
+    // FCG-1/2 has none, nor a board whose header leaves it out
+    for submapper in [4, 5] {
+        let machine = Machine::new(16, submapper, 256, 256);
+        assert!(machine.board.eeprom().is_none());
+        assert_eq!(machine.board.low(0x6000), Low::Nothing);
+    }
+}
+
+#[test]
+fn bandai_board_with_ram_has_twice_the_program() {
+    // Old headers give it as mapper 16
+    for mapper in [16, 153] {
+        let mut machine = Machine::new(mapper, 0, 512, 0);
+        machine.write(&[(0x8008, 3)]);
+        assert_eq!(machine.prg(), [6, 7, 30, 31]);
+        machine.write(&[(0x8000, 1)]);
+        assert_eq!(machine.prg(), [38, 39, 62, 63]);
+        assert_eq!(machine.board.low(0x6000), Low::Nothing);
+        machine.write(&[(0x800D, 0x20)]);
+        assert_eq!(machine.board.low(0x6000), Low::Ram(0));
+    }
+}
+
+#[test]
+fn namco163_selects_banks_and_protects_ram() {
+    let mut machine = Machine::new(19, 0, 256, 224);
+    assert_eq!(machine.prg()[3], 31);
+    machine.write(&[(0xE000, 0x43), (0xE800, 0xC5), (0xF000, 7)]);
+    assert_eq!(machine.prg(), [3, 5, 7, 31]);
+    for window in 0..8 {
+        machine.write(&[(0x8000 + window * 0x800, 0x40 + window as u8)]);
+    }
+    assert_eq!(machine.chr(), chr_8k(8));
+    machine.write(&[(0xF800, 0x4D)]);
+    let low = [0x6000, 0x6800, 0x7000, 0x7800].map(|address| machine.board.low(address));
+    let (open, locked) = (Low::Ram(0), Low::ReadOnlyRam(0));
+    assert_eq!(
+        low,
+        [Low::ReadOnlyRam(0), open, locked, Low::ReadOnlyRam(0)]
+    );
+    machine.write(&[(0xF800, 0x00)]);
+    assert_eq!(machine.board.low(0x6800), Low::ReadOnlyRam(0));
+}
+
+#[test]
+fn namco163_counts_cycles_up() {
+    let mut machine = Machine::new(19, 0, 256, 128);
+    machine.write(&[(0x5000, 0xF0), (0x5800, 0xFF)]);
+    assert_eq!(machine.cycles_to_irq(), 15);
+    // It stays at the end until a write
+    machine.board.clock(1000);
+    let read = |machine: &mut Machine, address| machine.board.read_register(address, &machine.ppu);
+    assert_eq!(read(&mut machine, 0x5000), Some(0xFF));
+    assert_eq!(read(&mut machine, 0x5800), Some(0xFF));
+    assert!(machine.board.irq());
+    machine.write(&[(0x5800, 0)]);
+    assert!(!machine.board.irq());
+    machine.board.clock(1000);
+    assert_eq!(read(&mut machine, 0x5000), Some(0xFF));
+}
+
+#[test]
+fn namco163_mixes_nametables_and_patterns() {
+    let mut machine = Machine::new(19, 0, 256, 128);
+    machine.ppu.clear_first_frame_lock();
+    let at = |machine: &mut Machine, address: u16| {
+        machine.ppu.write_register(0x2006, (address >> 8) as u8);
+        machine.ppu.write_register(0x2006, address as u8);
+    };
+    let read = |machine: &mut Machine, address: u16| {
+        at(machine, address);
+        machine.ppu.read_register(0x2007);
+        machine.ppu.read_register(0x2007)
+    };
+    let write = |machine: &mut Machine, address: u16, value: u8| {
+        at(machine, address);
+        machine.ppu.write_register(0x2007, value);
+    };
+    // Patterns from the second screen, and a nametable from bank 9
+    machine.write(&[(0x9000, 0xE1), (0xC000, 9), (0xC800, 0xE1), (0xD000, 0xE0)]);
+    assert_eq!(read(&mut machine, 0x2000), 9);
+    write(&mut machine, 0x2000, 0x55);
+    assert_eq!(read(&mut machine, 0x2000), 9, "it is ROM");
+    write(&mut machine, 0x2401, 0x66);
+    assert_eq!(read(&mut machine, 0x0801), 0x66);
+    write(&mut machine, 0x0802, 0x77);
+    assert_eq!(read(&mut machine, 0x2402), 0x77);
+    assert_eq!(read(&mut machine, 0x2802), 0, "the other screen");
+    // It is still there after other banks were shown
+    machine.write(&[(0xE800, 0x40)]);
+    assert_eq!(read(&mut machine, 0x0801), 0);
+    machine.write(&[(0xE800, 0x00)]);
+    assert_eq!(read(&mut machine, 0x0801), 0x66);
+}
+
+#[test]
+fn namco163_plays_waves() {
+    let mut machine = Machine::new(19, 3, 256, 128);
+    // A square wave of 16 samples in the last channel, one of 1 at a time
+    machine.write(&[(0xF800, 0x80)]);
+    machine.write(&[(0x4800, 0xFF); 4]);
+    machine.write(&[(0x4800, 0x00); 4]);
+    machine.write(&[(0xF800, 0xF8)]);
+    let length = 0x100 - 16;
+    for value in [0, 0, 0x80, 0, length as u8, 0, 0, 0x0F] {
+        machine.write(&[(0x4800, value)]);
+    }
+    let levels: Vec<f64> = (0..15 * 64).map(|_| machine.board.sound(1)).collect();
+    let high = levels.iter().filter(|&&level| level > 0.0).count();
+    assert_eq!(high, 15 * 32);
+    // 12 dB louder than a pulse of the console
+    let range = levels[0].max(levels[1]) - levels.iter().fold(0.0, |low: f64, &l| low.min(l));
+    assert!((range - 0.6).abs() < 0.01, "{range}");
+    // What the chip changes by itself is not a reason to save
+    let ram = machine.board.chip_ram().unwrap();
+    machine.board.sound(100);
+    assert_eq!(machine.board.chip_ram().unwrap(), ram);
+    assert_eq!(ram[..8], [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
+    machine.write(&[(0xE000, 0x40)]);
+    assert_eq!(machine.board.sound(100), 0.0);
+}

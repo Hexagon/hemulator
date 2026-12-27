@@ -5,6 +5,7 @@ use crate::mappers::Mapper;
 use crate::ppu::Ppu;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
@@ -142,24 +143,53 @@ impl NesBus {
         Ok(())
     }
 
-    /// What the cartridge keeps without power, if it has a battery or flash
-    /// memory
-    pub fn saved_memory(&self) -> Vec<u8> {
-        let mapper = self.mapper.as_ref().map(|mapper| mapper.borrow());
-        let flash = mapper.as_ref().and_then(|mapper| mapper.flash());
-        flash.unwrap_or(&self.wram).to_vec()
+    /// What the cartridge keeps without power, if it has a battery, flash memory
+    /// or an EEPROM
+    pub fn saved_memory(&self) -> Cow<'_, [u8]> {
+        let Some(mapper) = self.mapper.as_ref().map(|mapper| mapper.borrow()) else {
+            return Cow::Borrowed(&self.wram);
+        };
+        if let Some(memory) = mapper.flash().or(mapper.eeprom()) {
+            Cow::Owned(memory.to_vec())
+        } else if let Some(chip_ram) = mapper.chip_ram() {
+            Cow::Owned([&self.wram[..], &chip_ram].concat())
+        } else {
+            Cow::Borrowed(&self.wram)
+        }
     }
 
     /// Continue with what the cartridge has kept. It has to be of the same size.
-    pub fn load_saved_memory(&mut self, contents: Vec<u8>) {
+    pub fn load_saved_memory(&mut self, mut contents: Vec<u8>) {
         if let Some(mapper) = &self.mapper {
             let mut mapper = mapper.borrow_mut();
             if mapper.flash().is_some() {
                 mapper.load_flash(&contents);
                 return;
             }
+            if mapper.eeprom().is_some() {
+                mapper.load_eeprom(&contents);
+                return;
+            }
+            mapper.load_chip_ram(&contents.split_off(self.wram.len()));
         }
         self.wram = contents;
+    }
+
+    /// The cartridge keeps something without a battery
+    pub fn has_eeprom(&self) -> bool {
+        let mapper = self.mapper.as_ref();
+        mapper.is_some_and(|mapper| mapper.borrow().eeprom().is_some())
+    }
+
+    /// Where in the saved memory a file of another size belongs. A file of only
+    /// the RAM in a chip has no RAM from $6000 before it.
+    pub fn saved_file_start(&self, size: usize) -> usize {
+        let mapper = self.mapper.as_ref();
+        let chip_ram = mapper.and_then(|mapper| mapper.borrow().chip_ram());
+        match chip_ram {
+            Some(ram) if ram.len() == size => self.wram.len(),
+            _ => 0,
+        }
     }
 
     pub fn has_flash(&self) -> bool {
@@ -605,6 +635,7 @@ impl Bus for NesBus {
                 let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
                 match mapped.unwrap_or(Low::Ram(0)) {
                     Low::Rom(value) => value,
+                    Low::Bits { value, mask } => self.open_bus.get() & !mask | value & mask,
                     Low::Ram(bank) | Low::ReadOnlyRam(bank) if self.has_wram => {
                         self.wram[self.wram_index(bank, addr)]
                     }

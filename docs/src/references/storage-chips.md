@@ -18,7 +18,7 @@ Chips that read and write what stays when the power is off. The floppy controlle
 | WD2793, also FD1793, MB8877 and VL2793 | [`Wd2793`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/wd2793.rs) | Disk drives of the MSX | ✅ All commands, byte by byte. Double density with a clock of 1 MHz only |
 | Floppy drive | [`FloppyDrive`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/floppy/drive.rs) | With the WD2793 | ⚠️ Up to 83 cylinders. A disk keeps only its sectors of 512 bytes, at most ten on a track, not unusual formats |
 | Serial EEPROM 93C56, 93C86 | [`Eeprom93c`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/eeprom_93c.rs) | Game Boy cartridges with MBC7, C64 cartridge GMod2 | ✅ All commands. ⚠️ A write takes no time |
-| Serial EEPROM 24C02, 24C256, X24C01 | [`Eeprom24c`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/eeprom_24c.rs) | SaveKey of the Atari 2600 and 7800 (24C256) | ✅ All transfers. ⚠️ A write takes no time |
+| Serial EEPROM 24C02, 24C256, X24C01 | [`Eeprom24c`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/eeprom_24c.rs) | SaveKey of the Atari 2600 and 7800 (24C256), NES boards by Bandai (24C02, X24C01) | ✅ All transfers. ⚠️ A write takes no time |
 
 **Checked with**: unit tests of the commands, and disks that the MSX has written and read. See the [README of the MSX](https://github.com/Hexagon/hemulator/blob/main/crates/systems/msx/README.md).
 

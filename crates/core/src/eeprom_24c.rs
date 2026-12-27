@@ -113,6 +113,10 @@ impl Eeprom24c {
         }
     }
 
+    pub fn kind(&self) -> Kind {
+        self.kind
+    }
+
     pub fn data(&self) -> &[u8] {
         &self.data
     }

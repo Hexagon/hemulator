@@ -51,6 +51,20 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
 
+/// A nametable
+const SCREEN: usize = 0x400;
+/// Where the copies of pattern ROM are in nametable memory, in screens
+const ROM_TABLES: usize = 4;
+
+/// What a cartridge connects to a nametable
+#[derive(Debug, Clone, Copy)]
+pub enum Table<'a> {
+    /// One of the two screens of the console
+    Screen(u8),
+    /// 1 KB of the pattern ROM
+    Rom(&'a [u8]),
+}
+
 // 2C02 NES master palette (RGB), packed as 0xFFRRGGBB.
 // This is a commonly used approximation; exact values vary by decoder.
 const NES_MASTER_PALETTE: [u32; 64] = [
@@ -220,6 +234,10 @@ type ChrRead = dyn FnMut(u16) -> Option<u8>;
 /// - `chr_read_callback`: Notifies mappers of CHR reads, which they can answer (MMC2/MMC4)
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
+    /// The cartridge has put pattern ROM in nametables, and the other way round:
+    /// the screen that each 1 KB of the pattern tables shows
+    #[serde(skip)]
+    chr_screens: Option<[Option<u8>; 8]>,
     /// Part of save states only when it is RAM (see [`crate::save_state`]).
     #[serde(skip)]
     pub chr: Vec<u8>,
@@ -340,6 +358,7 @@ impl Ppu {
             TimingMode::Pal => 311,
         };
         Self {
+            chr_screens: None,
             chr,
             chr_is_ram,
             chr_ram_windows: std::array::from_fn(|window| (chr_is_ram as u8) << window),
@@ -401,7 +420,7 @@ impl Ppu {
         current: &Ppu,
         chr_ram: Option<&[u8]>,
     ) -> Result<(), &'static str> {
-        let vram = if current.expansion.is_some() {
+        let vram = if current.expansion.is_some() || current.chr_screens.is_some() {
             TABLE_MEMORY
         } else if self.mirroring == Mirroring::FourScreen {
             0x1000
@@ -509,6 +528,40 @@ impl Ppu {
             chr_rom,
             ..Default::default()
         });
+    }
+
+    /// Show pattern ROM in nametables, and screens of the console in the pattern
+    /// tables (Namco 163). The PPU works on copies of both.
+    pub(crate) fn connect_tables(&mut self, tables: [Table; 4], screens: [Option<u8>; 8]) {
+        self.vram.resize(TABLE_MEMORY, 0);
+        let mut shown = [0; 4];
+        for (number, table) in tables.into_iter().enumerate() {
+            shown[number] = match table {
+                Table::Screen(screen) => screen,
+                Table::Rom(bank) => {
+                    let place = ROM_TABLES + number;
+                    self.vram[place * SCREEN..][..bank.len()].copy_from_slice(bank);
+                    place as u8
+                }
+            };
+        }
+        self.set_mirroring(Mirroring::PerTable(shown));
+        for (window, screen) in self.chr.as_chunks_mut::<SCREEN>().0.iter_mut().zip(screens) {
+            if let Some(screen) = screen {
+                window.copy_from_slice(&self.vram[screen as usize * SCREEN..][..SCREEN]);
+            }
+        }
+        self.chr_screens = Some(screens);
+    }
+
+    /// A write to a screen of the console, when the pattern tables can show it
+    fn write_screen(&mut self, screens: [Option<u8>; 8], screen: usize, offset: usize, val: u8) {
+        self.vram[screen * SCREEN + offset] = val;
+        for (window, shown) in screens.into_iter().enumerate() {
+            if shown == Some(screen as u8) {
+                self.chr[window * SCREEN + offset] = val;
+            }
+        }
     }
 
     /// The patterns that the background is made of
@@ -1113,6 +1166,11 @@ impl Ppu {
                 let addr = self.vram_addr.get() & 0x3FFF;
 
                 if addr < 0x2000 {
+                    let window = addr as usize / SCREEN;
+                    let screens = self.chr_screens.unwrap_or_default();
+                    if let Some(screen) = screens[window] {
+                        self.write_screen(screens, screen as usize, addr as usize % SCREEN, val);
+                    }
                     // CHR-ROM is typically read-only; only allow writes for CHR-RAM.
                     let windows = self.chr_ram_windows[addr as usize >> 10];
                     for window in (0..8).filter(|window| windows & (1 << window) != 0) {
@@ -1124,8 +1182,14 @@ impl Ppu {
                 } else if addr < 0x3F00 {
                     // Nametable VRAM space with mirroring
                     let idx = self.map_nametable_addr(addr);
+                    if let Some(screens) = self.chr_screens {
+                        // The others are ROM
+                        if idx < 2 * SCREEN {
+                            self.write_screen(screens, idx / SCREEN, idx % SCREEN, val);
+                        }
+                    }
                     // The screens after the RAM of the cartridge are no memory
-                    if self.expansion.is_none() || idx < RAM_START + 0x400 {
+                    else if self.expansion.is_none() || idx < RAM_START + 0x400 {
                         self.vram[idx] = val;
                     }
                 } else {
