@@ -28,7 +28,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ✅ |
 | **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 98 SE** | – | – | – | ? | ? | ✅ | ? | ? | 🟡 |
+| **Windows 98 SE** | – | – | – | ? | ? | ✅ | 🟡 | ? | 🟡 |
 | **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? |
 | **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ✅ |
@@ -153,7 +153,7 @@ Pentium or Pentium MMX and up to 128 MB of memory.
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
 | Windows 95 OSR2 | ✅ Works | 0.0.46 | Installs and runs, with sound, modem and 3D card |
-| Windows 98 SE | ✅ Works | 0.0.49 | Installs from the CD and runs, with SVGA and Sound Blaster 16. Modem, network card, 3D card and programs have not been tested ([#1259](https://github.com/Hexagon/hemulator/issues/1259)) |
+| Windows 98 SE | ✅ Works | 0.0.49 | Installs from the CD and runs, with SVGA and Sound Blaster 16. Both network cards work, with a web page in Internet Explorer 5 (tried in 0.0.50). Modem, 3D card and programs have not been tested ([#1259](https://github.com/Hexagon/hemulator/issues/1259)) |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Desktop from the CD, with network card. Turning the PC off needs the boot option `apm=power-off` |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
@@ -175,6 +175,7 @@ Pentium or Pentium MMX and up to 256 MB of memory. The choice for the newest sys
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
 | Windows 95 OSR2 | ✅ Works | 0.0.46 | A new installation works. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95) |
+| Windows 98 SE | 🟡 Partly | 0.0.50 | An installed system from the 430VX runs, without ACPI, and both network cards work. Setup and ACPI have not been tested |
 | Windows XP | ✅ Works | 0.0.49 | Professional SP3 installs from the CD and runs, with SVGA, Sound Blaster 16 and network card, and turns the PC off. Modem, web pages and programs have not been tested |
 | Debian 8 | ✅ Works | 0.0.46 | Installs from the CD, starts from the hard disk and turns the PC off |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD or the hard disk, with network card, and turns the PC off |
@@ -184,7 +185,7 @@ Pentium or Pentium MMX and up to 256 MB of memory. The choice for the newest sys
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Small Linux 0.8.1.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 2000, Small Linux 0.8.1.
 
 ## 440FX (external BIOS)
 

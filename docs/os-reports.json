@@ -284,10 +284,16 @@
       "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.49",
-        "note": "Installs from the CD and runs, with SVGA and Sound Blaster 16. Modem, network card, 3D card and programs have not been tested",
+        "note": "Installs from the CD and runs, with SVGA and Sound Blaster 16. Both network cards work, with a web page in Internet Explorer 5 (tried in 0.0.50). Modem, 3D card and programs have not been tested",
         "reports": [
           1259
         ]
+      },
+      "430TX (Pentium, ACPI)": {
+        "status": "partly",
+        "version": "0.0.50",
+        "note": "An installed system from the 430VX runs, without ACPI, and both network cards work. Setup and ACPI have not been tested",
+        "reports": []
       },
       "Generic (no limits)": {
         "status": "partly",
