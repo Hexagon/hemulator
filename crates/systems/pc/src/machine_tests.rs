@@ -1002,6 +1002,41 @@ fn the_clock_fits_the_type() {
 }
 
 #[test]
+fn the_ultrasound_is_beside_the_other_cards() {
+    let mut sys = PcSystem::new();
+    sys.set_machine_option("machine_type", "AcpiPentium")
+        .unwrap();
+    assert_eq!(value(&sys, "ultrasound").unwrap(), "off");
+    // Without the card there is nothing at its ports.
+    assert_eq!(sys.cpu.bus_mut().io_read(0x342), 0xFF);
+    let without = sys.cpu.bus().rom().to_vec();
+
+    sys.set_machine_option("ultrasound", "on").unwrap();
+    sys.set_machine_option("sound_card", "SoundBlaster16")
+        .unwrap();
+    sys.reset();
+    assert_eq!(value(&sys, "ultrasound").unwrap(), "on");
+    sys.cpu.bus_mut().io_write(0x342, 0x15);
+    assert_eq!(sys.cpu.bus_mut().io_read(0x342), 0x15);
+    // Its interrupt is not one for PCI devices, and the BIOS says so.
+    assert_eq!(sys.cpu.bus().pci_irqs(), 0x0600);
+    assert!(sys.cpu.bus().rom() != without);
+    sys.set_machine_option("network_card", "Ne2000").unwrap();
+    assert_eq!(sys.cpu.bus().pci_irqs(), 0x0200);
+
+    for (id, value) in [("network_card", "None"), ("ultrasound", "off")] {
+        sys.set_machine_option(id, value).unwrap();
+    }
+    assert!(sys.cpu.bus().rom() == without);
+    sys.set_machine_option("ultrasound", "on").unwrap();
+    // The XT has no slot for it.
+    sys.set_machine_option("machine_type", "Xt").unwrap();
+    assert_eq!(value(&sys, "ultrasound").unwrap(), "off");
+    let error = sys.set_machine_option("ultrasound", "on");
+    assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+}
+
+#[test]
 fn a_coprocessor_is_for_processors_without() {
     let mut sys = PcSystem::new();
     // The 8088 has a socket for an 8087, which there is not.

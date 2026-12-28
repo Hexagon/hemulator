@@ -376,6 +376,7 @@ impl PcSystem {
     ) {
         let mut next = PcSystem::with_machine(machine, cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
+        next.set_ultrasound(self.has_ultrasound());
         next.set_accelerator(self.accelerator());
         next.set_internet(self.internet());
         next.set_modem(self.modem());
@@ -569,6 +570,16 @@ impl PcSystem {
         self.cpu.bus_mut().set_sound_card(card);
     }
 
+    pub fn has_ultrasound(&self) -> bool {
+        self.cpu.bus().has_ultrasound()
+    }
+
+    /// Put in a Gravis UltraSound beside the other sound card, or take it out
+    pub fn set_ultrasound(&mut self, fitted: bool) {
+        self.cpu.bus_mut().set_ultrasound(fitted);
+        self.load_bios_for_cards();
+    }
+
     pub fn mouse_type(&self) -> MouseType {
         self.cpu.bus().mouse_type()
     }
@@ -613,7 +624,13 @@ impl PcSystem {
     /// has taken.
     fn set_network(&mut self, settings: network::NetworkSettings) {
         self.cpu.bus_mut().set_network(settings);
-        // Without a card the BIOS is the one that is there
+        self.load_bios_for_cards();
+    }
+
+    /// Give the machine the BIOS that knows which interrupts the cards on the
+    /// ISA bus have taken from the PCI slots
+    fn load_bios_for_cards(&mut self) {
+        // Without such a card the BIOS is the one that is there
         if self.custom_bios.is_none() && self.cpu.bus().pci_irqs() != pci::PCI_IRQS {
             let bios = self.own_bios();
             self.cpu.bus_mut().load_bios(&bios);
@@ -1079,6 +1096,9 @@ impl System for PcSystem {
                 ),
             );
         }
+        if self.has_ultrasound() {
+            components.push(C::lle("Sound card", "Gravis UltraSound (GF1), 1 MB"));
+        }
         if self.modem() != ModemType::None {
             components.push(
                 C::hle("Modem", self.modem().label())
@@ -1345,6 +1365,10 @@ impl System for PcSystem {
                 .limited(MachineType::fits_sound_card)
                 .restarts()
                 .per_game(),
+            MachineOption::new("ultrasound", "Gravis UltraSound", self.has_ultrasound())
+                .limited(MachineType::fits_ultrasound)
+                .restarts()
+                .per_game(),
             MachineOption::new("mouse", "Mouse", self.mouse_type())
                 .limited(MachineType::fits_mouse)
                 .restarts()
@@ -1457,6 +1481,7 @@ impl System for PcSystem {
         let mut video = self.video_adapter();
         let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
+        let mut ultrasound = self.has_ultrasound();
         let mut modem = self.modem();
         let mut network = self.cpu.bus().network().clone();
         let mut mouse = self.mouse_type();
@@ -1478,6 +1503,7 @@ impl System for PcSystem {
                 video = parse(id, fitting("video_mode"))?;
                 accelerator = parse(id, fitting("accelerator"))?;
                 sound = parse(id, fitting("sound_card"))?;
+                ultrasound = parse(id, fitting("ultrasound"))?;
                 network.card = parse(id, fitting("network_card"))?;
                 mouse = parse(id, fitting("mouse"))?;
                 clock = parse(id, fitting("cpu_speed"))?;
@@ -1496,6 +1522,7 @@ impl System for PcSystem {
             }
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
+            "ultrasound" => ultrasound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
             "network_card" => network.card = parse(id, value)?,
             "network" => {
@@ -1541,6 +1568,7 @@ impl System for PcSystem {
             && machine.fits_video(video)
             && machine.keeps_accelerator(accelerator)
             && machine.fits_sound_card(sound)
+            && machine.fits_ultrasound(ultrasound)
             && machine.fits_network_card(network.card)
             && machine.fits_mouse(mouse)
             && machine.fits_clock(clock))
@@ -1557,6 +1585,7 @@ impl System for PcSystem {
             || machine != self.machine_type()
             || accelerator != self.accelerator()
             || sound != self.sound_card()
+            || ultrasound != self.has_ultrasound()
             || modem != self.modem()
             || network.card != self.network_card()
             || network.address != self.network_address()
@@ -1570,6 +1599,7 @@ impl System for PcSystem {
             self.set_boot_priority(priority);
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
+            self.set_ultrasound(ultrasound);
             self.set_modem(modem);
             self.set_mouse_type(mouse);
             self.cpu.bus_mut().network = network;
@@ -4180,6 +4210,7 @@ mod freedos_regression {
             ("video_mode", "vga"),
             ("accelerator", "Voodoo2"),
             ("sound_card", "SoundBlaster16"),
+            ("ultrasound", "on"),
             ("modem", "Sportster56K"),
             ("internet_safe_mode", "Off"),
             ("internet_local_network", "On"),
@@ -4205,6 +4236,7 @@ mod freedos_regression {
                 "VGA",
                 "Voodoo2",
                 "SoundBlaster16",
+                "on",
                 "Serial",
                 "HardDriveFirst",
                 "Sportster56K",

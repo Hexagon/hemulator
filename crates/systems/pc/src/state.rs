@@ -42,13 +42,14 @@ const SYSTEM: &str = "pc";
 
 /// The settings that make the machine. A state is only for a machine with the
 /// same ones. The others can change while the machine runs.
-const MACHINE_SETTINGS: [&str; 10] = [
+const MACHINE_SETTINGS: [&str; 11] = [
     "machine_type",
     "cpu_model",
     "memory_kb",
     "video_mode",
     "accelerator",
     "sound_card",
+    "ultrasound",
     "modem",
     "network_card",
     "network_address",
@@ -199,7 +200,11 @@ impl PcSystem {
 
     fn machine_settings(&self) -> BTreeMap<String, String> {
         let options = self.machine_options().into_iter();
-        let options = options.filter(|option| MACHINE_SETTINGS.contains(&option.id));
+        let options = options.filter(|option| {
+            // States from before there was this card do not tell of it.
+            let is_new = option.id == "ultrasound" && option.value == emu_core::options::OFF;
+            MACHINE_SETTINGS.contains(&option.id) && !is_new
+        });
         options.map(|o| (o.id.to_string(), o.value)).collect()
     }
 
