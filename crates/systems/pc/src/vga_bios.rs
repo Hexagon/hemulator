@@ -554,14 +554,8 @@ pub fn mode_memory_ops(mode: u8, clear: bool) -> Vec<IoOp> {
         });
     }
     if info.text {
-        let regs = TextAccess {
-            seq2: t.seq[2],
-            seq4: t.seq[4],
-            gc4: t.gc[4],
-            gc5: t.gc[5],
-            gc6: t.gc[6],
-        };
-        ops.extend(font_ops(regs, FontSource::Rom(info.char_height), 0, 256, 0));
+        let source = FontSource::Rom(info.char_height);
+        ops.extend(font_ops(TextAccess::from(&t), source, 0, 256, 0));
     }
     ops
 }
@@ -577,16 +571,40 @@ pub struct TextAccess {
 }
 
 impl TextAccess {
-    /// The values currently programmed in `vga`
-    pub fn current(vga: &Vga) -> Self {
+    /// The values of BIOS mode `mode` (of text mode 3 when there is no such
+    /// mode).
+    ///
+    /// Not what the chip holds now: in V86 mode a monitor may keep the
+    /// registers of the program to itself while the chip shows something
+    /// else, such as Windows 98 with its startup picture still on the screen.
+    pub fn of_mode(mode: u8) -> Self {
+        Self::from(&base_table(mode))
+    }
+}
+
+impl From<&ModeTable> for TextAccess {
+    fn from(t: &ModeTable) -> Self {
         Self {
-            seq2: vga.seq(2),
-            seq4: vga.seq(4),
-            gc4: vga.gc(4),
-            gc5: vga.gc(5),
-            gc6: vga.gc(6),
+            seq2: t.seq[2],
+            seq4: t.seq[4],
+            gc4: t.gc[4],
+            gc5: t.gc[5],
+            gc6: t.gc[6],
         }
     }
+}
+
+/// CRT controller register `index` of BIOS mode `mode`, for the same reason
+/// as in [`TextAccess::of_mode`]
+pub fn mode_crtc(mode: u8, index: usize) -> u8 {
+    base_table(mode).crtc[index]
+}
+
+/// The registers of BIOS mode `mode` of the VGA, or of the VGA mode that a
+/// mode of the SVGA adapter is based on
+fn base_table(mode: u8) -> ModeTable {
+    let mode = SvgaMode::from_number(mode).map_or(mode, |svga| svga.base_mode());
+    table(mode).unwrap_or_else(|| table(3).unwrap())
 }
 
 /// Glyph data for a font load

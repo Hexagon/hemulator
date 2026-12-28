@@ -131,7 +131,7 @@ impl PcCpu {
 
     /// Record a font load into plane 2 as CPU accesses
     fn vga_log_font(&mut self, source: vga_bios::FontSource, first: u16, count: u16, map: u8) {
-        let restore = vga_bios::TextAccess::current(&self.cpu.memory.vga);
+        let restore = vga_bios::TextAccess::of_mode(self.mem_read(BDA_MODE) & 0x7F);
         for op in vga_bios::font_ops(restore, source, first, count, map) {
             self.vga_log(op);
         }
@@ -972,7 +972,11 @@ impl PcCpu {
 
     /// Reprogram a text mode for a character height (INT 10h AH=11h AL=1xh)
     fn vga_text_char_height(&mut self, h: u8) {
-        let max_scan = self.cpu.memory.vga.crtc(9);
+        let max_scan = if self.vga_port_log.is_some() {
+            vga_bios::mode_crtc(self.mem_read(BDA_MODE) & 0x7F, 9)
+        } else {
+            self.cpu.memory.vga.crtc(9)
+        };
         self.vga_set_crtc(9, (max_scan & 0xE0) | (h - 1));
         self.vga_set_crtc(0x0A, h.saturating_sub(3));
         self.vga_set_crtc(0x0B, h.saturating_sub(2));
@@ -1160,6 +1164,34 @@ mod tests {
         (cpu.cpu.ax, cpu.cpu.bx) = (ax, bx);
         (cpu.cpu.cx, cpu.cpu.dx) = (cx, dx);
         assert!(cpu.vga_int10h());
+    }
+
+    #[test]
+    fn a_font_load_for_a_monitor_leaves_text_mode_whatever_the_chip_shows() {
+        for adapter in [VideoAdapterType::Vga, VideoAdapterType::Svga] {
+            // Windows 98 keeps its startup picture on the screen while a
+            // program in a virtual machine is in text mode.
+            let mut cpu = machine(adapter, 0x03);
+            vga_bios::set_mode_registers(&mut cpu.cpu.memory.vga, 0x13);
+            cpu.cpu.memory.vga.set_crtc(9, 0x80);
+
+            cpu.vga_port_log = Some(Vec::new());
+            call(&mut cpu, 0x1110, 0x0E00, 256, 0);
+            let log = cpu.vga_port_log.take().unwrap();
+
+            let last = |port: u16, index: u8| {
+                log.iter().rev().find_map(|op| match *op {
+                    IoOp::Out16(p, v) if p == port && v as u8 == index => Some((v >> 8) as u8),
+                    _ => None,
+                })
+            };
+            assert_eq!(last(0x3C4, 2), Some(0x03), "planes of text and attributes");
+            assert_eq!(last(0x3C4, 4), Some(0x02), "odd and even planes");
+            assert_eq!(last(0x3CE, 4), Some(0x00), "read map");
+            assert_eq!(last(0x3CE, 5), Some(0x10), "odd and even, not 256 colors");
+            assert_eq!(last(0x3CE, 6), Some(0x0E), "text at B8000h, not graphics");
+            assert_eq!(last(0x3D4, 9), Some(0x4D), "14 lines, not doubled");
+        }
     }
 
     fn picture(cpu: &mut PcCpu) -> (usize, usize, Vec<u32>) {
