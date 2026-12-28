@@ -128,6 +128,18 @@ struct Dsp {
     midi_output: Option<u8>,
     irq_8: bool,
     irq_16: bool,
+    #[serde(default = "chip_registers")]
+    chip_registers: Vec<u8>,
+}
+
+/// Registers that commands 0Eh and 0Fh reach, as the card starts. Drivers look
+/// at two of them when they search for the signal processor, and the one of
+/// Windows 98 does not start if register 9 is 0.
+fn chip_registers() -> Vec<u8> {
+    let mut registers = vec![0; 0x100];
+    registers[0x05] = 0x01;
+    registers[0x09] = 0xF8;
+    registers
 }
 
 impl Dsp {
@@ -153,6 +165,7 @@ impl Dsp {
             midi_output: None,
             irq_8: false,
             irq_16: false,
+            chip_registers: chip_registers(),
         }
     }
 
@@ -167,6 +180,7 @@ impl Dsp {
             } else {
                 *self = Self {
                     test: self.test,
+                    chip_registers: std::mem::take(&mut self.chip_registers),
                     ..Self::new()
                 };
             }
@@ -306,7 +320,17 @@ impl Dsp {
             0xE3 => self.output.extend(COPYRIGHT),
             0xE4 => self.test = first,
             0xE8 => self.output.push_back(self.test),
-            0x0F | 0xF8 | 0xF9 => self.output.push_back(0),
+            0x0E => self.chip_registers[first as usize] = second,
+            0x0F => self.output.push_back(self.chip_registers[first as usize]),
+            0xF8 => self.output.push_back(0),
+            // Memory of the controller. The driver of Windows 98 wants to see
+            // what the program of a real one leaves there.
+            0xF9 => self.output.push_back(match first {
+                0x0E => 0xFF,
+                0x0F => 0x07,
+                0x37 => 0x38,
+                _ => 0,
+            }),
             0xF2 => self.irq_8 = true,
             0xF3 => self.irq_16 = true,
             _ => {}
@@ -920,6 +944,23 @@ mod tests {
         assert_eq!(card.read(port::READ_DATA), 0xAA);
         command(&mut card, &[0xE4, 0x12, 0xE8]);
         assert_eq!(card.read(port::READ_DATA), 0x12);
+    }
+
+    /// The driver of Windows 98 stops with an error at other answers
+    #[test]
+    fn the_registers_that_drivers_check() {
+        let mut card = card();
+        let mut read = |bytes: &[u8]| {
+            command(&mut card, bytes);
+            assert_eq!(card.read(port::READ_STATUS), 0xFF);
+            card.read(port::READ_DATA)
+        };
+        assert_eq!(read(&[0x0F, 0x05]), 0x01);
+        assert_eq!(read(&[0x0E, 0x05, 0x03, 0x0F, 0x05]), 0x03);
+        assert_eq!(read(&[0x0F, 0x09]), 0xF8);
+        for (address, v) in [(0x0E, 0xFF), (0x0F, 0x07), (0x2D, 0), (0x37, 0x38)] {
+            assert_eq!(read(&[0xF9, address]), v, "{address:02X}");
+        }
     }
 
     #[test]
