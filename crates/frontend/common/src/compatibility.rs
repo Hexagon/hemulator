@@ -58,9 +58,10 @@ fn names_in_projects_are_kept() {
         }
         let mut options = machine::options(&sys, c64::InputConfig::default());
         if system == SystemType::PC {
-            // Those that are only listed with a modem, a network card or a
-            // monochrome adapter
+            // Those that are only listed with a modem, a network card, a monochrome
+            // adapter or a processor that takes a coprocessor
             let mut sys = create_system(system, &Settings::default());
+            sys.set_machine_option("cpu_model", "Intel80286").unwrap();
             sys.set_machine_option("video_mode", "MDA").unwrap();
             sys.set_machine_option("modem", "Sportster28800").unwrap();
             sys.set_machine_option("network_card", "Ne2000").unwrap();
