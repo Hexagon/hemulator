@@ -135,6 +135,12 @@ cargo run --profile release-quick -- --no-gui --benchmark game.sfc
 
 It is the same window and main loop as with the GUI, so sound, controls, shortcuts, filters and saves work the same. It needs OpenGL 3.2 like the GUI. Messages go to the terminal, and the exit code is 1 if there is nothing to run or the emulation stops with an error. Note that the binary still compiles all systems; for compile-time savings, use per-crate builds above.
 
+## Sources and Licenses
+
+Hemulator has the MIT license. Write code from hardware documentation, your own measurements, or code under a permissive license such as MIT, BSD or Apache-2.0. Do not copy, translate or closely rewrite code, tables or game databases under the GPL, the LGPL or an unclear license, not even with credit.
+
+List the sources and their licenses in the pull request when it adds emulation code or data. The full rules are in [AGENTS.md](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md#sources-and-licenses).
+
 ## Testing
 
 `cargo test` runs the unit tests and the free test programs in [`test_roms/`](https://github.com/Hexagon/hemulator/tree/main/test_roms). Add a test for what you fix or add. Every system has the tests `smoke_graphics`, `smoke_sound` and `smoke_controls`; [AGENTS.md](https://github.com/Hexagon/hemulator/blob/main/AGENTS.md#smoke-tests-and-the-level-of-testing) says what a new system needs. Do not put commercial games, BIOS files or other copyrighted material in the repository or in an issue.
