@@ -155,6 +155,8 @@ fn classify(w: u32, mode: FpuMode) -> Class {
         // Traps
         0x01 if matches!(rt(w), 0x08..=0x0C | 0x0E) => 1,
         0x08..=0x0F | 0x18..=0x1B | 0x20..=0x2E => 1,
+        // MFC0, and MTC0 to Status
+        0x10 if rs(w) == 0 || is_mtc0_status(w) => 1,
         // CACHE: only the data cache's operations.
         0x2F if rt(w) & 3 == 1 => 1,
         0x30 | 0x34 | 0x37 | 0x38 | 0x3C | 0x3F => 1,
@@ -167,6 +169,10 @@ fn classify(w: u32, mode: FpuMode) -> Class {
         },
         _ => return Class::Leave,
     })
+}
+
+fn is_mtc0_status(w: u32) -> bool {
+    rs(w) == 4 && rd(w) == STATUS
 }
 
 /// The instruction depends on [`FpuMode`].
@@ -277,6 +283,9 @@ impl Plan {
         self.pc(i) & 31 == 0
     }
 }
+
+/// Number of the COP0 register Status.
+const STATUS: usize = 12;
 
 /// What is known about the contents of a register.
 #[derive(Clone, Copy)]
@@ -1091,6 +1100,16 @@ impl<'a> Translator<'a> {
                 self.set(t, v);
             }
             0x0F => self.set_const(t, (w << 16) as i32 as u64),
+            // MFC0 from Status. No time has to be known for it, unlike for
+            // Count.
+            0x10 if s == 0 && rd(w) == STATUS => {
+                if t != 0 {
+                    let at = self.env.off.status;
+                    let v = self.fb.ins().load(I32, flags(), self.cpu, at);
+                    self.set_low(t, v);
+                }
+            }
+            0x10 => self.call_helper(i, cost, self.env.cop0),
             0x11 => self.cop1(i, cost),
             0x2F => self.cache(i, cost),
             0x19 => {

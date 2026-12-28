@@ -24,6 +24,7 @@
 
 use super::block::Blocks;
 use super::cache::{DCache, DTag, ICache};
+use super::cop0::Cop0;
 use super::fpu::{Fpu, Quick};
 use super::{FpuMode, Vr4300, Vr4300Bus};
 use crate::codegen::{CodeSpace, Compiler};
@@ -83,6 +84,9 @@ pub(crate) enum Exit {
     /// The same, before an instruction that has been fetched already: it has
     /// to run now.
     Filled,
+    /// The same, after an instruction that has changed the mode or let an
+    /// interrupt in.
+    Check,
     /// The same, before an instruction in a cache line that does not hold
     /// what the code was made from.
     OtherLine,
@@ -383,6 +387,7 @@ impl Native {
             memory_stubs: stubs.memory,
             fill_stub: stubs.fill,
             instruction: instruction::<B> as *const () as usize,
+            cop0: cop0::<B> as *const () as usize,
             memory: memory_helpers::<B>(),
             quick: quick_helpers::<B>(),
         };
@@ -613,6 +618,8 @@ struct Env {
     fill_stub: usize,
     /// [`instruction`].
     instruction: usize,
+    /// [`cop0`].
+    cop0: usize,
     /// Helpers for [`Memory`] instructions.
     memory: [usize; Memory::COUNT],
     /// Helpers for [`Quick`] operations.
@@ -628,6 +635,7 @@ struct Offsets {
     fpu_mode: i32,
     fpr: i32,
     fcr31: i32,
+    status: i32,
     itlb: i32,
     /// Numbers of the contents of the instruction cache lines.
     ids: i32,
@@ -658,6 +666,7 @@ impl Offsets {
             fpu_mode: at(offset_of!(Vr4300<B>, fpu_mode)),
             fpr: at(offset_of!(Vr4300<B>, fpu) + offset_of!(Fpu, fpr)),
             fcr31: at(offset_of!(Vr4300<B>, fpu) + offset_of!(Fpu, fcr31)),
+            status: at(offset_of!(Vr4300<B>, cop0) + offset_of!(Cop0, status)),
             itlb: at(offset_of!(Vr4300<B>, itlb)),
             ids: at(offset_of!(Vr4300<B>, icache) + offset_of!(ICache, ids)),
             page: at(tags + offset_of!(DTag, page)),
@@ -687,6 +696,11 @@ unsafe fn cpu_at<'a, B: Vr4300Bus>(cpu: *mut u8) -> &'a mut Vr4300<B> {
 /// [`Vr4300::native_instruction`] for native code.
 unsafe extern "C" fn instruction<B: Vr4300Bus>(cpu: *mut u8, left: i64, call: u64, pc: u64) -> i64 {
     cpu_at::<B>(cpu).native_instruction(left, Call::unpack(call), pc)
+}
+
+/// [`Vr4300::native_cop0`] for native code.
+unsafe extern "C" fn cop0<B: Vr4300Bus>(cpu: *mut u8, left: i64, call: u64, pc: u64) -> i64 {
+    cpu_at::<B>(cpu).native_cop0(left, Call::unpack(call), pc)
 }
 
 /// [`Vr4300::native_fill`] for native code. Bit 0 of `pc` marks a delay slot.

@@ -16,10 +16,11 @@
 //! - No interrupt becomes pending unnoticed: a run stops at the instruction
 //!   where Count reaches Compare and after any bus access the bus reports as
 //!   I/O ([`Vr4300Bus::io_counter`]), so that the caller can update the
-//!   external interrupt lines, and looks for interrupts itself after COP0
-//!   instructions and exceptions.
+//!   external interrupt lines, and looks for interrupts itself after
+//!   exceptions and after COP0 instructions that can let one in.
 //! - Count and Random advance in bulk; they are brought up to date before
-//!   any COP0 instruction, which is the only way software can read them.
+//!   any COP0 instruction that could tell, as software has no other way to
+//!   read them.
 //! - Cycles are reported to the bus with [`Vr4300Bus::advance`] before each
 //!   memory access that leaves the CPU, so the bus sees the same time as with
 //!   single steps.
@@ -446,10 +447,13 @@ mod native {
                     enter((self as *mut Self).cast(), left, from, code)
                 };
                 let exit = self.blocks.native.exit();
-                if matches!(exit, Exit::Stored | Exit::Filled) {
+                if matches!(exit, Exit::Stored | Exit::Filled | Exit::Check) {
                     // A helper left the state behind.
                     if exit == Exit::Filled {
                         return self.interpret();
+                    }
+                    if exit == Exit::Check {
+                        return Pause::Check;
                     }
                     if self.io_happened() {
                         return Pause::Stop;
@@ -516,6 +520,29 @@ mod native {
                 Memory::Sw => cpu.op_sw(call.w),
                 Memory::Cache => cpu.op_cache(call.w),
             })
+        }
+
+        /// [`Self::native_instruction`] for MFC0, and for MTC0 to Status.
+        /// Programs turn interrupts off and on with these all the time, and
+        /// mostly nothing comes of it.
+        pub(crate) fn native_cop0(&mut self, left: i64, call: Call, pc: u64) -> i64 {
+            let status = self.cop0.status;
+            let result = self.native_call(left, call, pc, false, |cpu| {
+                // What MFC0 reads can be Count or Random.
+                let now = cpu.cycles - 1;
+                let before = cpu.instruction_start(now);
+                cpu.run_timers(before, cpu.stalled - (now - before));
+                cpu.execute(call.w);
+            });
+            // Interrupts may be on or off, or masked, in native code. The
+            // rest can change the mode, the addresses and the registers.
+            const INTERRUPTS: u64 = 0xFF01;
+            let changed = (self.cop0.status ^ status) & !INTERRUPTS != 0;
+            if changed || self.cop0.interrupt_ready() {
+                self.blocks.native.stop(Exit::Check);
+                return STOPPED;
+            }
+            result
         }
 
         /// Do `execute` as the instruction `call`. `memory`: see

@@ -590,6 +590,90 @@ fn fpu_moves_in_runs_match_single_steps() {
     }
 }
 
+/// Interrupts turned off and on in runs (native where the recompiler is
+/// built) match single steps, with Count and Random read in between, an
+/// interrupt that comes at any time, and a change of the FPU's mode.
+#[test]
+fn interrupts_off_and_on_in_runs_match_single_steps() {
+    let mfc0 = |rt: u32, rd: u32| (0x10 << 26) | (rt << 16) | (rd << 11);
+    let mtc0 = |rt: u32, rd: u32| (0x10 << 26) | (4 << 21) | (rt << 16) | (rd << 11);
+    let code = [
+        i_type(0x09, 0, 9, 4000),    // 0: addiu r9, r0, 4000
+        mfc0(10, 12),                // 1: mfc0 r10, Status
+        i_type(0x09, 0, 11, 0xFFFE), // 2: addiu r11, r0, -2
+        r_type(10, 11, 11, 0, 0x24), // 3: and r11, r10, r11
+        mtc0(11, 12),                // 4: mtc0 r11, Status (off)
+        mfc0(13, 9),                 // 5: mfc0 r13, Count
+        r_type(14, 13, 14, 0, 0x21), // 6: addu r14, r14, r13
+        mfc0(15, 1),                 // 7: mfc0 r15, Random
+        r_type(14, 15, 14, 0, 0x21), // 8: addu r14, r14, r15
+        r_type(10, 18, 10, 0, 0x26), // 9: xor r10, r10, r18
+        mtc0(10, 12),                // 10: mtc0 r10, Status (on)
+        i_type(0x09, 9, 9, 0xFFFF),  // 11: addiu r9, r9, -1
+        i_type(0x0C, 9, 19, 1),      // 12: andi r19, r9, 1
+        i_type(0x05, 19, 0, 0xFFF3), // 13: bne r19, r0, 1
+        mfc0(13, 9),                 // 14: mfc0 r13, Count (delay)
+        i_type(0x05, 9, 0, 0xFFF1),  // 15: bne r9, r0, 1
+        mtc0(10, 12),                // 16: mtc0 r10, Status (delay)
+        i_type(0x04, 0, 0, 0xFFFF),  // 17: b .
+        NOP,
+    ];
+    let handler = [
+        mfc0(26, 9),              // mfc0 k0, Count
+        i_type(0x09, 26, 26, 97), // addiu k0, k0, 97
+        mtc0(26, 11),             // mtc0 k0, Compare
+        i_type(0x09, 17, 17, 1),  // addiu r17, r17, 1
+        0x4200_0018,              // eret
+        NOP,
+    ];
+    // Changed in Status each time: nothing, FR, CU1
+    for flip in [0, 1 << 26, 1 << 29] {
+        let mut a = cpu_with(&code);
+        let mut b = cpu_with(&code);
+        for cpu in [&mut a, &mut b] {
+            for (n, w) in handler.iter().enumerate() {
+                cpu.bus.write_u32(0x180 + 4 * n as u32, *w);
+            }
+            cpu.cop0.status = 0x3400_8001;
+            cpu.cop0.compare = 500;
+            cpu.update_mode();
+            cpu.gpr[18] = flip;
+        }
+        a.blocks.enabled = false;
+        let mut budget = 1;
+        while b.gpr[9] != 0 || b.cycles < 1000 {
+            assert!(b.cycles < 1_000_000, "loop finishes");
+            // Native code as soon as the loop is hot enough to be compiled.
+            #[cfg(vr4300_jit)]
+            b.blocks.native.collect(true);
+            budget = budget % 61 + 1;
+            if b.run_block(budget).is_none() {
+                b.step();
+            }
+            while a.cycles < b.cycles {
+                a.step();
+            }
+            assert_eq!(a.cycles, b.cycles, "cycles at pc {:X}", b.pc);
+            assert_eq!(a.gpr, b.gpr, "registers at pc {:X}", b.pc);
+            assert_eq!(pipeline(&a), pipeline(&b));
+            assert_eq!(
+                (a.cop0.count, a.cop0.random, a.cop0.cause, a.count_half),
+                (b.cop0.count, b.cop0.random, b.cop0.cause, b.count_half)
+            );
+            assert_eq!(
+                (a.cop0.epc, a.cop0.status, a.fpu_mode),
+                (b.cop0.epc, b.cop0.status, b.fpu_mode)
+            );
+        }
+        assert!(b.gpr[17] > 100, "interrupts taken");
+        #[cfg(vr4300_jit)]
+        assert!(
+            b.blocks.native.code_at(BASE + 4).is_some(),
+            "the loop is compiled from its first instruction on"
+        );
+    }
+}
+
 /// A branch in the delay slot of a jump: its target is relative to the outer
 /// target, where its own delay slot runs, and an exception there reports the
 /// inner branch.
