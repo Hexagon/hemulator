@@ -2,6 +2,29 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.50](https://github.com/Hexagon/hemulator/releases/tag/v0.0.50) - 2026-12-28
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.50 -->
+
+### What's Changed
+#### New features
+* NES: 156 mappers, arcade games, light gun, four players, Power Pad and cheat codes by @Oliodh in https://github.com/Hexagon/hemulator/pull/1286
+* PC: the network settings are with their device, under a heading of their own by @Oliodh in https://github.com/Hexagon/hemulator/pull/1294
+* PC: choose the speed of the processor, and a math coprocessor for the 286, 386 and 486 SX by @Oliodh in https://github.com/Hexagon/hemulator/pull/1292
+* N64: homebrew runs faster, up to a third, when it often turns interrupts off and on by @Oliodh in https://github.com/Hexagon/hemulator/pull/1296
+#### Bug fixes
+* Linux: explain why the window does not open without a desktop by @Hexagon in https://github.com/Hexagon/hemulator/pull/1288
+* PC, MSX, PC Engine: a mouse speed that fits their screens, and slow movements are not lost (the PC mouse is about half as fast at the same setting: raise the sensitivity if it is too slow) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1291
+* PC: the desktop of Tiny Core Linux starts on the generic PC by @Oliodh in https://github.com/Hexagon/hemulator/pull/1297
+#### Documentation
+* Site: download links for v0.0.49, and Windows 98 and XP in the list of operating systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1287
+* Add rules for sources and licenses by @Hexagon in https://github.com/Hexagon/hemulator/pull/1293
+* Docs: both network cards of the PC work in Windows 98 by @Oliodh in https://github.com/Hexagon/hemulator/pull/1298
+#### Other changes
+* Clean up the NES mappers and name their sources by @Hexagon in https://github.com/Hexagon/hemulator/pull/1290
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.49...v0.0.50
+
 ## [v0.0.49](https://github.com/Hexagon/hemulator/releases/tag/v0.0.49) - 2026-12-28
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.49 -->
