@@ -281,6 +281,14 @@
       "386 ISA"
     ],
     "types": {
+      "430VX (Pentium)": {
+        "status": "works",
+        "version": "0.0.49",
+        "note": "Installs from the CD and runs, with SVGA and Sound Blaster 16. Modem, network card, 3D card and programs have not been tested",
+        "reports": [
+          1259
+        ]
+      },
       "Generic (no limits)": {
         "status": "partly",
         "version": "0.0.46",
@@ -311,7 +319,14 @@
       "420ZX (486)",
       "486 PCI"
     ],
-    "types": {}
+    "types": {
+      "430TX (Pentium, ACPI)": {
+        "status": "works",
+        "version": "0.0.49",
+        "note": "Professional SP3 installs from the CD and runs, with SVGA, Sound Blaster 16 and network card, and turns the PC off. Modem, web pages and programs have not been tested",
+        "reports": []
+      }
+    }
   },
   {
     "name": "Small Linux 0.8.1",

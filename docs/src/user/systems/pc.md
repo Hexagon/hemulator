@@ -360,7 +360,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
 - **Windows 95 moved to 430TX (Pentium, ACPI)**: Windows 95 is older than the chipset of this motherboard. If it was installed with another one, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the motherboard you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
-- **Windows 98** has only been tested in part, and **Windows 2000 and XP** not at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run
+- **Windows 98 and XP** install and run, but few programs have been tested in them, and **Windows 2000** has not been tested at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run
 - **Timing** is not cycle-accurate
 
 For technical details, see [crates/systems/pc/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md).

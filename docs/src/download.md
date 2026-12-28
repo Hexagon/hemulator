@@ -19,14 +19,14 @@ For 32-bit Windows, Linux or a portable copy, choose a file below from the [late
 |---------------|------|
 | **Windows, 64-bit** | [`hemu-windows-x86_64.msi`](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-x86_64.msi) |
 | Windows, 32-bit | [`hemu-windows-i686.msi`](https://github.com/Hexagon/hemulator/releases/latest/download/hemu-windows-i686.msi) |
-| Windows, portable (64-bit) | [`hemu-v0.0.48-windows-x86_64.zip`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu-v0.0.48-windows-x86_64.zip) |
-| Windows, portable (32-bit) | [`hemu-v0.0.48-windows-i686.zip`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu-v0.0.48-windows-i686.zip) |
-| Debian, Ubuntu, Mint (64-bit) | [`hemu_0.0.48_amd64.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu_0.0.48_amd64.deb) |
-| Debian (32-bit) | [`hemu_0.0.48_i386.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu_0.0.48_i386.deb) |
-| Other Linux, 64-bit | [`hemu-v0.0.48-linux-x86_64.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu-v0.0.48-linux-x86_64.tar.gz) |
-| Other Linux, 32-bit | [`hemu-v0.0.48-linux-i686.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu-v0.0.48-linux-i686.tar.gz) |
-| Raspberry Pi 5 and other ARM64, Debian-based | [`hemu_0.0.48_arm64.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu_0.0.48_arm64.deb) |
-| Raspberry Pi 5 and other ARM64 | [`hemu-v0.0.48-linux-aarch64.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.48/hemu-v0.0.48-linux-aarch64.tar.gz) |
+| Windows, portable (64-bit) | [`hemu-v0.0.49-windows-x86_64.zip`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu-v0.0.49-windows-x86_64.zip) |
+| Windows, portable (32-bit) | [`hemu-v0.0.49-windows-i686.zip`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu-v0.0.49-windows-i686.zip) |
+| Debian, Ubuntu, Mint (64-bit) | [`hemu_0.0.49_amd64.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu_0.0.49_amd64.deb) |
+| Debian (32-bit) | [`hemu_0.0.49_i386.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu_0.0.49_i386.deb) |
+| Other Linux, 64-bit | [`hemu-v0.0.49-linux-x86_64.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu-v0.0.49-linux-x86_64.tar.gz) |
+| Other Linux, 32-bit | [`hemu-v0.0.49-linux-i686.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu-v0.0.49-linux-i686.tar.gz) |
+| Raspberry Pi 5 and other ARM64, Debian-based | [`hemu_0.0.49_arm64.deb`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu_0.0.49_arm64.deb) |
+| Raspberry Pi 5 and other ARM64 | [`hemu-v0.0.49-linux-aarch64.tar.gz`](https://github.com/Hexagon/hemulator/releases/download/v0.0.49/hemu-v0.0.49-linux-aarch64.tar.gz) |
 
 There is no ready-made version for macOS. You can [build it from source](#build-from-source), but it is not tested regularly.
 
@@ -43,11 +43,11 @@ There is no ready-made version for macOS. You can [build it from source](#build-
 
 ```bash
 # Debian, Ubuntu, Raspberry Pi OS
-sudo apt install ./hemu_0.0.48_amd64.deb
+sudo apt install ./hemu_0.0.49_amd64.deb
 hemu
 
 # Other distributions (install SDL2 first, for example: sudo dnf install SDL2)
-tar -xzf hemu-v0.0.48-linux-x86_64.tar.gz
+tar -xzf hemu-v0.0.49-linux-x86_64.tar.gz
 ./hemu
 ```
 
