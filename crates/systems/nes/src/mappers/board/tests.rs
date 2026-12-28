@@ -33,7 +33,7 @@ impl Machine {
     fn with(cart: Cartridge) -> Self {
         let mut ppu = Ppu::new(vec![], Mirroring::Vertical, TimingMode::Ntsc);
         let board = Board::new(cart, &mut ppu)
-            .unwrap_or_else(|cart| panic!("mapper {} is not a board", cart.mapper));
+            .unwrap_or_else(|number| panic!("mapper {number} is not a board"));
         Self {
             board,
             ppu,
@@ -590,7 +590,7 @@ fn mmc5_has_ram_in_the_program_area() {
 #[test]
 fn mmc5_counts_lines_and_multiplies() {
     let mut machine = Machine::new(5, 0, 256, 256);
-    let read = |board: &mut Board, address| board.read_register(address, &machine.ppu);
+    let read = |board: &mut Board, address| board.read_register(address, 0, &machine.ppu);
     let board = &mut machine.board;
     board.write(
         0x5203,
@@ -615,7 +615,7 @@ fn mmc5_counts_lines_and_multiplies() {
         board.line(true);
     }
     assert!(board.irq());
-    let product = [0x5205, 0x5206].map(|address| board.read_register(address, &machine.ppu));
+    let product = [0x5205, 0x5206].map(|address| board.read_register(address, 0, &machine.ppu));
     assert_eq!(product, [Some(0x18), Some(0x60)]);
 }
 
@@ -643,7 +643,7 @@ fn mmc5_makes_nametables_of_its_ram_or_of_one_tile() {
     // As ordinary memory it is not a nametable
     machine.write(&[(0x5104, 2)]);
     assert_eq!(read(&mut machine, 0x2021), 0);
-    let value = machine.board.read_register(0x5C21, &machine.ppu);
+    let value = machine.board.read_register(0x5C21, 0, &machine.ppu);
     assert_eq!(value, Some(0x77));
 }
 
@@ -655,7 +655,7 @@ fn mmc5_has_two_pulses_and_a_level() {
     let levels: Vec<f64> = (0..800).map(|_| machine.board.sound(1)).collect();
     let on = levels.iter().filter(|&&level| level > 0.0).count();
     assert_eq!(on, 400);
-    let status = machine.board.read_register(0x5015, &machine.ppu);
+    let status = machine.board.read_register(0x5015, 0, &machine.ppu);
     assert_eq!(status, Some(1));
     machine.write(&[(0x5015, 0), (0x5011, 255)]);
     assert_eq!(machine.board.sound(10), 0.5);
@@ -833,7 +833,8 @@ fn namco163_counts_cycles_up() {
     assert_eq!(machine.cycles_to_irq(), 15);
     // It stays at the end until a write
     machine.board.clock(1000);
-    let read = |machine: &mut Machine, address| machine.board.read_register(address, &machine.ppu);
+    let read =
+        |machine: &mut Machine, address| machine.board.read_register(address, 0, &machine.ppu);
     assert_eq!(read(&mut machine, 0x5000), Some(0xFF));
     assert_eq!(read(&mut machine, 0x5800), Some(0xFF));
     assert!(machine.board.irq());
@@ -902,4 +903,577 @@ fn namco163_plays_waves() {
     assert_eq!(ram[..8], [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
     machine.write(&[(0xE000, 0x40)]);
     assert_eq!(machine.board.sound(100), 0.0);
+}
+
+#[test]
+fn boards_with_many_games_select_their_banks() {
+    // Mapper, writes, program banks, 8 KB pattern bank and mirroring
+    use Mirroring::{Horizontal, SingleScreenUpper, Vertical};
+    type Expected<'a> = (u16, &'a [(u16, u8)], [u8; 4], u8, Mirroring);
+    #[rustfmt::skip]
+    let expected: [Expected; 47] = [
+        (15, &[(0x8000, 0x42)], [4, 5, 6, 7], 0, Horizontal),
+        (15, &[(0x8001, 0x81)], [3, 4, 15, 0], 0, Vertical),
+        (15, &[(0x8002, 0x81)], [3, 3, 3, 3], 0, Vertical),
+        (15, &[(0x8003, 0x02)], [4, 5, 4, 5], 0, Vertical),
+        (29, &[(0x8000, 0x09)], [4, 5, 14, 15], 1, Vertical),
+        (38, &[(0x7000, 0x0D)], [4, 5, 6, 7], 3, Vertical),
+        (39, &[(0x8000, 0x02)], [8, 9, 10, 11], 0, Vertical),
+        (41, &[(0x603D, 0), (0x8000, 2)], [4, 5, 6, 7], 14, Horizontal),
+        // Too few bits for the inner bank
+        (41, &[(0x6001, 0), (0x8000, 2)], [4, 5, 6, 7], 0, Vertical),
+        (46, &[(0x6000, 0x11), (0x8000, 0x21)], [12, 13, 14, 15], 10, Vertical),
+        (57, &[(0x8000, 0x41), (0x8800, 0x4A)], [4, 5, 4, 5], 11, Horizontal),
+        (57, &[(0x8800, 0x50)], [4, 5, 6, 7], 0, Vertical),
+        (58, &[(0x80D3, 0)], [6, 7, 6, 7], 2, Horizontal),
+        (58, &[(0x8003, 0)], [4, 5, 6, 7], 0, Vertical),
+        (59, &[(0x80AB, 0)], [4, 5, 4, 5], 3, Horizontal),
+        (61, &[(0x8021, 0)], [4, 5, 6, 7], 0, Vertical),
+        (61, &[(0x80B1, 0)], [6, 7, 6, 7], 0, Horizontal),
+        (62, &[(0x83A1, 2)], [6, 7, 6, 7], 6, Horizontal),
+        (62, &[(0x8301, 0)], [4, 5, 6, 7], 4, Vertical),
+        (107, &[(0x8000, 0x03)], [4, 5, 6, 7], 3, Vertical),
+        (133, &[(0x4120, 0x06)], [4, 5, 6, 7], 2, Vertical),
+        (149, &[(0x8000, 0x80)], [0, 1, 2, 3], 1, Vertical),
+        (150, &[(0x4100, 5), (0x4101, 1), (0x4100, 6), (0x4101, 3), (0x4100, 4), (0x4101, 1),
+                (0x4100, 7), (0x4101, 2)], [4, 5, 6, 7], 7, Horizontal),
+        (177, &[(0x8000, 0x21)], [4, 5, 6, 7], 0, Horizontal),
+        (200, &[(0x8003, 0)], [6, 7, 6, 7], 3, Horizontal),
+        (201, &[(0x8002, 0)], [8, 9, 10, 11], 2, Vertical),
+        (202, &[(0x8006, 0)], [6, 7, 6, 7], 3, Vertical),
+        (202, &[(0x800D, 0)], [12, 13, 14, 15], 6, Horizontal),
+        (203, &[(0x8000, 0x0E)], [6, 7, 6, 7], 2, Vertical),
+        (204, &[(0x8013, 0)], [6, 7, 6, 7], 3, Horizontal),
+        (204, &[(0x8007, 0)], [12, 13, 14, 15], 6, Vertical),
+        (212, &[(0xC003, 0)], [4, 5, 6, 7], 3, Vertical),
+        (212, &[(0x800B, 0)], [6, 7, 6, 7], 3, Horizontal),
+        (213, &[(0x8012, 0)], [4, 5, 6, 7], 2, Vertical),
+        (225, &[(0xB0C5, 0)], [6, 7, 6, 7], 5, Horizontal),
+        (226, &[(0x8000, 0x63)], [6, 7, 6, 7], 0, Vertical),
+        (227, &[(0x808F, 0)], [4, 5, 6, 7], 0, Horizontal),
+        (227, &[(0x820C, 0)], [6, 7, 14, 15], 0, Vertical),
+        (228, &[(0xA0E1, 2)], [6, 7, 6, 7], 6, Horizontal),
+        (229, &[(0x8023, 0)], [6, 7, 6, 7], 3, Horizontal),
+        (231, &[(0x80A2, 0)], [4, 5, 6, 7], 0, Horizontal),
+        (233, &[(0x8000, 0x23)], [6, 7, 6, 7], 0, Horizontal),
+        (235, &[(0xA801, 0)], [4, 5, 4, 5], 0, Horizontal),
+        (240, &[(0x4020, 0x12)], [4, 5, 6, 7], 2, Vertical),
+        (243, &[(0x4100, 5), (0x4101, 1), (0x4100, 6), (0x4101, 3), (0x4100, 2), (0x4101, 1),
+                (0x4100, 7), (0x4101, 4), (0x4200, 1), (0x4201, 2)], [4, 5, 6, 7], 13, Vertical),
+        (242, &[(0x800A, 0)], [4, 5, 6, 7], 0, Horizontal),
+        (28, &[(0x5000, 0x80), (0x8000, 0x1C), (0x5000, 1), (0x8000, 0x12),
+               (0x5000, 0x81), (0x8000, 1)], [4, 5, 6, 7], 0, SingleScreenUpper),
+    ];
+    for (mapper, writes, prg, chr, mirroring) in expected {
+        let mut machine = Machine::new(mapper, 0, 128, 128);
+        machine.write(writes);
+        assert_eq!(machine.prg(), prg, "program of mapper {mapper} {writes:X?}");
+        assert_eq!(
+            machine.chr(),
+            chr_8k(chr),
+            "patterns of mapper {mapper} {writes:X?}"
+        );
+        let shown = machine.ppu.get_mirroring();
+        assert_eq!(shown, mirroring, "mirroring of mapper {mapper} {writes:X?}");
+    }
+}
+
+#[test]
+fn nina_001_has_registers_over_its_ram() {
+    let mut machine = Machine::new(34, 1, 64, 64);
+    machine.write(&[(0x7FFD, 1), (0x7FFE, 3), (0x7FFF, 2), (0x8000, 0)]);
+    assert_eq!(machine.prg(), [4, 5, 6, 7]);
+    assert_eq!(machine.chr(), [12, 13, 14, 15, 8, 9, 10, 11]);
+    assert!(machine.board.has_wram());
+}
+
+#[test]
+fn waixing_246_has_eight_registers() {
+    let mut machine = Machine::new(246, 0, 128, 64);
+    assert_eq!(machine.prg()[3], 15);
+    let writes: Vec<_> = (0..8).map(|i| (0x6000 + i, 9 - i as u8)).collect();
+    machine.write(&writes);
+    assert_eq!(machine.prg(), [9, 8, 7, 6]);
+    assert_eq!(machine.chr(), [10, 11, 8, 9, 6, 7, 4, 5]);
+}
+
+#[test]
+fn taito_boards_select_their_banks() {
+    let chr = [
+        (0x8002, 1),
+        (0x8003, 2),
+        (0xA000, 10),
+        (0xA001, 11),
+        (0xA002, 12),
+        (0xA003, 13),
+    ];
+    for (mapper, mirroring) in [(33, (0x8000, 0x43)), (48, (0xE000, 0x40))] {
+        let mut machine = Machine::new(mapper, 0, 128, 64);
+        machine.write(&[(0x8000, 3), (0x8001, 5), mirroring]);
+        machine.write(&chr);
+        assert_eq!(machine.prg(), [3, 5, 14, 15], "mapper {mapper}");
+        assert_eq!(machine.chr(), [2, 3, 4, 5, 10, 11, 12, 13]);
+        assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    }
+}
+
+#[test]
+fn tc0690_counts_lines_and_asks_later() {
+    for (submapper, latch, delay) in [(0, 0xFC, 22), (1, 0xFD, 6)] {
+        let mut machine = Machine::new(48, submapper, 128, 64);
+        machine.write(&[(0xC000, latch), (0xC001, 0), (0xC002, 0)]);
+        for _ in 0..3 {
+            machine.board.count_line();
+            machine.board.clock(100);
+            assert!(!machine.board.irq(), "submapper {submapper}");
+        }
+        machine.board.count_line();
+        assert_eq!(machine.cycles_to_irq(), delay);
+        machine.write(&[(0xC003, 0)]);
+        assert!(!machine.board.irq());
+    }
+}
+
+#[test]
+fn x1_005_has_a_key_for_its_ram() {
+    let mut machine = Machine::new(80, 0, 128, 64);
+    machine.write(&[
+        (0x7EF0, 4),
+        (0x7EF1, 6),
+        (0x7EF2, 10),
+        (0x7EF5, 13),
+        (0x7EF6, 0),
+        (0x7EFA, 3),
+        (0x7EFD, 4),
+        (0x7EFE, 5),
+    ]);
+    assert_eq!(machine.prg(), [3, 4, 5, 15]);
+    assert_eq!(machine.chr(), [4, 5, 6, 7, 10, 5, 6, 13]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    assert_eq!(machine.board.low(0x7F05), Low::Nothing);
+    machine.write(&[(0x7EF8, 0xA3)]);
+    assert_eq!(machine.board.low(0x7F05), Low::RamAt(0x1F05));
+    assert_eq!(machine.board.low(0x7F85), Low::RamAt(0x1F05));
+    assert_eq!(machine.board.low(0x7000), Low::Nothing);
+
+    let mut machine = Machine::new(207, 0, 128, 64);
+    machine.write(&[(0x7EF0, 0x84), (0x7EF1, 6), (0x7EF6, 0)]);
+    assert_eq!(machine.chr()[..4], [4, 5, 6, 7]);
+    let tables = Mirroring::PerTable([1, 1, 0, 0]);
+    assert_eq!(machine.ppu.get_mirroring(), tables);
+}
+
+#[test]
+fn x1_017_has_three_keys() {
+    let mut machine = Machine::new(82, 0, 128, 64);
+    machine.write(&[
+        (0x7EF0, 4),
+        (0x7EF1, 6),
+        (0x7EF2, 10),
+        (0x7EF3, 11),
+        (0x7EF4, 12),
+        (0x7EF5, 13),
+        (0x7EFA, 3 << 2),
+        (0x7EFB, 4 << 2),
+        (0x7EFC, 5 << 2),
+    ]);
+    assert_eq!(machine.prg(), [3, 4, 5, 15]);
+    assert_eq!(machine.chr(), [4, 5, 6, 7, 10, 11, 12, 13]);
+    machine.write(&[(0x7EF6, 3)]);
+    assert_eq!(machine.chr(), [10, 11, 12, 13, 4, 5, 6, 7]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Vertical);
+    machine.write(&[(0x7EF8, 0x69)]);
+    let low = [0x6000, 0x6800, 0x7000].map(|address| machine.board.low(address));
+    assert_eq!(low, [Low::Nothing, Low::Ram(0), Low::Nothing]);
+}
+
+#[test]
+fn irem_boards_select_their_banks() {
+    let mut machine = Machine::new(32, 0, 128, 64);
+    machine.write(&[(0x8000, 3), (0xA000, 5), (0xB006, 9), (0x9000, 1)]);
+    assert_eq!(machine.prg(), [3, 5, 14, 15]);
+    assert_eq!(machine.chr(), [0, 1, 2, 3, 4, 5, 9, 7]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    machine.write(&[(0x9000, 2)]);
+    assert_eq!(machine.prg(), [14, 5, 3, 15]);
+
+    let mut machine = Machine::new(65, 0, 128, 64);
+    assert_eq!(machine.prg(), [0, 1, 14, 15]);
+    machine.write(&[(0x8000, 3), (0xA000, 5), (0xC000, 6), (0xB007, 9)]);
+    machine.write(&[(0x9001, 0x80), (0x9005, 1), (0x9006, 2)]);
+    assert_eq!(machine.prg(), [3, 5, 6, 15]);
+    assert_eq!(machine.chr(), [0, 1, 2, 3, 4, 5, 6, 9]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    machine.write(&[(0x9004, 0), (0x9003, 0x80)]);
+    assert_eq!(machine.cycles_to_irq(), 0x102);
+    machine.write(&[(0x9004, 0)]);
+    assert!(!machine.board.irq());
+}
+
+#[test]
+fn ss_88006_is_written_in_halves() {
+    let mut machine = Machine::new(18, 0, 256, 256);
+    machine.write(&[
+        (0x8000, 3),
+        (0x8001, 1),
+        (0x8002, 5),
+        (0x9000, 6),
+        (0xA000, 1),
+        (0xA001, 2),
+        (0xD002, 7),
+        (0xD003, 8),
+        (0xF002, 0),
+    ]);
+    assert_eq!(machine.prg(), [0x13, 5, 6, 31]);
+    assert_eq!(machine.chr()[0], 0x21);
+    assert_eq!(machine.chr()[7], 0x87);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    machine.write(&[(0xF002, 3)]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::SingleScreenUpper);
+
+    let latch = [(0xE000, 5), (0xE001, 2), (0xE002, 1), (0xE003, 0)];
+    for (size, cycles) in [(1, 0x125), (3, 0x125), (5, 0x25), (9, 5)] {
+        machine.write(&latch);
+        machine.write(&[(0xF000, 0), (0xF001, size)]);
+        assert_eq!(machine.cycles_to_irq(), cycles, "size {size}");
+    }
+}
+
+#[test]
+fn sunsoft_3_has_a_timer() {
+    let mut machine = Machine::new(67, 0, 128, 64);
+    machine.write(&[(0x8800, 4), (0xB800, 5), (0xF800, 3), (0xE800, 1)]);
+    assert_eq!(machine.prg(), [6, 7, 14, 15]);
+    assert_eq!(machine.chr(), [8, 9, 2, 3, 4, 5, 10, 11]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    machine.write(&[(0xD800, 0), (0xC800, 1), (0xC800, 2), (0xD800, 0x10)]);
+    assert_eq!(machine.cycles_to_irq(), 0x103);
+    machine.write(&[(0xD800, 0)]);
+    assert!(!machine.board.irq());
+}
+
+#[test]
+fn sunsoft_4_shows_patterns_as_nametables() {
+    let mut machine = Machine::new(68, 0, 128, 256);
+    machine.write(&[(0x8000, 4), (0xF000, 0x13), (0xC000, 1), (0xD000, 2)]);
+    assert_eq!(machine.prg(), [6, 7, 14, 15]);
+    assert_eq!(machine.chr()[..2], [8, 9]);
+    assert_eq!(machine.board.low(0x6000), Low::Ram(0));
+    machine.write(&[(0xF000, 3)]);
+    assert_eq!(machine.board.low(0x6000), Low::Nothing);
+
+    let first_bytes = |machine: &mut Machine| {
+        machine.ppu.clear_first_frame_lock();
+        [0x20, 0x24, 0x28, 0x2C].map(|high| {
+            machine.ppu.write_register(0x2006, high);
+            machine.ppu.write_register(0x2006, 0);
+            machine.ppu.read_register(0x2007);
+            machine.ppu.read_register(0x2007)
+        })
+    };
+    assert_eq!(first_bytes(&mut machine), [0; 4]);
+    machine.write(&[(0xE000, 0x11)]);
+    assert_eq!(first_bytes(&mut machine), [0x81, 0x81, 0x82, 0x82]);
+    machine.write(&[(0xE000, 0x10)]);
+    assert_eq!(first_bytes(&mut machine), [0x81, 0x82, 0x81, 0x82]);
+    machine.write(&[(0xE000, 0x00)]);
+    assert_eq!(first_bytes(&mut machine), [0; 4]);
+}
+
+#[test]
+fn rambo_has_more_banks_than_mmc3() {
+    let mut machine = Machine::new(64, 0, 128, 64);
+    let registers = [
+        (0, 20),
+        (1, 22),
+        (2, 32),
+        (3, 33),
+        (4, 34),
+        (5, 35),
+        (6, 1),
+        (7, 2),
+        (8, 41),
+        (9, 43),
+        (15, 3),
+    ];
+    let set = |machine: &mut Machine, mode: u8| {
+        for (register, bank) in registers {
+            machine.write(&[(0x8000, mode | register), (0x8001, bank)]);
+        }
+    };
+    set(&mut machine, 0);
+    assert_eq!(machine.prg(), [1, 2, 3, 15]);
+    assert_eq!(machine.chr(), [20, 21, 22, 23, 32, 33, 34, 35]);
+    set(&mut machine, 0xE0);
+    assert_eq!(machine.prg(), [3, 1, 2, 15]);
+    assert_eq!(machine.chr(), [32, 33, 34, 35, 20, 41, 22, 43]);
+}
+
+#[test]
+fn rambo_counts_lines_or_cycles() {
+    let mut machine = Machine::new(64, 0, 32, 8);
+    machine.write(&[(0xC000, 3), (0xC001, 0), (0xE001, 0)]);
+    let mut lines = 0;
+    while !machine.board.irq() {
+        machine.board.count_line();
+        machine.board.clock(2);
+        lines += 1;
+    }
+    assert_eq!(lines, 5);
+    machine.write(&[(0xE000, 0), (0xE001, 0)]);
+    assert!(!machine.board.irq());
+    machine.write(&[(0xC001, 1)]);
+    machine.board.count_line();
+    assert_eq!(machine.cycles_to_irq(), 5 * 4 + 1);
+}
+
+#[test]
+fn rambo_158_chooses_nametables() {
+    let mut machine = Machine::new(158, 0, 32, 128);
+    machine.write(&[(0x8000, 1), (0x8001, 0x82), (0xA000, 1)]);
+    let tables = |tables| Mirroring::PerTable(tables);
+    assert_eq!(machine.ppu.get_mirroring(), tables([0, 0, 1, 1]));
+    machine.write(&[(0x8000, 0x83), (0x8001, 0x80)]);
+    assert_eq!(machine.ppu.get_mirroring(), tables([0, 1, 1, 1]));
+}
+
+#[test]
+fn namco_175_and_340_are_told_apart() {
+    let common = [(0x8000, 9), (0xB800, 8), (0xE800, 5), (0xF000, 6)];
+    let mut machine = Machine::new(210, 0, 128, 64);
+    machine.write(&common);
+    machine.write(&[(0xE000, 0x83)]);
+    assert_eq!(machine.prg(), [3, 5, 6, 15]);
+    assert_eq!(machine.chr(), [9, 1, 2, 3, 4, 5, 6, 8]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    assert_eq!(machine.board.low(0x6000), Low::Nothing);
+    machine.write(&[(0xE000, 0x03)]);
+    let lower = Mirroring::SingleScreenLower;
+    assert_eq!(machine.ppu.get_mirroring(), lower);
+
+    let mut machine = Machine::new(210, 0, 128, 64);
+    machine.write(&[(0xC000, 1), (0xE000, 0x83)]);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Vertical);
+    assert_eq!(machine.board.low(0x6000), Low::Ram(0));
+    machine.write(&[(0xC000, 0)]);
+    assert_eq!(machine.board.low(0x6000), Low::ReadOnlyRam(0));
+}
+
+#[test]
+fn copies_of_a_disk_game_have_rom_at_6000() {
+    let mut machine = Machine::new(40, 0, 64, 8);
+    machine.write(&[(0xE000, 2)]);
+    assert_eq!(machine.prg(), [4, 5, 2, 7]);
+    assert_eq!(machine.board.low(0x6000), Low::Rom(6));
+    machine.write(&[(0xA000, 0)]);
+    assert_eq!(machine.cycles_to_irq(), 0x1000);
+    machine.write(&[(0x8000, 0)]);
+    assert!(!machine.board.irq());
+
+    let mut machine = Machine::new(42, 0, 128, 0);
+    machine.write(&[(0xE000, 5), (0xE001, 8), (0xE002, 2)]);
+    assert_eq!(machine.prg(), [12, 13, 14, 15]);
+    assert_eq!(machine.board.low(0x6000), Low::Rom(5));
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    assert_eq!(machine.cycles_to_irq(), 0x6000);
+    machine.board.clock(0x2000);
+    assert!(!machine.board.irq());
+
+    let mut machine = Machine::new(50, 0, 128, 8);
+    machine.write(&[(0x4020, 0x0B), (0x4120, 1)]);
+    assert_eq!(machine.prg(), [8, 9, 13, 11]);
+    assert_eq!(machine.board.low(0x6000), Low::Rom(15));
+    assert_eq!(machine.cycles_to_irq(), 0x1000);
+}
+
+#[test]
+fn vrc7_selects_its_banks() {
+    // The two games have the second register at different addresses
+    for second in [0x08, 0x10] {
+        let mut machine = Machine::new(85, 0, 128, 128);
+        machine.write(&[
+            (0x8000, 3),
+            (0x8000 | second, 4),
+            (0x9000, 5),
+            (0xA000, 60),
+            (0xD000 | second, 61),
+            (0xE000, 0x81),
+        ]);
+        assert_eq!(machine.prg(), [3, 4, 5, 15]);
+        assert_eq!(machine.chr(), [60, 1, 2, 3, 4, 5, 6, 61]);
+        assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+        assert_eq!(machine.board.low(0x6000), Low::Ram(0));
+        machine.write(&[(0xE000 | second, 0xF0), (0xF000, 6)]);
+        assert_eq!(machine.cycles_to_irq(), 16);
+        machine.write(&[(0xF000 | second, 0)]);
+        assert!(!machine.board.irq());
+    }
+}
+
+#[test]
+fn vrc7_has_fm_sound() {
+    let mut machine = Machine::new(85, 0, 32, 8);
+    assert_eq!(machine.board.sound(1000), 0.0);
+    // An organ-like note at the highest volume
+    for (register, value) in [(0x30, 0xA0), (0x10, 0x80), (0x20, 0x18)] {
+        machine.write(&[(0x9010, register), (0x9030, value)]);
+    }
+    let levels: Vec<f64> = (0..40_000).map(|_| machine.board.sound(1)).collect();
+    let highest = levels.iter().copied().fold(0.0, f64::max);
+    let lowest = levels.iter().copied().fold(0.0, f64::min);
+    assert!((0.25..0.45).contains(&highest), "{highest}");
+    assert!((-0.45..-0.25).contains(&lowest), "{lowest}");
+    machine.write(&[(0xE000, 0x40)]);
+    assert_eq!(machine.board.sound(1000), 0.0);
+}
+
+#[test]
+fn copier_has_modes_for_its_banks() {
+    let modes = [
+        [10, 11, 14, 15],
+        [14, 15, 14, 15],
+        [26, 27, 30, 31],
+        [30, 31, 26, 27],
+        [4, 5, 6, 7],
+        [12, 13, 14, 15],
+    ];
+    for (mode, prg) in modes.into_iter().enumerate() {
+        let mut machine = Machine::new(6, 0, 256, 0);
+        machine.write(&[(0x42FF, (mode as u8) << 5 | 0x10), (0x8000, 0x1D)]);
+        assert_eq!(machine.prg(), prg, "mode {mode}");
+        assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+    }
+
+    // Small banks: those of 16 KB stay until they are chosen again.
+    let mut machine = Machine::new(6, 0, 256, 0);
+    machine.write(&[(0x43FE, 0), (0x8000, 0x28), (0xA000, 0x2C), (0x42FE, 0x20)]);
+    assert_eq!(machine.prg(), [10, 11, 14, 15]);
+
+    let mut machine = Machine::new(17, 0, 256, 128);
+    machine.write(&[(0x4505, 9), (0x4512, 5), (0x4502, 0xF0), (0x4503, 0xFF)]);
+    assert_eq!(machine.prg(), [28, 9, 30, 31]);
+    assert_eq!(machine.chr()[2], 5);
+    assert_eq!(machine.cycles_to_irq(), 16);
+}
+
+#[test]
+fn unlicensed_boards_select_banks_and_have_timers() {
+    let count_lines = |machine: &mut Machine| {
+        (1..300).find(|_| {
+            machine.board.count_line();
+            machine.board.irq()
+        })
+    };
+
+    let mut machine = Machine::new(56, 0, 256, 128);
+    machine.write(&[(0xF800, 0), (0xFC02, 7), (0xE000, 1), (0xF000, 0x13)]);
+    assert_eq!(machine.prg(), [0x13, 0, 0, 31]);
+    assert_eq!(machine.chr()[2], 7);
+    assert_eq!(machine.ppu.get_mirroring(), Mirroring::Horizontal);
+
+    let mut machine = Machine::new(142, 0, 128, 0);
+    machine.write(&[(0xE000, 4), (0xF000, 5), (0xE000, 5), (0xF000, 4)]);
+    assert_eq!(machine.board.low(0x6000), Low::Rom(5));
+    machine.write(&[(0x9000, 0xF), (0xA000, 0xF), (0xB000, 0xF), (0xC000, 2)]);
+    assert_eq!(machine.cycles_to_irq(), 15);
+
+    let mut machine = Machine::new(91, 0, 128, 128);
+    machine.write(&[(0x6001, 3), (0x7000, 5), (0x7001, 6), (0x7003, 0)]);
+    assert_eq!(machine.prg(), [5, 6, 14, 15]);
+    assert_eq!(machine.chr()[2..4], [6, 7]);
+    assert_eq!(count_lines(&mut machine), Some(8));
+
+    let mut machine = Machine::new(117, 0, 128, 128);
+    machine.write(&[
+        (0x8001, 5),
+        (0xA003, 9),
+        (0xC001, 2),
+        (0xC003, 0),
+        (0xE000, 1),
+    ]);
+    assert_eq!(machine.prg(), [12, 5, 14, 15]);
+    assert_eq!(machine.chr()[3], 9);
+    assert_eq!(count_lines(&mut machine), Some(2));
+
+    let mut machine = Machine::new(193, 0, 128, 128);
+    machine.write(&[(0x6000, 8), (0x6001, 2), (0x6002, 6), (0x6003, 5)]);
+    assert_eq!(machine.prg(), [5, 13, 14, 15]);
+    assert_eq!(machine.chr(), [8, 9, 10, 11, 2, 3, 6, 7]);
+
+    let mut machine = Machine::new(222, 0, 128, 128);
+    machine.write(&[(0x8000, 5), (0xA000, 6), (0xB002, 9), (0xF000, 238)]);
+    assert_eq!(machine.prg(), [5, 6, 14, 15]);
+    assert_eq!(machine.chr()[1], 9);
+    assert_eq!(count_lines(&mut machine), Some(2));
+
+    let mut machine = Machine::new(83, 0, 256, 256);
+    machine.write(&[(0x8000, 3), (0x8310, 2), (0x8317, 5)]);
+    assert_eq!(machine.prg(), [6, 7, 30, 31]);
+    assert_eq!(machine.chr(), [4, 5, 0, 1, 0, 1, 10, 11]);
+    machine.write(&[(0x8301, 4), (0x8100, 0x80), (0x8200, 10), (0x8201, 0)]);
+    assert_eq!(machine.prg(), [0, 4, 0, 31]);
+    assert_eq!(machine.cycles_to_irq(), 10);
+}
+
+#[test]
+fn jy_company_selects_banks_counts_and_multiplies() {
+    let mut machine = Machine::new(90, 0, 256, 256);
+    machine.write(&[(0xD000, 0x1A), (0x8000, 5), (0x8001, 6), (0x8002, 7)]);
+    machine.write(&[(0x9003, 9), (0x5800, 12), (0x5801, 34)]);
+    assert_eq!(machine.prg(), [5, 6, 7, 31]);
+    assert_eq!(machine.chr()[3], 9);
+    let product = [0x5800, 0x5801].map(|address| {
+        machine
+            .board
+            .read_register(address, 0, &machine.ppu)
+            .unwrap()
+    });
+    assert_eq!(u16::from_le_bytes(product), 12 * 34);
+    // The bits of the banks in the opposite order
+    machine.write(&[(0xD000, 0x1B), (0x8000, 0x40)]);
+    assert_eq!(machine.prg()[0], 1);
+    // Up, once in 256 cycles
+    machine.write(&[(0xC001, 0x40), (0xC005, 0xFE), (0xC003, 0)]);
+    assert_eq!(machine.cycles_to_irq(), 512);
+    machine.write(&[(0xC002, 0)]);
+    assert!(!machine.board.irq());
+}
+
+#[test]
+fn contest_board_has_a_timer() {
+    let mut machine = Machine::new(105, 0, 256, 0);
+    assert_eq!(machine.prg(), [0, 1, 2, 3]);
+    for value in [0, 0x10, 0] {
+        mmc1(&mut machine, 0xA000, value);
+    }
+    machine.board.clock(0x27FF_FFFF);
+    assert!(!machine.board.irq());
+    machine.board.clock(1);
+    assert!(machine.board.irq());
+    mmc1(&mut machine, 0xA000, 0x10);
+    assert!(!machine.board.irq());
+}
+
+#[test]
+fn reset_button_chooses_the_next_game() {
+    let mut machine = Machine::new(60, 0, 64, 32);
+    for game in [1, 2, 3, 0] {
+        machine.board.press_reset(&mut machine.ppu);
+        machine.write(&[(0x8000, 0xFF)]);
+        let bank = game * 2;
+        assert_eq!(machine.prg(), [bank, bank + 1, bank, bank + 1]);
+        assert_eq!(machine.chr(), chr_8k(game));
+    }
+}
+
+#[test]
+fn maxi_15_takes_the_numbers_that_are_read() {
+    let mut machine = Machine::new(234, 0, 128, 128);
+    for (address, value) in [(0xFF80, 0x43), (0xFFE8, 0x21), (0xFF80, 0x44)] {
+        assert!(machine.board.notice_read(address, value));
+        machine.board.update_chr(&mut machine.ppu);
+    }
+    assert!(!machine.board.notice_read(0xFFFC, 0));
+    assert_eq!(machine.prg(), [12, 13, 14, 15]);
+    assert_eq!(machine.chr(), chr_8k(10));
 }

@@ -214,7 +214,12 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
     let dpad = [Up, Down, Left, Right];
     let mut v: Vec<VirtualButton> = dpad.to_vec();
     match system {
-        "nes" | "gameboy" => v.extend([A, B, Select, Start]),
+        "gameboy" => v.extend([A, B, Select, Start]),
+        // The keypad is the 12 spots of the Power Pad, see `button_label`
+        "nes" => v.extend([
+            A, B, Select, Start, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, Num0,
+            NumStar, NumPound,
+        ]),
         "gba" => v.extend([A, B, L, R, Select, Start]),
         "snes" => v.extend([A, B, X, Y, L, R, Select, Start]),
         "n64" => v.extend([
@@ -326,6 +331,18 @@ pub fn button_label(system: &str, button: VirtualButton) -> &'static str {
         ("c64", A) => "Fire",
         ("c64", B) => "Space",
         ("gameandwatch", L3) => "ACL (reset)",
+        ("nes", Num1) => "Mat 1",
+        ("nes", Num2) => "Mat 2",
+        ("nes", Num3) => "Mat 3",
+        ("nes", Num4) => "Mat 4",
+        ("nes", Num5) => "Mat 5",
+        ("nes", Num6) => "Mat 6",
+        ("nes", Num7) => "Mat 7",
+        ("nes", Num8) => "Mat 8",
+        ("nes", Num9) => "Mat 9",
+        ("nes", Num0) => "Mat 10",
+        ("nes", NumStar) => "Mat 11",
+        ("nes", NumPound) => "Mat 12",
         _ => button.label(),
     }
 }
@@ -749,6 +766,7 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
                 b
             }
         }
+        "nes" if player == 0 => keypad_on_number_row(PlayerBindings::default()),
         _ => PlayerBindings::default(),
     }
 }

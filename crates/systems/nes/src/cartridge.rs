@@ -1,3 +1,5 @@
+use crate::input::Controllers;
+use crate::{unif, vs};
 use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use std::fs::File;
@@ -17,6 +19,15 @@ pub enum Mirroring {
 
 /// The RAM that most boards with RAM have at $6000-$7FFF
 const USUAL_RAM: usize = 0x2000;
+
+/// The size of a ROM. `high` is the upper bits, which only NES 2.0 has.
+fn rom_size(low: u8, high: u8, unit: usize) -> usize {
+    match high {
+        // An exponent and a multiplier, for sizes that are not whole units
+        0xF => (1usize << (low >> 2).min(40)) * (low as usize & 3) * 2 + (1 << (low >> 2).min(40)),
+        _ => u16::from_be_bytes([high, low]) as usize * unit,
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Cartridge {
@@ -46,6 +57,17 @@ pub struct Cartridge {
     pub ram_size: usize,
     /// The size of the pattern RAM, if the header says it
     pub chr_ram_size: Option<usize>,
+    /// The controllers that the game is for, if the header says it
+    pub controllers: Option<Controllers>,
+    /// It is a game for an arcade machine.
+    pub arcade: Option<vs::Game>,
+    /// It does not start on a console whose frame counter sends interrupts from the
+    /// beginning.
+    pub needs_clone: bool,
+    /// The ROMs of the second computer in an arcade machine with two
+    pub second: Option<Box<Cartridge>>,
+    /// 512 bytes that belong at $7000, with which copiers changed a game to fit them
+    pub trainer: Option<Vec<u8>>,
 }
 
 impl Cartridge {
@@ -88,6 +110,9 @@ impl Cartridge {
 
     /// `unstated` is the timing of an iNES 1.0 image without the PAL flag.
     fn parse(data: &[u8], unstated: TimingMode) -> std::io::Result<Self> {
+        if data.starts_with(unif::MAGIC) {
+            return Self::parse(&unif::to_nes2(data)?, unstated);
+        }
         if data.len() < 16 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
@@ -105,8 +130,12 @@ impl Cartridge {
         }
 
         // Check if this is iNES 2.0 format BEFORE cleaning header
-        // NES 2.0 identification: bits 2-3 of byte 7 must be 10 (0x08)
-        let is_nes2 = (header[7] & 0x0C) == 0x08;
+        // NES 2.0 identification: bits 2-3 of byte 7 must be 10 (0x08). Names of tools
+        // have that too, but then the sizes make no sense.
+        let high_sizes = [header[9] & 0xF, header[9] >> 4];
+        let is_nes2 = (header[7] & 0x0C) == 0x08
+            && rom_size(header[4], high_sizes[0], 16 * 1024) <= data.len()
+            && rom_size(header[5], high_sizes[1], 8 * 1024) <= data.len();
 
         // Clean up corrupted header bytes
         // Many old ROMs have garbage data in the header from tools like DiskDude!
@@ -133,10 +162,12 @@ impl Cartridge {
                 let byte7_corrupted = byte7_bits_2_3 != 0;
 
                 // Check if bytes 8-15 are severely corrupted (many non-zero bytes)
-                // If so, byte 7 is also likely corrupted even if bits 2-3 are correct
+                // If so, byte 7 is also likely corrupted even if bits 2-3 are correct.
+                // Some tools only wrote their name at the end.
                 const SEVERE_CORRUPTION_THRESHOLD: usize = 4;
                 let severe_corruption = header[8..16].iter().filter(|&&b| b != 0).count()
-                    >= SEVERE_CORRUPTION_THRESHOLD;
+                    >= SEVERE_CORRUPTION_THRESHOLD
+                    && header[8..11] != [0; 3];
 
                 if has_corruption_8_15 || byte7_corrupted {
                     log(LogCategory::Bus, LogLevel::Info, || {
@@ -155,24 +186,14 @@ impl Cartridge {
                     }
                 }
             }
-        } else {
-            // For NES 2.0, only bytes 13-15 should be zero (reserved for future use)
-            // Bytes 7-12 contain valid NES 2.0 metadata (mapper, submapper, sizes, timing)
-            let has_corruption = header[13..16].iter().any(|&b| b != 0);
-            if has_corruption {
-                log(LogCategory::Bus, LogLevel::Info, || {
-                    "NES: Cleaning corrupted NES 2.0 header (bytes 13-15 should be zero)"
-                        .to_string()
-                });
-                header[13..16].fill(0);
-            }
         }
         if ines_pal {
             header[9] = 0x01;
         }
 
-        let prg_size = header[4] as usize * 16 * 1024;
-        let chr_size = header[5] as usize * 8 * 1024;
+        let high_size = if is_nes2 { header[9] } else { 0 };
+        let prg_size = rom_size(header[4], high_size & 0xF, 16 * 1024);
+        let chr_size = rom_size(header[5], high_size >> 4, 8 * 1024);
 
         // Parse mapper number (8 bits for iNES 1.0, 12 bits for iNES 2.0)
         let mapper = if is_nes2 {
@@ -222,10 +243,11 @@ impl Cartridge {
             }
         };
 
-        // ignore trainer if present (flag 6 bit 2)
         let has_trainer = (header[6] & 0x04) != 0;
         let mut offset = 16;
+        let mut trainer = None;
         if has_trainer {
+            trainer = data.get(offset..offset + 512).map(<[u8]>::to_vec);
             offset += 512;
         }
 
@@ -344,6 +366,33 @@ impl Cartridge {
             _ => None,
         };
 
+        let controllers = Controllers::from_header(header[15]).filter(|_| is_nes2);
+
+        if db_hit.is_none() {
+            if let Some((mapper, mirroring)) = crate::rom_corrections::find(data_crc32) {
+                db_mapper_override = mapper != final_mapper;
+                db_mirroring_override = mirroring != final_mirroring;
+                (final_mapper, final_mirroring) = (mapper, mirroring);
+            }
+        }
+
+        let arcade = match vs::Game::from_crc(data_crc32) {
+            Some((game, mapper)) => {
+                final_mapper = mapper;
+                Some(game)
+            }
+            None if is_nes2 && header[7] & 3 == 1 => {
+                Some(vs::Game::from_header(header[13], header[15]))
+            }
+            // Only arcade machines have these boards.
+            None if matches!(final_mapper, 99 | 151) => Some(vs::Game::default()),
+            None => None,
+        };
+        let needs_clone = crate::rom_corrections::NEED_A_CLONE.contains(&data_crc32);
+        if arcade.is_some() {
+            final_mirroring = Mirroring::FourScreen;
+        }
+
         log(LogCategory::Bus, LogLevel::Info, || {
             format!(
                 "NES: Loaded cartridge - Mapper {} ({} KB PRG, {} KB CHR, {:?}, {:?})",
@@ -355,7 +404,7 @@ impl Cartridge {
             )
         });
 
-        Ok(Self {
+        let mut cart = Self {
             prg_rom,
             chr_rom,
             mapper: final_mapper,
@@ -372,7 +421,52 @@ impl Cartridge {
             has_battery,
             ram_size,
             chr_ram_size,
-        })
+            controllers,
+            arcade,
+            needs_clone,
+            second: None,
+            trainer,
+        };
+        cart.split_computers();
+        Ok(cart)
+    }
+
+    /// Which computer of an arcade machine the ROMs are for
+    pub fn place(&self) -> vs::Place {
+        self.arcade.map_or(vs::Place::Alone, |game| game.place)
+    }
+
+    /// Give the second computer of an arcade machine its part of the ROMs
+    fn split_computers(&mut self) {
+        let Some(game) = &self.arcade else {
+            return;
+        };
+        if game.place != vs::Place::First || self.prg_rom.len() <= 0x8000 {
+            return;
+        }
+        let mut second = self.clone();
+        second.arcade = Some(vs::Game {
+            place: vs::Place::Second,
+            ..*game
+        });
+        // Each has 24 or 32 KB, or the second only 8 KB.
+        let size = match self.prg_rom.len() {
+            0xC000 => 0x6000,
+            _ => 0x8000,
+        };
+        second.prg_rom.drain(..size);
+        self.prg_rom.truncate(size);
+        // The first socket is empty.
+        for rom in [&mut self.prg_rom, &mut second.prg_rom] {
+            if rom.len() == 0x6000 {
+                rom.splice(0..0, [0xFF; 0x2000]);
+            }
+        }
+        if self.chr_rom.len() > 0x4000 {
+            second.chr_rom.drain(..0x4000);
+            self.chr_rom.truncate(0x4000);
+        }
+        self.second = Some(Box::new(second));
     }
 
     /// Very small iNES loader supporting all mappers.
@@ -409,6 +503,11 @@ impl Cartridge {
             has_battery: false,
             ram_size: USUAL_RAM,
             chr_ram_size: None,
+            controllers: None,
+            arcade: None,
+            needs_clone: false,
+            second: None,
+            trainer: None,
         }
     }
 }
@@ -460,6 +559,20 @@ mod tests {
         assert_eq!(old(16, 0x12), (0x2000, None));
         assert_eq!(old(32, 0x12), (0x8000, None));
         assert_eq!(old(32, 0x10), (0x2000, None));
+    }
+
+    #[test]
+    fn nes_2_has_larger_sizes_and_the_controllers() {
+        assert_eq!(rom_size(0x80, 1, 0x4000), 0x18_0000 * 4);
+        // 2^13 * 3
+        assert_eq!(rom_size(13 << 2 | 1, 0xF, 0x4000), 0x6000);
+        let mut data = b"NES\x1A".to_vec();
+        data.extend([1, 0, 0, 8, 0, 0, 0, 0, 0, 0, 0, 8]);
+        data.resize(16 + 0x4000, 0);
+        let controllers = |data: &[u8]| Cartridge::from_bytes(data).unwrap().controllers;
+        assert_eq!(controllers(&data), Some(Controllers::Zapper));
+        data[7] = 0;
+        assert_eq!(controllers(&data), None);
     }
 
     #[test]

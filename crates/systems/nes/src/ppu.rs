@@ -15,15 +15,10 @@
 //!
 //! ## Rendering Model
 //!
-//! This implementation uses **scanline-based** rendering:
-//!
-//! - Scanlines are rendered incrementally via `render_scanline()` for accurate mid-frame register changes
-//! - VBlank is simulated at the system level, not by the PPU
-//! - **Sprite evaluation** is performed per scanline to set sprite overflow flag
-//! - Sprite 0 hit detection is basic but functional
-//!
-//! This approach handles mid-frame scroll register changes correctly (e.g., fixed HUDs in games
-//! like SMB3, F1 Sensation, and Rad Racer 2).
+//! [`Ppu::tick`] runs the chip for one dot (a third of a CPU cycle on NTSC): it reads the
+//! nametables and patterns in the order of the hardware, eight dots for each tile and each
+//! sprite, and outputs one pixel. Registers, palettes and banks that a game changes in the
+//! middle of a line thus change the picture from that pixel on.
 //!
 //! ## Memory Map
 //!
@@ -44,6 +39,7 @@
 
 use crate::cartridge::Mirroring;
 use crate::expansion::{Expansion, RAM_START, TABLE_MEMORY};
+use crate::picture_chip::PictureChip;
 use emu_core::apu::TimingMode;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
@@ -65,73 +61,13 @@ pub enum Table<'a> {
     Rom(&'a [u8]),
 }
 
-// 2C02 NES master palette (RGB), packed as 0xFFRRGGBB.
-// This is a commonly used approximation; exact values vary by decoder.
-const NES_MASTER_PALETTE: [u32; 64] = [
-    0xFF545454, 0xFF001E74, 0xFF081090, 0xFF300088, 0xFF440064, 0xFF5C0030, 0xFF540400, 0xFF3C1800,
-    0xFF202A00, 0xFF083A00, 0xFF004000, 0xFF003C00, 0xFF00323C, 0xFF000000, 0xFF000000, 0xFF000000,
-    0xFF989698, 0xFF084CC4, 0xFF3032EC, 0xFF5C1EE4, 0xFF8814B0, 0xFFA01464, 0xFF982220, 0xFF783C00,
-    0xFF545A00, 0xFF287200, 0xFF087C00, 0xFF007628, 0xFF006678, 0xFF000000, 0xFF000000, 0xFF000000,
-    0xFFECEEEC, 0xFF4C9AEC, 0xFF787CEC, 0xFFB062EC, 0xFFE454EC, 0xFFEC58B4, 0xFFEC6A64, 0xFFD48820,
-    0xFFA0AA00, 0xFF74C400, 0xFF4CD020, 0xFF38CC6C, 0xFF38B4CC, 0xFF3C3C3C, 0xFF000000, 0xFF000000,
-    0xFFECEEEC, 0xFFA8CCEC, 0xFFBCBCEC, 0xFFD4B2EC, 0xFFECAEEC, 0xFFECAED4, 0xFFECC4B0, 0xFFE4D4A0,
-    0xFFCCDCA0, 0xFFB4E4A0, 0xFFA8E4B4, 0xFFA0E4CC, 0xFFA0D4E4, 0xFFA0A2A0, 0xFF000000, 0xFF000000,
-];
-
 // Offset to convert palette addresses ($3F00-$3FFF) to their mirrored nametable addresses ($2F00-$2FFF).
 // When reading from palette RAM via PPUDATA, the internal buffer is filled with the mirrored nametable value.
 const PALETTE_TO_NAMETABLE_OFFSET: u16 = 0x1000;
 
+#[cfg(test)]
 fn nes_palette_rgb(index: u8) -> u32 {
-    NES_MASTER_PALETTE[(index & 0x3F) as usize]
-}
-
-/// Apply color emphasis from PPUMASK bits 5-7 to an RGB color.
-///
-/// On NTSC NES:
-/// - Bit 5 (0x20): Emphasize red — attenuate green and blue
-/// - Bit 6 (0x40): Emphasize green — attenuate red and blue
-/// - Bit 7 (0x80): Emphasize blue — attenuate red and green
-///
-/// When emphasis is active, the de-emphasized channels are reduced to ~74% brightness.
-/// Multiple emphasis bits can be set simultaneously. If all three are set, all channels
-/// are attenuated (overall dimming).
-///
-/// Reference: https://www.nesdev.org/wiki/NTSC_video#Color_Emphasis
-#[inline]
-fn apply_color_emphasis(rgb: u32, mask: u8) -> u32 {
-    let emphasis = mask & 0xE0;
-    if emphasis == 0 {
-        return rgb;
-    }
-
-    let r = (rgb >> 16) & 0xFF;
-    let g = (rgb >> 8) & 0xFF;
-    let b = rgb & 0xFF;
-
-    // Emphasis attenuates the OTHER channels (the ones NOT emphasized).
-    // Factor: ~0.746 for de-emphasized channels, approximated as * 191 / 256.
-    let emph_red = (emphasis & 0x20) != 0;
-    let emph_green = (emphasis & 0x40) != 0;
-    let emph_blue = (emphasis & 0x80) != 0;
-
-    let r_out = if emph_green || emph_blue {
-        (r * 191) >> 8
-    } else {
-        r
-    };
-    let g_out = if emph_red || emph_blue {
-        (g * 191) >> 8
-    } else {
-        g
-    };
-    let b_out = if emph_red || emph_green {
-        (b * 191) >> 8
-    } else {
-        b
-    };
-
-    0xFF000000 | (r_out << 16) | (g_out << 8) | b_out
+    PictureChip::Console.colors(TimingMode::Ntsc)[index as usize & 0x3F]
 }
 
 fn palette_mirror_index(i: usize) -> usize {
@@ -202,6 +138,66 @@ pub struct Sprite0Status {
     pub pending_pos: Option<(u16, u16)>,
 }
 
+/// Flags of a sprite pixel: behind the background, and of the first sprite
+const BEHIND: u8 = 0x20;
+const SPRITE_0: u8 = 0x40;
+/// The list of the found sprites before the search
+const NO_SPRITES: [u8; 32] = [0xFF; 32];
+/// MMC3 only counts when A12 goes up after it was low for some cycles of the CPU, so
+/// not between the tiles.
+const A12_FILTER_DOTS: u8 = 10;
+/// From the second write to $2006 until the PPU uses the address
+const V_DELAY_DOTS: u8 = 3;
+
+fn empty_line() -> RefCell<[u8; 256]> {
+    RefCell::new([0; 256])
+}
+
+/// The search for the sprites of the next line, which goes on while a line is drawn
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct SpriteSearch {
+    /// Y, tile, attributes and X of each
+    found: [u8; 32],
+    /// Where the next byte goes
+    place: u8,
+    /// The byte that was read last
+    byte: u8,
+    /// Bytes of the current sprite that still have to be copied
+    left: u8,
+    /// All sprites have been looked at.
+    is_done: bool,
+    /// The first of the found sprites is sprite 0.
+    has_first: bool,
+    /// The search is done up to this dot of the line.
+    dot: u16,
+}
+
+impl Default for SpriteSearch {
+    fn default() -> Self {
+        Self {
+            found: NO_SPRITES,
+            place: 0,
+            byte: 0xFF,
+            left: 0,
+            is_done: false,
+            has_first: false,
+            dot: 256,
+        }
+    }
+}
+
+/// The colors (0-3) of the eight pixels of two bit planes, 4 bits each and the first
+/// pixel at the top
+fn colors(low: u8, high: u8) -> u32 {
+    let spread = |plane: u8| {
+        let x = plane as u32;
+        let x = (x | x << 12) & 0x000F_000F;
+        let x = (x | x << 6) & 0x0303_0303;
+        (x | x << 3) & 0x1111_1111
+    };
+    spread(low) | spread(high) << 1
+}
+
 /// Sees each address that the PPU reads from the pattern memory. Gives the byte
 /// if the cartridge answers itself instead of leaving it to the banks in [`Ppu::chr`].
 type ChrRead = dyn FnMut(u16) -> Option<u8>;
@@ -230,10 +226,14 @@ type ChrRead = dyn FnMut(u16) -> Option<u8>;
 ///
 /// # Callbacks
 ///
-/// - `a12_callback`: Notifies mappers of A12 line changes (for IRQ timing)
 /// - `chr_read_callback`: Notifies mappers of CHR reads, which they can answer (MMC2/MMC4)
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Ppu {
+    #[serde(skip)]
+    chip: PictureChip,
+    /// See [`PictureChip::colors`]
+    #[serde(skip)]
+    colors: Vec<u32>,
     /// The cartridge has put pattern ROM in nametables, and the other way round:
     /// the screen that each 1 KB of the pattern tables shows
     #[serde(skip)]
@@ -251,6 +251,11 @@ pub struct Ppu {
     pub palette: [u8; 32],
     #[serde(with = "emu_core::serde_state::big_array")]
     pub oam: [u8; 256],
+    /// If the address of the sprite memory is not in the first eight bytes when the
+    /// picture begins, the eight bytes there are copied over them. This is where they
+    /// are, or 0. The copy is made before the next change.
+    #[serde(default)]
+    first_row: Cell<u8>,
     mirroring: Mirroring,
     ctrl: u8,
     mask: u8,
@@ -280,11 +285,7 @@ pub struct Ppu {
     read_buffer: Cell<u8>,
     #[allow(clippy::type_complexity)]
     #[serde(skip)]
-    a12_callback: RefCell<Option<Box<dyn FnMut(bool)>>>,
-    #[allow(clippy::type_complexity)]
-    #[serde(skip)]
     chr_read_callback: RefCell<Option<Box<ChrRead>>>,
-    suppress_a12: Cell<bool>,
     /// What the cartridge adds to how the background is made
     #[serde(skip)]
     pub(crate) expansion: Option<Expansion>,
@@ -320,13 +321,43 @@ pub struct Ppu {
     /// Set when PPUSTATUS is read one dot before VBlank would be set: the
     /// flag is then not set for this frame (and no NMI occurs).
     suppress_vbl: Cell<bool>,
-    /// Palette RAM index (0-31) of each pixel of the scanline being output.
-    /// Resolved to a colour per dot in [`Ppu::output_pixel`], so mid-scanline
-    /// palette writes and rendering toggles show up where they happen.
-    #[serde(with = "emu_core::serde_state::big_array_cell")]
-    line_index: RefCell<[u8; 256]>,
-    /// Dot on the current scanline at which sprite overflow will be set.
-    sprite_overflow_pending: Cell<Option<u16>>,
+    /// The sprites of the line being output, made by the fetches at the end of the line
+    /// before it. Bits 0-4: palette RAM index, 0 without a sprite; [`BEHIND`]; [`SPRITE_0`].
+    #[serde(default = "empty_line", with = "emu_core::serde_state::big_array_cell")]
+    sprite_line: RefCell<[u8; 256]>,
+    /// v and the dots until it gets that value, after a write to $2006 while drawing
+    #[serde(default)]
+    next_v: Cell<Option<(u16, u8)>>,
+    /// Whether rendering was on at the last dots: bit 0 now, bit 1 at the dot before.
+    /// The PPU sees a write to $2001 later.
+    #[serde(default)]
+    rendering_history: Cell<u8>,
+    /// Palette RAM index of the pixel of this dot
+    #[serde(default)]
+    pixel: Cell<u8>,
+    /// The next 16 pixels of the background, 4 bits each and the first at the top:
+    /// what the shift registers have
+    #[serde(default)]
+    background: Cell<u64>,
+    /// What has been read of the next tile: its number, palette and low bit plane, and
+    /// then its pixels
+    #[serde(default)]
+    next_tile: Cell<(u8, u8, u8)>,
+    #[serde(default)]
+    next_pixels: Cell<u32>,
+    #[serde(default)]
+    search: RefCell<SpriteSearch>,
+    /// The low bit plane of the sprite being read
+    #[serde(default)]
+    sprite_low: Cell<u8>,
+    /// For how many dots A12 of the address bus has been low
+    #[serde(default)]
+    a12_low_dots: Cell<u8>,
+    #[serde(default)]
+    is_a12_high: Cell<bool>,
+    /// A12 has gone up after being low for long
+    #[serde(default)]
+    a12_rise: Cell<bool>,
     /// PPU I/O data latch ("decay register") returned for open-bus reads.
     io_latch: Cell<u8>,
     /// Frame number at which each latch bit was last refreshed with a 1.
@@ -358,6 +389,8 @@ impl Ppu {
             TimingMode::Pal => 311,
         };
         Self {
+            chip: PictureChip::Console,
+            colors: PictureChip::Console.colors(timing_mode),
             chr_screens: None,
             chr,
             chr_is_ram,
@@ -382,11 +415,10 @@ impl Ppu {
             temp_vram_addr: Cell::new(0), // t register
             fine_x: Cell::new(0),         // x register (3 bits)
             read_buffer: Cell::new(0),
-            a12_callback: RefCell::new(None),
             chr_read_callback: RefCell::new(None),
-            suppress_a12: Cell::new(false),
             expansion: None,
             oam_addr: Cell::new(0),
+            first_row: Cell::new(0),
             first_frame_after_reset: Cell::new(true),
             // Cycle-accurate timing state - start at pre-render scanline
             scanline: Cell::new(pre_render_scanline),
@@ -398,15 +430,43 @@ impl Ppu {
             sprite0_config: Sprite0Config::default(),
             sprite_0_hit_fired_at: Cell::new(None),
             suppress_vbl: Cell::new(false),
-            line_index: RefCell::new([0; 256]),
-            sprite_overflow_pending: Cell::new(None),
+            sprite_line: empty_line(),
+            next_v: Cell::new(None),
+            rendering_history: Cell::new(0),
+            pixel: Cell::new(0),
+            background: Cell::new(0),
+            next_tile: Cell::new((0, 0, 0)),
+            next_pixels: Cell::new(0),
+            search: RefCell::default(),
+            sprite_low: Cell::new(0),
+            a12_low_dots: Cell::new(0),
+            is_a12_high: Cell::new(false),
+            a12_rise: Cell::new(false),
             io_latch: Cell::new(0),
             io_latch_refresh: Cell::new([0; 8]),
         }
     }
 
+    /// The reset button clears the registers, but not v, the memories and the status.
+    pub(crate) fn press_reset(&mut self) {
+        (self.ctrl, self.mask) = (0, 0);
+        self.addr_latch.set(false);
+        self.temp_vram_addr.set(0);
+        self.fine_x.set(0);
+        self.read_buffer.set(0);
+        self.next_v.set(None);
+        self.nmi_pending.set(false);
+        self.odd_frame.set(false);
+        self.first_frame_after_reset.set(true);
+    }
+
     pub(crate) fn timing(&self) -> TimingMode {
         self.timing_mode
+    }
+
+    pub(crate) fn set_chip(&mut self, chip: PictureChip) {
+        self.chip = chip;
+        self.colors = chip.colors(self.timing_mode);
     }
 
     pub(crate) fn set_timing(&mut self, timing: TimingMode) {
@@ -443,6 +503,7 @@ impl Ppu {
     pub(crate) fn adopt(&mut self, current: &mut Ppu, chr_ram: Option<Vec<u8>>) {
         self.chr = chr_ram.unwrap_or_else(|| std::mem::take(&mut current.chr));
         self.sprite0_config = current.sprite0_config.clone();
+        self.set_chip(current.chip);
         self.chr_ram_windows = current.chr_ram_windows;
     }
 
@@ -500,6 +561,10 @@ impl Ppu {
     }
 
     pub fn set_mirroring(&mut self, mirroring: Mirroring) {
+        // Arcade machines have memory for four screens, which the board has no part in.
+        if self.chip != PictureChip::Console && mirroring != Mirroring::FourScreen {
+            return;
+        }
         // If switching to/from FourScreen, resize VRAM appropriately
         let old_needs_4kb = self.mirroring == Mirroring::FourScreen;
         let new_needs_4kb = mirroring == Mirroring::FourScreen;
@@ -626,9 +691,9 @@ impl Ppu {
         });
     }
 
-    /// Get the master palette as a vector of RGB values
-    pub fn get_master_palette() -> Vec<u32> {
-        NES_MASTER_PALETTE.to_vec()
+    /// The 64 colors of the chip as RGB values
+    pub fn get_master_palette(&self) -> Vec<u32> {
+        self.colors[..64].to_vec()
     }
 
     /// Set/clear the VBlank flag (PPUSTATUS bit 7).
@@ -644,6 +709,7 @@ impl Ppu {
     /// - NMI is automatically cleared when VBlank ends (start of pre-render scanline)
     /// - Sprite 0 hit and sprite overflow are cleared on pre-render scanline, NOT when VBlank starts/ends
     /// - First frame after reset: register lock is released at end of first VBlank
+    #[cfg(test)]
     pub fn set_vblank(&self, v: bool) {
         let prev = self.vblank.replace(v);
         if v && !prev && self.nmi_enabled() {
@@ -683,6 +749,7 @@ impl Ppu {
     ///
     /// Reference: Mesen2 NesPpu.cpp ProcessScanlineImpl() - flags cleared on pre-render scanline
     /// Reference: NESdev wiki - sprite flags persist through VBlank
+    #[cfg(test)]
     pub fn clear_sprite_flags(&self) {
         self.sprite_0_hit.set(false);
         self.sprite_overflow.set(false);
@@ -733,50 +800,28 @@ impl Ppu {
         self.vblank.get() && (self.ctrl & 0x80) != 0
     }
 
-    /// Whether an NMI request is currently latched (without clearing it).
-    #[inline]
-    pub fn nmi_pending_flag(&self) -> bool {
-        self.nmi_pending.get()
-    }
-
     /// Check and clear a pending NMI request generated by the PPU.
+    #[cfg(test)]
     pub fn take_nmi_pending(&self) -> bool {
         let was = self.nmi_pending.get();
         self.nmi_pending.set(false);
         was
     }
 
-    pub(crate) fn set_a12_callback(&self, cb: Option<Box<dyn FnMut(bool)>>) {
-        *self.a12_callback.borrow_mut() = cb;
-    }
-
     pub(crate) fn set_chr_read_callback(&self, cb: Option<Box<ChrRead>>) {
         *self.chr_read_callback.borrow_mut() = cb;
     }
 
-    /// Put an address on the PPU address bus outside rendering, notifying
-    /// A12 watchers. Ignored while rendering (fetches own the bus then).
+    /// Put an address on the bus of the PPU outside of drawing. While it draws the bus
+    /// is its own.
     fn drive_bus_addr(&self, addr: u16) {
-        let sl = self.scanline.get();
-        let rendering = (self.mask & 0x18) != 0 && (sl < 240 || sl == 261);
-        if rendering || self.suppress_a12.get() {
-            return;
-        }
-        if let Some(cb) = &mut *self.a12_callback.borrow_mut() {
-            cb(addr & 0x1000 != 0);
+        if !self.is_drawing() {
+            self.drive_a12(addr & 0x1000 != 0);
         }
     }
 
     fn chr_fetch(&self, addr: usize) -> u8 {
-        // Notify mapper about PPU A12 line (bit 12 of CHR address) transitions.
-        if !self.suppress_a12.get() {
-            if let Some(cb) = &mut *self.a12_callback.borrow_mut() {
-                let a12_high = (addr & 0x1000) != 0;
-                cb(a12_high);
-            }
-        }
         // Notify mapper about CHR reads (for MMC2/MMC4 latch switching).
-        // This runs even when suppress_a12 is true, during frame rendering.
         if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
             if let Some(value) = cb(addr as u16) {
                 return value;
@@ -792,24 +837,60 @@ impl Ppu {
         patterns.get(addr).copied().unwrap_or(0)
     }
 
-    /// Fast CHR fetch for rendering hot path - skips callbacks when suppress_a12 is true.
-    /// This optimization eliminates RefCell borrow overhead in the rendering loop.
-    /// Callbacks are invoked separately during scanline rendering for mapper compatibility.
-    #[inline(always)]
-    fn chr_fetch_fast(&self, addr: usize) -> u8 {
-        self.chr.get(addr).copied().unwrap_or(0)
+    /// Read a byte of the pattern memory while drawing. MMC2/MMC4 answer it themselves:
+    /// the tiles $FD and $FE change the bank of those after them.
+    fn pattern(&self, patterns: &[u8], address: usize) -> u8 {
+        let answer = self.chr_read_callback.borrow_mut();
+        let answer = { answer }.as_mut().and_then(|read| read(address as u16));
+        answer.unwrap_or_else(|| patterns.get(address).copied().unwrap_or(0))
+    }
+
+    /// The PPU puts an address on its bus.
+    fn drive_a12(&self, is_high: bool) {
+        if is_high {
+            if self.a12_low_dots.get() >= A12_FILTER_DOTS {
+                self.a12_rise.set(true);
+            }
+            self.a12_low_dots.set(0);
+        }
+        self.is_a12_high.set(is_high);
+    }
+
+    /// Whether A12 has gone up since the last call, as MMC3 sees it
+    pub(crate) fn take_a12_rise(&self) -> bool {
+        self.a12_rise.get() && self.a12_rise.replace(false)
+    }
+
+    pub(crate) fn is_a12_high(&self) -> bool {
+        self.is_a12_high.get()
+    }
+
+    fn is_rendering(&self) -> bool {
+        self.mask & 0x18 != 0
+    }
+
+    /// Whether the PPU uses its memory itself now
+    pub(crate) fn is_drawing(&self) -> bool {
+        let line = self.scanline.get();
+        self.is_rendering() && (line < 240 || line == self.pre_render_scanline())
     }
 
     /// Read a PPU register (very partial implementation).
     #[inline]
     pub fn read_register(&self, reg: u16) -> u8 {
+        if matches!(reg & 7, 2 | 4) {
+            self.search_sprites(self.dot.get().saturating_sub(1));
+        }
         self.decay_io_latch();
         let latch = self.io_latch.get();
         match reg & 0x7 {
             2 => {
                 let v = self.read_register_inner(2);
                 self.refresh_io_latch(0xE0, v);
-                (v & 0xE0) | (latch & 0x1F)
+                match self.chip.swapped_id() {
+                    Some(id) => v & 0xE0 | id,
+                    None => v & 0xE0 | latch & 0x1F,
+                }
             }
             4 => {
                 let v = self.read_register_inner(4);
@@ -858,6 +939,24 @@ impl Ppu {
             }
         }
         self.io_latch.set(l);
+    }
+
+    /// After an access through $2007
+    fn advance_address(&self) {
+        let v = self.vram_addr.get();
+        if self.is_drawing() {
+            // The PPU goes to the next column and to the next line instead.
+            self.vram_addr.set(if v & 0x1F == 31 {
+                v & !0x1F ^ 0x400
+            } else {
+                v + 1
+            });
+            return self.advance_line();
+        }
+        // PPUCTRL bit 2: 0 = increment by 1, 1 = increment by 32
+        let step = if self.ctrl & 0x04 != 0 { 32 } else { 1 };
+        self.vram_addr.set(v.wrapping_add(step));
+        self.drive_bus_addr(self.vram_addr.get());
     }
 
     fn read_register_inner(&self, reg: u16) -> u8 {
@@ -917,16 +1016,9 @@ impl Ppu {
                 // itself, and the program sees what it reads.
                 let sl = self.scanline.get();
                 if sl < 240 && (self.mask & 0x18) != 0 {
-                    return self.evaluated_oam_byte(sl as u32, self.dot.get());
+                    return self.oam_byte_in_use();
                 }
-                let addr = self.oam_addr.get() as usize;
-                let v = self.oam[addr];
-                // Bits 2-4 of the attribute byte don't exist in OAM.
-                if addr & 3 == 2 {
-                    v & 0xE3
-                } else {
-                    v
-                }
+                self.oam_byte(self.oam_addr.get())
             }
             7 => {
                 // PPUDATA read with buffered behavior.
@@ -954,9 +1046,7 @@ impl Ppu {
                     let idx = self.map_nametable_addr(mirrored_nt_addr);
                     self.read_buffer.set(self.vram[idx]);
 
-                    let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
-                    self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
-                    self.drive_bus_addr(self.vram_addr.get());
+                    self.advance_address();
                     return val;
                 }
 
@@ -965,10 +1055,7 @@ impl Ppu {
                 let fetched = self.read_vram(addr);
                 self.read_buffer.set(fetched);
 
-                // Increment VRAM address.
-                let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
-                self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
-                self.drive_bus_addr(self.vram_addr.get());
+                self.advance_address();
 
                 buffered
             }
@@ -978,9 +1065,11 @@ impl Ppu {
 
     #[inline]
     pub fn write_register(&mut self, reg: u16, val: u8) {
+        self.search_sprites(self.dot.get().saturating_sub(1));
         // Any write sets the I/O latch (open bus value).
         self.refresh_io_latch(0xFF, val);
-        match reg & 0x7 {
+        let is_swapped = reg & 6 == 0 && self.chip.swapped_id().is_some();
+        match reg & 7 ^ is_swapped as u16 {
             0 => {
                 // PPUCTRL
                 // Write-protected during first frame after reset
@@ -1040,9 +1129,15 @@ impl Ppu {
             }
             4 => {
                 // OAMDATA: write to OAM at current address, then increment
-                let addr = self.oam_addr.get() as usize;
-                self.oam[addr] = val;
-                self.oam_addr.set(self.oam_addr.get().wrapping_add(1));
+                let address = self.oam_addr.get();
+                if self.is_drawing() {
+                    // Only the address moves on.
+                    self.oam_addr.set(address.wrapping_add(4));
+                    return;
+                }
+                self.copy_first_row();
+                self.oam[address as usize] = val;
+                self.oam_addr.set(address.wrapping_add(1));
             }
             5 => {
                 // PPUSCROLL (write x then y), shares latch with PPUADDR.
@@ -1144,11 +1239,16 @@ impl Ppu {
                     let new_t = (t & 0xFF00) | (val as u16);
                     self.temp_vram_addr.set(new_t);
 
-                    // Copy complete t register to v (this is when scroll takes effect)
-                    self.vram_addr.set(new_t);
-                    // Outside rendering the PPU drives v onto its address bus, so
-                    // A12 transitions here clock A12-based mappers (MMC3 IRQ).
-                    self.drive_bus_addr(new_t);
+                    // Copy complete t register to v (this is when scroll takes effect).
+                    // While the PPU draws, one can see that it takes some dots.
+                    if self.is_drawing() {
+                        self.next_v.set(Some((new_t, V_DELAY_DOTS)));
+                    } else {
+                        self.vram_addr.set(new_t);
+                        // Outside rendering the PPU drives v onto its address bus, so
+                        // A12 transitions here clock A12-based mappers (MMC3 IRQ).
+                        self.drive_bus_addr(new_t);
+                    }
 
                     log(LogCategory::PPU, LogLevel::Info, || {
                         format!(
@@ -1198,11 +1298,7 @@ impl Ppu {
                     let target = palette_mirror_index(p as usize);
                     self.palette[target] = val;
                 }
-                // Increment VRAM address based on PPUCTRL bit 2.
-                // 0 = increment by 1, 1 = increment by 32.
-                let inc = if (self.ctrl & 0x04) != 0 { 32 } else { 1 };
-                self.vram_addr.set(self.vram_addr.get().wrapping_add(inc));
-                self.drive_bus_addr(self.vram_addr.get());
+                self.advance_address();
             }
             _ => {
                 // Other regs ignored for now
@@ -1223,150 +1319,49 @@ impl Ppu {
     pub fn dma_oam_from_slice(&mut self, data: &[u8]) {
         // OAM DMA writes through $2004: it starts at OAMADDR, wraps, and
         // leaves OAMADDR unchanged after 256 writes.
+        if self.is_drawing() {
+            return;
+        }
+        self.copy_first_row();
         let start = self.oam_addr.get() as usize;
         for (i, b) in data.iter().take(256).enumerate() {
             self.oam[(start + i) & 0xFF] = *b;
         }
     }
 
-    /// Evaluate sprites for a scanline to determine sprite overflow.
-    ///
-    /// The NES PPU can only display 8 sprites per scanline. If more than 8 sprites
-    /// are on the same scanline, the sprite overflow flag (PPUSTATUS bit 5) is set.
-    ///
-    /// # Hardware Behavior
-    ///
-    /// - **When set**: During sprite evaluation when the 9th sprite on a scanline is found
-    /// - **When cleared**: Only at dot 1 of the pre-render scanline (scanline 261/-1)
-    /// - **NOT cleared by**: Reading PPUSTATUS ($2002) - unlike VBlank flag
-    /// - **Hardware bugs**: This implementation emulates the m/n pointer increment bug
-    ///
-    /// # Hardware-Accurate Sprite Evaluation Bug
-    ///
-    /// The real NES PPU has a bug in sprite evaluation that can cause false positives
-    /// and false negatives in the sprite overflow flag. This happens because:
-    ///
-    /// 1. Two pointers are used: n (primary OAM index) and m (byte within sprite)
-    /// 2. When checking sprites 9-64, if a Y-coordinate matches, BOTH n and m increment
-    /// 3. This causes m to wrap and check wrong bytes in subsequent sprites
-    /// 4. Result: Overflow can be set incorrectly or missed entirely
-    ///
-    /// This bug is emulated here for hardware accuracy.
-    ///
-    /// # References
-    ///
-    /// - NESdev wiki: https://www.nesdev.org/wiki/PPU_sprite_evaluation
-    /// - PPUSTATUS register: https://www.nesdev.org/wiki/PPU_registers#PPUSTATUS
+    fn copy_first_row(&mut self) {
+        let row = self.first_row.take() as usize;
+        self.oam.copy_within(row..row + 8, 0);
+    }
+
+    /// Look for sprites in `scanline` as at its dots. They are for the line after it.
     #[cfg(test)]
     fn evaluate_sprites_for_scanline(&self, scanline: u32) {
-        if let Some(dot) = self.sprite_overflow_dot(scanline) {
-            let _ = dot;
-            self.sprite_overflow.set(true);
-        }
+        self.oam_addr.set(0);
+        self.search.replace(SpriteSearch {
+            dot: 64,
+            ..Default::default()
+        });
+        let line = self.scanline.replace(scanline as u16);
+        self.search_sprites(256);
+        self.scanline.set(line);
+        self.oam_addr.set(0);
     }
 
-    /// Run sprite evaluation for `scanline` (which selects sprites for the
-    /// *next* line) and return the dot at which the overflow flag gets set, if
-    /// it does. Evaluation runs on dots 65-256: an out-of-range sprite costs 2
-    /// dots, an in-range one 8 (Y check + 3 byte copies). After 8 sprites are
-    /// found, the hardware's buggy search (n and m both increment) continues.
-    fn sprite_overflow_dot(&self, scanline: u32) -> Option<u16> {
-        let sprite_height: i16 = if (self.ctrl & 0x20) != 0 { 16 } else { 8 };
-        let in_range = |y: u8| {
-            let row = scanline as i16 - y as i16;
-            (0..sprite_height).contains(&row)
-        };
-
-        let mut t: u16 = 65;
-        let mut n = 0usize;
-        let mut found = 0;
-        while n < 64 && found < 8 {
-            if in_range(self.oam[n * 4]) {
-                found += 1;
-                t += 8;
-            } else {
-                t += 2;
+    /// What the program reads from the sprite memory while a line is drawn: what the PPU
+    /// itself uses it for.
+    fn oam_byte_in_use(&self) -> u8 {
+        let search = self.search.borrow();
+        // The last dot that was run
+        match self.dot.get().saturating_sub(1) {
+            dot @ 257..=320 => {
+                // The eight sprites in turn: Y, tile, attributes, and X for the rest
+                let (slot, byte) = ((dot - 257) / 8, ((dot - 257) % 8).min(3));
+                search.found[(slot * 4 + byte) as usize]
             }
-            n += 1;
-        }
-        if found < 8 {
-            return None;
-        }
-        let mut m = 0usize;
-        while n < 64 && t <= 256 {
-            if in_range(self.oam[n * 4 + m]) {
-                return Some(t);
-            }
-            // Hardware bug: m increments along with n on a miss.
-            n += 1;
-            m = (m + 1) & 3;
-            t += 2;
-        }
-        None
-    }
-
-    /// What the PPU reads from the sprite memory at a dot of a visible line.
-    ///
-    /// - Dots 1-64 clear the secondary memory, which looks like reading $FF
-    /// - Dots 65-256 look for the sprites of the next line and copy them
-    /// - Dots 257-320 get the eight sprites from the secondary memory, eight dots
-    ///   for each: Y, tile, attributes, and X for the rest
-    /// - After that the first byte of the secondary memory stays
-    fn evaluated_oam_byte(&self, scanline: u32, dot: u16) -> u8 {
-        let height: i16 = if (self.ctrl & 0x20) != 0 { 16 } else { 8 };
-        let in_range = |y: u8| (0..height).contains(&(scanline as i16 - y as i16));
-        let oam = |sprite: usize, byte: usize| {
-            let value = self.oam[(sprite & 63) * 4 + byte];
-            if byte == 2 {
-                value & 0xE3
-            } else {
-                value
-            }
-        };
-        let mut found = (0..64).filter(|&sprite| in_range(oam(sprite, 0)));
-
-        if (1..=64).contains(&dot) {
-            return 0xFF;
-        }
-        if (65..=256).contains(&dot) {
-            // Two dots for each byte: Y of all, and the rest of those in range
-            let mut steps = (dot - 65) / 2;
-            let mut count = 0;
-            for sprite in 0..64 {
-                if steps == 0 {
-                    return oam(sprite, 0);
-                }
-                if !in_range(oam(sprite, 0)) {
-                    steps -= 1;
-                    continue;
-                }
-                if steps < 4 {
-                    return oam(sprite, steps as usize);
-                }
-                steps -= 4;
-                count += 1;
-                if count == 8 {
-                    // The search for a ninth one also moves through the bytes
-                    let step = steps as usize;
-                    return oam(sprite + 1 + step, step & 3);
-                }
-            }
-            // All have been looked at: their Y again
-            return oam(steps as usize, 0);
-        }
-        let (slot, byte) = match dot {
-            257..=320 => ((dot - 257) / 8, ((dot - 257) % 8).min(3)),
-            _ => (0, 0),
-        };
-        match found.nth(slot as usize) {
-            Some(sprite) => oam(sprite, byte as usize),
-            // The Y of the last sprite was written to the first free place
-            None if byte == 0
-                && (0..64).filter(|&s| in_range(oam(s, 0))).count() == slot as usize =>
-            {
-                oam(63, 0)
-            }
-            None => 0xFF,
+            321.. => search.found[0],
+            dot @ 65.. if dot & 1 != 0 => self.oam_byte(self.oam_addr.get()),
+            _ => search.byte,
         }
     }
 
@@ -1384,860 +1379,526 @@ impl Ppu {
             0
         }
     }
+    /// Draw a frame as the frame loop does
     #[cfg(test)]
     pub fn render_frame(&self) -> Frame {
-        // TEST-ONLY: Helper that renders using scanline-based rendering.
-        // This ensures tests use the same rendering path as production code.
-        //
-        // Since tests don't call tick(), we need to manually initialize the v register
-        // from t before rendering, simulating what tick() would do at pre-render
-        // scanline dots 280-304 and dot 257.
-        let rendering_enabled = (self.mask & 0x18) != 0;
-        if rendering_enabled {
-            let t = self.temp_vram_addr.get();
-            let v = self.vram_addr.get();
-            // Copy both vertical and horizontal bits from t to v
-            let mut new_v = (v & !0x7BE0) | (t & 0x7BE0); // Vertical bits
-            new_v = (new_v & !0x041F) | (t & 0x041F); // Horizontal bits
-            self.vram_addr.set(new_v);
-        }
-
+        self.scanline.set(self.pre_render_scanline());
+        self.dot.set(0);
         let mut frame = Frame::new(256, 240);
-        for scanline in 0..240 {
-            self.render_scanline(scanline, &mut frame);
-
-            // Simulate tick()'s dot 256 v register increment (for all visible scanlines 0-239)
-            // This would normally happen in tick() but tests don't call tick()
-            if rendering_enabled && scanline < 240 {
-                let mut v = self.vram_addr.get();
-                let fine_y = (v >> 12) & 0x0007;
-
-                if fine_y < 7 {
-                    v = (v & !0x7000) | ((fine_y + 1) << 12);
-                } else {
-                    v &= !0x7000;
-                    let coarse_y = (v >> 5) & 0x001F;
-                    let new_coarse_y = if coarse_y == 29 {
-                        v ^= 0x0800;
-                        0
-                    } else if coarse_y == 31 {
-                        0
-                    } else {
-                        coarse_y + 1
-                    };
-                    v = (v & !0x03E0) | (new_coarse_y << 5);
-                }
-                self.vram_addr.set(v);
-            }
+        while self.scanline.get() != 240 {
+            self.draw_dot(&mut frame);
         }
         frame
     }
 
-    /// Render a single scanline into an existing frame.
-    ///
-    /// This is a pragmatic helper for mappers (notably MMC3) that change CHR banks mid-frame.
-    /// By rendering scanlines incrementally, the frame output can reflect CHR/scroll changes
-    /// that occur between scanlines even in this non-cycle-accurate renderer.
-    ///
-    /// This version includes sprite evaluation to set sprite overflow flag.
+    /// Draw one line, with v as it is after the end of the line before it
+    #[cfg(test)]
     pub fn render_scanline(&self, y: u32, frame: &mut Frame) {
-        if y >= 240 {
-            return;
+        let before = y.checked_sub(1).map(|line| line as u16);
+        if let Some(line) = before.filter(|_| self.is_rendering()) {
+            self.evaluate_sprites_for_scanline(line as u32);
         }
-
-        // Debug: log scroll and mirroring for first few scanlines
-        if y < 3 {
-            use emu_core::logging::{log, LogCategory, LogLevel};
-            log(LogCategory::PPU, LogLevel::Debug, || {
-                format!(
-                    "Scanline {}: scroll=({},{}), ctrl=0x{:02X}, mirroring={:?}",
-                    y,
-                    self.scroll_x(),
-                    self.scroll_y(),
-                    self.ctrl,
-                    self.mirroring
-                )
-            });
+        self.scanline
+            .set(before.unwrap_or(self.pre_render_scanline()));
+        self.dot.set(257);
+        while (self.scanline.get() as u32, self.dot.get()) != (y, 257) {
+            self.draw_dot(frame);
         }
-
-        let prev_suppress = self.suppress_a12.replace(true);
-
-        let width = 256u32;
-        let height = 240u32;
-        if frame.width != width || frame.height != height {
-            // Only supports native NES output size.
-            self.suppress_a12.set(prev_suppress);
-            return;
-        }
-
-        let bg_enabled = (self.mask & 0x08) != 0;
-        let sprites_enabled = (self.mask & 0x10) != 0;
-        let show_bg_left = (self.mask & 0x02) != 0; // PPUMASK bit 1: show background in leftmost 8 pixels
-        let show_sprites_left = (self.mask & 0x04) != 0; // PPUMASK bit 2: show sprites in leftmost 8 pixels
-
-        // Note: In production (cycle-accurate mode with tick()), v register initialization
-        // and increment happen in tick() at specific dots:
-        // - Pre-render scanline (261) dots 280-304: vertical bits copied from t to v
-        // - All visible scanlines dot 256: v register incremented
-        // - All scanlines dot 257: horizontal bits copied from t to v
-        //
-        // This render_scanline() function should NOT modify the v register.
-        // The v register state at the time render_scanline() is called should already
-        // be correct from the tick() updates.
-
-        // Note: Sprite evaluation for overflow detection is now done in tick() at dot 192
-        // for cycle-accurate timing. Games like Bee 52 rely on polling PPUSTATUS bit 5.
-
-        let bg_pattern_base: usize = if (self.ctrl & 0x10) != 0 {
-            0x1000
-        } else {
-            0x0000
-        };
-
-        let mut universal_bg_idx = self.palette[palette_mirror_index(0)];
-        if (self.mask & 0x01) != 0 {
-            universal_bg_idx &= 0x30;
-        }
-        let universal_bg = nes_palette_rgb(universal_bg_idx);
-
-        // Extract scroll values from v register for this scanline.
-        // The v register contains the current scroll position and is updated incrementally:
-        // - At scanline 0: v is loaded from t (both vertical and horizontal bits)
-        // - At each scanline boundary: horizontal bits are refreshed from t
-        // - After rendering each scanline: fine_y (and vertical bits) are incremented
-        // - Mid-frame $2006 writes directly set v, allowing scroll splits (e.g., SMB3 HUD)
-        //
-        // We use v's coarse_y/fine_y DIRECTLY without adding the screen scanline number.
-        // The v register is incremented after each scanline to "walk through" the nametable.
-        let v = self.vram_addr.get();
-        let fine_x_val = self.fine_x.get();
-
-        let coarse_x = (v & 0x001F) as u8; // Bits 0-4: tile column (0-31)
-        let coarse_y = ((v >> 5) & 0x001F) as u8; // Bits 5-9: tile row (0-31)
-        let nt_x = ((v >> 10) & 0x0001) as u8; // Bit 10: nametable X
-        let nt_y = ((v >> 11) & 0x0001) as u8; // Bit 11: nametable Y
-        let fine_y = ((v >> 12) & 0x0007) as u8; // Bits 12-14: fine Y scroll (0-7)
-
-        // Debug: log v register for scanline 207
-        if y == 207 {
-            log(LogCategory::PPU, LogLevel::Debug, || {
-                format!(
-                    "Scanline 207: v=0x{:04X} coarse_x={} coarse_y={} nt_x={} nt_y={} fine_y={} fine_x={}",
-                    v, coarse_x, coarse_y, nt_x, nt_y, fine_y, fine_x_val
-                )
-            });
-        }
-
-        // Use v register values directly - no screen scanline offset!
-        // The v register already points to the correct nametable position for this scanline.
-        let tile_y_wrapped = coarse_y;
-        let fine_y_in_tile = fine_y as usize;
-        let nt_y_adjusted = nt_y;
-
-        // Track background priority for this scanline (for sprite priority).
-        let mut bg_priority = [false; 256];
-        // Palette RAM index per pixel (0 = backdrop), resolved per dot on output.
-        let mut line_index = [0u8; 256];
-
-        // Background pixels for this scanline.
-        // Optimization: Process background in 8-pixel tile chunks instead of per-pixel
-        // to reduce divisions/modulos and improve cache locality.
-        if bg_enabled {
-            // Calculate the starting tile position based on scroll
-            let mut current_tile_x = coarse_x;
-            let mut current_nt_x = nt_x;
-            let pixel_offset_in_first_tile = fine_x_val as usize;
-
-            let mut screen_x = 0u32;
-            let mut column = 0;
-            let patterns = self.background_chr();
-
-            while screen_x < width {
-                // Calculate tile coordinates
-                let nt = current_nt_x | (nt_y_adjusted << 1);
-                let tx = current_tile_x as usize;
-                let ty = tile_y_wrapped as usize;
-
-                // Fetch tile data once for the entire tile
-                let nt_addr = 0x2000u16 + (nt as u16) * 0x0400;
-                let tile_addr = nt_addr + (ty as u16) * 32 + (tx as u16);
-                let tile_index = self.vram[self.map_nametable_addr(tile_addr)];
-
-                // Fetch attribute once for the tile
-                let attr_x = tx / 4;
-                let attr_y = ty / 4;
-                let attr_addr = nt_addr + 0x03C0 + (attr_y as u16) * 8 + (attr_x as u16);
-                let attr_byte = self.vram[self.map_nametable_addr(attr_addr)];
-                let quadrant = ((ty % 4) / 2) * 2 + ((tx % 4) / 2);
-                let shift = (quadrant * 2) as u8;
-                let mut palette_idx = (attr_byte >> shift) & 0x03;
-
-                // Calculate CHR addresses for this tile
-                let tile_chr_addr = bg_pattern_base + (tile_index as usize) * 16;
-
-                // Fetch CHR pattern data once for the tile. The mapper sees both reads, and
-                // MMC2/MMC4 answer them: the tiles $FD and $FE change the bank of the tiles
-                // after them on the same line.
-                let plane = |address: usize| patterns.get(address).copied().unwrap_or(0);
-                let mut lo = plane(tile_chr_addr + fine_y_in_tile);
-                let mut hi = plane(tile_chr_addr + fine_y_in_tile + 8);
-                if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-                    lo = cb((tile_chr_addr + fine_y_in_tile) as u16).unwrap_or(lo);
-                    hi = cb((tile_chr_addr + fine_y_in_tile + 8) as u16).unwrap_or(hi);
-                }
-                if let Some(expansion) = &self.expansion {
-                    let place = (column, y as usize);
-                    let tile = (tile_addr as usize, tile_index, fine_y_in_tile);
-                    if let Some(line) = expansion.tile(&self.vram, place, tile) {
-                        (lo, hi, palette_idx) = line;
-                    }
-                }
-                column += 1;
-
-                // Render 8 pixels from this tile (or remaining pixels if less than 8)
-                let start_pixel = if screen_x == 0 {
-                    pixel_offset_in_first_tile
-                } else {
-                    0
-                };
-
-                for pixel_in_tile in start_pixel..8 {
-                    if screen_x >= width {
-                        break;
-                    }
-
-                    // Clip leftmost 8 pixels if PPUMASK bit 1 is clear
-                    let should_render_bg = show_bg_left || screen_x >= 8;
-
-                    // Extract pixel color from tile pattern
-                    let bit = 7 - pixel_in_tile;
-                    let lo_bit = (lo >> bit) & 1;
-                    let hi_bit = (hi >> bit) & 1;
-                    let color_in_tile = (hi_bit << 1) | lo_bit;
-
-                    let idx = (y * width + screen_x) as usize;
-                    let out = if !should_render_bg {
-                        // Leftmost 8 pixels are clipped: the BG pixel is transparent,
-                        // so the backdrop colour shows (not black).
-                        bg_priority[screen_x as usize] = false;
-                        line_index[screen_x as usize] = 0;
-                        universal_bg
-                    } else if color_in_tile == 0 {
-                        // Tile color is 0 (backdrop)
-                        bg_priority[screen_x as usize] = false;
-                        line_index[screen_x as usize] = 0;
-                        universal_bg
-                    } else {
-                        bg_priority[screen_x as usize] = true;
-                        let pal_base = (palette_idx as usize) * 4;
-                        line_index[screen_x as usize] = (pal_base as u8) + color_in_tile;
-                        let mut pal_entry =
-                            self.palette[palette_mirror_index(pal_base + (color_in_tile as usize))];
-                        if (self.mask & 0x01) != 0 {
-                            pal_entry &= 0x30;
-                        }
-                        nes_palette_rgb(pal_entry)
-                    };
-
-                    frame.pixels[idx] = out;
-                    screen_x += 1;
-                }
-
-                // Move to next tile
-                current_tile_x = current_tile_x.wrapping_add(1);
-                if current_tile_x >= 32 {
-                    current_tile_x = 0;
-                    current_nt_x ^= 1; // Flip nametable X
-                }
-            }
-
-            // NES PPU hardware fetches 34 tiles per scanline (not just the 32 visible ones).
-            // The extra 2 tiles are needed to fill the PPU shift registers for horizontal scrolling.
-            // This is critical for games like Punch Out!! that use MMC2 mapper, which monitors
-            // CHR reads to trigger bank switches. Without these extra fetches, the mapper won't
-            // detect the reads and won't switch banks at the right time.
-            // Reference: https://www.nesdev.org/wiki/PPU_rendering
-            //
-            // Note: These tiles (33-34) are fetched by hardware but not displayed on screen since
-            // only 32 tiles fit in the visible 256-pixel scanline. Their pattern data is used to
-            // pre-fill the PPU's shift registers for the next scanline. We only invoke the CHR
-            // read callbacks for mapper compatibility - no rendering is performed.
-            for _ in 0..2 {
-                let nt = current_nt_x | (nt_y_adjusted << 1);
-                let tx = current_tile_x as usize;
-                let ty = tile_y_wrapped as usize;
-
-                let nt_addr = 0x2000u16 + (nt as u16) * 0x0400;
-                let tile_addr = nt_addr + (ty as u16) * 32 + (tx as u16);
-                let tile_index = self.vram[self.map_nametable_addr(tile_addr)];
-
-                let tile_chr_addr = bg_pattern_base + (tile_index as usize) * 16;
-
-                // Invoke CHR read callback for MMC2/MMC4 latch switching compatibility
-                // This is CRITICAL for Punch Out!! and other games using MMC2/MMC4 mappers
-                if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-                    cb((tile_chr_addr + fine_y_in_tile) as u16); // Low bitplane
-                    cb((tile_chr_addr + fine_y_in_tile + 8) as u16); // High bitplane
-                }
-
-                // Move to next tile
-                current_tile_x = current_tile_x.wrapping_add(1);
-                if current_tile_x >= 32 {
-                    current_tile_x = 0;
-                    current_nt_x ^= 1; // Flip nametable X
-                }
-            }
-        } else {
-            // Background disabled: fill this scanline with backdrop color.
-            //
-            // On real NES hardware, when rendering is disabled (both BG and sprites off),
-            // the PPU outputs color based on the current VRAM address (v register):
-            // - If v points to palette space ($3F00-$3F1F): shows the palette entry at that address
-            // - Otherwise: shows the universal backdrop color ($3F00)
-            //
-            // This is important for games like Bee 52 that set PPUADDR to palette addresses
-            // during rendering-disabled gaps for specific visual effects.
-            // Reference: https://www.nesdev.org/wiki/PPU_palettes#The_background_palette_hack
-            let disabled_bg = if !sprites_enabled {
-                // Both BG and sprites disabled — check PPUADDR for palette hack
-                let v_addr = self.vram_addr.get() & 0x3FFF;
-                if v_addr >= 0x3F00 {
-                    let p = (v_addr - 0x3F00) & 0x1F;
-                    let mut pal_entry = self.palette[palette_mirror_index(p as usize)];
-                    if (self.mask & 0x01) != 0 {
-                        pal_entry &= 0x30;
-                    }
-                    nes_palette_rgb(pal_entry)
-                } else {
-                    universal_bg
-                }
-            } else {
-                // Sprites still enabled, just BG disabled — use standard backdrop
-                universal_bg
-            };
-            let row_start = (y * width) as usize;
-            for px in &mut frame.pixels[row_start..row_start + width as usize] {
-                *px = disabled_bg;
-            }
-        }
-
-        // Sprites affecting this scanline - correct NES sprite priority implementation.
-        //
-        // The NES PPU handles sprite priority in a specific way:
-        // 1. Sprites are drawn front-to-back (OAM 0→63) into a sprite buffer
-        // 2. First opaque pixel at each X coordinate wins (regardless of priority bit)
-        // 3. Priority bit determines whether sprite pixel replaces background in final composition
-        if sprites_enabled {
-            let sprite_size_16 = (self.ctrl & 0x20) != 0;
-            let sprite_pattern_base: usize = if (self.ctrl & 0x08) != 0 {
-                0x1000
-            } else {
-                0x0000
-            };
-
-            // Sprite buffer for this scanline: stores (color, priority, sprite_index) for each pixel.
-            // None = no sprite pixel, Some((rgb, behind_bg, sprite_idx)) = sprite pixel with priority and index.
-            let mut sprite_buffer: [Option<(u32, bool, usize, u8)>; 256] = [None; 256];
-
-            // NES PPU hardware limitation: maximum 8 sprites per scanline.
-            // Track how many sprites are on this scanline to enforce the limit.
-            let mut sprites_on_scanline = 0;
-
-            // Draw sprites front-to-back (OAM 0→63) into sprite buffer.
-            // First opaque pixel at each position wins.
-            // Stop after 8 sprites are found on this scanline (NES hardware limit).
-            for i in 0..64usize {
-                let o = i * 4;
-                let y_pos = self.oam[o] as i16 + 1;
-                let tile = self.oam[o + 1];
-                let attr = self.oam[o + 2];
-                let x_pos = self.oam[o + 3] as i16;
-
-                let pal = (attr & 0x03) as usize;
-                let behind_bg = (attr & 0x20) != 0;
-                let flip_h = (attr & 0x40) != 0;
-                let flip_v = (attr & 0x80) != 0;
-
-                let (tile0, pattern_base, height_px) = if sprite_size_16 {
-                    let table = (tile & 1) as usize;
-                    let base = if table != 0 { 0x1000 } else { 0x0000 };
-                    (tile & 0xFE, base, 16)
-                } else {
-                    (tile, sprite_pattern_base, 8)
-                };
-
-                let row = (y as i16) - y_pos;
-                if row < 0 || row >= height_px {
-                    continue;
-                }
-
-                // This sprite is on the current scanline
-                // NES hardware limit: only 8 sprites can be rendered per scanline
-                // Break immediately after finding the 8th sprite (optimization - skip checking remaining sprites)
-                if sprites_on_scanline >= 8 {
-                    // Sprites beyond the 8th are skipped (sprite overflow flag is set by evaluate_sprites_for_scanline)
-                    break;
-                }
-                sprites_on_scanline += 1;
-
-                let sy = if flip_v { height_px - 1 - row } else { row };
-                let (tile_index, fine_y) = if height_px == 16 {
-                    if sy < 8 {
-                        (tile0, sy as usize)
-                    } else {
-                        (tile0.wrapping_add(1), (sy - 8) as usize)
-                    }
-                } else {
-                    (tile0, sy as usize)
-                };
-
-                let addr = pattern_base + (tile_index as usize) * 16;
-
-                // As for the background: MMC2/MMC4 answer the reads themselves
-                let mut lo = self.chr_fetch_fast(addr + fine_y);
-                let mut hi = self.chr_fetch_fast(addr + fine_y + 8);
-                if let Some(cb) = &mut *self.chr_read_callback.borrow_mut() {
-                    lo = cb((addr + fine_y) as u16).unwrap_or(lo);
-                    hi = cb((addr + fine_y + 8) as u16).unwrap_or(hi);
-                }
-
-                for col in 0..8 {
-                    let sx_bit = if flip_h { col } else { 7 - col };
-                    let x = x_pos + col as i16;
-                    if x < 0 || x >= width as i16 {
-                        continue;
-                    }
-
-                    let lo_bit = (lo >> sx_bit) & 1;
-                    let hi_bit = (hi >> sx_bit) & 1;
-                    let color = (hi_bit << 1) | lo_bit;
-                    if color == 0 {
-                        continue;
-                    }
-
-                    let x_idx = x as usize;
-
-                    // Only write if no sprite pixel has been written yet (first opaque pixel wins)
-                    if sprite_buffer[x_idx].is_none() {
-                        let pal_base = 0x11 + pal * 4;
-                        let mut pal_entry =
-                            self.palette[palette_mirror_index(pal_base + (color as usize) - 1)];
-                        if (self.mask & 0x01) != 0 {
-                            pal_entry &= 0x30;
-                        }
-                        let rgb = nes_palette_rgb(pal_entry);
-                        let pal_addr = (0x10 + pal * 4) as u8 + color;
-                        sprite_buffer[x_idx] = Some((rgb, behind_bg, i, pal_addr));
-                    }
-                }
-            }
-
-            // Composite sprite buffer with background using priority rules and detect sprite 0 hit.
-            // For cycle-accurate sprite 0 hit, we find the first X position where sprite 0
-            // overlaps an opaque background and store it for the tick() function to use.
-            let mut sprite_0_hit_x: Option<u16> = None;
-            for x in 0..width as usize {
-                if let Some((sprite_color, behind_bg, sprite_idx, sprite_pal_addr)) =
-                    sprite_buffer[x]
-                {
-                    // Clip leftmost 8 pixels if PPUMASK bit 2 is clear
-                    let should_render_sprite = show_sprites_left || x >= 8;
-
-                    let idx = (y * width + x as u32) as usize;
-
-                    // Sprite 0 hit detection - find the first X where sprite 0 overlaps opaque background
-                    // We store the position instead of setting the flag immediately for cycle-accurate timing.
-                    // Conditions: sprite 0, no hit found yet, flag not already set, background opaque at this x,
-                    // x < 255 (hit can't occur at rightmost pixel), and not in clipped region.
-                    //
-                    // Left-column suppression (hardware-accurate, configurable):
-                    //   When left_col_suppression is true (default), hits in columns 0-7 are suppressed
-                    //   if either show_bg_left or show_sprites_left is false — matching NESdev wiki.
-                    //   When false, the suppression is skipped (useful for debugging).
-                    let left_col_ok = if self.sprite0_config.left_col_suppression {
-                        show_bg_left && show_sprites_left || x >= 8
-                    } else {
-                        true
-                    };
-                    let is_sprite_0_hit_candidate = sprite_idx == 0
-                        && sprite_0_hit_x.is_none()
-                        && !self.sprite_0_hit.get()
-                        && bg_enabled
-                        && bg_priority[x]
-                        && x < 255
-                        && left_col_ok;
-
-                    // Sprite 0 NO HIT logging disabled - too verbose
-                    // if sprite_idx == 0 && sprite_0_hit_x.is_none() && !is_sprite_0_hit_candidate { ... }
-
-                    if is_sprite_0_hit_candidate {
-                        sprite_0_hit_x = Some(x as u16);
-                        log(LogCategory::PPU, LogLevel::Warn, || {
-                            format!(
-                                "Sprite 0 hit FOUND at scanline {} x={} (will trigger at dot {})",
-                                y,
-                                x,
-                                x + 1
-                            )
-                        });
-                    }
-
-                    // Sprite pixel is opaque.
-                    // Draw it if: clipping allows it AND (front priority OR background is transparent).
-                    if should_render_sprite && (!behind_bg || !bg_priority[x]) {
-                        frame.pixels[idx] = sprite_color;
-                        line_index[x] = sprite_pal_addr;
-                    }
-                }
-            }
-
-            // Store the pending sprite 0 hit position for cycle-accurate triggering in tick()
-            // Only set if we found a hit position AND the flag isn't already set
-            if let Some(hit_x) = sprite_0_hit_x {
-                if !self.sprite_0_hit.get() && self.sprite_0_hit_pending.get().is_none() {
-                    self.sprite_0_hit_pending.set(Some((y as u16, hit_x)));
-                    log(LogCategory::PPU, LogLevel::Info, || {
-                        format!(
-                            "Sprite 0 HIT scheduled at scanline {} x={} (dot {})",
-                            y,
-                            hit_x,
-                            hit_x + 1
-                        )
-                    });
-                }
-            }
-        }
-
-        // NOTE: v register increment now happens in tick() at dot 256 of each visible scanline.
-        // render_scanline() should NOT modify the v register - it only renders based on current state.
-        // This ensures proper cycle-accurate timing and prevents drift issues.
-
-        // Apply color emphasis from PPUMASK bits 5-7 to all pixels on this scanline.
-        // This attenuates the non-emphasized color channels.
-        if (self.mask & 0xE0) != 0 {
-            let row_start = (y * width) as usize;
-            let row_end = row_start + width as usize;
-            for px in &mut frame.pixels[row_start..row_end] {
-                *px = apply_color_emphasis(*px, self.mask);
-            }
-        }
-
-        *self.line_index.borrow_mut() = line_index;
-        self.suppress_a12.set(prev_suppress);
     }
 
-    /// Output pixel `x` of visible scanline `y` at its dot (x + 1), resolving
-    /// the palette index computed by [`render_scanline`](Self::render_scanline)
-    /// with the palette and PPUMASK as they are *now*. This makes mid-scanline
-    /// palette writes and rendering disable/enable (used for HUD splits by
-    /// Bee 52, Battletoads, etc.) appear at the correct horizontal position.
+    #[cfg(test)]
+    fn draw_dot(&self, frame: &mut Frame) {
+        let (line, dot) = (self.scanline.get() as u32, self.dot.get() as u32);
+        self.tick();
+        if line < 240 && (1..=256).contains(&dot) {
+            self.output_pixel(line, dot - 1, frame);
+        }
+    }
+
+    /// What the PPU does at a dot of a line that it draws, or of the one before the first
+    fn draw(&self, scanline: u16, dot: u16) {
+        match dot {
+            1..=256 => {
+                if scanline < 240 {
+                    self.choose_pixel(scanline, dot - 1);
+                }
+                self.fetch_background(scanline, dot);
+                if scanline < 240 {
+                    if dot == 1 {
+                        let search = &mut *self.search.borrow_mut();
+                        search.dot = 64;
+                        if self.is_rendering() {
+                            (search.byte, search.found) = (0xFF, NO_SPRITES);
+                        }
+                    } else if dot == 256 {
+                        self.search_sprites(dot);
+                    }
+                } else if dot == 1 && self.oam_addr.get() >= 8 && self.is_rendering() {
+                    self.first_row.set(self.oam_addr.get() & 0xF8);
+                }
+                if dot == 256 && scanline < 240 && self.is_rendering() {
+                    self.advance_line();
+                }
+            }
+            257..=320 => {
+                if dot == 257 {
+                    self.sprite_line.borrow_mut().fill(0);
+                }
+                if self.is_rendering() {
+                    self.oam_addr.set(0);
+                    self.fetch_sprites(scanline, dot - 257);
+                    // The scroll registers: the column for every line and the row for
+                    // the first one
+                    let from_t = match dot {
+                        257 => 0x041F,
+                        280..=304 if scanline >= 240 => 0x7BE0,
+                        _ => return,
+                    };
+                    let v = self.vram_addr.get() & !from_t;
+                    self.vram_addr.set(v | self.temp_vram_addr.get() & from_t);
+                }
+            }
+            321..=336 => self.fetch_background(scanline, dot),
+            _ => {}
+        }
+    }
+
+    /// Choose between the background and the sprites
+    fn choose_pixel(&self, scanline: u16, x: u16) {
+        // Bits 1 and 2 of PPUMASK show the leftmost 8 pixels.
+        let is_shown = |bit: u8| self.mask & bit != 0 && (x >= 8 || self.mask & bit >> 2 != 0);
+        let mut background = 0;
+        if is_shown(0x08) {
+            let nibble = self.background.get() >> (60 - 4 * self.fine_x.get() as u32);
+            // The first color of each palette is the backdrop.
+            if nibble & 3 != 0 {
+                background = nibble as u8 & 0xF;
+            }
+        }
+        let sprite = self.sprite_line.borrow()[x as usize];
+        self.pixel.set(background);
+        if sprite == 0 || self.mask & 0x10 == 0 {
+            return;
+        }
+        if sprite & SPRITE_0 != 0 && self.mask & 0x08 != 0 && x < 255 {
+            let is_opaque = if self.sprite0_config.left_col_suppression {
+                background != 0 && is_shown(0x10)
+            } else {
+                self.background.get() >> (60 - 4 * self.fine_x.get() as u32) & 3 != 0
+            };
+            if is_opaque && !self.sprite_0_hit.get() && self.sprite_0_hit_pending.get().is_none() {
+                self.sprite_0_hit_pending.set(Some((scanline, x)));
+            }
+        }
+        if is_shown(0x10) && (background == 0 || sprite & BEHIND == 0) {
+            self.pixel.set(sprite & 0x1F);
+        }
+    }
+
+    /// The background is read in groups of eight dots: the number of a tile, its palette
+    /// and its two bit planes. The first two tiles of a line are read at the end of the
+    /// one before it.
+    #[inline]
+    fn fetch_background(&self, scanline: u16, dot: u16) {
+        let mut pixels = self.background.get() << 4;
+        if self.is_rendering() {
+            let v = self.vram_addr.get();
+            let table = (self.ctrl as usize & 0x10) << 8;
+            let address = |tile: u8| table + tile as usize * 16 + (v as usize >> 12 & 7);
+            match dot & 7 {
+                1 => {
+                    self.drive_a12(false);
+                    let tile = self.vram[self.map_nametable_addr(0x2000 | v & 0xFFF)];
+                    self.next_tile.set((tile, 0, 0));
+                }
+                3 => {
+                    self.drive_a12(false);
+                    let place = 0x23C0 | v & 0xC00 | v >> 4 & 0x38 | v >> 2 & 7;
+                    let attributes = self.vram[self.map_nametable_addr(place)];
+                    let shift = v >> 4 & 4 | v & 2;
+                    let (tile, ..) = self.next_tile.get();
+                    self.next_tile.set((tile, attributes >> shift & 3, 0));
+                }
+                5 => {
+                    self.drive_a12(table != 0);
+                    let (tile, palette, _) = self.next_tile.get();
+                    let low = self.pattern(self.background_chr(), address(tile));
+                    self.next_tile.set((tile, palette, low));
+                }
+                7 => {
+                    self.drive_a12(table != 0);
+                    let (tile, palette, low) = self.next_tile.get();
+                    let high = self.pattern(self.background_chr(), address(tile) + 8);
+                    let mut line = (low, high, palette);
+                    if let Some(expansion) = &self.expansion {
+                        let (column, y) = match dot {
+                            321.. if scanline >= 240 => ((dot - 321) / 8, 0),
+                            321.. => ((dot - 321) / 8, scanline + 1),
+                            _ => ((dot - 1) / 8 + 2, scanline),
+                        };
+                        let place = (column as usize, y as usize);
+                        let tile = (0x2000 | v as usize & 0xFFF, tile, v as usize >> 12 & 7);
+                        line = expansion.tile(&self.vram, place, tile).unwrap_or(line);
+                    }
+                    let (low, high, palette) = line;
+                    let palettes = palette as u32 * 0x4444_4444;
+                    self.next_pixels.set(colors(low, high) | palettes);
+                }
+                0 => {
+                    pixels |= self.next_pixels.get() as u64;
+                    // The next column
+                    self.vram_addr.set(if v & 0x1F == 31 {
+                        v & !0x1F ^ 0x400
+                    } else {
+                        v + 1
+                    });
+                }
+                _ => {}
+            }
+        }
+        self.background.set(pixels);
+    }
+
+    /// Look for the first eight sprites of the next line, up to this dot of a line that is
+    /// drawn. Nobody sees how far the search is, so it waits for the end of the line, or
+    /// for a register that has to do with it.
+    ///
+    /// The first 64 dots clear the list, which is done at once in [`Self::draw`]. Then
+    /// each byte takes two dots, one to read it and one to write it: the Y of each sprite,
+    /// and the rest of those that are in the line. With eight of them the search goes on
+    /// for a ninth, but wrongly: it moves on by a byte too with each sprite, so it takes
+    /// other numbers for a Y (<https://www.nesdev.org/wiki/PPU_sprite_evaluation>).
+    fn search_sprites(&self, to: u16) {
+        let search = &mut *self.search.borrow_mut();
+        let from = search.dot;
+        search.dot = to.min(256).max(from);
+        let line = self.scanline.get();
+        if from >= search.dot || line >= 240 || !self.is_rendering() {
+            return;
+        }
+        let first = (from + 2) & !1;
+        if first == 66 {
+            (search.place, search.left) = (0, 0);
+            (search.is_done, search.has_first) = (false, false);
+        }
+        let mut address = self.oam_addr.get();
+        for dot in (first..=search.dot).step_by(2) {
+            address = self.search_step(search, address, line, dot == 66);
+        }
+        self.oam_addr.set(address);
+    }
+
+    /// Read and write one byte. Returns the address of the next one.
+    #[inline]
+    fn search_step(
+        &self,
+        search: &mut SpriteSearch,
+        address: u8,
+        scanline: u16,
+        is_first: bool,
+    ) -> u8 {
+        let is_full = search.place as usize == search.found.len();
+        let byte = self.oam_byte(address);
+        // Nothing can be written when it is full, so it is read instead.
+        search.byte = if is_full { search.found[0] } else { byte };
+        // To the first byte of the next sprite
+        let next = (address & 0xFC).wrapping_add(4);
+        if search.is_done {
+            return next;
+        }
+        if !is_full {
+            search.found[search.place as usize] = byte;
+        }
+        let is_there = self.is_in_line(byte, scanline);
+        if search.left == 0 && is_there {
+            search.left = 4;
+            // The sprite that is looked at first counts as sprite 0.
+            search.has_first |= is_first;
+            if is_full {
+                self.sprite_overflow.set(true);
+            }
+        }
+        let next = if search.left > 0 {
+            search.left -= 1;
+            search.place += !is_full as u8;
+            let next = address.wrapping_add(1);
+            match search.left {
+                // The search is over after the ninth.
+                0 if is_full => {
+                    search.is_done = true;
+                    next & 0xFC
+                }
+                // If the program has moved the address, the copy ends inside a sprite.
+                0 if !is_there => next & 0xFC,
+                _ => next,
+            }
+        } else if is_full {
+            next | address.wrapping_add(1) & 3
+        } else {
+            next
+        };
+        search.is_done |= next < address;
+        next
+    }
+
+    /// Whether a sprite with this Y is in the line, before it is moved down by one
+    fn is_in_line(&self, y: u8, scanline: u16) -> bool {
+        let height = if self.ctrl & 0x20 != 0 { 16 } else { 8 };
+        // Lines have 8 bits here.
+        let row = (scanline as u8).checked_sub(y);
+        row.is_some_and(|row| row < height)
+    }
+
+    fn oam_byte(&self, address: u8) -> u8 {
+        let address = if address < 8 {
+            address | self.first_row.get()
+        } else {
+            address
+        };
+        let value = self.oam[address as usize];
+        // Bits 2-4 of the attributes do not exist.
+        if address & 3 == 2 {
+            value & 0xE3
+        } else {
+            value
+        }
+    }
+
+    /// Read the patterns of the sprites of the next line, eight dots for each. The first
+    /// four dots are used for reads of the nametables that nothing needs.
+    fn fetch_sprites(&self, scanline: u16, dot: u16) {
+        let step = dot & 7;
+        if step & 1 != 0 {
+            return;
+        }
+        if step < 4 {
+            return self.drive_a12(false);
+        }
+        let slot = dot as usize / 8;
+        let search = self.search.borrow();
+        let sprite = [0, 1, 2, 3].map(|byte| search.found[slot * 4 + byte]);
+        let [y, tile, attributes, x] = sprite;
+        let is_tall = self.ctrl & 0x20 != 0;
+        let table = if is_tall {
+            tile as usize & 1
+        } else {
+            self.ctrl as usize >> 3 & 1
+        };
+        self.drive_a12(table != 0);
+        if !self.is_in_line(y, scanline) {
+            return;
+        }
+        let height = if is_tall { 16 } else { 8 };
+        let mut row = scanline.wrapping_sub(y as u16) as usize & (height - 1);
+        if attributes & 0x80 != 0 {
+            row = height - 1 - row;
+        }
+        let tile = if is_tall { tile & 0xFE } else { tile } as usize + row / 8;
+        let address = table << 12 | tile << 4 | row & 7;
+        if step == 4 {
+            return self.sprite_low.set(self.pattern(&self.chr, address));
+        }
+        let mut low = self.sprite_low.get();
+        let mut high = self.pattern(&self.chr, address + 8);
+        if attributes & 0x40 != 0 {
+            (low, high) = (low.reverse_bits(), high.reverse_bits());
+        }
+        let is_first = slot == 0 && search.has_first;
+        let flags = 0x10
+            | (attributes & 3) << 2
+            | if attributes & 0x20 != 0 { BEHIND } else { 0 }
+            | if is_first { SPRITE_0 } else { 0 };
+        let colors = colors(low, high);
+        let mut line = self.sprite_line.borrow_mut();
+        // The first sprite with a color there wins, also when it is behind the background.
+        for (i, place) in line[x as usize..].iter_mut().take(8).enumerate() {
+            let color = (colors >> (28 - 4 * i)) as u8 & 3;
+            if color != 0 && *place == 0 {
+                *place = flags | color;
+            }
+        }
+    }
+
+    /// The next line of the background
+    fn advance_line(&self) {
+        let mut v = self.vram_addr.get();
+        if v & 0x7000 != 0x7000 {
+            self.vram_addr.set(v + 0x1000);
+            return;
+        }
+        v &= !0x7000;
+        // The nametable has 30 rows, but one can start below them, in the palettes.
+        let row = match v >> 5 & 0x1F {
+            29 => {
+                v ^= 0x0800;
+                0
+            }
+            31 => 0,
+            row => row + 1,
+        };
+        self.vram_addr.set(v & !0x03E0 | row << 5);
+    }
+
+    /// Output pixel `x` of visible scanline `y` at its dot (x + 1), with the palette and
+    /// PPUMASK as they are now.
     #[inline]
     pub fn output_pixel(&self, y: u32, x: u32, frame: &mut Frame) {
         if y >= 240 || x >= 256 || frame.width != 256 {
             return;
         }
-        let rendering = (self.mask & 0x18) != 0;
-        let mut entry = if rendering {
-            let i = self.line_index.borrow()[x as usize];
-            self.palette[palette_mirror_index(i as usize)]
+        let v = self.vram_addr.get() & 0x3FFF;
+        let index = if self.is_rendering() {
+            self.pixel.get()
+        } else if v >= 0x3F00 {
+            // Without rendering the palette entry that v points at is shown, else the
+            // backdrop.
+            v as u8 & 0x1F
         } else {
-            // Rendering disabled: backdrop, or the palette entry v points at
-            // (the "background palette hack").
-            let v = self.vram_addr.get() & 0x3FFF;
-            if v >= 0x3F00 {
-                self.palette[palette_mirror_index((v & 0x1F) as usize)]
-            } else {
-                self.palette[palette_mirror_index(0)]
-            }
+            0
         };
+        let mut entry = self.palette[palette_mirror_index(index as usize)];
         if (self.mask & 0x01) != 0 {
             entry &= 0x30;
         }
-        let mut rgb = nes_palette_rgb(entry);
-        if (self.mask & 0xE0) != 0 {
-            rgb = apply_color_emphasis(rgb, self.mask);
-        }
-        frame.pixels[(y * 256 + x) as usize] = rgb;
+        let color = (self.mask as usize & 0xE0) << 1 | entry as usize & 0x3F;
+        frame.pixels[(y * 256 + x) as usize] = self.colors[color];
     }
 
-    /// Execute a single PPU cycle (dot).
+    /// Run the PPU for one dot. Returns whether an NMI is raised.
     ///
-    /// This advances the PPU by one dot and handles all cycle-accurate timing:
-    /// - VBlank flag setting at scanline 241, dot 1
-    /// - NMI generation at scanline 241, dot 1 (if enabled)
-    /// - Sprite overflow/sprite 0 hit clearing at scanline 261 (pre-render), dot 1
-    /// - Odd frame cycle skip at scanline 0, dot 0
-    ///
-    /// Returns true if an NMI should be triggered.
+    /// Lines 0-239 are the picture. In line 241 VBlank begins, and in the last line
+    /// (261, or 311 on PAL) it ends and the first line is prepared
+    /// (<https://www.nesdev.org/wiki/PPU_rendering>).
     #[inline]
     pub fn tick(&self) -> bool {
         let scanline = self.scanline.get();
         let dot = self.dot.get();
+        let is_rendering = self.is_rendering();
+        let history = self.rendering_history.get() << 1 | is_rendering as u8;
+        self.rendering_history.set(history);
+        let is_last_line = scanline == self.pre_render_scanline();
         let mut nmi_triggered = false;
-        let mut ended_frame_number: Option<u64> = None;
-        let pre_render_scanline = self.pre_render_scanline();
 
-        // Handle cycle-accurate events at specific scanline/dot positions
-        // Scanline 241, dot 1: VBlank starts (same for NTSC and PAL)
-        if (scanline, dot) == (241, 1) {
-            // Set VBlank flag (unless suppressed by a PPUSTATUS read one dot earlier)
-            let suppressed = self.suppress_vbl.replace(false);
-            let was_vblank = if suppressed {
-                true
+        if scanline < 240 {
+            self.draw(scanline, dot);
+            self.update_sprite_flags(scanline, dot);
+        } else if is_last_line {
+            if dot == 1 {
+                self.end_vblank();
+            }
+            self.draw(scanline, dot);
+        } else if dot == 1 {
+            match scanline {
+                // Nothing is drawn, so the bus has v again.
+                240 => self.drive_bus_addr(self.vram_addr.get()),
+                241 => nmi_triggered = self.begin_vblank(),
+                _ => {}
+            }
+        }
+        if !self.is_a12_high.get() {
+            let dots = self.a12_low_dots.get();
+            self.a12_low_dots.set(dots.saturating_add(1));
+        }
+        if let Some((v, dots)) = self.next_v.get() {
+            if dots > 1 {
+                self.next_v.set(Some((v, dots - 1)));
             } else {
-                self.vblank.replace(true)
-            };
-
-            // COMPATIBILITY FIX: Clear sprite 0 hit at VBlank start.
-            //
-            // Hardware-accurate behavior is to clear sprite 0 hit on the pre-render scanline
-            // at dot 1 (261/311). This implementation still performs that hardware-timed clear
-            // on the pre-render line; this earlier clear at VBlank start is *in addition* to
-            // that, not a replacement.
-            //
-            // Rationale: some games poll the sprite 0 hit flag during VBlank. If we only clear
-            // on the pre-render scanline, those games can observe a "stale" hit flag from the
-            // previous frame (e.g., Battletoads screen jumping). Clearing at VBlank start
-            // prevents such games from reading stale state while still allowing the pre-render
-            // clear to occur at the hardware-accurate time before the next visible frame.
-            //
-            // Double-clearing here is intentional and safe: the flag is simply guaranteed to be
-            // false throughout VBlank, and it will be cleared again on the pre-render scanline
-            // for correctness with code that assumes the hardware timing.
-            //
-            // NOTE: Configurable via sprite0_config.vblank_early_clear.  Default: true.
-            //       Set to false (hardware-accurate) if a game fails because it polls the
-            //       sprite 0 hit flag during VBlank and expects it to still be set.
-            if self.sprite0_config.vblank_early_clear {
-                self.sprite_0_hit.set(false);
-                self.sprite_0_hit_pending.set(None);
-                self.sprite_0_hit_fired_at.set(None);
-            }
-
-            // If VBlank just started and NMI is enabled, trigger NMI
-            if !was_vblank && self.nmi_enabled() {
-                log(LogCategory::PPU, LogLevel::Trace, || {
-                    "PPU: VBlank started at scanline 241, dot 1, triggering NMI".to_string()
-                });
-                self.nmi_pending.set(true);
-                nmi_triggered = true;
-            }
-        }
-
-        // Pre-render scanline, dot 1: Clear VBlank and sprite flags
-        // NTSC: scanline 261, PAL: scanline 311
-        if scanline == pre_render_scanline && dot == 1 {
-            // Clear VBlank flag
-            self.vblank.set(false);
-            self.nmi_pending.set(false);
-
-            // Clear sprite flags (this is the ONLY place they're cleared on hardware)
-            self.sprite_0_hit.set(false);
-            self.sprite_overflow.set(false);
-            // Also clear pending sprite 0 hit and the fired-at tracker for the new frame
-            self.sprite_0_hit_pending.set(None);
-            self.sprite_0_hit_fired_at.set(None);
-
-            log(LogCategory::PPU, LogLevel::Trace, || {
-                "PPU: Pre-render scanline, dot 1: cleared VBlank and sprite flags".to_string()
-            });
-
-            // Release register lock after first frame
-            if self.first_frame_after_reset.get() {
-                log(LogCategory::PPU, LogLevel::Debug, || {
-                    "PPU: First frame complete, releasing register lock".to_string()
-                });
-                self.first_frame_after_reset.set(false);
-            }
-        }
-
-        // Pre-render scanline, dots 280-304: Copy vertical bits from t to v
-        // In the hardware-accurate / cycle-accurate tick() path, vertical bits are
-        // copied repeatedly during dots 280-304 of the pre-render scanline.
-        // (render_scanline() also copies these bits for compatibility when called without tick().)
-        // Critical for games with vertical scrolling and split-screen effects.
-        // Reference: https://www.nesdev.org/wiki/PPU_scrolling
-        if scanline == pre_render_scanline && dot >= 280 && dot <= 304 {
-            let rendering_enabled = (self.mask & 0x18) != 0;
-            if rendering_enabled {
-                let t = self.temp_vram_addr.get();
-                let v = self.vram_addr.get();
-                // Copy vertical bits from t to v:
-                // Bits 5-9 (coarse Y), bit 11 (nametable Y), bits 12-14 (fine Y)
-                let new_v = (v & !0x7BE0) | (t & 0x7BE0);
-                self.vram_addr.set(new_v);
-            }
-        }
-
-        // Visible and pre-render scanlines, dot 257: Copy horizontal bits from t to v
-        // This happens at the end of each scanline's rendering
-        // Reference: https://www.nesdev.org/wiki/PPU_scrolling
-        if (scanline < 240 || scanline == pre_render_scanline) && dot == 257 {
-            let rendering_enabled = (self.mask & 0x18) != 0;
-            if rendering_enabled {
-                let t = self.temp_vram_addr.get();
-                let v = self.vram_addr.get();
-                // Copy horizontal bits from t to v:
-                // Bits 0-4 (coarse X), bit 10 (nametable X)
-                let new_v = (v & !0x041F) | (t & 0x041F);
-                self.vram_addr.set(new_v);
-            }
-        }
-
-        // Cycle-accurate sprite 0 hit: check if we've reached the pending hit position.
-        // On real hardware, sprite 0 hit is detected during visible scanline rendering
-        // at dot = X_position + 1 (dot 1 = pixel x=0, so hit fires at dot = x + 1).
-        // The hit can only occur during dots 1-256 of visible scanlines (0-239).
-        // Reference: NESdev wiki PPU sprite evaluation, Mesen2 NesPpu.cpp GetPixelColor()
-        if scanline < 240 && dot >= 1 && dot <= 256 {
-            if let Some((hit_scanline, hit_x)) = self.sprite_0_hit_pending.get() {
-                // Check if we're on the right scanline and have reached the hit position.
-                // hit_dot_offset (default 0) lets the user nudge the timing for debugging.
-                let base_trigger = hit_x.saturating_add(1);
-                let trigger_dot = if self.sprite0_config.hit_dot_offset >= 0 {
-                    base_trigger.saturating_add(self.sprite0_config.hit_dot_offset as u16)
-                } else {
-                    base_trigger.saturating_sub((-self.sprite0_config.hit_dot_offset) as u16)
-                };
-                if scanline == hit_scanline && dot >= trigger_dot && !self.sprite_0_hit.get() {
-                    log(LogCategory::PPU, LogLevel::Info, || {
-                        format!(
-                            "Sprite 0 HIT triggered at scanline {} dot {} (x={})",
-                            scanline, dot, hit_x
-                        )
-                    });
-                    self.sprite_0_hit.set(true);
-                    self.sprite_0_hit_pending.set(None);
-                    self.sprite_0_hit_fired_at.set(Some((scanline, dot)));
-                }
-            }
-        }
-
-        // Visible scanlines, dot 256: Increment v register's vertical position
-        // This prepares the address for the next scanline's background fetches.
-        // Reference: https://www.nesdev.org/wiki/PPU_scrolling
-        // Increment happens for all visible scanlines (0-239).
-        // The pre-render scanline properly reinitializes vertical bits from t during dots 280-304.
-        if scanline < 240 && dot == 256 {
-            let rendering_enabled = (self.mask & 0x18) != 0;
-            if rendering_enabled {
-                let mut v = self.vram_addr.get();
-                let fine_y = (v >> 12) & 0x0007;
-
-                if fine_y < 7 {
-                    // Simple case: just increment fine_y
-                    v = (v & !0x7000) | ((fine_y + 1) << 12);
-                } else {
-                    // fine_y was 7, now wraps to 0
-                    v &= !0x7000; // Clear fine_y bits
-
-                    let coarse_y = (v >> 5) & 0x001F;
-                    let new_coarse_y = if coarse_y == 29 {
-                        // Wrap at row 30 (NES quirk: attribute table is at rows 30-31)
-                        v ^= 0x0800; // Toggle nametable Y bit
-                        0
-                    } else if coarse_y == 31 {
-                        // Edge case: if coarse_y is already 31, just wrap to 0 without toggling
-                        0
-                    } else {
-                        coarse_y + 1
-                    };
-                    v = (v & !0x03E0) | (new_coarse_y << 5);
-                }
-
+                self.next_v.set(None);
                 self.vram_addr.set(v);
             }
         }
 
-        // Cycle-accurate sprite evaluation during visible scanlines
-        // Sprite evaluation happens during dots 65-256 of visible scanlines (0-239)
-        // The overflow flag is set when the 9th sprite is found, around dot 192-256
-        // We check at dot 192 which approximates when the 9th sprite would be detected
-        if scanline < 240 && dot == 65 {
-            // Evaluation runs whenever rendering (BG or sprites) is enabled.
-            if (self.mask & 0x18) != 0 {
-                self.sprite_overflow_pending
-                    .set(self.sprite_overflow_dot(scanline as u32));
-            } else {
-                self.sprite_overflow_pending.set(None);
-            }
-        }
-        if let Some(d) = self.sprite_overflow_pending.get() {
-            if scanline < 240 && dot >= d {
-                self.sprite_overflow_pending.set(None);
-                if (self.mask & 0x18) != 0 {
-                    self.sprite_overflow.set(true);
-                }
-            }
-        }
-
-        // Advance to next dot
-        let mut next_dot = dot + 1;
-        let mut next_scanline = scanline;
-
-        // Odd frame cycle skip: on odd frames with rendering enabled,
-        // the pre-render scanline is one dot shorter. Dot 340 is skipped:
-        // the scanline ends at dot 339 and wraps directly to the next scanline.
-        // This is the hardware-accurate position for the skip (at the END of
-        // the pre-render scanline, not the start of the next frame).
-        // Reference: https://www.nesdev.org/wiki/PPU_frame_timing
-        // "For odd frames, the cycle at the end of the scanline is skipped"
-        // NOTE: The PAL PPU (2C07) never performs this skip; every PAL frame is
-        // exactly 312 × 341 dots. This guard is NTSC-only.
-        if scanline == pre_render_scanline
+        // The last line of every other NTSC frame has no dot 340 while rendering is on
+        // (<https://www.nesdev.org/wiki/PPU_frame_timing>). The chips for an RGB monitor
+        // do not need that.
+        let is_line_short = is_last_line
             && dot == 339
+            && self.chip == PictureChip::Console
             && self.odd_frame.get()
             && self.timing_mode == TimingMode::Ntsc
-        {
-            let rendering_enabled = (self.mask & 0x18) != 0;
-            if rendering_enabled {
-                next_dot = 341; // Force end-of-scanline wrap
-                log(LogCategory::PPU, LogLevel::Trace, || {
-                    "PPU: Odd frame cycle skip at (pre-render, 339) → skipping dot 340".to_string()
-                });
-            }
+            && history & 2 != 0;
+        if dot < 340 && !is_line_short {
+            self.dot.set(dot + 1);
+            return nmi_triggered;
         }
-
-        // Handle end of scanline (341 dots per scanline, indexed 0-340)
-        if next_dot >= 341 {
-            next_dot = 0;
-            next_scanline += 1;
-
-            // Handle end of frame (total scanlines varies by timing mode)
-            // NTSC: 262 scanlines (0-239 visible, 240 post-render, 241-260 vblank, 261 pre-render)
-            // PAL: 312 scanlines (0-239 visible, 240 post-render, 241-310 vblank, 311 pre-render)
-            if next_scanline >= self.total_scanlines() {
-                next_scanline = 0;
-                // Toggle odd frame flag
-                self.odd_frame.set(!self.odd_frame.get());
-
-                let frame_number = self.frame_counter.get() + 1;
-                self.frame_counter.set(frame_number);
-                ended_frame_number = Some(frame_number);
-            }
+        self.dot.set(0);
+        if is_last_line {
+            self.scanline.set(0);
+            self.odd_frame.set(!self.odd_frame.get());
+            self.end_frame();
+        } else {
+            self.scanline.set(scanline + 1);
         }
-
-        // NOTE: Odd frame cycle skip is now handled above at (pre-render, 339),
-        // which is the hardware-accurate position. No skip needed at (0,0).
-
-        if let Some(frame_number) = ended_frame_number {
-            if frame_number % 60 == 0 {
-                let v = self.vram_addr.get();
-                let t = self.temp_vram_addr.get();
-                let x = self.fine_x.get();
-                let w = self.addr_latch.get();
-                log(LogCategory::PPU, LogLevel::Info, move || {
-                    format!(
-                        "PPU: Frame {frame_number}: loopy v=${v:04X} t=${t:04X} x={x} w={w} (next {next_scanline},{next_dot})"
-                    )
-                });
-            }
-        }
-
-        self.scanline.set(next_scanline);
-        self.dot.set(next_dot);
-
         nmi_triggered
+    }
+
+    /// Dot 1 of line 241. Returns whether an NMI is raised.
+    fn begin_vblank(&self) -> bool {
+        // PPUSTATUS read one dot earlier keeps the flag from being set.
+        let was_vblank = self.suppress_vbl.replace(false) || self.vblank.replace(true);
+
+        // The console clears the sprite 0 hit in the last line only (see
+        // [`Self::end_vblank`]). Clearing it here too is for games that poll it in VBlank
+        // and would see the one of the frame before (the screen of Battletoads jumps).
+        if self.sprite0_config.vblank_early_clear {
+            self.sprite_0_hit.set(false);
+            self.sprite_0_hit_pending.set(None);
+            self.sprite_0_hit_fired_at.set(None);
+        }
+
+        let has_nmi = !was_vblank && self.nmi_enabled();
+        if has_nmi {
+            log(LogCategory::PPU, LogLevel::Trace, || {
+                "PPU: VBlank started at scanline 241, dot 1, triggering NMI".to_string()
+            });
+            self.nmi_pending.set(true);
+        }
+        has_nmi
+    }
+
+    /// Dot 1 of the last line
+    fn end_vblank(&self) {
+        self.vblank.set(false);
+        self.nmi_pending.set(false);
+        self.sprite_0_hit.set(false);
+        self.sprite_overflow.set(false);
+        self.sprite_0_hit_pending.set(None);
+        self.sprite_0_hit_fired_at.set(None);
+        // The registers can be written from the second frame on.
+        self.first_frame_after_reset.set(false);
+    }
+
+    /// Set the flags for sprite 0 and for too many sprites at their dots.
+    #[inline]
+    fn update_sprite_flags(&self, scanline: u16, dot: u16) {
+        if let Some((line, x)) = self.sprite_0_hit_pending.get() {
+            // Pixel x is output at dot x + 1. The offset (normally 0) is for debugging.
+            let offset = self.sprite0_config.hit_dot_offset as i32;
+            let is_there = dot as i32 >= (x as i32 + 1 + offset).max(0);
+            let is_picture = (1..=256).contains(&dot);
+            if is_picture && line == scanline && is_there && !self.sprite_0_hit.get() {
+                log(LogCategory::PPU, LogLevel::Info, || {
+                    format!("Sprite 0 HIT triggered at scanline {scanline} dot {dot} (x={x})")
+                });
+                self.sprite_0_hit.set(true);
+                self.sprite_0_hit_pending.set(None);
+                self.sprite_0_hit_fired_at.set(Some((scanline, dot)));
+            }
+        }
+    }
+
+    fn end_frame(&self) {
+        let frame_number = self.frame_counter.get() + 1;
+        self.frame_counter.set(frame_number);
+        if frame_number.is_multiple_of(60) {
+            let v = self.vram_addr.get();
+            let t = self.temp_vram_addr.get();
+            let x = self.fine_x.get();
+            let w = self.addr_latch.get();
+            log(LogCategory::PPU, LogLevel::Info, move || {
+                format!("PPU: Frame {frame_number}: loopy v=${v:04X} t=${t:04X} x={x} w={w}")
+            });
+        }
     }
 
     /// Get current scanline (0-261)
@@ -2263,6 +1924,7 @@ impl Ppu {
     /// Check if currently in VBlank region
     /// NTSC: scanlines 241-260
     /// PAL: scanlines 241-310
+    #[cfg(test)]
     pub fn is_in_vblank_region(&self) -> bool {
         let scanline = self.scanline.get();
         let vblank_end = match self.timing_mode {
@@ -2270,11 +1932,6 @@ impl Ppu {
             TimingMode::Pal => 310,
         };
         scanline >= 241 && scanline <= vblank_end
-    }
-
-    /// Check if currently in visible region (scanlines 0-239)
-    pub fn is_in_visible_region(&self) -> bool {
-        self.scanline.get() < 240
     }
 }
 
@@ -3048,14 +2705,17 @@ mod tests {
         ppu.oam[4..8].copy_from_slice(&[48, 0x11, 0xFF, 0x33]);
         ppu.oam[12..16].copy_from_slice(&[50, 0x44, 0x01, 0x66]);
         ppu.oam[252] = 0xF7;
+        // Not drawing: the byte at the address
+        assert_eq!(ppu.read_register(4), 0xF0);
+        ppu.mask = 0x18;
         ppu.scanline.set(50);
+        // Right after a dot
         let at = |ppu: &Ppu, dot: u16| {
-            ppu.dot.set(dot);
+            while ppu.dot.get() <= dot {
+                ppu.tick();
+            }
             ppu.read_register(4)
         };
-        // Not drawing: the byte at the address
-        assert_eq!(at(&ppu, 70), 0xF0);
-        ppu.mask = 0x18;
         assert_eq!(at(&ppu, 30), 0xFF);
         let search = [65, 67, 69, 71, 73, 75, 77, 79].map(|dot| at(&ppu, dot));
         assert_eq!(search, [0xF0, 48, 0x11, 0xE3, 0x33, 0xF0, 50, 0x44]);
@@ -3063,6 +2723,41 @@ mod tests {
         assert_eq!(sprites, [48, 0x11, 0xE3, 0x33, 0x33, 50, 0x66]);
         assert_eq!([273, 274, 281].map(|dot| at(&ppu, dot)), [0xF7, 0xFF, 0xFF]);
         assert_eq!(at(&ppu, 330), 48);
+    }
+
+    #[test]
+    fn sprites_are_searched_from_the_address() {
+        let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
+        ppu.clear_first_frame_lock();
+        ppu.oam.fill(0xF0);
+        ppu.oam[..4].copy_from_slice(&[50, 1, 0, 10]);
+        ppu.oam[32..36].copy_from_slice(&[50, 2, 0, 20]);
+        ppu.mask = 0x18;
+        ppu.scanline.set(50);
+        ppu.oam_addr.set(32);
+        while ppu.dot.get() <= 256 {
+            ppu.tick();
+        }
+        // It counts as sprite 0, and the search does not begin again after the last one.
+        let search = *ppu.search.borrow();
+        assert_eq!(search.found[..5], [50, 2, 0, 20, 0xF0]);
+        assert!(search.has_first && search.is_done);
+
+        // The program can only move the address.
+        ppu.oam_addr.set(8);
+        ppu.write_register(4, 0x55);
+        assert_eq!((ppu.oam[8], ppu.oam_addr.get()), (0xF0, 12));
+
+        // A row is copied to the first one when the picture begins.
+        ppu.scanline.set(261);
+        ppu.dot.set(1);
+        ppu.oam_addr.set(35);
+        ppu.tick();
+        assert_eq!(ppu.oam_byte(1), 2);
+        ppu.scanline.set(241);
+        ppu.oam_addr.set(0);
+        ppu.write_register(4, 7);
+        assert_eq!(ppu.oam[..4], [7, 2, 0, 20]);
     }
 
     #[test]
@@ -4863,6 +4558,7 @@ mod tests {
         // Test that sprite overflow is NOT set when exactly 8 sprites are on scanline
         let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
         ppu.clear_first_frame_lock();
+        ppu.mask = 0x18;
 
         // Place exactly 8 sprites on scanline 100
         for i in 0..8 {
@@ -5264,6 +4960,7 @@ mod tests {
             let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
             ppu.clear_first_frame_lock();
             ppu.mask = 0x18; // Rendering enabled
+            ppu.rendering_history.set(0xFF); // ... for a while
             ppu.odd_frame.set(true);
 
             // Position at pre-render scanline 261, dot 339

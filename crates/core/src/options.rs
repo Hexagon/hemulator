@@ -19,9 +19,12 @@ pub struct MachineOption {
     /// Unique in the system. It is stored in files, so it must not change.
     pub id: &'static str,
     pub label: &'static str,
+    /// Empty if it is a text that the user writes
     pub choices: Vec<Choice>,
-    /// The value of one of the choices
+    /// The value of one of the choices, or the text
     pub value: String,
+    /// An example of the text
+    pub example: &'static str,
     /// Changing it turns the machine off and on.
     pub restarts: bool,
     /// It depends on the game, so the next game starts without it.
@@ -117,10 +120,30 @@ impl MachineOption {
             label,
             choices: choices.into_iter().map(choice).collect(),
             value: value.value(),
+            example: "",
             restarts: false,
             per_game: false,
             defines_machine: false,
         }
+    }
+
+    /// A text that the user writes. The system can store it in another form, but
+    /// must accept that too.
+    pub fn text(id: &'static str, label: &'static str, value: &str, example: &'static str) -> Self {
+        Self {
+            id,
+            label,
+            choices: Vec::new(),
+            value: value.into(),
+            example,
+            restarts: false,
+            per_game: false,
+            defines_machine: false,
+        }
+    }
+
+    pub fn is_text(&self) -> bool {
+        self.choices.is_empty()
     }
 
     /// The other options depend on this one.
@@ -221,6 +244,8 @@ pub enum OptionError {
         id: String,
         value: String,
     },
+    /// A part of a text with cheat codes is none.
+    NotACode(String),
 }
 
 impl fmt::Display for OptionError {
@@ -231,6 +256,7 @@ impl fmt::Display for OptionError {
             Self::DoesNotFit { id, value } => {
                 write!(f, "{id} cannot be {value} in this type of machine")
             }
+            Self::NotACode(code) => write!(f, "\"{code}\" is not a cheat code for this system"),
         }
     }
 }

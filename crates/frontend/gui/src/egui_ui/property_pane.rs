@@ -148,6 +148,7 @@ pub struct PropertyPane {
     pub machine_options: Vec<MachineOption>,
     /// Values picked for options that restart the machine, not yet applied
     machine_choices: BTreeMap<&'static str, String>,
+    machine_drafts: BTreeMap<&'static str, Draft>,
     /// Complete machines to choose from, for the running system
     pub presets: &'static [PcPreset],
     /// The screen of the preset that was picked, not yet applied
@@ -241,6 +242,41 @@ fn render_empty_mount(
     action
 }
 
+/// What the user writes for an option that is a text
+struct Draft {
+    text: String,
+    /// The value of the option, to forget the draft when that changes
+    before: String,
+    is_new: bool,
+}
+
+/// A line to write in. The text is only used when it is done, since a part of it may
+/// not make sense. The draft stays if it is not accepted.
+fn render_text(
+    ui: &mut Ui,
+    option: &MachineOption,
+    drafts: &mut BTreeMap<&'static str, Draft>,
+) -> Option<String> {
+    ui.label(egui::RichText::new(option.label).weak());
+    let draft = drafts.entry(option.id).or_insert_with(|| Draft {
+        text: option.value.clone(),
+        before: option.value.clone(),
+        is_new: false,
+    });
+    if draft.before != option.value {
+        draft.text.clone_from(&option.value);
+        draft.before.clone_from(&option.value);
+    }
+    let line = egui::TextEdit::singleline(&mut draft.text)
+        .id_salt(("machine_option", option.id))
+        .hint_text(option.example)
+        .desired_width(f32::INFINITY);
+    let line = ui.add(line);
+    draft.is_new |= line.changed();
+    let is_done = line.lost_focus() && std::mem::take(&mut draft.is_new);
+    is_done.then(|| draft.text.clone())
+}
+
 /// A check box for a switch, and a list for everything else
 /// `machine` is the model of the machine, which limits the choices.
 fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machine: Option<&str>) {
@@ -285,6 +321,7 @@ impl PropertyPane {
             num_joysticks_detected: 0,
             machine_options: Vec::new(),
             machine_choices: BTreeMap::new(),
+            machine_drafts: BTreeMap::new(),
             presets: &[],
             preset_filter: None,
             has_freeze_button: false,
@@ -504,6 +541,7 @@ impl PropertyPane {
     /// Forget what was picked but not applied, when another system starts.
     pub fn reset_choices(&mut self) {
         self.machine_choices.clear();
+        self.machine_drafts.clear();
         self.preset_filter = None;
     }
 
@@ -602,6 +640,11 @@ impl PropertyPane {
         let mut filter = None;
         let model = self.chosen_model();
         for option in &self.machine_options {
+            if option.is_text() {
+                let text = render_text(ui, option, &mut self.machine_drafts);
+                changed.extend(text.map(|text| (option.id, text)));
+                continue;
+            }
             let picked = self.machine_choices.get(option.id);
             let mut value = picked.unwrap_or(&option.value).clone();
             let before = value.clone();
@@ -908,6 +951,47 @@ mod tests {
         pick(&mut pane, "Unrestricted");
         assert_eq!(chosen(&pane, "machine_type"), "Unrestricted");
         assert!(!pane.machine_choices.contains_key("machine_type"));
+    }
+
+    #[test]
+    fn a_text_is_used_when_it_is_done() {
+        let ctx = egui::Context::default();
+        let mut pane = PropertyPane::new();
+        let text = |value| MachineOption::text("cheats", "Cheat codes", value, "SXIOPO");
+        pane.machine_options = vec![text("")];
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::default(),
+        };
+        let write = |text: &str| egui::Event::Text(text.into());
+        let frame = |pane: &mut PropertyPane, events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| pane.render_machine(ui));
+            output.textures_delta.clear();
+            pane.take_action()
+        };
+        // Tab goes to the first line.
+        let first = [vec![], vec![key(egui::Key::Tab)], vec![write("sxi")]];
+        for events in first.into_iter().chain([vec![], vec![write("opo")]]) {
+            assert_eq!(frame(&mut pane, events), None);
+        }
+        let action = PropertyAction::SetMachineOptions {
+            changes: vec![("cheats", "sxiopo".into())],
+            filter: None,
+        };
+        assert_eq!(frame(&mut pane, vec![key(egui::Key::Enter)]), Some(action));
+        assert_eq!(frame(&mut pane, vec![]), None);
+        // It stays as it is until the machine has it.
+        assert_eq!(pane.machine_drafts["cheats"].text, "sxiopo");
+        pane.machine_options = vec![text("SXIOPO")];
+        assert_eq!(frame(&mut pane, vec![]), None);
+        assert_eq!(pane.machine_drafts["cheats"].text, "SXIOPO");
     }
 
     #[test]

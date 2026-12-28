@@ -71,7 +71,9 @@ fn names_in_projects_are_kept() {
             options.extend(more);
         }
         for option in options {
-            now.insert(format!("default {id} {} {}", option.id, option.value));
+            let line = format!("default {id} {} {}", option.id, option.value);
+            // A text can be empty.
+            now.insert(line.trim_end().into());
             for choice in option.choices {
                 now.insert(format!("option {id} {} {}", option.id, choice.value));
             }
@@ -138,7 +140,7 @@ fn describe(package: &Path, dir: &Path) -> BTreeSet<String> {
         lines.insert(format!("missing {id} {}", relative(file)));
     }
     for (id, value) in machine::values(&opened.sys, c64_input) {
-        lines.insert(format!("option {id} {value}"));
+        lines.insert(format!("option {id} {value}").trim_end().into());
     }
     if let Some(input) = input_override {
         lines.insert(format!("key a {}", input.player1.a));

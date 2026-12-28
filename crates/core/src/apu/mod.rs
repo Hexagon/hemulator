@@ -73,7 +73,7 @@ pub mod ymf262;
 
 pub use audio_chip::AudioChip;
 pub use ay_3_8910::{Ay38910, AyPort, AyVariant};
-pub use dmc::DmcChannel;
+pub use dmc::{DmaRequest, DmcChannel};
 pub use dsp::Dsp;
 pub use envelope::Envelope;
 pub use filters::{DcBlockFilter, LowPassFilter};

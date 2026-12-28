@@ -189,6 +189,7 @@ fn load_game(
     sys.mount_file(&game_point.id, data, path)
         .map_err(|e| e.to_string())?;
     mounts.push((game_point.id.clone(), text(path)));
+    mounts.extend(mount_other_half(&mut sys, data.len(), path));
 
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let mut message = format!("{}: {name} loaded", system.name());
@@ -208,6 +209,25 @@ fn load_game(
         rom_hash: Some(game_hash(system, data, path)),
         message,
     })
+}
+
+/// Some arcade games are in two files of the same size, one for each of the computers in
+/// the machine. Mount the other one if it is next to `path`.
+fn mount_other_half(
+    sys: &mut EmulatorSystem,
+    size: usize,
+    path: &Path,
+) -> Option<(String, String)> {
+    let mut points = sys.mount_points().into_iter();
+    let point = points
+        .find(|p| p.required && p.kind == emu_core::MountKind::Game && !sys.is_mounted(&p.id))?;
+    let files = fs::read_dir(path.parent()?).ok()?.flatten();
+    files
+        .filter(|file| file.metadata().is_ok_and(|m| m.len() == size as u64))
+        .map(|file| file.path())
+        .filter(|file| file != path)
+        .find(|file| fs::read(file).is_ok_and(|data| sys.mount(&point.id, &data).is_ok()))
+        .map(|file| (point.id.clone(), text(&file)))
 }
 
 fn load_pc(

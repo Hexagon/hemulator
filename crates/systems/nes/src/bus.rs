@@ -1,8 +1,12 @@
 use crate::apu::APU;
 use crate::cartridge::Cartridge;
-use crate::mappers::board::Low;
+use crate::cheats::{self, Cheat};
+use crate::input::{self, Controllers, Ports};
+use crate::mappers::board::{ffe, Low};
 use crate::mappers::Mapper;
 use crate::ppu::Ppu;
+use crate::vs::Cabinet;
+use emu_core::apu::DmaRequest;
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use std::borrow::Cow;
@@ -52,27 +56,35 @@ pub struct NesBus {
     /// The cartridge has RAM at $6000-$7FFF. Follows from the cartridge.
     #[serde(skip)]
     has_wram: bool,
-    // Simple controller state: each u8 is 8-button shift register (bit0 first)
-    pub controller_state: [u8; 2],
-    controller_shift: [Cell<u8>; 2],
-    controller_read_count: [Cell<u8>; 2],
-    strobe: Cell<bool>,
+    /// The cartridge has to know about each dot.
+    #[serde(skip)]
+    watches_ppu: bool,
+    /// Not in states of version 0.0.47 and older
+    #[serde(default)]
+    pub ports: Ports,
+    #[serde(skip)]
+    pub cheats: Vec<Cheat>,
+    /// The rest of an arcade machine
+    #[serde(default)]
+    pub cabinet: Option<Cabinet>,
     // CPU cycle counter for mapper timing (e.g., MMC1 consecutive write detection)
     cpu_cycles: Cell<u64>,
     // Open bus value: last value read from the data bus
     // Used when reading from unmapped addresses (e.g., $6000-$7FFF on carts without WRAM)
     // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
     open_bus: Cell<u8>,
-    /// Pending OAM DMA stall cycles.
-    /// On real NES hardware, writing $4014 stalls the CPU for 513 cycles
-    /// (1 wait cycle + 256 read-write pairs) while the DMA controller copies
-    /// 256 bytes from CPU address space to PPU OAM. The PPU and APU continue
-    /// running during this stall. Without accounting for these cycles, the PPU
-    /// falls ~4.5 scanlines behind the CPU every frame.
-    pending_dma_cycles: Cell<u32>,
-    /// Number of CPU bus accesses performed so far in the current instruction.
-    /// Each 6502 bus access takes one CPU cycle, so this is the cycle index of
-    /// the access within the instruction (1-based after increment).
+    /// The CPU has to stop for a copy to the sprite memory, or for the DMC.
+    #[serde(default)]
+    dma: Cell<Dma>,
+    /// Cycles of the current instruction in which the CPU was stopped
+    #[serde(default)]
+    stopped_cycles: Cell<u32>,
+    /// The last of them
+    #[serde(default)]
+    last_stop: Cell<u32>,
+    /// Cycles of the current instruction so far, with those in which the CPU was stopped.
+    /// Each 6502 bus access takes one, so this is the cycle index of the access within the
+    /// instruction (1-based after increment).
     access_index: Cell<u32>,
     /// CPU cycles of APU time already run during the current instruction.
     apu_cycles_done: Cell<u32>,
@@ -96,6 +108,40 @@ pub struct NesBus {
     pub(crate) frame: RefCell<Frame>,
 }
 
+/// What stops the CPU. It happens at the next cycle in which the CPU reads. That read
+/// is done again in each cycle that the DMA does not use itself.
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
+struct Dma {
+    is_requested: bool,
+    /// Bytes to go to the sprite memory. The write to $4014 has already copied them.
+    sprite_bytes: u16,
+    for_dmc: bool,
+    /// The cycles that the DMC waits after the request, before it reads
+    dmc_wait: u8,
+    /// The DMC was switched off just after it stopped the CPU.
+    is_canceled: bool,
+}
+
+impl Dma {
+    /// The DMC asks for a byte, or does not want it any more.
+    fn with(mut self, request: DmaRequest) -> Self {
+        match request {
+            DmaRequest::Start => {
+                self.is_requested = true;
+                self.for_dmc = true;
+                self.dmc_wait = 2;
+            }
+            // The CPU has not stopped yet.
+            DmaRequest::Cancel if self.for_dmc && self.is_requested => {
+                self.for_dmc = false;
+                self.is_requested = self.sprite_bytes > 0;
+            }
+            DmaRequest::Cancel => self.is_canceled = self.for_dmc,
+        }
+        self
+    }
+}
+
 /// PPU dots that elapse inside a CPU cycle before a register access is
 /// sampled. Tuned against blargg's ppu_vbl_nmi tests.
 const ACCESS_PHASE_DOTS: u32 = 2;
@@ -116,13 +162,15 @@ impl NesBus {
             apu_cycles_done: Cell::new(0),
             mapper: None,
             has_wram: false,
-            controller_state: [0; 2],
-            controller_shift: [Cell::new(0), Cell::new(0)],
-            controller_read_count: [Cell::new(0), Cell::new(0)],
-            strobe: Cell::new(false),
+            watches_ppu: false,
+            ports: Ports::default(),
+            cheats: Vec::new(),
+            cabinet: None,
             cpu_cycles: Cell::new(0),
             open_bus: Cell::new(0),
-            pending_dma_cycles: Cell::new(0),
+            dma: Cell::default(),
+            stopped_cycles: Cell::new(0),
+            last_stop: Cell::new(0),
             access_index: Cell::new(0),
             ppu_dots_done: Cell::new(0),
             nmi_prev_line: Cell::new(false),
@@ -140,11 +188,24 @@ impl NesBus {
         // A battery means RAM also on boards that usually have none, such as
         // MMC4 and NROM (Family BASIC).
         let (has_battery, ram_size) = (cart.has_battery, cart.ram_size);
-        let mapper = Mapper::from_cart(cart, &mut self.ppu)?;
+        let mut cart = cart;
+        let trainer = cart.trainer.take();
+        let mut mapper = Mapper::from_cart(cart, &mut self.ppu)?;
         // On UNROM 512 it means that the program can write to its flash memory
         let is_flash = mapper.flash().is_some();
-        self.has_wram = has_battery && !is_flash || mapper.has_wram();
+        self.has_wram = has_battery && !is_flash || mapper.has_wram() || trainer.is_some();
         self.wram = vec![0; ram_size];
+        /// This ends the code that is not for $7000.
+        const JUMP_TO_GAME: [u8; 3] = [0x6C, 0xFC, 0xFF];
+        if let Some(trainer) = trainer {
+            let start = &trainer[..trainer.len().min(0x40)];
+            if start.windows(3).any(|code| code == JUMP_TO_GAME) {
+                mapper.load_copier_code(&trainer);
+            }
+            let place = self.wram.iter_mut().skip(0x1000);
+            place.zip(trainer).for_each(|(place, byte)| *place = byte);
+        }
+        self.watches_ppu = mapper.watches_ppu();
         self.connect_mapper(mapper);
         Ok(())
     }
@@ -207,14 +268,6 @@ impl NesBus {
     fn connect_mapper(&mut self, mapper: Mapper) {
         let rc = Rc::new(RefCell::new(mapper));
 
-        // Wire PPU A12 transitions to the mapper for IRQ clocking (e.g., MMC3).
-        let weak_a12: Weak<RefCell<Mapper>> = Rc::downgrade(&rc);
-        self.ppu.set_a12_callback(Some(Box::new(move |a12_high| {
-            if let Some(m) = weak_a12.upgrade() {
-                m.borrow_mut().notify_a12(a12_high);
-            }
-        })));
-
         // Wire PPU CHR reads to the mapper for latch switching (MMC2/MMC4).
         let weak_chr: Weak<RefCell<Mapper>> = Rc::downgrade(&rc);
         self.ppu.set_chr_read_callback(Some(Box::new(move |addr| {
@@ -262,6 +315,13 @@ impl NesBus {
         mapper.refresh_chr(&mut state.ppu);
         state.connect_mapper(mapper);
         state.has_wram = self.has_wram;
+        state.watches_ppu = self.watches_ppu;
+        state.ports.keep_input(&self.ports);
+        state.cheats.clone_from(&self.cheats);
+        if let Some(current) = &self.cabinet {
+            let cabinet = state.cabinet.get_or_insert_with(|| current.clone());
+            cabinet.keep(current);
+        }
         *self = state;
         Ok(())
     }
@@ -288,7 +348,30 @@ impl NesBus {
             false
         };
         // Combine mapper IRQ, APU frame counter IRQ, and DMC IRQ
-        mapper_irq || self.apu.borrow().irq_pending()
+        mapper_irq
+            || self.apu.borrow().irq_pending()
+            || self.cabinet.as_ref().is_some_and(|c| c.has_interrupt)
+    }
+
+    /// Carry over the line for interrupts between this computer and the second one of an
+    /// arcade machine, and what either has written to the RAM that they share.
+    pub fn connect_computers(&mut self, second: &mut Self) {
+        let (Some(cabinet), Some(other)) = (&mut self.cabinet, &mut second.cabinet) else {
+            return;
+        };
+        cabinet.has_interrupt = !other.line_out;
+        other.has_interrupt = !cabinet.line_out;
+        if let Some((offset, value)) = cabinet.shared_write.take() {
+            second.wram[offset] = value;
+        }
+        if let Some((offset, value)) = other.shared_write.take() {
+            self.wram[offset] = value;
+        }
+    }
+
+    /// Cycles of the CPU since the power went on
+    pub fn cycles(&self) -> u64 {
+        self.cpu_cycles.get()
     }
 
     /// Apply pending CHR updates for MMC2/MMC4 after frame rendering.
@@ -297,6 +380,46 @@ impl NesBus {
         if let Some(m) = &mut self.mapper {
             m.borrow_mut().apply_chr_update(&mut self.ppu);
         }
+    }
+
+    /// The buttons that a player holds
+    pub fn press(&mut self, player: usize, buttons: u8) {
+        let Some(cabinet) = &mut self.cabinet else {
+            self.ports.set_pad(player, buttons);
+            return;
+        };
+        cabinet.press(player, buttons, self.ppu.get_frame_counter());
+        for port in 0..2 {
+            self.ports.set_pad(port, cabinet.buttons(port));
+        }
+    }
+
+    /// Whether the picture shines at a point now
+    fn is_lit(&self, point: [f32; 2]) -> bool {
+        let beam = (
+            self.ppu.get_scanline() as usize,
+            self.ppu.get_dot() as usize,
+        );
+        input::sees_light(&self.frame.borrow(), beam, point)
+    }
+
+    /// A write to $4016
+    fn write_ports(&mut self, val: u8) {
+        if let Some(cabinet) = &self.cabinet {
+            // The light gun of an arcade machine sends what it sees like buttons.
+            if self.ports.kind == Controllers::Zapper {
+                let (is_lit, trigger) = self.ports.light_gun(|point| self.is_lit(point));
+                self.ports.set_pad(0, cabinet.light_gun(is_lit, trigger));
+            }
+            // Another line selects a bank on boards without a mapper chip.
+            if self.mapper_number() == Some(99) {
+                self.write_mapper(0x4016, val);
+            }
+        }
+        if let Some(cabinet) = &mut self.cabinet {
+            cabinet.line_out = val & 2 != 0;
+        }
+        self.ports.write(val);
     }
 
     fn write_mapper(&mut self, addr: u16, val: u8) {
@@ -331,13 +454,6 @@ impl NesBus {
             .unwrap_or(0)
     }
 
-    /// Set controller state (8 buttons) for controller `idx` (0 or 1).
-    pub fn set_controller(&mut self, idx: usize, state: u8) {
-        if idx < 2 {
-            self.controller_state[idx] = state;
-        }
-    }
-
     /// Add CPU cycles to the bus cycle counter (for mapper timing).
     /// The counter wraps on overflow, which is expected and handled correctly
     /// by mappers that check for consecutive writes.
@@ -353,14 +469,14 @@ impl NesBus {
     #[inline]
     pub fn begin_instruction(&self) {
         self.access_index.set(0);
+        self.stopped_cycles.set(0);
         self.ppu_dots_done.set(0);
         self.apu_cycles_done.set(0);
         self.nmi_edge_cycle.set(None);
         self.irq_assert_cycle.set(None);
     }
 
-    /// Advance the PPU by exactly one dot, rendering the scanline at its start
-    /// and synthesizing the MMC3 A12 clock.
+    /// Advance the PPU by exactly one dot, and tell the mapper what it can see of that.
     #[inline]
     fn ppu_dot(&self) {
         let scanline = self.ppu.get_scanline();
@@ -378,17 +494,16 @@ impl NesBus {
             }
             self.nmi_prev_line.set(line);
         }
-        if scanline < 240 && (1..=256).contains(&dot) {
-            self.ppu.output_pixel(
-                scanline as u32,
-                (dot - 1) as u32,
-                &mut self.frame.borrow_mut(),
-            );
-        }
-        if scanline < 240 && dot == 0 {
-            self.ppu
-                .render_scanline(scanline as u32, &mut self.frame.borrow_mut());
-            self.chr_update_pending.set(true);
+        if scanline < 240 {
+            match dot {
+                0 => self.chr_update_pending.set(true),
+                1..=256 => {
+                    let mut frame = self.frame.borrow_mut();
+                    self.ppu
+                        .output_pixel(scanline as u32, dot as u32 - 1, &mut frame);
+                }
+                _ => {}
+            }
         }
         // MMC5 sees that a line begins by the PPU reading the same address of a
         // nametable three times
@@ -402,32 +517,27 @@ impl NesBus {
                 }
             }
         }
-        // MMC3-style A12 clock (M2-filtered rising edges of PPU A12). With
-        // sprites at $1000 and BG at $0000 the edge is the first sprite pattern
-        // fetch (dot 261). With BG at $1000 and sprites at $0000 it is the
-        // next-line BG prefetch (dot 325), plus the first BG fetch of the
-        // pre-render line (dot 5), where A12 has been low since VBlank.
-        let pre_render = self.ppu.pre_render_scanline();
-        if (scanline < 240 || scanline == pre_render) && matches!(dot, 5 | 261 | 325) {
-            let ctrl = self.ppu.ctrl();
-            let spr_hi = (ctrl & 0x20) != 0 || (ctrl & 0x08) != 0;
-            let bg_hi = (ctrl & 0x10) != 0;
-            let edge = match dot {
-                261 => spr_hi && !bg_hi,
-                325 => bg_hi && !spr_hi,
-                _ => bg_hi && !spr_hi && scanline == pre_render,
-            };
-            if edge && (self.ppu.mask() & 0x18) != 0 {
-                if let Some(m) = &self.mapper {
-                    let mut m = m.borrow_mut();
-                    m.notify_a12(false);
-                    m.notify_a12(true);
-                    if m.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
-                        self.irq_assert_cycle.set(Some(done.div_ceil(3)));
-                    }
+        if self.watches_ppu {
+            if let Some(mapper) = &self.mapper {
+                let mut mapper = mapper.borrow_mut();
+                let had_irq = mapper.take_irq_pending();
+                let has_read = dot.is_multiple_of(2) && self.ppu.is_drawing();
+                mapper.dot(has_read, self.ppu.is_a12_high());
+                if !had_irq && mapper.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
+                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
                 }
-                self.a12_edges.set(self.a12_edges.get() + 1);
             }
+        }
+        if self.ppu.take_a12_rise() {
+            if let Some(m) = &self.mapper {
+                let mut m = m.borrow_mut();
+                m.notify_a12(false);
+                m.notify_a12(true);
+                if m.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
+                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                }
+            }
+            self.a12_edges.set(self.a12_edges.get() + 1);
         }
     }
 
@@ -437,12 +547,6 @@ impl NesBus {
         while self.ppu_dots_done.get() < dots {
             self.ppu_dot();
         }
-    }
-
-    /// Run `dots` additional PPU dots (DMA stalls, interrupt sequences).
-    pub fn run_ppu_dots(&self, dots: u32) {
-        let target = self.ppu_dots_done.get() + dots;
-        self.run_ppu_to(target);
     }
 
     /// Take a latched NMI if the CPU would service it after an instruction of
@@ -459,14 +563,6 @@ impl NesBus {
                 true
             }
         }
-    }
-
-    /// Whether CPU cycle `cycle` of the current instruction (1-based) is odd in
-    /// the APU's get/put cycle numbering, which counts every CPU cycle
-    /// including DMA stalls.
-    pub fn cycle_is_odd(&self, cycle: u32) -> bool {
-        let base = self.apu.borrow().cycle_count() - self.apu_cycles_done.get() as u64;
-        (base + cycle as u64) % 2 == 1
     }
 
     /// Take a latched NMI whose edge was detected early enough in a 7-cycle
@@ -502,10 +598,123 @@ impl NesBus {
     /// Read without counting a CPU bus access (instruction pre-decode).
     /// Only used for program/zero-page bytes, which have no read side effects.
     pub fn peek(&self, addr: u16) -> u8 {
-        let idx = self.access_index.get();
-        let v = self.read(addr);
-        self.access_index.set(idx);
-        v
+        self.look_up(addr)
+    }
+
+    /// Where the code begins that a copier runs before the game. The 512 bytes that it
+    /// adds are at $7000, with a jump to code that the game uses later and then this
+    /// start, if there is one. Others are at $5D00 and go on to the game themselves.
+    pub fn copier_start(&self) -> Option<u16> {
+        const JMP: u8 = 0x4C;
+        const RTS: u8 = 0x60;
+        const LDA: u8 = 0xA9;
+        const LDY: u8 = 0xA0;
+        let mapper = self.mapper.as_ref()?;
+        if !mapper.borrow().is_copier() {
+            return None;
+        }
+        let first = mapper.borrow_mut().read_register(ffe::CODE, 0, &self.ppu)?;
+        if first != 0 {
+            return Some(ffe::CODE);
+        }
+        let code = *self.wram.get(0x1003)?;
+        matches!(code, JMP | RTS | LDA | LDY).then_some(0x7003)
+    }
+
+    /// What the reset button does to the rest of the console
+    pub fn press_reset(&mut self) {
+        self.begin_instruction();
+        self.dma.set(Dma::default());
+        self.nmi_latched.set(false);
+        self.ppu.press_reset();
+        if let Some(mapper) = &self.mapper {
+            mapper.borrow_mut().press_reset(&mut self.ppu);
+        }
+        self.apu.borrow_mut().press_reset();
+        if let Some(cabinet) = &mut self.cabinet {
+            cabinet.press_reset();
+        }
+    }
+
+    /// Whether the CPU was stopped at its last read. Some unofficial instructions store
+    /// something else then.
+    pub fn read_was_delayed(&self) -> bool {
+        self.stopped_cycles.get() > 0 && self.last_stop.get() + 1 == self.access_index.get()
+    }
+
+    /// Cycles of the current instruction in which the CPU was stopped
+    pub fn stopped_cycles(&self) -> u32 {
+        self.stopped_cycles.get()
+    }
+
+    /// One cycle in which the CPU is stopped, with a read or without
+    fn stopped_cycle(&self, addr: Option<u16>) -> u8 {
+        let mut dma = self.dma.get();
+        // The wait of the DMC goes on while the sprites are copied.
+        dma.dmc_wait = dma.dmc_wait.saturating_sub(1);
+        self.dma.set(dma);
+        self.stopped_cycles.set(self.stopped_cycles.get() + 1);
+        let value = match addr {
+            Some(addr) => {
+                self.on_access(addr);
+                self.look_up(addr)
+            }
+            None => {
+                self.access_index.set(self.access_index.get() + 1);
+                self.open_bus.get()
+            }
+        };
+        self.run_apu_to(self.access_index.get());
+        self.last_stop.set(self.access_index.get());
+        value
+    }
+
+    /// The CPU reads `addr` next, but first it has to wait for the DMA.
+    fn stop_for_dma(&self, addr: u16) {
+        // The controllers see reads in cycles that follow each other as one read.
+        let is_port = matches!(addr, 0x4016 | 0x4017);
+        let idle = (!is_port).then_some(addr);
+        let mut dma = self.dma.get();
+        dma.is_requested = false;
+        self.dma.set(dma);
+        self.stopped_cycle(if self.dma.get().is_canceled {
+            idle
+        } else {
+            Some(addr)
+        });
+        // The bytes of the sprites are read and then written.
+        let mut has_byte = false;
+        loop {
+            let mut dma = self.dma.get();
+            if std::mem::take(&mut dma.is_canceled) {
+                dma.for_dmc = false;
+                self.dma.set(dma);
+            }
+            if !dma.for_dmc && dma.sprite_bytes == 0 {
+                dma.is_requested = false;
+                self.dma.set(dma);
+                return;
+            }
+            let can_read = self.apu.borrow().cycle_count().is_multiple_of(2);
+            if can_read && dma.for_dmc && dma.dmc_wait == 0 {
+                let from = self.apu.borrow().dmc.fetch_address();
+                let byte = self.stopped_cycle(Some(from));
+                self.apu.borrow_mut().dmc.load_sample_byte(byte);
+                let mut dma = self.dma.get();
+                dma.for_dmc = false;
+                self.dma.set(dma);
+            } else if can_read && dma.sprite_bytes > 0 {
+                has_byte = true;
+                self.stopped_cycle(None);
+            } else if has_byte {
+                has_byte = false;
+                dma.sprite_bytes -= 1;
+                self.dma.set(dma);
+                self.stopped_cycle(None);
+            } else {
+                self.stopped_cycle(idle);
+            }
+        }
     }
 
     /// Run the APU, and the sound of the cartridge with it, until `cycles` CPU
@@ -522,6 +731,9 @@ impl NesBus {
             };
             for c in done + 1..=cycles {
                 let was = apu.irq_pending();
+                if let Some(request) = apu.clock_dmc() {
+                    self.dma.set(self.dma.get().with(request));
+                }
                 apu.clock(&mut cartridge);
                 if !was && apu.irq_pending() && self.irq_assert_cycle.get().is_none() {
                     // The frame IRQ raised by sequencer step c reaches the CPU's
@@ -540,139 +752,26 @@ impl NesBus {
             self.apply_mapper_chr_update();
         }
     }
-
-    /// Consume and return any pending OAM DMA stall cycles.
-    /// Returns 513 if a DMA was triggered this CPU step, 0 otherwise.
-    pub fn take_pending_dma_cycles(&self) -> u32 {
-        let c = self.pending_dma_cycles.get();
-        self.pending_dma_cycles.set(0);
-        c
-    }
 }
 
 impl Bus for NesBus {
     #[inline]
     fn read(&self, addr: u16) -> u8 {
+        self.run_apu_to(self.access_index.get());
+        if self.dma.get().is_requested {
+            self.stop_for_dma(addr);
+        }
         self.on_access(addr);
-        let value = match addr {
-            0x0000..=0x1FFF => {
-                // internal RAM mirrored
-                let a = (addr as usize) & 0x07FF;
-                self.ram[a]
-            }
-            0x2000..=0x3FFF => {
-                // PPU registers mirrored every 8
-                let reg = 0x2000 + (addr - 0x2000) % 8;
-                // Forward reads to the PPU; `read_register` handles buffering/side effects.
-                let value = self.ppu.read_register(reg);
-                // A read of the pattern memory can switch banks of MMC2/MMC4
-                if reg == 0x2007 {
-                    self.chr_update_pending.set(true);
-                }
-                value
-            }
-            0x4000..=0x4017 => {
-                // 0x4016: controller 1, 0x4017: controller 2, 0x4015: APU status
-                match addr {
-                    0x4015 => {
-                        // APU status register
-                        self.apu.borrow().read_register(addr)
-                    }
-                    0x4016 => {
-                        // When strobed, return current button A state (bit 0).
-                        // When not strobed, shift out latched controller bits.
-                        // Controller ports affect only bits 4-0; bits 7-5 are open bus
-                        let open_bus_bits = self.open_bus.get() & 0xE0;
-                        let controller_bits = if self.strobe.get() {
-                            self.controller_state[0] & 1
-                        } else {
-                            let count = self.controller_read_count[0].get();
-                            self.controller_read_count[0].set(count.saturating_add(1));
-
-                            // After 8 reads, return 1 (standard controller behavior)
-                            if count >= 8 {
-                                1
-                            } else {
-                                let cur = self.controller_shift[0].get();
-                                let v = cur & 1;
-                                self.controller_shift[0].set(cur >> 1);
-                                v
-                            }
-                        };
-                        open_bus_bits | (controller_bits & 0x1F)
-                    }
-                    0x4017 => {
-                        // Controller ports affect only bits 4-0; bits 7-5 are open bus
-                        let open_bus_bits = self.open_bus.get() & 0xE0;
-                        let controller_bits = if self.strobe.get() {
-                            self.controller_state[1] & 1
-                        } else {
-                            let count = self.controller_read_count[1].get();
-                            self.controller_read_count[1].set(count.saturating_add(1));
-
-                            // After 8 reads, return 1 (standard controller behavior)
-                            if count >= 8 {
-                                1
-                            } else {
-                                let cur = self.controller_shift[1].get();
-                                let v = cur & 1;
-                                self.controller_shift[1].set(cur >> 1);
-                                v
-                            }
-                        };
-                        open_bus_bits | (controller_bits & 0x1F)
-                    }
-                    // $4000-$4014, $4018-$401F are open bus
-                    _ => self.open_bus.get(),
-                }
-            }
-            0x4018..=0x5FFF => {
-                // Registers of the cartridge, or open bus
-                let mapper = self.mapper.as_ref();
-                mapper
-                    .and_then(|mapper| mapper.borrow_mut().read_register(addr, &self.ppu))
-                    .unwrap_or(self.open_bus.get())
-            }
-            0x6000..=0x7FFF => {
-                // Only return WRAM data if the cartridge has WRAM
-                // Otherwise return open bus (last value read from data bus)
-                // This is critical for games like Battletoads that rely on open bus behavior
-                // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
-                let mapped = self.mapper.as_ref().map(|m| m.borrow().low(addr));
-                match mapped.unwrap_or(Low::Ram(0)) {
-                    Low::Rom(value) => value,
-                    Low::Bits { value, mask } => self.open_bus.get() & !mask | value & mask,
-                    Low::Ram(bank) | Low::ReadOnlyRam(bank) if self.has_wram => {
-                        self.wram[self.wram_index(bank, addr)]
-                    }
-                    // Open bus: return last value read from data bus
-                    _ => self.open_bus.get(),
-                }
-            }
-            0x8000..=0xFFFF => self
-                .mapper
-                .as_ref()
-                .map(|m| {
-                    let mapper = m.borrow();
-                    match mapper.ram_in_program(addr) {
-                        Some(Low::Ram(bank) | Low::ReadOnlyRam(bank)) => {
-                            self.wram[self.wram_index(bank, addr)]
-                        }
-                        _ => mapper.read_prg(addr),
-                    }
-                })
-                .unwrap_or(self.open_bus.get()),
-        };
-
-        // Update open bus with the value just read
-        // This is used for subsequent open bus reads
-        self.open_bus.set(value);
-        value
+        self.look_up(addr)
     }
 
     #[inline]
     fn write(&mut self, addr: u16, val: u8) {
         self.on_access(addr);
+        if addr >= 0x4020 || addr == 0x4016 {
+            // The mapper can change what the PPU sees in the middle of a line.
+            self.run_ppu_to((self.access_index.get() - 1) * 3 + ACCESS_PHASE_DOTS);
+        }
         match addr {
             0x0000..=0x1FFF => {
                 let a = (addr as usize) & 0x07FF;
@@ -699,16 +798,16 @@ impl Bus for NesBus {
                 // while also mutably borrowing `ppu`.
                 let base = (val as u16) << 8;
                 let mut buf = [0u8; 256];
-                let saved_index = self.access_index.get();
                 for i in 0..256u16 {
-                    buf[i as usize] = self.read(base.wrapping_add(i));
+                    buf[i as usize] = self.look_up(base.wrapping_add(i));
                 }
-                self.access_index.set(saved_index);
                 self.ppu.dma_oam_from_slice(&buf);
-                // Signal 513 CPU stall cycles for the main loop to tick PPU/APU.
-                // Real hardware: 1 wait cycle + 256 alternating read/write = 513 cycles.
-                // (514 if starting on an odd CPU cycle; we use 513 as a good approximation)
-                self.pending_dma_cycles.set(513);
+                // The CPU stops for that: one cycle, one more to begin with a cycle for
+                // reads, and two for each byte.
+                let mut dma = self.dma.get();
+                dma.sprite_bytes = 256;
+                dma.is_requested = true;
+                self.dma.set(dma);
             }
             0x4000..=0x4017 => {
                 // APU registers and controller strobe
@@ -719,18 +818,8 @@ impl Bus for NesBus {
                     self.apu.borrow_mut().write_register(addr, val);
                 }
 
-                // Controller strobe (0x4016): when bit0 is 1, latch current state; when 0, begin shifting.
                 if addr == 0x4016 {
-                    let st = (val & 1) != 0;
-                    self.strobe.set(st);
-                    if st {
-                        self.controller_shift[0].set(self.controller_state[0]);
-                        self.controller_shift[1].set(self.controller_state[1]);
-                    } else {
-                        // Reset read counters when strobe goes low
-                        self.controller_read_count[0].set(0);
-                        self.controller_read_count[1].set(0);
-                    }
+                    self.write_ports(val);
                 }
             }
             0x6000..=0x7FFF => {
@@ -739,6 +828,14 @@ impl Bus for NesBus {
                 let bank = match mapped {
                     None => 0,
                     Some(Low::Ram(bank)) => bank,
+                    Some(Low::RamAt(offset)) => {
+                        let offset = offset as usize % self.wram.len();
+                        self.wram[offset] = val;
+                        if let Some(cabinet) = &mut self.cabinet {
+                            cabinet.shared_write = Some((offset, val));
+                        }
+                        return;
+                    }
                     // Something else is in its place
                     Some(_) => return,
                 };
@@ -762,5 +859,124 @@ impl Bus for NesBus {
             }
             _ => {}
         }
+    }
+}
+
+impl NesBus {
+    /// What the CPU gets from an address, without a cycle
+    fn look_up(&self, addr: u16) -> u8 {
+        let value = self.look_up_without_cheats(addr);
+        if self.cheats.is_empty() {
+            return value;
+        }
+        let value = cheats::apply(&self.cheats, addr, value);
+        self.open_bus.set(value);
+        value
+    }
+
+    #[inline]
+    fn look_up_without_cheats(&self, addr: u16) -> u8 {
+        let value = match addr {
+            0x0000..=0x1FFF => {
+                // internal RAM mirrored
+                let a = (addr as usize) & 0x07FF;
+                self.ram[a]
+            }
+            0x2000..=0x3FFF => {
+                // PPU registers mirrored every 8
+                let reg = 0x2000 + (addr - 0x2000) % 8;
+                // Forward reads to the PPU; `read_register` handles buffering/side effects.
+                let value = self.ppu.read_register(reg);
+                // A read of the pattern memory can switch banks of MMC2/MMC4
+                if reg == 0x2007 {
+                    self.chr_update_pending.set(true);
+                }
+                value
+            }
+            0x4000..=0x4017 => {
+                // 0x4016: controller 1, 0x4017: controller 2, 0x4015: APU status
+                match addr {
+                    0x4015 => {
+                        // APU status register
+                        self.apu.borrow().read_register(addr)
+                    }
+                    0x4016 | 0x4017 => {
+                        // The ports have only the lines 0 to 4
+                        let port = addr as usize & 1;
+                        let lines = self.ports.read(port, |point| self.is_lit(point));
+                        match &self.cabinet {
+                            Some(cabinet) => {
+                                cabinet.read_port(port, lines, self.ppu.get_frame_counter())
+                            }
+                            None => self.open_bus.get() & 0xE0 | lines,
+                        }
+                    }
+                    // $4000-$4014, $4018-$401F are open bus
+                    _ => self.open_bus.get(),
+                }
+            }
+            0x4018..=0x5FFF => {
+                // Registers of the cartridge, or open bus
+                let mapper = self.mapper.as_ref();
+                let cabinet = self.cabinet.as_ref();
+                cabinet
+                    .and_then(|cabinet| cabinet.read_protection(addr))
+                    .or_else(|| {
+                        mapper?
+                            .borrow_mut()
+                            .read_register(addr, self.open_bus.get(), &self.ppu)
+                    })
+                    .unwrap_or(self.open_bus.get())
+            }
+            0x6000..=0x7FFF => {
+                // Only return WRAM data if the cartridge has WRAM
+                // Otherwise return open bus (last value read from data bus)
+                // This is critical for games like Battletoads that rely on open bus behavior
+                // Reference: https://www.nesdev.org/wiki/Open_bus_behavior
+                let mapped = self.mapper.as_ref().map(|m| {
+                    let mapper = m.borrow();
+                    (mapper.low(addr), mapper.ram_mask())
+                });
+                let (low, ram_mask) = mapped.unwrap_or((Low::Ram(0), 0));
+                match low {
+                    Low::Rom(value) => value,
+                    Low::Bits { value, mask } => self.open_bus.get() & !mask | value & mask,
+                    Low::Ram(bank) | Low::ReadOnlyRam(bank) if self.has_wram => {
+                        self.wram[self.wram_index(bank, addr)] ^ ram_mask
+                    }
+                    Low::RamAt(offset) if self.has_wram => {
+                        self.wram[offset as usize % self.wram.len()]
+                    }
+                    // Open bus: return last value read from data bus
+                    _ => self.open_bus.get(),
+                }
+            }
+            0x8000..=0xFFFF => self
+                .mapper
+                .as_ref()
+                .map(|m| {
+                    let mapper = m.borrow();
+                    match mapper.ram_in_program(addr) {
+                        Some(Low::Ram(bank) | Low::ReadOnlyRam(bank)) => {
+                            self.wram[self.wram_index(bank, addr)]
+                        }
+                        _ => mapper.read_prg(addr),
+                    }
+                })
+                .unwrap_or(self.open_bus.get()),
+        };
+
+        if addr >= 0xFF80 {
+            if let Some(mapper) = &self.mapper {
+                if mapper.borrow_mut().notice_read(addr, value) {
+                    self.chr_update_pending.set(true);
+                }
+            }
+        }
+
+        // Update open bus with the value just read
+        // This is used for subsequent open bus reads
+        self.open_bus.set(value);
+        value
     }
 }

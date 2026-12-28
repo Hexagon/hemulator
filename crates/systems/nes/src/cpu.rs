@@ -55,6 +55,11 @@ impl Memory6502 for NesMemory {
 
     const DUMMY_READS: bool = true;
     const DUMMY_WRITES: bool = true;
+    const CYCLE_EXACT: bool = true;
+
+    fn read_was_delayed(&self) -> bool {
+        self.bus().is_some_and(|bus| bus.read_was_delayed())
+    }
 
     fn peek(&self, addr: u16) -> u8 {
         match self {
@@ -80,6 +85,13 @@ impl NesCpu {
 
     pub fn reset(&mut self) {
         self.cpu.reset();
+        self.run_copier_code();
+    }
+
+    /// The reset button, see [`Cpu6502::press_reset`]
+    pub fn press_reset(&mut self) {
+        self.cpu.press_reset();
+        self.run_copier_code();
     }
 
     /// Set the NES bus (PPU, APU, mappers, etc.)
@@ -163,6 +175,19 @@ impl NesCpu {
     // Mutable accessors (used by NES system for initialization)
     pub fn set_pc(&mut self, pc: u16) {
         self.cpu.pc = pc;
+    }
+
+    /// Run the code of a copier before the game (see [`crate::bus::NesBus::copier_start`]).
+    pub fn run_copier_code(&mut self) {
+        let Some(start) = self.bus().and_then(|bus| bus.copier_start()) else {
+            return;
+        };
+        let [low, high] = self.cpu.pc.wrapping_sub(1).to_le_bytes();
+        for byte in [high, low] {
+            self.cpu.memory.write(0x100 | self.cpu.sp as u16, byte);
+            self.cpu.sp = self.cpu.sp.wrapping_sub(1);
+        }
+        self.cpu.pc = start;
     }
 }
 

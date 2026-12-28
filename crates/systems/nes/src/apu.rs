@@ -38,8 +38,8 @@
 //! takes them. See `docs/src/references/nes-apu.md`.
 
 use emu_core::apu::{
-    DcBlockFilter, DmcChannel, Envelope, LowPassFilter, NoiseChannel, PulseChannel, Sampler,
-    TimingMode, TriangleChannel, LENGTH_TABLE, SAMPLE_HZ,
+    DcBlockFilter, DmaRequest, DmcChannel, Envelope, LowPassFilter, NoiseChannel, PulseChannel,
+    Sampler, TimingMode, TriangleChannel, LENGTH_TABLE, SAMPLE_HZ,
 };
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::options::OptionValue;
@@ -200,6 +200,20 @@ pub struct APU {
     mix_key: u32,
     #[serde(skip)]
     mix_level: f32,
+    #[serde(skip)]
+    late: LateWrites,
+}
+
+/// What the program has written about the length of a sound in this cycle. If the length
+/// counters are clocked in the same cycle, that comes first. For each of the pulses, the
+/// triangle and the noise.
+#[derive(Debug, Default)]
+struct LateWrites {
+    is_any: bool,
+    /// Whether the counter was halted before the write
+    halts: [Option<bool>; 4],
+    /// The new length and that before the write
+    lengths: [Option<(u8, u8)>; 4],
 }
 
 /// The analog filters of a console between the mixer and the audio output
@@ -275,6 +289,9 @@ impl OutputFilters {
     }
 }
 
+/// The frame counter runs for this many cycles before the first instruction.
+const CYCLES_BEFORE_START: u32 = 6;
+
 impl APU {
     pub fn new() -> Self {
         Self::new_with_timing(TimingMode::Ntsc)
@@ -293,22 +310,32 @@ impl APU {
             dmc: DmcChannel::new(),
             envelope_noise: Envelope::new(),
             timing,
-            frame_counter_cycles: 0,
+            frame_counter_cycles: CYCLES_BEFORE_START,
             frame_counter_mode: false,
             fc_reset_delay: None,
             apu_cycles: 0,
-            irq_inhibit: true, // Default is inhibited
+            irq_inhibit: false,
             irq_pending: Cell::new(false),
             sampler: Sampler::default(),
             filters: OutputFilters::default(),
             sample_cycles: 0,
             mix_key: 0,
             mix_level: 0.0,
+            late: LateWrites::default(),
         };
         // The triangle is at 15 from power-on
         let silence = apu.level();
         apu.sampler.settle(silence);
         apu
+    }
+
+    /// The reset button silences the channels, and does the last write to $4017 again.
+    pub fn press_reset(&mut self) {
+        self.write_register(0x4015, 0);
+        self.irq_pending.set(false);
+        self.irq_inhibit = false;
+        self.fc_reset_delay = None;
+        self.frame_counter_cycles = CYCLES_BEFORE_START;
     }
 
     pub fn output_filter(&self) -> OutputFilter {
@@ -347,6 +374,7 @@ impl APU {
             0x4000 => {
                 // DDLC VVVV: duty, loop/length counter halt, constant volume, volume/envelope
                 self.pulse1.duty = (val >> 6) & 3;
+                self.note_halt(0, self.pulse1.length_counter_halt);
                 self.pulse1.length_counter_halt = (val & 0x20) != 0;
                 self.pulse1.constant_volume = (val & 0x10) != 0;
                 self.pulse1.envelope = val & 15;
@@ -389,15 +417,15 @@ impl APU {
                 // Note: enabled flag is only controlled by $4015, not by writes to $4003
                 // Length counter index in upper 5 bits
                 // Only reload length counter if channel is enabled
-                let len_index = (val >> 3) & 0x1F;
                 if self.pulse1.enabled {
-                    self.pulse1.length_counter = LENGTH_TABLE[len_index as usize];
+                    self.load_length(0, self.pulse1.length_counter, val);
                 }
             }
 
             // Pulse 2 registers
             0x4004 => {
                 self.pulse2.duty = (val >> 6) & 3;
+                self.note_halt(1, self.pulse2.length_counter_halt);
                 self.pulse2.length_counter_halt = (val & 0x20) != 0;
                 self.pulse2.constant_volume = (val & 0x10) != 0;
                 self.pulse2.envelope = val & 15;
@@ -433,15 +461,15 @@ impl APU {
                 self.envelope2.restart();
                 // Note: enabled flag is only controlled by $4015, not by writes to $4007
                 // Only reload length counter if channel is enabled
-                let len_index = (val >> 3) & 0x1F;
                 if self.pulse2.enabled {
-                    self.pulse2.length_counter = LENGTH_TABLE[len_index as usize];
+                    self.load_length(1, self.pulse2.length_counter, val);
                 }
             }
 
             // Triangle registers
             0x4008 => {
                 // Control flag (bit 7) and linear counter reload value (bits 6-0)
+                self.note_halt(2, self.triangle.control_flag);
                 self.triangle.control_flag = (val & 0x80) != 0;
                 self.triangle.linear_counter_reload = val & 0x7F;
             }
@@ -463,15 +491,15 @@ impl APU {
                 self.triangle.linear_counter_reload_flag = true;
                 // Length counter index in upper 5 bits
                 // Only reload length counter if channel is enabled
-                let len_index = (val >> 3) & 0x1F;
                 if self.triangle.enabled {
-                    self.triangle.length_counter = LENGTH_TABLE[len_index as usize];
+                    self.load_length(2, self.triangle.length_counter, val);
                 }
             }
 
             // Noise registers
             0x400C => {
                 // Envelope settings (same format as pulse channels)
+                self.note_halt(3, self.noise.length_counter_halt);
                 self.noise.length_counter_halt = (val & 0x20) != 0;
                 self.noise.constant_volume = (val & 0x10) != 0;
                 self.noise.envelope = val & 0x0F;
@@ -491,9 +519,8 @@ impl APU {
             0x400F => {
                 // Length counter index
                 // Only reload length counter if channel is enabled
-                let len_index = (val >> 3) & 0x1F;
                 if self.noise.enabled {
-                    self.noise.length_counter = LENGTH_TABLE[len_index as usize];
+                    self.load_length(3, self.noise.length_counter, val);
                 }
                 // Restart envelope on note trigger
                 self.envelope_noise.restart();
@@ -555,11 +582,13 @@ impl APU {
 
                 // DMC enable at bit 4
                 let dmc_enable = (val & 0x10) != 0;
+                // `apu_cycles` does not have the cycle of the write itself.
+                let is_even = self.apu_cycles % 2 == 1;
                 if dmc_enable {
                     // Restarts the sample only if the previous one finished.
-                    self.dmc.start_sample();
+                    self.dmc.start_sample(is_even);
                 } else {
-                    self.dmc.stop();
+                    self.dmc.stop(is_even);
                 }
 
                 log(LogCategory::APU, LogLevel::Debug, || {
@@ -683,6 +712,9 @@ impl APU {
     /// during a number of CPU cycles, on the scale of the mixer.
     pub fn clock(&mut self, cartridge: &mut impl FnMut(u32) -> f64) {
         self.clock_frame_sequencer();
+        if self.late.is_any {
+            self.finish_late_writes();
+        }
 
         let level = self.level();
         self.sampler.add(level, 1);
@@ -853,19 +885,51 @@ impl APU {
         self.triangle.clock_linear_counter();
     }
 
+    fn length_counters(&mut self) -> [&mut u8; 4] {
+        [
+            &mut self.pulse1.length_counter,
+            &mut self.pulse2.length_counter,
+            &mut self.triangle.length_counter,
+            &mut self.noise.length_counter,
+        ]
+    }
+
+    fn note_halt(&mut self, channel: usize, before: bool) {
+        self.late.halts[channel] = Some(before);
+        self.late.is_any = true;
+    }
+
+    fn load_length(&mut self, channel: usize, before: u8, value: u8) {
+        let length = LENGTH_TABLE[value as usize >> 3];
+        self.late.lengths[channel] = Some((length, before));
+        self.late.is_any = true;
+    }
+
+    /// The writes of this cycle apply now. A counter that was just clocked keeps its
+    /// value instead of the new length.
+    fn finish_late_writes(&mut self) {
+        let late = std::mem::take(&mut self.late);
+        for (counter, length) in self.length_counters().into_iter().zip(late.lengths) {
+            match length {
+                Some((new, before)) if *counter == before => *counter = new,
+                _ => {}
+            }
+        }
+    }
+
     /// Half frame: length counters and sweep units.
     fn clock_half_frame(&mut self) {
-        if self.pulse1.length_counter > 0 && !self.pulse1.length_counter_halt {
-            self.pulse1.length_counter -= 1;
-        }
-        if self.pulse2.length_counter > 0 && !self.pulse2.length_counter_halt {
-            self.pulse2.length_counter -= 1;
-        }
-        if self.triangle.length_counter > 0 && !self.triangle.control_flag {
-            self.triangle.length_counter -= 1;
-        }
-        if self.noise.length_counter > 0 && !self.noise.length_counter_halt {
-            self.noise.length_counter -= 1;
+        let halts = [
+            self.pulse1.length_counter_halt,
+            self.pulse2.length_counter_halt,
+            self.triangle.control_flag,
+            self.noise.length_counter_halt,
+        ];
+        let before = self.late.halts;
+        for (i, counter) in self.length_counters().into_iter().enumerate() {
+            if !before[i].unwrap_or(halts[i]) {
+                *counter = counter.saturating_sub(1);
+            }
         }
         if let Some(period) = self.sweep1.clock(self.pulse1.timer_reload) {
             self.pulse1.timer_reload = period;
@@ -875,17 +939,9 @@ impl APU {
         }
     }
 
-    /// Clock the DMC channel.
-    /// Returns the address to read from if the DMC needs a sample byte.
-    /// The caller should read from this address and call load_dmc_sample().
-    pub fn clock_dmc(&mut self) -> Option<u16> {
+    /// Clock the DMC channel. It can ask for a byte from memory.
+    pub fn clock_dmc(&mut self) -> Option<DmaRequest> {
         self.dmc.clock()
-    }
-
-    /// Load a sample byte into the DMC channel.
-    /// This should be called after clock_dmc() returns Some(address).
-    pub fn load_dmc_sample(&mut self, byte: u8) {
-        self.dmc.load_sample_byte(byte);
     }
 
     /// Check if DMC has an IRQ pending.
@@ -1142,6 +1198,7 @@ mod tests {
         // Pulse 1: write to $4003 with channel enabled
         // Binary 0b00001000 = bits 7-3 = 00001 = index 1, which gives LENGTH_TABLE[1] = 254
         apu.write_register(0x4003, 0b00001000);
+        apu.clock_irq(1);
         assert_eq!(
             apu.pulse1.length_counter, 254,
             "Pulse 1 length counter should be loaded when enabled"
@@ -1150,6 +1207,7 @@ mod tests {
         // Pulse 2: write to $4007 with channel enabled
         // Binary 0b00010000 = bits 7-3 = 00010 = index 2, which gives LENGTH_TABLE[2] = 20
         apu.write_register(0x4007, 0b00010000);
+        apu.clock_irq(1);
         assert_eq!(
             apu.pulse2.length_counter, 20,
             "Pulse 2 length counter should be loaded when enabled"
@@ -1158,6 +1216,7 @@ mod tests {
         // Triangle: write to $400B with channel enabled
         // Binary 0b00000000 = bits 7-3 = 00000 = index 0, which gives LENGTH_TABLE[0] = 10
         apu.write_register(0x400B, 0b00000000);
+        apu.clock_irq(1);
         assert_eq!(
             apu.triangle.length_counter, 10,
             "Triangle length counter should be loaded when enabled"
@@ -1166,10 +1225,41 @@ mod tests {
         // Noise: write to $400F with channel enabled
         // Binary 0b00011000 = bits 7-3 = 00011 = index 3, which gives LENGTH_TABLE[3] = 2
         apu.write_register(0x400F, 0b00011000);
+        apu.clock_irq(1);
         assert_eq!(
             apu.noise.length_counter, 2,
             "Noise length counter should be loaded when enabled"
         );
+    }
+
+    /// See `readme.txt` of blargg's "blargg_apu_2005.07.30".
+    #[test]
+    fn writes_to_a_length_come_after_the_clock_in_the_same_cycle() {
+        const HALT: u8 = 0x20;
+        const LONG: u8 = 0x08;
+        // The length of pulse 1 after the first half frame, with a write 1 cycle before
+        // it or in the same cycle
+        let run = |length: Option<u8>, control: u8, cycle: u32, write: (u16, u8)| {
+            let mut apu = APU::new();
+            apu.write_register(0x4015, 1);
+            apu.write_register(0x4000, control);
+            if let Some(length) = length {
+                apu.write_register(0x4003, length);
+            }
+            apu.write_register(0x4017, 0);
+            apu.clock_irq(4 + cycle - 1);
+            apu.write_register(write.0, write.1);
+            apu.clock_irq(3);
+            apu.pulse1.length_counter
+        };
+        const CLOCK: u32 = 14913;
+        for (cycle, length) in [(CLOCK - 1, 10), (CLOCK, 9)] {
+            assert_eq!(run(Some(0), 0, cycle, (0x4000, HALT)), length);
+            assert_eq!(run(Some(0), HALT, cycle, (0x4000, 0)), 19 - length);
+        }
+        assert_eq!(run(Some(0), 0, CLOCK - 1, (0x4003, LONG)), 253);
+        assert_eq!(run(Some(0), 0, CLOCK, (0x4003, LONG)), 9);
+        assert_eq!(run(None, 0, CLOCK, (0x4003, LONG)), 254);
     }
 
     #[test]
@@ -1182,6 +1272,7 @@ mod tests {
         // Write length counter while disabled - should not load
         // Binary 0b11111000 = bits 7-3 = 11111 = index 31, which gives LENGTH_TABLE[31] = 30
         apu.write_register(0x4003, 0b11111000);
+        apu.clock_irq(1);
         assert_eq!(apu.pulse1.length_counter, 0);
 
         // Enable the channel
@@ -1190,6 +1281,7 @@ mod tests {
         // Write length counter while enabled - should load
         // Binary 0b11111000 = bits 7-3 = 11111 = index 31, which gives LENGTH_TABLE[31] = 30
         apu.write_register(0x4003, 0b11111000);
+        apu.clock_irq(1);
         assert_eq!(apu.pulse1.length_counter, 30);
 
         // Disable again
@@ -1198,6 +1290,7 @@ mod tests {
         // Write length counter while disabled again - should not load
         // Binary 0b00001000 = bits 7-3 = 00001 = index 1, which gives LENGTH_TABLE[1] = 254
         apu.write_register(0x4003, 0b00001000);
+        apu.clock_irq(1);
         assert_eq!(
             apu.pulse1.length_counter, 0,
             "Disabling clears the length counter and writes while disabled don't load it"
@@ -1378,10 +1471,11 @@ mod tests {
         // Clock DMC until it requests a memory read
         let mut read_requested = false;
         for _ in 0..1000 {
-            if let Some(addr) = apu.clock_dmc() {
+            if apu.clock_dmc() == Some(DmaRequest::Start) {
+                let addr = apu.dmc.fetch_address();
                 read_requested = true;
                 // Simulate memory read: load a byte with pattern 0b10101010
-                apu.load_dmc_sample(0b10101010);
+                apu.dmc.load_sample_byte(0b10101010);
                 assert_eq!(addr, 0xC000, "First read should be from sample address");
                 break;
             }
@@ -1401,8 +1495,8 @@ mod tests {
 
         // Clock DMC and process the sample
         for _ in 0..2000 {
-            if let Some(_addr) = apu.clock_dmc() {
-                apu.load_dmc_sample(0xFF);
+            if apu.clock_dmc() == Some(DmaRequest::Start) {
+                apu.dmc.load_sample_byte(0xFF);
             }
         }
 

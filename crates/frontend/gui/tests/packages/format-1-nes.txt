@@ -6,4 +6,6 @@ key a Q
 mount Cartridge game.nes
 mount SaveRam game.sav
 option audio_filter Off
+option cheats
+option controllers Automatic
 system nes

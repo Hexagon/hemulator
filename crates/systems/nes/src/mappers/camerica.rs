@@ -17,7 +17,7 @@ use emu_core::apu::TimingMode;
 /// - PPU $0000-$1FFF: 8KB CHR-RAM
 ///
 /// Register ($8000-$FFFF, write):
-/// - Bits 0-3: Select 16KB PRG bank (any address $8000-$FFFF)
+/// - Bits 0-3: Select 16KB PRG bank (except for $9000-$9FFF on the board of Fire Hawk)
 /// - Bit 4: Mirroring control (only for writes to $9000-$9FFF)
 ///   - 0 = One-screen lower
 ///   - 1 = One-screen upper
@@ -32,6 +32,9 @@ pub struct Camerica {
     #[serde(skip)]
     pub(super) prg_rom: Vec<u8>,
     bank_select: u8,
+    /// The program has written to $9000.
+    #[serde(default)]
+    has_mirroring: bool,
 }
 
 impl Camerica {
@@ -53,6 +56,7 @@ impl Camerica {
         Self {
             prg_rom: cart.prg_rom,
             bank_select: 0,
+            has_mirroring: false,
         }
     }
 
@@ -74,32 +78,19 @@ impl Camerica {
     }
 
     pub fn write_prg(&mut self, addr: u16, val: u8, ppu: &mut Ppu, _cpu_cycles: u64) {
-        if (0x8000..=0xFFFF).contains(&addr) {
-            // Select 16KB bank for $8000-$BFFF
-            // Only lower 4 bits are used for bank selection
-            self.bank_select = val & 0x0F;
-
-            // Mapper-controlled mirroring via bit 4:
-            // - Bit 4 = 0: One-screen lower
-            // - Bit 4 = 1: One-screen upper
-            //
-            // IMPORTANT: Mirroring control only applies to writes to $9000-$9FFF!
-            // This is crucial for compatibility:
-            // - Fire Hawk writes to $9000 to control mirroring
-            // - Micro Machines writes to $8000 for bank switching only
-            //
-            // FCEUX and other accurate emulators only apply mirroring control for
-            // writes to $9000-$9FFF to avoid breaking Micro Machines and similar games.
-            //
-            // Reference: https://www.nesdev.org/wiki/INES_Mapper_071
-            if (0x9000..=0x9FFF).contains(&addr) {
-                let mirroring = if (val & 0x10) != 0 {
+        match addr {
+            0x9000..=0x9FFF if addr == 0x9000 || self.has_mirroring => {
+                // Only the board of Fire Hawk has this. It is not a bank as well.
+                // Reference: https://www.nesdev.org/wiki/INES_Mapper_071
+                self.has_mirroring = true;
+                ppu.set_mirroring(if val & 0x10 != 0 {
                     Mirroring::SingleScreenUpper
                 } else {
                     Mirroring::SingleScreenLower
-                };
-                ppu.set_mirroring(mirroring);
+                });
             }
+            0x8000..=0xFFFF => self.bank_select = val & 0x0F,
+            _ => {}
         }
     }
 
@@ -210,6 +201,8 @@ mod tests {
         // Write to $9000 with bit 4 = 0: should change to single-screen lower
         camerica.write_prg(0x9000, 0x03, &mut ppu, 0);
         assert_eq!(ppu.get_mirroring(), Mirroring::SingleScreenLower);
+        // It does not select bank 1: Fire Hawk stopped after its logo.
+        assert_eq!(camerica.bank_select, 0);
 
         // Write to $8FFF: should NOT change mirroring (outside $9000-$9FFF range)
         camerica.write_prg(0x8FFF, 0x10, &mut ppu, 0);

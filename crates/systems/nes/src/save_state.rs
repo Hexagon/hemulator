@@ -34,6 +34,9 @@ struct State {
     bus: Value,
     mapper: Value,
     chr_ram: Option<Blob<u8>>,
+    /// The second computer of an arcade machine
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    second: Option<Value>,
 }
 
 pub fn save(nes: &NesSystem) -> Result<Value, Error> {
@@ -53,6 +56,7 @@ pub fn save(nes: &NesSystem) -> Result<Value, Error> {
         bus: serde_json::to_value(bus)?,
         mapper: bus.save_mapper()?,
         chr_ram: bus.ppu.chr_is_ram().then(|| Blob(bus.ppu.chr.clone())),
+        second: nes.second.as_deref().map(save).transpose()?,
     })
 }
 
@@ -72,11 +76,23 @@ pub fn load(nes: &mut NesSystem, state: &Value) -> Result<(), Error> {
     let state = State::deserialize(state)?;
     let bus = NesBus::deserialize(state.bus)?;
     let mapper = Mapper::deserialize(state.mapper)?;
-    nes.cpu
+    if nes.second.is_some() != state.second.is_some() {
+        return Err(Error::custom("the state has another number of computers"));
+    }
+    let before = nes.second.as_deref().map(save).transpose()?;
+    if let (Some(second), Some(state)) = (&mut nes.second, &state.second) {
+        load(second, state)?;
+    }
+    let first = nes
+        .cpu
         .bus_mut()
-        .ok_or_else(|| Error::custom("no cartridge is loaded"))?
-        .restore(bus, mapper, state.chr_ram.map(|chr| chr.0))
-        .map_err(Error::custom)?;
+        .ok_or_else(|| Error::custom("no cartridge is loaded"))?;
+    if let Err(error) = first.restore(bus, mapper, state.chr_ram.map(|chr| chr.0)) {
+        if let (Some(second), Some(before)) = (&mut nes.second, &before) {
+            load(second, before)?;
+        }
+        return Err(Error::custom(error));
+    }
     nes.cpu.restore(state.cpu, state.cpu_cycles);
     nes.total_cycles = state.total_cycles;
     nes.frame_index = state.frame_index;
@@ -183,14 +199,22 @@ mod tests {
 
     #[test]
     fn every_mapper_continues_exactly() {
-        let mappers = (0..=255).filter(|&mapper| crate::mappers::name(mapper as u16) != "Unknown");
-        for mapper in mappers {
-            for chr_banks in [0, 4] {
-                let rom = mapper_rom(mapper, 8, chr_banks);
-                check(&rom, 6, 6)
-                    .unwrap_or_else(|e| panic!("mapper {mapper}, CHR {chr_banks}: {e}"));
+        // In four threads, as it takes long
+        std::thread::scope(|scope| {
+            for start in 0..4 {
+                scope.spawn(move || {
+                    let is_known = |mapper: &u8| crate::mappers::name(*mapper as u16) != "Unknown";
+                    for mapper in (start..=255).step_by(4).filter(is_known) {
+                        for chr_banks in [0, 4] {
+                            let rom = mapper_rom(mapper, 8, chr_banks);
+                            check(&rom, 6, 6).unwrap_or_else(|e| {
+                                panic!("mapper {mapper}, CHR {chr_banks}: {e}")
+                            });
+                        }
+                    }
+                });
             }
-        }
+        });
     }
 
     /// States hold no ROM, and only fit the kind of cartridge they are from.

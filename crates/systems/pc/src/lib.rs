@@ -1383,6 +1383,7 @@ impl System for PcSystem {
                     choice(NEW_ADDRESS.into(), "Make a new address".into()),
                 ],
                 value: address,
+                example: "",
                 restarts: true,
                 per_game: true,
                 defines_machine: false,
