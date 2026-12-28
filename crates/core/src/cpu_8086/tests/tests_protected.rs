@@ -632,6 +632,27 @@ fn cr4_tsd_keeps_rdtsc_in_ring0() {
     }
 }
 
+#[test]
+fn system_instructions_are_only_for_ring0() {
+    for code in [
+        &[0x0F, 0x08][..],               // INVD
+        &[0x0F, 0x09],                   // WBINVD
+        &[0x0F, 0x30],                   // WRMSR
+        &[0x0F, 0x32],                   // RDMSR
+        &[0x0F, 0x01, 0x3E, 0x00, 0x00], // INVLPG [0]
+    ] {
+        let mut cpu = boot_pm(CpuModel::IntelPentium);
+        set_idt(&mut cpu, 13, 0x0600, 0x86);
+        cpu.memory.load(HANDLERS + 0x600, &[0xF4]);
+        enter_ring3(&mut cpu, code);
+        cpu.cx = 0x174;
+        cpu.ax = 0x1234;
+        run(&mut cpu, 1);
+        assert_eq!((cpu.ip, cpu.cpl()), (0x0600, 0), "{code:02X?}");
+        assert!(cpu.msrs.is_empty());
+    }
+}
+
 /// The table of the 80286 LOADALL at 800h, with code at 9000h, data above 1 MB and
 /// all other fields different from each other
 fn loadall_table(msw: u16) -> [u8; 0x66] {
