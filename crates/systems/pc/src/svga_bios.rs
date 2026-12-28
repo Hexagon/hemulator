@@ -291,6 +291,9 @@ fn extension_ops(extensions: &Extensions) -> Vec<IoOp> {
         index(0x3C4, 0x06, 0x12), // unlock
         index(0x3C4, 0x07, extensions.mode),
         index(0x3C4, 0x12, 0), // no cursor
+        // Scratch register where the BIOS leaves the memory size for drivers:
+        // 4 is 4 MB. Without it, Windows XP sees 256 KB and offers 16 colors.
+        index(0x3C4, 0x15, 4),
         index(0x3D4, 0x1A, extensions.blanking),
         index(0x3D4, 0x1B, extensions.crtc),
         index(0x3D4, 0x1D, 0),
