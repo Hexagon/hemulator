@@ -740,7 +740,10 @@ pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
         // From a plain VGA mode, as the chip only adds registers
         let svga = SvgaMode::from_number(mode);
         let base = svga.map_or(mode, |svga| svga.base_mode());
-        let mut ops = mode_port_ops(Model::Vga, base)?;
+        // Without the extended writes first, so that the mask of the VGA for
+        // four planes leaves the upper bits. A driver may have them on.
+        let mut ops = vec![IoOp::Out16(0x3CE, 0x000B)];
+        ops.extend(mode_port_ops(Model::Vga, base)?);
         ops.extend(match svga {
             Some(svga) => svga.port_ops(),
             None => svga_bios::vga_mode_ops(crtc_port(mode)),
@@ -849,6 +852,9 @@ mod tests {
                 set_mode(&mut direct, 0x12, false);
                 if model == Model::Gd5446 {
                     set_mode(&mut direct, 0x69, false);
+                    // As the driver of Windows XP leaves it
+                    direct.io_write(0x3CE, 0x0B);
+                    direct.io_write(0x3CF, 0x24);
                 }
                 let mut replayed = direct.clone();
                 set_mode(&mut direct, mode, false);

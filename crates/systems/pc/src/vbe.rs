@@ -410,6 +410,16 @@ mod tests {
         cpu.cpu.ax
     }
 
+    #[test]
+    fn drivers_find_the_memory_size_in_the_chip() {
+        let mut cpu = machine();
+        for mode in [0x03, 0x12, 0x5F] {
+            call(&mut cpu, [mode, 0, 0, 0]);
+            cpu.cpu.memory.io_write(0x3C4, 0x15);
+            assert_eq!(cpu.cpu.memory.io_read(0x3C5) & 0x0F, 4, "mode {mode:02X}h");
+        }
+    }
+
     fn word(cpu: &PcCpu, address: u32) -> u16 {
         u16::from_le_bytes([cpu.mem_read(address), cpu.mem_read(address + 1)])
     }
