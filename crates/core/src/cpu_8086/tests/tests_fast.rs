@@ -1186,6 +1186,68 @@ fn native_code_shifts_as_step() {
     assert!(r[1] == 0 && r[6] != 0 && r[7] != 0, "{r:x?}");
 }
 
+/// Native code keeps registers and flags in registers of the host. When a
+/// jump leaves the code segment, the block is left before the jump, and
+/// what it did so far has to be in the CPU for `step`, which raises the
+/// fault.
+#[test]
+fn native_code_gives_its_registers_back_before_a_fault() {
+    crate::cpu_8086::fast::compile_every_block();
+    // A code segment of 20000h bytes
+    let small = |cpu: &mut Cpu| {
+        for (i, byte) in [0xFF, 0xFF, 0, 0, 0, 0x9B, 0x41, 0].iter().enumerate() {
+            cpu.memory.write(0x518 + i as u32, *byte);
+        }
+        cpu.protected_mode_mut().gdtr.limit = 0x1F;
+        let d = cpu.read_descriptor(0x18).unwrap();
+        cpu.cs = 0x18;
+        cpu.seg_cache[1] = d.to_cache(0x18);
+    };
+    let ways: [&[u8]; 4] = [
+        // jmp ecx
+        &[0xFF, 0xE1],
+        // jmp $ + 0x20005
+        &[0xE9, 0, 0, 2, 0],
+        // call ecx
+        &[0xFF, 0xD1],
+        // push ecx / ret
+        &[0x51, 0xC3],
+    ];
+    for way in ways {
+        // nop / mov eax, 5 / mov ecx, 0x30000 / add ebx, 7 / sub edx, 1 /
+        // then the jump
+        let mut code = vec![
+            0x90, 0xB8, 5, 0, 0, 0, 0xB9, 0, 0, 3, 0, 0x83, 0xC3, 7, 0x83, 0xEA, 1,
+        ];
+        code.extend(way);
+        let cpu = both(&code, 0x10000, small);
+        assert!(cpu.shutdown, "{way:02X?}");
+        assert_eq!((cpu.ax, cpu.bx, cpu.dx), (5, 7, u32::MAX), "{way:02X?}");
+    }
+}
+
+/// A block that goes around keeps its registers and flags in registers of
+/// the host between the rounds. Here it reaches new pages of memory all the
+/// time, which the handlers take the first time, with the registers and
+/// flags in the CPU. CF goes from one round to the next, and is used right
+/// after a handler has set it.
+#[test]
+fn a_loop_over_new_pages_is_step() {
+    // nop / mov ecx, 120 / mov esi, 0x20000 / mov edi, 0x40002 /
+    // mov ebx, 0x1234567 / next: adc ebx, eax / add eax, [edi - 0x3FC] /
+    // add eax, [esi] / adc ebx, eax / mov [edi], ebx /
+    // inc byte [edi + 0x1001] / lea esi, [esi + 0x404] /
+    // lea edi, [edi + 0x3FC] / dec ecx / jnz next / mov edx, [0x4EF32] / hlt
+    let code: &[u8] = &[
+        0x90, 0xB9, 0x78, 0, 0, 0, 0xBE, 0, 0, 2, 0, 0xBF, 2, 0, 4, 0, 0xBB, 0x67, 0x45, 0x23, 1,
+        0x11, 0xC3, 3, 0x87, 4, 0xFC, 0xFF, 0xFF, 3, 6, 0x11, 0xC3, 0x89, 0x1F, 0xFE, 0x87, 1,
+        0x10, 0, 0, 0x8D, 0xB6, 4, 4, 0, 0, 0x8D, 0xBF, 0xFC, 3, 0, 0, 0x49, 0x75, 0xDD, 0x8B,
+        0x15, 0x12, 0xEF, 4, 0, 0xF4,
+    ];
+    let r = same_runs(code);
+    assert!(r[0] != 0 && r[1] == 0 && r[2] != 0 && r[3] != 0, "{r:x?}");
+}
+
 /// A data segment at 20800h with offsets 0 to FFFh, in DS
 fn small_segment(cpu: &mut Cpu, kind: u8) {
     for (i, byte) in [0xFF, 0x0F, 0, 8, 2, kind, 0x40, 0].iter().enumerate() {
