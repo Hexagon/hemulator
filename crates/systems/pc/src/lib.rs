@@ -78,7 +78,7 @@ pub use emu_core::floppy::{
 };
 pub use emu_core::mda::Phosphor; // Color of a monochrome monitor
 pub use keyboard::*;
-pub use machine::MachineType;
+pub use machine::{ClockSpeed, MachineType};
 pub use network::{NetworkCardType, NetworkType};
 
 /// The value of the option `network_address` that makes a new address
@@ -119,6 +119,8 @@ pub struct PcSystem {
     custom_bios: Option<Vec<u8>>,
     /// What is plugged into the game port
     joysticks: [Option<Joystick>; 2],
+    /// Another clock than the usual one of the processor
+    clock: Option<ClockSpeed>,
 }
 
 /// Waiting for the PC to stop writing before its files are saved in the folder
@@ -170,6 +172,13 @@ impl OptionValue for MemorySize {
         let kb = value.parse().ok()?;
         (64..=262_144).contains(&kb).then_some(Self(kb))
     }
+}
+
+/// The machines with a processor of this kind have a socket for a coprocessor. The
+/// XT also has one, but `emu_core::x87` is not an 8087: that reports errors in
+/// another way.
+fn takes_coprocessor(cpu: CpuModel) -> bool {
+    cpu.supports_80286_instructions() && !cpu.has_fpu()
 }
 
 impl Default for PcSystem {
@@ -274,6 +283,7 @@ impl PcSystem {
             folder_wait: FolderWait::default(),
             custom_bios: None,
             joysticks: [None; 2],
+            clock: None,
         }
     }
 
@@ -282,10 +292,17 @@ impl PcSystem {
         self.cpu.model()
     }
 
-    /// Get the CPU clock speed in MHz based on CPU model
-    /// Returns the historical clock speed for each processor
+    /// Clock of the processor in MHz: the one that was chosen, or else the
+    /// usual one of the model
     pub fn cpu_speed_mhz(&self) -> f64 {
-        Self::cpu_speed_for_model(self.cpu.model())
+        let usual = || Self::cpu_speed_for_model(self.cpu.model());
+        self.clock.map_or_else(usual, ClockSpeed::mhz)
+    }
+
+    /// Whether there is a coprocessor in the socket beside the processor. Those
+    /// with a floating point unit of their own have none.
+    fn has_coprocessor(&self) -> bool {
+        self.cpu.cpu.has_fpu() && !self.cpu_model().has_fpu()
     }
 
     /// Get the CPU clock speed in MHz for a given CPU model (static method)
@@ -344,6 +361,10 @@ impl PcSystem {
         next.set_mouse_type(self.mouse_type());
         next.set_phosphor(self.phosphor());
         next.set_network(self.cpu.bus().network().clone());
+        next.clock = self.clock;
+        if self.has_coprocessor() && takes_coprocessor(cpu_model) {
+            next.cpu.cpu.set_fpu_fitted(true);
+        }
         self.cpu.bus_mut().move_media_to(next.cpu.bus_mut());
         if let Some(bios) = self.custom_bios.take() {
             next.cpu.bus_mut().load_external_bios(&bios);
@@ -1285,6 +1306,10 @@ impl System for PcSystem {
                 .limited(MachineType::fits_cpu)
                 .restarts()
                 .per_game(),
+            // Without a restart, like the turbo button of a real PC
+            MachineOption::new("cpu_speed", "CPU speed", self.clock)
+                .limited(MachineType::fits_clock)
+                .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
                 .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
                 .restarts()
@@ -1316,6 +1341,13 @@ impl System for PcSystem {
                 .restarts()
                 .per_game(),
         ];
+        if takes_coprocessor(self.cpu_model()) {
+            let fitted = self.has_coprocessor();
+            let option = MachineOption::new("coprocessor", "Math coprocessor", fitted);
+            let speed = options.iter().position(|option| option.id == "cpu_speed");
+            let place = speed.map_or(0, |i| i + 1);
+            options.insert(place, option.restarts().per_game());
+        }
         // Parts that are not offered any more stay where they are.
         let machine = self.machine_type().value();
         for option in &mut options {
@@ -1404,6 +1436,8 @@ impl System for PcSystem {
         let mut mouse = self.mouse_type();
         let mut internet = self.internet();
         let mut priority = self.boot_priority();
+        let mut clock = self.clock;
+        let mut coprocessor = self.has_coprocessor();
         match id {
             "machine_type" => {
                 machine = parse(id, value)?;
@@ -1420,8 +1454,14 @@ impl System for PcSystem {
                 sound = parse(id, fitting("sound_card"))?;
                 network.card = parse(id, fitting("network_card"))?;
                 mouse = parse(id, fitting("mouse"))?;
+                clock = parse(id, fitting("cpu_speed"))?;
             }
             "cpu_model" => cpu_model = parse(id, value)?,
+            "cpu_speed" => clock = parse(id, value)?,
+            // Nothing to do for a processor that has no socket for it
+            "coprocessor" => {
+                coprocessor = parse::<bool>(id, value)? && takes_coprocessor(cpu_model);
+            }
             "memory_kb" => memory = parse(id, value)?,
             "video_mode" => video = parse(id, value)?,
             "monitor_color" => {
@@ -1476,7 +1516,8 @@ impl System for PcSystem {
             && machine.keeps_accelerator(accelerator)
             && machine.fits_sound_card(sound)
             && machine.fits_network_card(network.card)
-            && machine.fits_mouse(mouse))
+            && machine.fits_mouse(mouse)
+            && machine.fits_clock(clock))
         {
             return Err(OptionError::DoesNotFit {
                 id: id.into(),
@@ -1484,6 +1525,7 @@ impl System for PcSystem {
             });
         }
         self.set_internet(internet);
+        self.clock = clock;
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
             || machine != self.machine_type()
@@ -1494,7 +1536,11 @@ impl System for PcSystem {
             || network.address != self.network_address()
             || mouse != self.mouse_type()
             || priority != self.boot_priority()
+            || coprocessor != self.has_coprocessor()
         {
+            if takes_coprocessor(self.cpu_model()) {
+                self.cpu.cpu.set_fpu_fitted(coprocessor);
+            }
             self.set_boot_priority(priority);
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
@@ -4130,6 +4176,7 @@ mod freedos_regression {
             [
                 "Unrestricted",
                 "Intel80486",
+                "Automatic",
                 "16384",
                 "VGA",
                 "Voodoo2",

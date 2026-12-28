@@ -66,6 +66,56 @@ impl OptionValue for MachineType {
     }
 }
 
+/// Clock of the processor in hundredths of a MHz
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockSpeed(u32);
+
+impl ClockSpeed {
+    /// Speeds that processors were sold with
+    const ALL: [Self; 22] = [
+        Self(477),
+        Self(600),
+        Self(800),
+        Self(1000),
+        Self(1200),
+        Self(1600),
+        Self(2000),
+        Self(2500),
+        Self(3300),
+        Self(4000),
+        Self(5000),
+        Self(6000),
+        Self(6600),
+        Self(7500),
+        Self(9000),
+        Self(10_000),
+        Self(12_000),
+        Self(13_300),
+        Self(15_000),
+        Self(16_600),
+        Self(20_000),
+        Self(23_300),
+    ];
+
+    pub fn mhz(self) -> f64 {
+        self.0 as f64 / 100.0
+    }
+}
+
+impl OptionValue for ClockSpeed {
+    fn choices() -> Vec<Self> {
+        Self::ALL.into()
+    }
+
+    fn label(self) -> String {
+        format!("{} MHz", self.mhz())
+    }
+
+    fn value(self) -> String {
+        self.mhz().to_string()
+    }
+}
+
 /// What is on the motherboard, and what its BIOS knows
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hardware {
@@ -243,6 +293,20 @@ impl MachineType {
                 Self::At => cpu == CpuModel::Intel80386,
                 _ => false,
             }
+    }
+
+    /// Clocks that the processors for the motherboard had. `None` is the usual one of the
+    /// processor.
+    pub fn fits_clock(self, clock: Option<ClockSpeed>) -> bool {
+        let Some(clock) = clock else { return true };
+        match self {
+            Self::Unrestricted => true,
+            Self::Xt => (4.0..=10.0).contains(&clock.mhz()),
+            Self::At => (6.0..=20.0).contains(&clock.mhz()),
+            Self::Isa386 => (16.0..=40.0).contains(&clock.mhz()),
+            Self::Intel420 | Self::Pci486 => (16.0..=133.0).contains(&clock.mhz()),
+            Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => clock.mhz() >= 60.0,
+        }
     }
 
     pub fn fits_memory(self, kb: u32) -> bool {

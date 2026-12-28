@@ -125,8 +125,9 @@ mod tests {
                 assert_eq!(option.unwrap().value, value, "{}: {id}", preset.name);
             }
             // Only the boot order is not a part of the preset.
-            let hardware = options.iter().filter(|option| option.restarts);
-            assert_eq!(hardware.count(), preset.machine.len() + 1);
+            let mut hardware = options.iter().filter(|option| option.restarts);
+            let in_preset = |id| preset.machine.iter().any(|(other, _)| *other == id);
+            assert!(hardware.all(|o| in_preset(o.id) || o.id == "boot_priority"));
             assert_eq!(opened.runtime_state.display_filter, Some(preset.filter));
             assert!(opened.sys.is_mounted("HardDrive"));
         }

@@ -32,13 +32,14 @@ impl PcPreset {
     }
 }
 
-pub const PC_PRESETS: [PcPreset; 5] = [
+pub const PC_PRESETS: [PcPreset; 7] = [
     PcPreset {
         name: "IBM XT",
         hardware: "8088, 640 KB, CGA, PC speaker",
         machine: &[
             ("machine_type", "Xt"),
             ("cpu_model", "Intel8088"),
+            ("cpu_speed", "Automatic"),
             ("memory_kb", "640"),
             ("video_mode", "CGA"),
             ("accelerator", "None"),
@@ -58,6 +59,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         machine: &[
             ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
+            ("cpu_speed", "Automatic"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
             ("accelerator", "None"),
@@ -77,6 +79,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         machine: &[
             ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
+            ("cpu_speed", "Automatic"),
             ("memory_kb", "16384"),
             ("video_mode", "VGA"),
             ("accelerator", "None"),
@@ -96,6 +99,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         machine: &[
             ("machine_type", "Intel420"),
             ("cpu_model", "Intel80486DX2"),
+            ("cpu_speed", "Automatic"),
             ("memory_kb", "32768"),
             ("video_mode", "SVGA"),
             ("accelerator", "None"),
@@ -116,6 +120,7 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         machine: &[
             ("machine_type", "PciPentium"),
             ("cpu_model", "IntelPentiumMMX"),
+            ("cpu_speed", "Automatic"),
             ("memory_kb", "65536"),
             ("video_mode", "SVGA"),
             ("accelerator", "Voodoo"),
@@ -128,6 +133,48 @@ pub const PC_PRESETS: [PcPreset; 5] = [
         hard_disk_mb: 504,
         has_cd_rom: true,
         first_step: WINDOWS_95_FIRST_STEP,
+    },
+    PcPreset {
+        name: "IBM AT",
+        hardware: "80286, 8 MHz, 1 MB, EGA, PC speaker",
+        machine: &[
+            ("machine_type", "At"),
+            ("cpu_model", "Intel80286"),
+            ("cpu_speed", "8"),
+            ("coprocessor", "off"),
+            ("memory_kb", "1024"),
+            ("video_mode", "EGA"),
+            ("accelerator", "None"),
+            ("sound_card", "None"),
+            ("modem", "None"),
+            ("network_card", "None"),
+            ("mouse", "Serial"),
+        ],
+        filter: DisplayFilter::Commodore1702,
+        hard_disk_mb: 20,
+        has_cd_rom: false,
+        first_step: "Start from a DOS floppy, or from a game that starts by itself.",
+    },
+    PcPreset {
+        name: "386 PC",
+        hardware: "80386, 33 MHz, math coprocessor, 8 MB, VGA, Sound Blaster 16",
+        machine: &[
+            ("machine_type", "Isa386"),
+            ("cpu_model", "Intel80386"),
+            ("cpu_speed", "33"),
+            ("coprocessor", "on"),
+            ("memory_kb", "8192"),
+            ("video_mode", "VGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("modem", "None"),
+            ("network_card", "None"),
+            ("mouse", "Serial"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 250,
+        has_cd_rom: false,
+        first_step: "Install DOS from its first floppy. A folder with your games can be drive D:.",
     },
 ];
 

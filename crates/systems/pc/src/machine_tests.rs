@@ -946,3 +946,82 @@ fn the_old_486_motherboard_stays_where_it_is() {
     assert_eq!(sys.machine_type(), MachineType::Pci486);
     assert_eq!(sys.cpu_model(), CpuModel::Intel80486);
 }
+
+fn value(sys: &PcSystem, id: &str) -> Option<String> {
+    let mut options = sys.machine_options().into_iter();
+    options.find(|o| o.id == id).map(|o| o.value)
+}
+
+#[test]
+fn the_clock_changes_without_a_restart() {
+    let mut sys = PcSystem::with_config(CpuModel::Intel80386, 1024, VideoAdapterType::Vga);
+    assert_eq!(value(&sys, "cpu_speed").unwrap(), "Automatic");
+    assert_eq!(sys.cpu_speed_mhz(), 20.0);
+    // Jumps to itself
+    let mut floppy = vec![0; 1_474_560];
+    floppy[..2].copy_from_slice(&[0xEB, 0xFE]);
+    floppy[510..512].copy_from_slice(&[0x55, 0xAA]);
+    sys.mount("FloppyA", &floppy).unwrap();
+    let cycles = |sys: &mut PcSystem| {
+        let before = sys.cycles;
+        for _ in 0..60 {
+            sys.step_frame().unwrap();
+        }
+        (sys.cycles - before) as f64 / 1e6
+    };
+    sys.boot_delay_frames = 1;
+    cycles(&mut sys);
+    // A second takes as many cycles as the clock says, and the machine goes on.
+    for (speed, mhz) in [("40", 40.0), ("4.77", 4.77), ("Automatic", 20.0)] {
+        sys.set_machine_option("cpu_speed", speed).unwrap();
+        assert!(sys.boot_started);
+        assert_eq!(sys.cpu_speed_mhz(), mhz);
+        let ran = cycles(&mut sys);
+        assert!((ran / mhz - 1.0).abs() < 0.02, "{speed}: {ran}");
+    }
+    assert!(sys.set_machine_option("cpu_speed", "34").is_err());
+}
+
+#[test]
+fn the_clock_fits_the_type() {
+    let mut sys = PcSystem::new();
+    sys.set_machine_option("cpu_speed", "233").unwrap();
+    // It stays when the machine is built again,
+    sys.set_machine_option("memory_kb", "512").unwrap();
+    assert_eq!(sys.cpu_speed_mhz(), 233.0);
+    // and changes with a type that never had it.
+    sys.set_machine_option("machine_type", "Xt").unwrap();
+    assert_eq!(sys.cpu_speed_mhz(), 10.0);
+    let error = sys.set_machine_option("cpu_speed", "233");
+    assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+}
+
+#[test]
+fn a_coprocessor_is_for_processors_without() {
+    let mut sys = PcSystem::new();
+    // The 8088 has a socket for an 8087, which there is not.
+    assert_eq!(value(&sys, "coprocessor"), None);
+    sys.set_machine_option("coprocessor", "on").unwrap();
+    assert!(!sys.cpu.cpu.has_fpu());
+
+    for cpu in ["Intel80286", "Intel80386", "Intel80486SX"] {
+        sys.set_machine_option("cpu_model", cpu).unwrap();
+        assert_eq!(value(&sys, "coprocessor").unwrap(), "off", "{cpu}");
+        sys.set_machine_option("coprocessor", "on").unwrap();
+        assert!(sys.cpu.cpu.has_fpu());
+        // Also after a reset, and with other parts
+        sys.reset();
+        sys.set_machine_option("memory_kb", "2048").unwrap();
+        sys.set_machine_option("memory_kb", "1024").unwrap();
+        assert_eq!(value(&sys, "coprocessor").unwrap(), "on", "{cpu}");
+        sys.set_machine_option("coprocessor", "off").unwrap();
+        assert!(!sys.cpu.cpu.has_fpu());
+    }
+    // One on the chip is not taken for a coprocessor.
+    sys.set_machine_option("cpu_model", "Intel80486DX2")
+        .unwrap();
+    assert_eq!(value(&sys, "coprocessor"), None);
+    assert!(sys.cpu.cpu.has_fpu());
+    sys.set_machine_option("cpu_model", "Intel80386").unwrap();
+    assert_eq!(value(&sys, "coprocessor").unwrap(), "off");
+}

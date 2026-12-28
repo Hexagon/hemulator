@@ -34,6 +34,8 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 | **Windows 3.1** | 420ZX (486) | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
 | **Windows 95** | 420ZX (486) | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 | **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+| **IBM AT** | IBM AT (80286) | 80286 with 8 MHz, 1 MB, EGA, PC speaker | 20 MB | Commodore 1702 |
+| **386 PC** | 386 ISA | 80386 with 33 MHz, math coprocessor, 8 MB, VGA, Sound Blaster 16 | 250 MB | VGA Monitor |
 
 The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
 
@@ -83,7 +85,7 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 ## Hardware Settings
 
-**View → Machine** has the motherboard, processor, memory, video adapter, 3D card, sound card, modem, network card, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
+**View → Machine** has the motherboard, processor and its speed, memory, video adapter, 3D card, sound card, modem, network card, mouse and boot order. Choose one of the [presets](#set-up-a-pc) or each part by itself. Press **Apply and restart** to use new values; inserted disks stay. **File → Save Project** keeps them in a project file.
 
 ### Motherboard
 
@@ -145,8 +147,10 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium and Pentium MMX. Windows 95 needs at least a 386.
 
-- The model decides the speed: choose a slower one if an old DOS game runs too fast
+- **CPU speed** is the clock, from 4.77 to 233 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium and 166 MHz for the Pentium MMX. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
+- The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
 - The 486 DX and Pentium models have a floating point unit (x87), and the Pentium MMX has MMX
+- **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
 ### Memory
@@ -328,6 +332,8 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 |---------|---------|--------|
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
+| `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233` |
+| `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
