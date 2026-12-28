@@ -1622,7 +1622,7 @@ fn main() {
         match Sdl2EguiBackend::new(&title, window_width as u32, window_height as u32) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("Failed to create egui window: {}", e);
+                eprintln!("Failed to open the window: {}", e);
                 std::process::exit(1);
             }
         };
