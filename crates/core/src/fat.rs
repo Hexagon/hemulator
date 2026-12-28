@@ -120,9 +120,8 @@ pub fn format_fat32(vol: &mut [u8], b: &Bpb32) {
     const INFO_SECTOR: u16 = 1;
     const COPY_SECTOR: u16 = 6;
     const ROOT_CLUSTER: u32 = 2;
-    const CODE: usize = 0x5A;
     let bs = &mut vol[..SECTOR];
-    bs[0..3].copy_from_slice(&[0xEB, CODE as u8 - 2, 0x90]); // JMP SHORT; NOP
+    bs[0..3].copy_from_slice(&[0xEB, FAT32_CODE as u8 - 2, 0x90]); // JMP SHORT; NOP
     bs[3..11].copy_from_slice(b"MSWIN4.1");
     bs[11..13].copy_from_slice(&(SECTOR as u16).to_le_bytes());
     bs[13] = b.sectors_per_cluster;
@@ -142,11 +141,11 @@ pub fn format_fat32(vol: &mut [u8], b: &Bpb32) {
     bs[67..71].copy_from_slice(&b.volume_serial.to_le_bytes());
     bs[71..82].copy_from_slice(b"NO NAME    ");
     bs[82..90].copy_from_slice(b"FAT32   ");
-    let code = &mut bs[CODE..CODE + NO_SYSTEM_BOOT_CODE.len()];
+    let code = &mut bs[FAT32_CODE..FAT32_CODE + NO_SYSTEM_BOOT_CODE.len()];
     code.copy_from_slice(NO_SYSTEM_BOOT_CODE);
     // The address of the message, as the code is further on
     let message = u16::from_le_bytes([code[MESSAGE_ADDRESS], code[MESSAGE_ADDRESS + 1]]);
-    let message = message + (CODE - FAT16_CODE) as u16;
+    let message = message + (FAT32_CODE - FAT16_CODE) as u16;
     code[MESSAGE_ADDRESS..MESSAGE_ADDRESS + 2].copy_from_slice(&message.to_le_bytes());
 
     // FSINFO: free clusters, and where to look for one
@@ -173,8 +172,21 @@ pub fn format_fat32(vol: &mut [u8], b: &Bpb32) {
 
 /// Offset of the boot code in the boot sector of a FAT12 or FAT16 volume
 const FAT16_CODE: usize = 0x3E;
+/// Offset of the boot code in the boot sector of a FAT32 volume
+const FAT32_CODE: usize = 0x5A;
 /// Offset of the address of the message in [`NO_SYSTEM_BOOT_CODE`]
 const MESSAGE_ADDRESS: usize = 13;
+
+/// Whether a boot sector is as [`format_fat`] or [`format_fat32`] made it. An
+/// operating system puts its own code there.
+pub fn has_no_system(boot_sector: &[u8; SECTOR]) -> bool {
+    [FAT16_CODE, FAT32_CODE].into_iter().any(|start| {
+        let code = &boot_sector[start..start + NO_SYSTEM_BOOT_CODE.len()];
+        // The address of the message differs
+        code[..MESSAGE_ADDRESS] == NO_SYSTEM_BOOT_CODE[..MESSAGE_ADDRESS]
+            && code[MESSAGE_ADDRESS + 2..] == NO_SYSTEM_BOOT_CODE[MESSAGE_ADDRESS + 2..]
+    })
+}
 
 /// Boot sector code (at offset 3Eh, after the BPB) of a volume with no
 /// operating system: prints a message, waits for a key and calls INT 19h.

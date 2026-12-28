@@ -63,6 +63,8 @@ pub enum Command {
     Fullscreen,
     FullscreenWithGui,
     ToggleInspector,
+    /// The inspector to the right of the picture, or below it
+    MoveInspector,
     SetDisplayFilter(DisplayFilter),
     NextFilter,
     /// Another panel to the left of the picture, or none
@@ -76,6 +78,10 @@ pub enum Command {
 
     Settings,
     ToggleReopenMachines,
+    /// Texts and controls of the window, in percent
+    SetInterfaceSize(u16),
+    /// The keys go to the menus and panels, not to the machine
+    FocusPanels,
     ShowHelp,
     OpenDataFolder,
     About,
@@ -115,7 +121,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 37] = [
+pub static COMMANDS: [Entry; 39] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -297,6 +303,18 @@ pub static COMMANDS: [Entry; 37] = [
         Needs::Nothing,
         "Inspector",
         "Toggle Inspector panel (Debug, Log, Tiles)",
+    ),
+    entry(
+        Command::MoveInspector,
+        Needs::Nothing,
+        "Inspector Beside the Picture",
+        "The inspector to the right of the picture, or below it",
+    ),
+    entry(
+        Command::FocusPanels,
+        Needs::Nothing,
+        "Use the Window with the Keyboard",
+        "Tab goes on, Enter chooses, and Esc gives the keys back to the machine",
     ),
     entry(
         Command::ConfigureInput,

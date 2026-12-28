@@ -18,7 +18,7 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 
 - **MS-DOS**: 6.22 installs from its floppies and boots from the hard disk; 3.3 and 6.21 boot. HIMEM.SYS, EMM386 (EMS and upper memory) and SMARTDRV work
 - **FreeDOS**
-- **Windows 3.1** in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
+- **Windows 3.1** and **Windows for Workgroups 3.11**. Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
 - **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
 - **Small Linux 0.8.1**, to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
@@ -30,9 +30,9 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 | Preset | Motherboard | Hardware | Hard disk | Screen filter |
 |--------|-------------|----------|-----------|---------------|
 | **IBM XT** | IBM XT (8088) | 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
-| **DOS gaming** | 486 PCI | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
-| **Windows 3.1** | 486 PCI | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
-| **Windows 95** | 486 PCI | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
+| **DOS gaming** | 420ZX (486) | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
+| **Windows 3.1** | 420ZX (486) | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
+| **Windows 95** | 420ZX (486) | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 | **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 
 The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
@@ -94,7 +94,8 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **IBM XT (8088)** | 8088 | 256 to 640 KB | MDA to VGA | – | – | – | Serial |
 | **IBM AT (80286)** | 80286 | 512 KB to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
-| **486 PCI** | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
+| **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
+| **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
 | **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
 | **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
 | **440FX (external BIOS)** | Pentium, Pentium MMX | 16 to 256 MB | SVGA | ✅ | ✅ | All | Serial, PS/2 |
@@ -107,7 +108,8 @@ What the built-in BIOS and the chips offer:
 | **IBM XT (8088)** | No: DOS asks for the date and time | Floppies and hard disks, no CD-ROM drive | – | – | XT |
 | **IBM AT (80286)** | ✅ | IDE | – | – | AT |
 | **386 ISA** | ✅ | IDE | – | – | AT, with an 80386 |
-| **486 PCI** | ✅ | IDE with DMA | ✅ | APM | 486 with PCI |
+| **420ZX (486)** | ✅ | IDE | ✅ | APM | |
+| **486 PCI** (only in older projects) | ✅ | IDE with DMA | ✅ | APM | 486 with PCI |
 | **430VX (Pentium)** | ✅ | IDE with DMA | ✅ | APM | Pentium with PCI |
 | **430TX (Pentium, ACPI)** | ✅ | IDE with DMA | ✅ | APM, ACPI | Pentium with ACPI |
 | **440FX (external BIOS)** | ✅ | IDE with DMA | ✅ | APM | |
@@ -115,10 +117,12 @@ What the built-in BIOS and the chips offer:
 
 - The other lists only show what fits. When you change the motherboard, a part that does not fit is replaced by the nearest one that does
 - A project from an earlier version keeps all its parts, also those that are not offered for its motherboard any more, such as a 3D card with a 486. Once you change such a part, it is not in the list again
-- **486 PCI** has the same chips on the PCI bus as the 430VX, which real 486 motherboards did not. The 440FX was made for the Pentium Pro, which Hemulator does not have, and is there for [SeaBIOS](#use-another-bios)
+- **420ZX (486)** has the chips that Intel made for a 486 with PCI. The processor moves the data of its disks, as in real ones
+- **486 PCI** has the chips of the 430VX, which no real 486 motherboard had. It is not offered any more, but projects that have it keep it. If you change it to **420ZX (486)**, an installed Windows 95 needs a [repair](../../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)
+- The 440FX was made for the Pentium Pro, which Hemulator does not have, and is there for [SeaBIOS](#use-another-bios)
 - **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and nothing in them changes. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
-- Systems from the late 1990s and later, such as Linux, need **486 PCI** or later. Their BIOS has the memory map, large disks, PCI interrupts, a description of the machine (SMBIOS) and power management (APM)
+- Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
 - With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **430TX (Pentium, ACPI)**
 - **430TX (Pentium, ACPI)** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose it before you install: Windows 2000 and XP may not start with another one
 
@@ -267,7 +271,7 @@ What a router with NAT cannot carry:
 
 ### PCI Bus
 
-The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -275,7 +279,7 @@ All machines from the 80286 have an IDE controller with the hard disk and an ATA
 
 An XT uses its hard disks through the BIOS and has no CD-ROM drive.
 
-To start the PC from a bootable CD, which takes a motherboard with PCI or a generic PC, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. The start screen shows whether the disc is bootable. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
+The PC can start from a bootable CD if it has a motherboard with PCI or is a generic PC. The start screen shows whether the disc is bootable. A PC with a new hard disk, or one that cannot start, starts from the CD by itself, and from the hard disk when an operating system is installed there. To start from the CD anyway, choose **CD, then floppy, then hard disk** in **View → Machine → Start from**. Press Esc on the start screen to stop the countdown, and Enter to go on. If the disc has the image of a boot floppy, that is drive A: and a mounted Floppy A: becomes B:. If it has the image of a hard disk, that is drive C: and your own hard disks come after it, so your C: is D: while you run from the CD. Nothing can be written to the disk on the CD.
 
 The start floppy of Windows 98 calls the CD drive E:, and the installed Windows calls it D:. If Windows 98 asks for its CD although it is in the drive, press **OK** and type `D:\WIN98` under **Copy files from**.
 

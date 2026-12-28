@@ -19,24 +19,24 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 <div class="os-overview">
 
-| Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | Generic (no limits) |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
-| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows for Workgroups 3.11** | – | – | ? | ? | ? | ? | ? | ✅ |
-| **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 98 SE** | – | – | – | ? | ? | ? | ? | 🟡 |
-| **Windows 2000** | – | – | – | – | ? | ? | ? | ? |
-| **Windows XP** | – | – | – | – | ? | ? | ? | ? |
-| **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ✅ |
-| **Debian 8** | – | – | – | – | ? | ✅ | ? | ? |
-| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | 🟡 |
-| **OpenBSD 7.8** | – | – | – | 🟡 | 🟡 | 🟡 | ? | 🟡 |
-| **KolibriOS** | – | – | ? | ✅ | ✅ | ✅ | ? | ✅ |
-| **ReactOS 0.4.15** | – | – | – | – | 🟡 | 🟡 | ? | ❌ |
+| Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | Generic (no limits) |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
+| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ✅ |
+| **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 98 SE** | – | – | – | ? | ? | ? | ? | ? | 🟡 |
+| **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? |
+| **Windows XP** | – | – | – | – | – | ? | ? | ? | ? |
+| **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ✅ |
+| **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? |
+| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 |
+| **OpenBSD 7.8** | – | – | – | ? | 🟡 | 🟡 | 🟡 | ? | 🟡 |
+| **KolibriOS** | – | – | ? | ? | ✅ | ✅ | ✅ | ? | ✅ |
+| **ReactOS 0.4.15** | – | – | – | – | – | 🟡 | 🟡 | ? | ❌ |
 
 </div>
 
@@ -98,9 +98,29 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
 
+## 420ZX (486)
+
+486 and up to 128 MB of memory. The presets for Windows 3.1 and Windows 95 use it.
+
+<div class="os-list">
+
+| Operating system | Result | Version | Notes |
+|---|---|---|---|
+| MS-DOS 6.22 | ✅ Works | 0.0.48 | Starts from the hard disk and runs Windows 3.1 |
+| FreeDOS 1.4 | ✅ Works | 0.0.48 | Starts from a floppy |
+| Windows 3.1 | ✅ Works | 0.0.48 | An installation from another motherboard starts to the Program Manager |
+| Windows 95 OSR2 | ✅ Works | 0.0.48 | Installs and starts to the desktop, with SVGA. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486) |
+| Tiny Core Linux 15 | ✅ Works | 0.0.48 | Starts from the CD to the desktop, with network card and power off |
+
+</div>
+
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
+
+**Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
+
 ## 486 PCI
 
-486 and up to 64 MB of memory. The presets for Windows 3.1 and Windows 95 use it.
+486 and up to 64 MB of memory. Only projects from v0.0.48 and earlier have it: **420ZX (486)** took its place.
 
 <div class="os-list">
 
@@ -109,6 +129,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Starts from the hard disk and runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
+| Windows for Workgroups 3.11 | ✅ Works | 0.0.48-1 | Installed on MS-DOS 6.22, with VGA. If it stops with an error about the video, take the line with `DISPLAY.SYS` (code pages) out of `CONFIG.SYS` |
 | Windows 95 OSR2 | ✅ Works | 0.0.47 | Installs and starts to the desktop, with SVGA |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
@@ -116,7 +137,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Small Linux 0.8.1.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows 98 SE, Small Linux 0.8.1.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 

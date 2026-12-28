@@ -973,6 +973,8 @@ pub struct DebugInfo {
 
 /// Pictures per second, whatever the video adapter sends to the monitor
 const FRAME_RATE_HZ: f64 = 60.0;
+/// `boot_delay_frames` when the user has stopped the countdown
+const BOOT_STOPPED: u32 = u32::MAX;
 
 impl System for PcSystem {
     type Error = PcError;
@@ -990,8 +992,10 @@ impl System for PcSystem {
         let mut components = vec![
             {
                 let model = self.cpu.model();
-                let cpu = C::processor("CPU", model.name(), Interpreter);
-                if self.cpu.recompiles() {
+                let recompiles = self.cpu.recompiles();
+                let execution = if recompiles { Jit } else { Interpreter };
+                let cpu = C::processor("CPU", model.name(), execution);
+                if recompiles {
                     cpu.with_note(
                         "keeps decoded instructions, hot blocks of common instructions \
                          recompiled with Cranelift",
@@ -1099,38 +1103,16 @@ impl System for PcSystem {
 
         // Boot delay: Wait at POST screen for 5 seconds before loading boot sector
         if !self.boot_started && self.boot_delay_frames > 0 {
-            // Check for ESC key to abort boot
-            if self.cpu.bus().keyboard.has_esc() {
-                // ESC pressed - skip boot delay and halt
-                self.boot_delay_frames = 0;
-                // Don't set boot_started to true - this keeps system at POST screen
-
-                let cpu_model = self.cpu_model();
-                let memory_kb = self.memory_kb();
-                let cpu_speed_mhz = self.cpu_speed_mhz();
-                let vram_mut = self.cpu.bus_mut().vram_mut();
-
-                // Refresh POST screen
-                bios::write_post_screen_to_vram(vram_mut, cpu_model, memory_kb, cpu_speed_mhz);
-
-                // Write abort message
-                let text_buffer_offset = 0x18000;
-                let abort_msg = b"Boot aborted by user (ESC key pressed)";
-                let row = 20; // Row 20 (near bottom)
-                let col = 20; // Column 20 (centered-ish)
-                for (i, &ch) in abort_msg.iter().enumerate() {
-                    let offset = text_buffer_offset + (row * 80 + col + i) * 2;
-                    if offset + 1 < vram_mut.len() {
-                        vram_mut[offset] = ch;
-                        vram_mut[offset + 1] = 0x0C; // Bright red on black
-                    }
+            let has_key = |sys: &Self, code| sys.cpu.bus().keyboard.has(code);
+            if self.boot_delay_frames == BOOT_STOPPED {
+                if has_key(self, keyboard::SCANCODE_ENTER) {
+                    self.boot_delay_frames = 1;
                 }
-
-                // Update mount status after writing to VRAM
-                let _ = vram_mut;
+                self.cpu.bus_mut().keyboard.clear();
                 self.update_post_screen();
-
-                // Clear keyboard buffer
+                bios::show_post_screen_stopped(self.cpu.bus_mut().vram_mut());
+            } else if has_key(self, keyboard::SCANCODE_ESC) {
+                self.boot_delay_frames = BOOT_STOPPED;
                 self.cpu.bus_mut().keyboard.clear();
             } else if self.custom_bios.is_none() && self.cpu.bus().boot_disk().is_none() {
                 // Nothing to start from: stay here until there is a disk
@@ -1293,6 +1275,9 @@ impl System for PcSystem {
         // The whole machine belongs to one installation.
         let mut options = vec![
             MachineOption::new("machine_type", "Motherboard", self.machine_type())
+                .limited(|machine: MachineType, this: MachineType| {
+                    this.is_offered() || this == machine
+                })
                 .defines_machine()
                 .restarts()
                 .per_game(),
@@ -2271,6 +2256,73 @@ mod tests {
         assert_eq!(sys.cpu.bus_mut().bootstrap(), None);
         sys.set_boot_priority(crate::BootPriority::CdFirst);
         assert_eq!(sys.cpu.bus_mut().bootstrap(), Some((0, 0x07C0)));
+    }
+
+    /// A new hard disk only tells that it has no operating system, so what one can
+    /// be installed from comes first. That changes when there is one.
+    #[test]
+    fn a_new_hard_disk_is_the_last_to_start() {
+        use crate::cd_boot::CD_DRIVE;
+        use crate::BootPriority::*;
+        let cd = crate::cd_boot::test_cd(0, 4, &[0xEB, 0xFE]);
+        // A size with FAT32 has only its start here: nothing reads the rest
+        let mut fat32 = crate::new_hard_disk(4096, DiskFilesystem::Fat, 1).unwrap();
+        fat32.start.resize(8 << 20, 0);
+        for new in [
+            create_hard_disk(20, DiskFilesystem::Fat, 1).unwrap(),
+            fat32.start,
+        ] {
+            let mut sys = PcSystem::new();
+            sys.mount("HardDrive", &new).unwrap();
+            let starts = |sys: &mut PcSystem, priority| {
+                sys.set_boot_priority(priority);
+                sys.cpu.bus().boot_disk()
+            };
+            for priority in [FloppyFirst, HardDriveFirst, CdFirst, HardDriveOnly] {
+                assert_eq!(starts(&mut sys, priority), Some(0x80));
+            }
+            sys.mount("CDROM", &cd).unwrap();
+            for priority in [FloppyFirst, HardDriveFirst, CdFirst] {
+                assert_eq!(starts(&mut sys, priority), Some(CD_DRIVE));
+            }
+            assert_eq!(starts(&mut sys, HardDriveOnly), Some(0x80));
+            sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+            assert_eq!(starts(&mut sys, HardDriveFirst), Some(0));
+            sys.unmount("FloppyA").unwrap();
+
+            // Another program in the MBR, or in the partition
+            for at in [0x10, 63 * 512 + 0x5A] {
+                let mut installed = new.clone();
+                installed[at] ^= 0xFF;
+                sys.mount("HardDrive", &installed).unwrap();
+                assert_eq!(starts(&mut sys, FloppyFirst), Some(0x80), "{at:X}");
+                assert_eq!(starts(&mut sys, CdFirst), Some(CD_DRIVE));
+            }
+        }
+    }
+
+    #[test]
+    fn esc_stops_the_countdown_until_enter() {
+        let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &crate::idle_boot_disk()).unwrap();
+        let row = |sys: &PcSystem, row: usize| -> String {
+            let line = &sys.cpu.bus().vram()[0x18000 + row * 160..][..160];
+            line.iter().step_by(2).map(|&ch| ch as char).collect()
+        };
+        sys.step_frame().unwrap();
+        assert!(row(&sys, 18).contains("Booting in 5 seconds"));
+        assert_eq!(row(&sys, 24).trim(), "Bootable drive detected");
+        sys.key_event_sdl2(41, true); // ESC
+        for _ in 0..400 {
+            sys.step_frame().unwrap();
+        }
+        assert!(!sys.boot_started);
+        assert_eq!(row(&sys, 18).trim(), "Stopped. Press Enter to start the PC");
+        sys.key_event_sdl2(40, true); // Enter
+        for _ in 0..3 {
+            sys.step_frame().unwrap();
+        }
+        assert!(sys.boot_started);
     }
 
     #[test]

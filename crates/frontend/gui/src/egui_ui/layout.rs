@@ -17,7 +17,7 @@ use super::tabs::{Tab, TabManager};
 use super::{side_bar, theme};
 use crate::commands::Command;
 use crate::settings::{Panels, ScalingMode, SidePanel};
-use egui::{CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup};
+use egui::{CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup, Stroke, StrokeKind};
 use egui_dock::{DockArea, DockState};
 
 fn fill(color: Color32) -> Frame {
@@ -327,9 +327,17 @@ impl EguiApp {
             }
 
             if self.dock_layout.inspector_visible {
-                Panel::bottom("inspector_dock")
-                    .default_size(250.0)
-                    .min_size(100.0)
+                let panel = if self.menu_bar.inspector_beside {
+                    let width = ui.available_width();
+                    Panel::right("inspector_beside")
+                        .default_size(width * 0.45)
+                        .size_range(200.0_f32.min(width * 0.5)..=width * 0.8)
+                } else {
+                    Panel::bottom("inspector_dock")
+                        .default_size(250.0)
+                        .min_size(100.0)
+                };
+                panel
                     .resizable(true)
                     .frame(fill(theme::PANEL))
                     .show(ui, |ui| {
@@ -378,6 +386,19 @@ impl EguiApp {
                 self.menu_bar.run(command);
             }
         });
+        focus_ring(ctx);
+    }
+}
+
+/// Show which control the keys go to.
+fn focus_ring(ctx: &Context) {
+    let focused = ctx.memory(|memory| memory.focused());
+    if let Some(control) = focused.and_then(|id| ctx.read_response(id)) {
+        let painter = ctx
+            .layer_painter(control.layer_id)
+            .with_clip_rect(control.interact_rect);
+        let stroke = Stroke::new(1.0, theme::STRONG);
+        painter.rect_stroke(control.rect, 2.0, stroke, StrokeKind::Inside);
     }
 }
 

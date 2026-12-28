@@ -136,7 +136,20 @@ impl<'a> TabViewer for InspectorTabViewer<'a> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Self::Tab) {
+        // The panel is low, and the tab has a name.
+        let heading = egui::FontId::proportional(15.0);
+        let styles = &mut ui.style_mut().text_styles;
+        styles.insert(egui::TextStyle::Heading, heading);
         render_inspector_tab(tab, ui, self.tab_manager);
+    }
+
+    fn scroll_bars(&self, tab: &Self::Tab) -> [bool; 2] {
+        // These fill the panel, and what is in them scrolls.
+        let fills = matches!(
+            tab,
+            InspectorTab::Log | InspectorTab::Debug | InspectorTab::Memory
+        );
+        [!fills; 2]
     }
 
     // Prevent closing tabs - they're always visible

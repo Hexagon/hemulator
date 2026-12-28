@@ -1534,26 +1534,38 @@ impl PcBus {
         true
     }
 
-    /// The first bootable drive in the order of the boot priority
+    /// The first bootable drive in the order of the boot priority. A new hard disk
+    /// is the last one, since it only says that no operating system is installed.
     pub fn boot_disk(&self) -> Option<u8> {
         const FLOPPY: u8 = 0x00;
         const HARD_DRIVE: u8 = 0x80;
         let drives: &[u8] = match self.boot_priority {
-            BootPriority::FloppyFirst => &[FLOPPY, HARD_DRIVE],
-            BootPriority::HardDriveFirst => &[HARD_DRIVE, FLOPPY],
+            BootPriority::FloppyFirst => &[FLOPPY, HARD_DRIVE, CD_DRIVE],
+            BootPriority::HardDriveFirst => &[HARD_DRIVE, FLOPPY, CD_DRIVE],
             BootPriority::FloppyOnly => &[FLOPPY],
             BootPriority::HardDriveOnly => &[HARD_DRIVE],
             BootPriority::CdFirst => &[CD_DRIVE, FLOPPY, HARD_DRIVE],
             BootPriority::CdOnly => &[CD_DRIVE],
         };
-        drives.iter().copied().find(|&drive| {
+        let is_bootable = |drive: &u8| {
+            let drive = *drive;
             let sector = match drive {
                 CD_DRIVE => return self.cd_boot().is_some(),
                 FLOPPY => self.floppy_a.as_ref().and_then(|f| f.first_sector()),
                 _ => self.hard_drive(0).and_then(|disk| disk.first_sector()),
             };
             sector.is_some_and(|sector| crate::disk::is_bootable(drive, &sector))
-        })
+        };
+        let is_new_disk = |drive: u8| {
+            let disk = self.hard_drive(0).filter(|_| drive == HARD_DRIVE);
+            disk.is_some_and(crate::disk_image::is_without_system)
+        };
+        let mut bootable = drives.iter().copied().filter(is_bootable);
+        let first = bootable.next()?;
+        if is_new_disk(first) {
+            return bootable.next().or(Some(first));
+        }
+        Some(first)
     }
 
     /// How the PC can start from the disc in the CD-ROM drive

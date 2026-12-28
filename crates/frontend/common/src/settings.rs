@@ -378,6 +378,12 @@ pub struct Settings {
     pub panels: Panels,
     #[serde(default)]
     pub side_panel: SidePanel,
+    /// The inspector is to the right of the picture, not below it.
+    #[serde(default)]
+    pub inspector_beside: bool,
+    /// Size of the texts and controls of the window in percent
+    #[serde(default = "default_interface_size")]
+    pub interface_size: u16,
     /// Where to look for games
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub library_folders: Vec<String>,
@@ -423,6 +429,10 @@ fn default_volume() -> u8 {
     100
 }
 
+fn default_interface_size() -> u16 {
+    100
+}
+
 fn default_reopen_machines() -> bool {
     true
 }
@@ -447,6 +457,8 @@ impl Default for Settings {
             side_panel: SidePanel::default(),
             library_folders: Vec::new(),
             reopen_machines: default_reopen_machines(),
+            inspector_beside: false,
+            interface_size: default_interface_size(),
             square_pixels: false,
             fullscreen: false,
             fullscreen_with_gui: false,

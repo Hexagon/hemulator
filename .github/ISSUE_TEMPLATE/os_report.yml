@@ -29,6 +29,7 @@ body:
         - IBM XT (8088)
         - IBM AT (80286)
         - 386 ISA
+        - 420ZX (486)
         - 486 PCI
         - 430VX (Pentium)
         - 430TX (Pentium, ACPI)

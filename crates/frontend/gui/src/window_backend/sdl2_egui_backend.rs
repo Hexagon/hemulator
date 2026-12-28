@@ -49,6 +49,18 @@ impl EguiInputState {
         }
     }
 
+    /// Set how many pixels a point is, for a window of `size` pixels.
+    fn set_pixels_per_point(&mut self, pixels_per_point: f32, size: (u32, u32)) {
+        self.pixels_per_point = pixels_per_point;
+        let size = egui::vec2(size.0 as f32, size.1 as f32) / pixels_per_point;
+        self.raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        self.raw_input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(pixels_per_point);
+    }
+
     /// Drain and return the accumulated `RawInput`, resetting state for next frame.
     fn take(&mut self) -> egui::RawInput {
         self.raw_input.take()
@@ -143,9 +155,9 @@ impl EguiInputState {
                 } else {
                     1.0_f32
                 };
-                let delta = egui::vec2(*x as f32 * 8.0 * sign, *y as f32 * 8.0 * sign);
+                let delta = egui::vec2(*x as f32, *y as f32) * sign;
                 self.raw_input.events.push(egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
+                    unit: egui::MouseWheelUnit::Line,
                     delta,
                     phase: egui::TouchPhase::Move,
                     source: egui::MouseWheelSource::Wheel,
@@ -389,6 +401,10 @@ pub struct Sdl2EguiBackend {
     repaint_after: Duration,
     /// Tab does not move the keyboard focus in the user interface
     pub tab_is_shortcut: bool,
+    /// Give the user interface the keyboard focus with the next frame
+    focus_interface: bool,
+    /// Pixels per point at the normal size of the interface
+    native_pixels_per_point: f32,
     /// Files that were dropped on the window
     dropped_files: Vec<PathBuf>,
     /// Scan code that each key was pressed with
@@ -562,6 +578,8 @@ impl Sdl2EguiBackend {
             waited_for: None,
             repaint_after: Duration::ZERO,
             tab_is_shortcut: false,
+            focus_interface: false,
+            native_pixels_per_point: pixels_per_point,
             dropped_files: Vec::new(),
             key_scancodes: std::collections::HashMap::new(),
             consumed_keys: std::collections::HashSet::new(),
@@ -604,7 +622,29 @@ impl Sdl2EguiBackend {
             let is_tab = |event: &egui::Event| matches!(event, egui::Event::Key { key, .. } if *key == egui::Key::Tab);
             raw_input.events.retain(|event| !is_tab(event));
         }
+        if std::mem::take(&mut self.focus_interface) {
+            raw_input.events.push(egui::Event::Key {
+                key: egui::Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
         self.egui_ctx.begin_pass(raw_input);
+    }
+
+    /// Let the keys go to the menus and panels, until the user presses Esc.
+    pub fn focus_interface(&mut self) {
+        self.focus_interface = true;
+    }
+
+    /// Set the size of texts and controls, in percent.
+    pub fn set_interface_size(&mut self, percent: u16) {
+        let factor = f32::from(percent.clamp(50, 300)) / 100.0;
+        let size = self.window.drawable_size();
+        self.egui_input
+            .set_pixels_per_point(self.native_pixels_per_point * factor, size);
     }
 
     /// End an egui frame and render

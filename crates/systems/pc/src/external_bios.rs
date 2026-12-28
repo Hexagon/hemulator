@@ -191,6 +191,7 @@ mod tests {
             (Xt, CpuModel::Intel8088, Ega),
             (Xt, CpuModel::Intel8088, Vga),
             (At, CpuModel::Intel80286, Vga),
+            (Intel420, CpuModel::Intel80486, Vga),
             (Pci486, CpuModel::Intel80486, Vga),
             (PciPentium, CpuModel::IntelPentium, Svga),
             (Pentium440Fx, CpuModel::IntelPentium, Svga),

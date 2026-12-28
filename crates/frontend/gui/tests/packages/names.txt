@@ -482,6 +482,7 @@ option pc internet_small_pictures off
 option pc internet_small_pictures on
 option pc machine_type AcpiPentium
 option pc machine_type At
+option pc machine_type Intel420
 option pc machine_type Isa386
 option pc machine_type Pci486
 option pc machine_type PciPentium
