@@ -344,6 +344,12 @@ impl PcCpu {
                     self.cpu.bx = 0x0008; // VGA with analog color display
                 }
             }
+            0x1B => {
+                if self.cpu.bx & 0xFFFF == 0 {
+                    self.vga_state_information();
+                    self.set_al(0x1B);
+                }
+            }
             _ => return false,
         }
         self.vga_sync_hw_cursor();
@@ -1104,6 +1110,52 @@ impl PcCpu {
         }
     }
 
+    /// INT 10h AH=1Bh: 64 bytes about the adapter and its mode at ES:DI.
+    /// DISPLAY.SYS of DOS takes the adapter for an EGA without it.
+    fn vga_state_information(&mut self) {
+        let info = self.vga_mode();
+        let mut state = [0u8; 64];
+        let (seg, off) = self.video_rom_place(vga_bios::ROM_FUNCTIONALITY);
+        state[..2].copy_from_slice(&off.to_le_bytes());
+        state[2..4].copy_from_slice(&seg.to_le_bytes());
+        // Mode, columns, page, cursors, CRTC port, mode control and palette
+        for (i, byte) in state[0x04..0x22].iter_mut().enumerate() {
+            *byte = self.mem_read(BDA_MODE + i as u32);
+        }
+        state[0x22] = self.mem_read(BDA_ROWS) + 1;
+        state[0x23] = self.mem_read(BDA_CHAR_HEIGHT);
+        state[0x24] = self.mem_read(BDA_CHAR_HEIGHT + 1);
+        state[0x25] = 0x08; // VGA with analog color display, no other
+        let colors: u16 = match info.mode {
+            0x07 | 0x0F => 0, // monochrome
+            _ if info.text => 16,
+            _ => 1u16 << info.bpp.min(15),
+        };
+        state[0x27..0x29].copy_from_slice(&colors.to_le_bytes());
+        state[0x29] = match info.page_size {
+            0 => 1,
+            size if info.segment == 0xA000 => (0x1_0000 / size as u32).clamp(1, 8) as u8,
+            size => (0x8000 / size as u32).clamp(1, 8) as u8,
+        };
+        state[0x2A] = match info.height {
+            _ if info.text => 2, // 400 lines
+            200 => 0,
+            350 => 1,
+            _ => 3,
+        };
+        let maps = self.cpu.memory.vga.seq(3);
+        state[0x2B] = (maps & 0x03) | (maps & 0x10) >> 2;
+        state[0x2C] = (maps & 0x0C) >> 2 | (maps & 0x20) >> 3;
+        // Every mode on every display, cursor adapted to the character height
+        let blink = self.cpu.memory.vga.attr(0x10) & 0x08 != 0;
+        state[0x2D] = 0x11 | (blink as u8) << 5;
+        state[0x31] = 3; // 256 KB
+        let (es, di) = (self.cpu.es, self.cpu.di);
+        for (i, byte) in state.into_iter().enumerate() {
+            self.write_linear(es, di.wrapping_add(i as u32), byte);
+        }
+    }
+
     /// INT 10h AH=13h: write string (ES:BP, CX chars, DH,DL position)
     fn vga_write_string(&mut self) {
         let mode = self.al();
@@ -1274,6 +1326,31 @@ mod tests {
             call(&mut cpu, 0x1200, 0xFF10, 0, 0);
             assert_eq!(cpu.cpu.bx, ega_memory, "{adapter:?}");
         }
+    }
+
+    #[test]
+    fn the_vga_describes_its_mode() {
+        let state = |adapter, mode| {
+            let mut cpu = machine(adapter, mode);
+            (cpu.cpu.es, cpu.cpu.di) = (0x2000, 0x10);
+            call(&mut cpu, 0x1B00, 0, 0, 0);
+            let state: Vec<u8> = (0..64).map(|i| cpu.mem_read(0x2_0010 + i)).collect();
+            (cpu.cpu.ax, state, cpu)
+        };
+        let (ax, text, cpu) = state(VideoAdapterType::Vga, 0x03);
+        assert_eq!(ax, 0x1B1B);
+        assert_eq!(text[0x04..0x07], [0x03, 80, 0]);
+        assert_eq!(text[0x1E..0x20], [0xD4, 0x03]);
+        assert_eq!(text[0x22..0x2B], [25, 16, 0, 8, 0, 16, 0, 8, 2]);
+        let word = |at: usize| u16::from_le_bytes([text[at], text[at + 1]]) as u32;
+        let functionality = (word(2) << 4) + word(0);
+        assert_eq!(cpu.mem_read(functionality), 0xFF);
+        assert_eq!(cpu.mem_read(functionality + 7), 0x07);
+
+        let (_, graphics, _) = state(VideoAdapterType::Vga, 0x12);
+        assert_eq!(graphics[0x22..0x2B], [30, 16, 0, 8, 0, 16, 0, 1, 3]);
+        let (ax, none, _) = state(VideoAdapterType::Ega, 0x03);
+        assert_eq!((ax, &none[..]), (0x1B00, &[0; 64][..]));
     }
 
     #[test]

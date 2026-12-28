@@ -209,7 +209,7 @@
       "486 PCI": {
         "status": "works",
         "version": "0.0.48-1",
-        "note": "Installed on MS-DOS 6.22, with VGA. If it stops with an error about the video, take the line with `DISPLAY.SYS` (code pages) out of `CONFIG.SYS`",
+        "note": "Installed on MS-DOS 6.22, with VGA. In 0.0.48-1 and earlier it stops with an error about the video if `CONFIG.SYS` loads `DISPLAY.SYS` (code pages): take that line out",
         "reports": []
       },
       "Generic (no limits)": {

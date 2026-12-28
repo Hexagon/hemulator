@@ -4234,7 +4234,7 @@ impl PcCpu {
             0x00 => {
                 // Disable A20 gate
                 self.cpu.memory.xms.set_a20_enabled(false);
-                self.cpu.ax &= 0xFF00; // AH = 0x00 (success)
+                self.cpu.ax &= 0x00FF; // AH = 0x00 (success)
                 self.set_carry_flag(false);
                 emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
                     "INT 15h AH=24h AL=00h: Disable A20 gate (acknowledged)".to_string()
@@ -4243,7 +4243,7 @@ impl PcCpu {
             0x01 => {
                 // Enable A20 gate
                 self.cpu.memory.xms.set_a20_enabled(true);
-                self.cpu.ax &= 0xFF00; // AH = 0x00 (success)
+                self.cpu.ax &= 0x00FF; // AH = 0x00 (success)
                 self.set_carry_flag(false);
                 emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
                     "INT 15h AH=24h AL=01h: Enable A20 gate (acknowledged)".to_string()
@@ -4272,9 +4272,11 @@ impl PcCpu {
             }
             0x03 => {
                 // Get A20 gate support
-                // Return: BX = 0x0001 (supported via keyboard controller or port 92h)
-                self.cpu.bx = 0x0001u32; // Supported
-                self.cpu.ax &= 0xFF00; // AH = 0x00 (success)
+                // BX bit 0: with the keyboard controller, bit 1: with port 92h.
+                // HIMEM.SYS chooses its A20 handler from this.
+                let ways = 0x01 | (self.cpu.memory.hardware().port_92 as u32) << 1;
+                self.cpu.bx = (self.cpu.bx & 0xFFFF_0000) | ways;
+                self.cpu.ax &= 0x00FF; // AH = 0x00 (success)
                 self.set_carry_flag(false);
                 emu_core::logging::log(LogCategory::Interrupts, LogLevel::Debug, || {
                     "INT 15h AH=24h AL=03h: Get A20 support (returning supported)".to_string()
@@ -4288,7 +4290,7 @@ impl PcCpu {
                     &format!("A20 Gate Control, AL=0x{:02X} (unsupported)", al),
                 );
                 self.set_carry_flag(true);
-                self.cpu.ax = (self.cpu.ax & 0xFF00) | 0x86; // AH = 0x86 (function not supported)
+                self.cpu.ax = (self.cpu.ax & 0x00FF) | 0x8600; // AH = 0x86 (function not supported)
             }
         }
 
@@ -5530,6 +5532,20 @@ mod tests {
         cpu.cpu.dx = 0;
         cpu.show_disk_ports();
         assert_eq!(cpu.pending_port_program, None);
+    }
+
+    #[test]
+    fn int15h_tells_how_a20_is_switched() {
+        for (machine, model, ways) in [
+            (crate::MachineType::At, CpuModel::Intel80286, 0x01),
+            (crate::MachineType::Intel420, CpuModel::Intel80486, 0x03),
+        ] {
+            let vga = crate::VideoAdapterType::Vga;
+            let mut cpu = crate::PcSystem::with_machine(machine, model, 4096, vga).cpu;
+            cpu.cpu.ax = 0x2403;
+            cpu.int15h_a20_gate_control();
+            assert_eq!((cpu.cpu.ax >> 8, cpu.cpu.bx & 0xFFFF), (0, ways));
+        }
     }
 
     #[test]

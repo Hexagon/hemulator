@@ -160,7 +160,7 @@ All return AL = 4Fh if the function exists, and AH = 0 if it succeeded.
 
 **VESA modes**: 100h = 640×400, 101h = 640×480, 103h = 800×600, 105h = 1024×768 and 107h = 1280×1024, all with 256 colors. 102h = 800×600, 104h = 1024×768 and 106h = 1280×1024 with 16 colors.
 
-**Hemulator**: all of the above except 04h, 1Bh and 1Ch. VESA (4Fh) works with the SVGA adapter, except 4F04h and 4F0Ah. Of 12h, 10h works; 30h-36h are accepted but change nothing. As on real adapters, the MDA, the Hercules and the CGA have no 10h-12h or 1Ah, and the EGA has no 1Ah. The MDA and the Hercules are always in mode 07h: a call of 00h for another mode sets that one.
+**Hemulator**: all of the above except 04h and 1Ch. VESA (4Fh) works with the SVGA adapter, except 4F04h and 4F0Ah. Of 12h, 10h works; 30h-36h are accepted but change nothing. As on real adapters, the MDA, the Hercules and the CGA have no 10h-12h, 1Ah or 1Bh, and the EGA has no 1Ah or 1Bh. The MDA and the Hercules are always in mode 07h: a call of 00h for another mode sets that one.
 
 ## INT 11h and 12h - Equipment and Memory
 
