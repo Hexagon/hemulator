@@ -1144,6 +1144,32 @@ fn nothing_to_run(sys: &EmulatorSystem, system_chosen: bool) -> String {
     format!("{} needs: {}", sys.display_name(), missing.join(", "))
 }
 
+/// Fill the screen, with or without the menus, or go back to a window
+fn set_fullscreen(
+    backend: &mut Sdl2EguiBackend,
+    app: &mut EguiApp,
+    settings: &mut Settings,
+    on: bool,
+    with_gui: bool,
+) {
+    let message = match backend.set_fullscreen(on) {
+        Ok(()) => {
+            settings.fullscreen = on;
+            settings.fullscreen_with_gui = on && with_gui;
+            match (on, with_gui) {
+                (false, _) => "Fullscreen disabled".to_string(),
+                (true, false) => "Fullscreen enabled".to_string(),
+                (true, true) => "Fullscreen (With GUI) enabled - Ctrl+F11 changes it".to_string(),
+            }
+        }
+        Err(e) => {
+            eprintln!("Failed to change fullscreen: {e}");
+            format!("Fullscreen error: {e}")
+        }
+    };
+    app.status_bar.set_message(message);
+}
+
 fn main() {
     crash::install();
 
@@ -1635,6 +1661,9 @@ fn main() {
             Err(e) => eprintln!("Failed to enable fullscreen: {e}"),
         }
     }
+
+    // Whether nothing but the picture was on the screen in the last frame
+    let mut picture_filled_screen = false;
 
     // Ensure egui_extras image loaders are installed for this egui context.
     // Some platforms/paths may create contexts elsewhere; installing here
@@ -2567,38 +2596,12 @@ fn main() {
                     egui_app.status_bar.set_message(shape.to_string());
                 }
                 Command::Fullscreen => {
-                    settings.fullscreen = !settings.fullscreen;
-                    settings.fullscreen_with_gui = false;
-                    if let Err(e) = egui_backend.set_fullscreen(settings.fullscreen) {
-                        eprintln!("Failed to toggle fullscreen: {}", e);
-                        egui_app
-                            .status_bar
-                            .set_message(format!("Fullscreen error: {}", e));
-                    } else {
-                        let msg = if settings.fullscreen {
-                            "Fullscreen enabled"
-                        } else {
-                            "Fullscreen disabled"
-                        };
-                        egui_app.status_bar.set_message(msg.to_string());
-                    }
+                    let on = !settings.fullscreen;
+                    set_fullscreen(&mut egui_backend, &mut egui_app, &mut settings, on, false);
                 }
                 Command::FullscreenWithGui => {
-                    settings.fullscreen = !settings.fullscreen;
-                    settings.fullscreen_with_gui = settings.fullscreen;
-                    if let Err(e) = egui_backend.set_fullscreen(settings.fullscreen) {
-                        eprintln!("Failed to toggle fullscreen: {}", e);
-                        egui_app
-                            .status_bar
-                            .set_message(format!("Fullscreen error: {}", e));
-                    } else {
-                        let msg = if settings.fullscreen {
-                            "Fullscreen (With GUI) enabled"
-                        } else {
-                            "Fullscreen disabled"
-                        };
-                        egui_app.status_bar.set_message(msg.to_string());
-                    }
+                    let on = !settings.fullscreen;
+                    set_fullscreen(&mut egui_backend, &mut egui_app, &mut settings, on, on);
                 }
                 Command::FocusPanels => egui_backend.focus_interface(),
                 Command::SetInterfaceSize(size) => {
@@ -3177,42 +3180,55 @@ fn main() {
             }
         }
 
-        // Handle host key + fullscreen toggle (switch between Fullscreen and Fullscreen with GUI)
-        if let Some(host_key) = string_to_key(&session.runtime.input(&settings).host_modifier) {
-            if egui_backend.is_key_down(host_key) && egui_backend.is_key_pressed(Key::F11, false) {
-                egui_backend.consume_key(Key::F11);
-                // Toggle between fullscreen modes
-                if !settings.fullscreen {
-                    // Currently windowed, enable fullscreen with GUI if there is one
-                    settings.fullscreen = true;
-                    settings.fullscreen_with_gui = !cli_args.no_gui;
-                    if let Err(e) = egui_backend.set_fullscreen(true) {
-                        eprintln!("Failed to enable fullscreen: {}", e);
-                    } else {
-                        let gui = if cli_args.no_gui { "" } else { " (With GUI)" };
-                        egui_app
-                            .status_bar
-                            .set_message(format!("Fullscreen{gui} enabled"));
-                    }
-                } else if settings.fullscreen_with_gui {
-                    // Currently fullscreen with GUI, switch to fullscreen without GUI
-                    settings.fullscreen_with_gui = false;
-                    egui_app
-                        .status_bar
-                        .set_message("Fullscreen enabled".to_string());
-                } else {
-                    // Currently fullscreen without GUI, disable fullscreen
-                    settings.fullscreen = false;
-                    if let Err(e) = egui_backend.set_fullscreen(false) {
-                        eprintln!("Failed to disable fullscreen: {}", e);
-                    } else {
-                        egui_app
-                            .status_bar
-                            .set_message("Fullscreen disabled".to_string());
-                    }
-                }
-            }
+        // Ctrl+F11: window, fullscreen with menus, only the picture, window
+        let host_key = string_to_key(&session.runtime.input(&settings).host_modifier);
+        if shortcuts::next_fullscreen_mode(
+            |key| egui_backend.is_key_down(key),
+            |key| egui_backend.is_key_pressed(key, false),
+            host_key,
+        ) {
+            egui_backend.consume_key(Key::F11);
+            let (on, with_gui) = match (settings.fullscreen, settings.fullscreen_with_gui) {
+                (false, _) => (true, !cli_args.no_gui),
+                (true, true) => (true, false),
+                (true, false) => (false, false),
+            };
+            set_fullscreen(
+                &mut egui_backend,
+                &mut egui_app,
+                &mut settings,
+                on,
+                with_gui,
+            );
         }
+        // Esc leaves the picture, unless the system or a player has the key
+        let escape_is_free = !needs_host_key && {
+            let input = session.runtime.input(&settings);
+            !input.uses_key(Some(session.sys.system_name()), Key::Escape)
+        };
+        let picture_only = settings.fullscreen && !settings.fullscreen_with_gui;
+        if picture_only
+            && escape_is_free
+            && egui_backend.is_key_pressed(Key::Escape, false)
+            && !egui_backend.egui_ctx().egui_wants_keyboard_input()
+            && !egui_app.input_dialog.is_capturing()
+            && !egui::Popup::is_any_open(egui_backend.egui_ctx())
+        {
+            egui_backend.consume_key(Key::Escape);
+            set_fullscreen(
+                &mut egui_backend,
+                &mut egui_app,
+                &mut settings,
+                false,
+                false,
+            );
+        }
+        let picture_fills_screen = egui_app.picture_only && egui_backend.is_fullscreen();
+        if picture_fills_screen && !picture_filled_screen {
+            let text = shortcuts::leaves_fullscreen(escape_is_free);
+            egui_app.show_notice(egui_backend.egui_ctx(), text);
+        }
+        picture_filled_screen = picture_fills_screen;
 
         let filter = session.runtime.display_filter(&settings);
         egui_app.machine().screen.set_filter(filter);
@@ -3324,9 +3340,9 @@ fn main() {
             if mouse_allowed {
                 egui_backend.set_mouse_captured(true);
                 mouse_counts = mouse::WholeCounts::default();
-                egui_app
-                    .status_bar
-                    .set_message("Mouse captured - press Ctrl+F10 to release".to_string());
+                let text = "Mouse captured - press Ctrl+F10 to release";
+                egui_app.status_bar.set_message(text.to_string());
+                egui_app.show_notice(egui_backend.egui_ctx(), text);
             } else if !egui_app.property_pane.mouse_enabled {
                 egui_app.status_bar.set_message(
                     "Enable \"Mouse Input Enabled\" in the Input pane to use the mouse".to_string(),
