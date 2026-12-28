@@ -373,7 +373,6 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
-- **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
 - **Windows 95 moved to 430TX (Pentium, ACPI)**: Windows 95 is older than the chipset of this motherboard. If it was installed with another one, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the motherboard you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98 and XP** install and run, but few programs have been tested in them, and **Windows 2000** has not been tested at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run

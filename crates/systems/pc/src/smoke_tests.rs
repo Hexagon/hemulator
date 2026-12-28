@@ -234,3 +234,51 @@ fn bios_wait_takes_the_time_asked_for() {
     assert!((19..=20).contains(&waits), "{waits} waits");
     assert!((18..=19).contains(&ticks), "{ticks} ticks");
 }
+
+/// The Pause key stops the program until another key is pressed, which the program
+/// does not get. SysReq calls INT 15h AH=85h.
+#[test]
+fn the_pause_key_holds_the_program() {
+    let mut system = boot(&[
+        0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX
+        0xC7, 0x06, 0x54, 0x00, 0x20, 0x7C, // MOV word [54h],7C20h: INT 15h
+        0xC7, 0x06, 0x56, 0x00, 0x00, 0x00, // MOV word [56h],0
+        0xFB, // STI
+        0xFF, 0x06, 0x00, 0x06, // INC word [0600h]
+        0xEB, 0xFA, // JMP to the INC
+        0, 0, 0, 0, 0, 0, 0, 0, 0, // up to 7C20h
+        0x80, 0xFC, 0x85, // CMP AH,85h
+        0x75, 0x08, // JNE +8
+        0x2E, 0xA2, 0x02, 0x06, // MOV CS:[0602h],AL
+        0xF8, // CLC
+        0xCA, 0x02, 0x00, // RETF 2
+        0xF9, // STC
+        0xCA, 0x02, 0x00, // RETF 2
+    ]);
+    let word = |system: &PcSystem, at: u32| {
+        let bus = system.cpu.bus();
+        u16::from_le_bytes([bus.read(at), bus.read(at + 1)])
+    };
+    run(&mut system, 10);
+    system.key_press_sdl2(72); // Pause
+    system.key_release_sdl2(72);
+    run(&mut system, 5);
+    let count = word(&system, 0x600);
+    run(&mut system, 10);
+    assert_eq!(word(&system, 0x600), count, "stands still");
+    system.key_press_sdl2(4); // A
+    system.key_release_sdl2(4);
+    run(&mut system, 5);
+    assert_ne!(word(&system, 0x600), count, "goes on");
+    assert_eq!(word(&system, 0x41A), word(&system, 0x41C), "no key");
+    // Alt+Print Screen
+    system.cpu.bus_mut().write(0x602, 0xFF);
+    system.key_press_sdl2(226);
+    system.key_press_sdl2(70);
+    run(&mut system, 5);
+    assert_eq!(system.cpu.bus().read(0x602), 0);
+    system.key_release_sdl2(70);
+    system.key_release_sdl2(226);
+    run(&mut system, 5);
+    assert_eq!(system.cpu.bus().read(0x602), 1);
+}

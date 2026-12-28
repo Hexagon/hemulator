@@ -1296,7 +1296,8 @@ impl PcCpu {
 
     /// INT 09h body: process the byte read from port 60h. Returns what the
     /// ROM handler has to do next (see `bios::write_hle_code`): 0 nothing,
-    /// 1 INT 1Bh (Ctrl+Break), 2 INT 05h (Print Screen).
+    /// 1 INT 1Bh (Ctrl+Break), 2 INT 05h (Print Screen), 3 wait for the end
+    /// of the pause, 4 and 5 INT 15h AH=85h (SysReq pressed, released).
     fn bios_keyboard_irq(&mut self, byte: u8) -> u8 {
         use crate::bios_keyboard::*;
         let mut st = self.kb_state();
@@ -1325,11 +1326,9 @@ impl PcCpu {
                 self.cpu.memory.request_reset();
                 0
             }
-            KbAction::Pause => {
-                // TODO: Pause should hold the CPU inside INT 09h until the
-                // next key is pressed (0040:0018h bit 3). It is ignored.
-                0
-            }
+            KbAction::Pause => 3,
+            KbAction::SysReq(true) => 4,
+            KbAction::SysReq(false) => 5,
         }
     }
 
@@ -4083,6 +4082,13 @@ impl PcCpu {
             0x24 => self.int15h_a20_gate_control(),
             0x41 => self.int15h_wait_on_external_event(),
             0x4F => self.int15h_keyboard_intercept(),
+            // For the operating system: a device is opened, closed or ends its
+            // program, SysReq, a device is busy or done
+            0x80..=0x82 | 0x85 | 0x90 | 0x91 => {
+                self.cpu.ax &= 0xFFFF_00FF;
+                self.set_carry_flag(false);
+                51
+            }
             0x84 => self.int15h_joystick(),
             0x53 if hardware.modern_bios => self.apm_bios(),
             0x86 => self.int15h_wait(),
@@ -4118,6 +4124,7 @@ impl PcCpu {
                     Some(ah),
                     "Extended Services (unsupported subfunction)",
                 );
+                self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | 0x8600;
                 self.set_carry_flag(true);
                 51
             }

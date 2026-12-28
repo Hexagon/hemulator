@@ -40,6 +40,8 @@ pub const RETF_INSTRUCTION: u16 = 0x1861;
 pub const MOTOR_ON_STUB: u16 = 0x1864;
 /// Coprocessor error (IRQ 13)
 pub const IRQ13_HANDLER: u16 = 0x1870;
+/// The end of the keyboard interrupt, for which there is no space above
+const IRQ1_REST: u16 = 0x1A00;
 /// Reset entry: checks the CMOS shutdown code before POST
 pub const SHUTDOWN_CHECK_ENTRY: u16 = 0x0FF0;
 
@@ -90,7 +92,8 @@ fn write_hle_code(bios: &mut [u8]) {
         0xCF, // IRET
     ];
     // INT 09h. The trap returns what to do next in AH: 1 = INT 1Bh
-    // (Ctrl+Break), 2 = INT 05h (Print Screen), anything else = nothing.
+    // (Ctrl+Break), 2 = INT 05h (Print Screen), 3 = wait for the end of the
+    // pause, 4 and 5 = INT 15h AH=85h (SysReq), anything else = nothing.
     // When INT 15h AH=4Fh consumes the key, AH is still 4Fh.
     let irq1: &[u8] = &[
         0x50, // PUSH AX
@@ -121,10 +124,37 @@ fn write_hle_code(bios: &mut [u8]) {
         0x02, // JNZ +2
         0xCD,
         0x05, // INT 05h (Print Screen)
+        0xE9,
+        IRQ1_TO_REST as u8,
+        (IRQ1_TO_REST >> 8) as u8, // JMP to the rest
+    ];
+    const IRQ1_SIZE: u16 = 31;
+    const IRQ1_TO_REST: u16 = IRQ1_REST - (IRQ1_HANDLER + IRQ1_SIZE);
+    const _: () = assert!(IRQ1_HANDLER + IRQ1_SIZE <= IRQ8_HANDLER);
+    let irq1_rest: &[u8] = &[
+        0xFE, 0xCC, // DEC AH
+        0x75, 0x13, // JNZ sysreq
+        0x1E, // PUSH DS
+        0xB8, 0x40, 0x00, // MOV AX,40h
+        0x8E, 0xD8, // MOV DS,AX
+        0xFB, // STI
+        0xF4, // wait: HLT
+        0xF6, 0x06, 0x18, 0x00, 0x08, // TEST byte [18h],8
+        0x75, 0xF8, // JNZ wait
+        0x1F, // POP DS
         0x58, // POP AX
         0xCF, // IRET
+        0x90, // NOP
+        0xFE, 0xCC, // sysreq: DEC AH
+        0x80, 0xFC, 0x01, // CMP AH,1
+        0x77, 0x07, // JA done
+        0x88, 0xE0, // MOV AL,AH
+        0xB4, 0x85, // MOV AH,85h
+        0xFB, // STI
+        0xCD, 0x15, // INT 15h
+        0x58, // done: POP AX
+        0xCF, // IRET
     ];
-    const _: () = assert!(IRQ1_HANDLER + 30 <= IRQ8_HANDLER);
     let irq8: &[u8] = &[
         0x50, // PUSH AX
         HLE_TRAP_OPCODE,
@@ -156,6 +186,7 @@ fn write_hle_code(bios: &mut [u8]) {
     for (off, code) in [
         (IRQ0_HANDLER, irq0),
         (IRQ1_HANDLER, irq1),
+        (IRQ1_REST, irq1_rest),
         (IRQ8_HANDLER, irq8),
         (MASTER_EOI_HANDLER, master_eoi),
         (SLAVE_EOI_HANDLER, slave_eoi),
