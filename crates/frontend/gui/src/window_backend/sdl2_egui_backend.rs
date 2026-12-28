@@ -1005,9 +1005,11 @@ impl Sdl2EguiBackend {
         self.mouse_captured
     }
 
-    /// Relative mouse motion (dx, dy in window pixels) since the last call
-    pub fn take_mouse_motion(&mut self) -> (i32, i32) {
-        std::mem::take(&mut self.mouse_motion)
+    /// Movement to the right and down since the last call, in counts of the mouse.
+    /// They do not depend on the size of the window or the scaling of the display. On
+    /// Windows, SDL2 reads them from the mouse without the acceleration of the host.
+    pub fn take_mouse_motion(&mut self) -> [i32; 2] {
+        std::mem::take(&mut self.mouse_motion).into()
     }
 
     /// Steps of the wheel since the last call, positive towards the user
