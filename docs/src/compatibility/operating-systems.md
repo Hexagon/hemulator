@@ -130,7 +130,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
 | Windows for Workgroups 3.11 | ✅ Works | 0.0.48-1 | Installed on MS-DOS 6.22, with VGA. If it stops with an error about the video, take the line with `DISPLAY.SYS` (code pages) out of `CONFIG.SYS` |
-| Windows 95 OSR2 | ✅ Works | 0.0.47 | Installs and starts to the desktop, with SVGA |
+| Windows 95 OSR2 | ✅ Works | 0.0.48-1 | Installs and runs, with SVGA, Sound Blaster 16 and modem |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
