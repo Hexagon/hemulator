@@ -17,6 +17,7 @@ pub mod library;
 pub mod loader;
 pub mod machine;
 pub mod media;
+pub mod mouse;
 pub mod new_pc;
 pub mod package;
 pub mod pc_presets;

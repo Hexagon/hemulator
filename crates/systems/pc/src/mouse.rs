@@ -72,6 +72,10 @@ pub struct Mouse {
     mickey_ratio_x: (u16, u16),
     /// Vertical mickey to pixel ratio (default 16:8)
     mickey_ratio_y: (u16, u16),
+    /// Movement that was less than a pixel, in mickeys times 8. Not in older save
+    /// states.
+    #[serde(default)]
+    rest: (i32, i32),
     /// Left button press count
     left_press_count: u16,
     /// Right button press count
@@ -103,6 +107,7 @@ impl Mouse {
             max_y: 199,
             mickey_ratio_x: (8, 8),
             mickey_ratio_y: (16, 8),
+            rest: (0, 0),
             left_press_count: 0,
             right_press_count: 0,
             left_press_pos: (0, 0),
@@ -234,12 +239,17 @@ impl Mouse {
 
     /// Update mouse position from host input (delta movement)
     pub fn update_position_delta(&mut self, dx: i16, dy: i16) {
-        // Apply mickey to pixel ratio
-        let scaled_dx = (dx * self.mickey_ratio_x.1 as i16) / self.mickey_ratio_x.0 as i16;
-        let scaled_dy = (dy * self.mickey_ratio_y.1 as i16) / self.mickey_ratio_y.0 as i16;
-
-        self.x = (self.x + scaled_dx).clamp(self.min_x, self.max_x);
-        self.y = (self.y + scaled_dy).clamp(self.min_y, self.max_y);
+        // Apply mickey to pixel ratio. What is left counts for the next movement.
+        let pixels = |delta: i16, rest: &mut i32, (mickeys, pixels): (u16, u16)| {
+            let mickeys = i32::from(mickeys.max(1));
+            let sum = *rest + i32::from(delta) * i32::from(pixels);
+            *rest = sum % mickeys;
+            sum / mickeys
+        };
+        let x = i32::from(self.x) + pixels(dx, &mut self.rest.0, self.mickey_ratio_x);
+        let y = i32::from(self.y) + pixels(dy, &mut self.rest.1, self.mickey_ratio_y);
+        self.x = x.clamp(self.min_x.into(), self.max_x.into()) as i16;
+        self.y = y.clamp(self.min_y.into(), self.max_y.into()) as i16;
     }
 
     /// Update mouse button state from host input
@@ -407,6 +417,27 @@ mod tests {
         let (_, x, y) = mouse.get_position_and_buttons();
         assert_eq!(x, 108); // Moved 8 pixels (16 * 8 / 16)
         assert_eq!(y, 108);
+    }
+
+    #[test]
+    fn slow_movements_go_as_far_as_fast_ones() {
+        for step in [1, 3, 5, 60] {
+            let mut mouse = Mouse::new();
+            mouse.reset();
+            mouse.set_position(100, 100);
+            for _ in 0..60 / step {
+                mouse.update_position_delta(step, -step);
+            }
+            // 8 mickeys for 8 pixels, and 16 for 8 down the screen
+            assert_eq!(mouse.get_position_and_buttons(), (0, 160, 70), "{step}");
+        }
+        // The largest movement, and a ratio that is none
+        let mut mouse = Mouse::new();
+        mouse.update_position_delta(4096, 4096);
+        assert_eq!(mouse.get_position_and_buttons(), (0, 639, 199));
+        mouse.set_mickey_ratio(0, 0);
+        mouse.update_position_delta(-4096, -4096);
+        assert_eq!(mouse.get_position_and_buttons(), (0, 0, 0));
     }
 
     #[test]

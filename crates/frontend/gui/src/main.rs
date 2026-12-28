@@ -14,7 +14,7 @@ use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
     archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
-    library, loader, machine, media, new_pc, package, pc_presets, project, rom_detect,
+    library, loader, machine, media, mouse, new_pc, package, pc_presets, project, rom_detect,
     screenshot::save_screenshot,
     session::{Mounted, Stop},
     settings,
@@ -1725,6 +1725,7 @@ fn main() {
 
     let mut resume_speed = 1.0; // The speed before the pause
     let mut fast_forward = false;
+    let mut mouse_counts = mouse::WholeCounts::default();
 
     // Track ROM loaded state to run certain updates only on transitions
     // Starts as false so a ROM loaded from the command line / auto-load is treated as
@@ -3322,6 +3323,7 @@ fn main() {
         {
             if mouse_allowed {
                 egui_backend.set_mouse_captured(true);
+                mouse_counts = mouse::WholeCounts::default();
                 egui_app
                     .status_bar
                     .set_message("Mouse captured - press Ctrl+F10 to release".to_string());
@@ -3339,81 +3341,58 @@ fn main() {
         if egui_backend.is_mouse_captured() {
             if !mouse_allowed {
                 egui_backend.set_mouse_captured(false);
-            } else if let EmulatorSystem::PC(pc_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                if dx != 0 || dy != 0 {
-                    pc_sys.mouse_motion(
-                        (dx as f32 * scale).round() as i32,
-                        (dy as f32 * scale).round() as i32,
-                    );
-                }
+            } else {
+                let scale = egui_app.property_pane.mouse_sensitivity
+                    * mouse::speed(session.sys.system_type());
+                let motion = egui_backend.take_mouse_motion().map(|d| d as f32 * scale);
                 let [left, right, middle] = egui_backend.mouse_buttons();
-                pc_sys.mouse_buttons(left, right, middle);
-                pc_sys.mouse_wheel(egui_backend.take_mouse_wheel());
-            } else if let EmulatorSystem::MSX(msx_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
-                msx_sys.move_mouse(x, y);
-                let [left, right, _] = egui_backend.mouse_buttons();
-                msx_sys.set_mouse_buttons(left, right);
-            } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let [x, y] = [dx, dy].map(|motion| (motion as f32 * scale).round() as i32);
-                pce_sys.move_mouse(x, y);
-                let [left, right, _] = egui_backend.mouse_buttons();
-                pce_sys.set_mouse_buttons(left, right);
-            } else if let EmulatorSystem::Atari5200(atari_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let [left, right, _] = egui_backend.mouse_buttons();
-                atari_sys.roll_trackball([dx, dy].map(|d| d as f32 * scale), [left, right]);
-            } else if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity * 0.4;
-                let button = egui_backend.mouse_buttons()[0];
-                atari_sys.roll([dx, dy].map(|d| d as f32 * scale), button);
-            } else if let EmulatorSystem::ColecoVision(coleco_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity * 0.25;
-                let [left, right, _] = egui_backend.mouse_buttons();
-                coleco_sys.turn([dx, dy].map(|d| d as f32 * scale), [left, right]);
-            } else if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
-                let (dx, _) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity * 0.5;
-                let button = egui_backend.mouse_buttons()[0];
-                sms_sys.turn_paddle(dx as f32 * scale, button);
-            } else if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
-                let (dx, _) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity * 0.25;
-                let button = egui_backend.mouse_buttons()[0];
-                nes_sys.turn_paddle(dx as f32 * scale, button);
-            } else if let EmulatorSystem::Atari800(atari_sys) = &mut session.sys {
-                // Both paddles of a pair: one for each axis
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let buttons = egui_backend.mouse_buttons();
-                for (paddle, motion) in [dx, dy].into_iter().enumerate() {
-                    let steps = (motion as f32 * scale * 0.5).round() as i32;
-                    atari_sys.turn_paddle(paddle, steps);
-                    if buttons[paddle] {
-                        atari_sys.press_paddle_button(paddle);
+                match &mut session.sys {
+                    EmulatorSystem::PC(pc_sys) => {
+                        let [x, y] = mouse_counts.take(motion);
+                        if x != 0 || y != 0 {
+                            pc_sys.mouse_motion(x, y);
+                        }
+                        pc_sys.mouse_buttons(left, right, middle);
+                        pc_sys.mouse_wheel(egui_backend.take_mouse_wheel());
                     }
+                    EmulatorSystem::MSX(msx_sys) => {
+                        let [x, y] = mouse_counts.take(motion);
+                        msx_sys.move_mouse(x, y);
+                        msx_sys.set_mouse_buttons(left, right);
+                    }
+                    EmulatorSystem::PcEngine(pce_sys) => {
+                        let [x, y] = mouse_counts.take(motion);
+                        pce_sys.move_mouse(x, y);
+                        pce_sys.set_mouse_buttons(left, right);
+                    }
+                    EmulatorSystem::Atari5200(atari_sys) => {
+                        atari_sys.roll_trackball(motion, [left, right]);
+                    }
+                    EmulatorSystem::Atari7800(atari_sys) => atari_sys.roll(motion, left),
+                    EmulatorSystem::ColecoVision(coleco_sys) => {
+                        coleco_sys.turn(motion, [left, right]);
+                    }
+                    EmulatorSystem::SMS(sms_sys) => sms_sys.turn_paddle(motion[0], left),
+                    EmulatorSystem::NES(nes_sys) => nes_sys.turn_paddle(motion[0], left),
+                    EmulatorSystem::Atari800(atari_sys) => {
+                        // Both paddles of a pair: one for each axis
+                        let steps = mouse_counts.take(motion);
+                        for (paddle, pressed) in [left, right].into_iter().enumerate() {
+                            atari_sys.turn_paddle(paddle, steps[paddle]);
+                            if pressed {
+                                atari_sys.press_paddle_button(paddle);
+                            }
+                        }
+                    }
+                    EmulatorSystem::Atari2600(atari_sys) => {
+                        atari2600_input::apply_mouse(atari_sys, motion, left);
+                    }
+                    EmulatorSystem::C64(c64_sys) => {
+                        let config = session.runtime.c64_input;
+                        c64::apply_mouse(c64_sys, motion, [left, right], config);
+                    }
+                    _ => {}
                 }
-            } else if let EmulatorSystem::Atari2600(atari_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let motion = [dx as f32 * scale, dy as f32 * scale];
-                let button = egui_backend.mouse_buttons()[0];
-                atari2600_input::apply_mouse(atari_sys, motion, button);
-            } else if let EmulatorSystem::C64(c64_sys) = &mut session.sys {
-                let (dx, dy) = egui_backend.take_mouse_motion();
-                let scale = egui_app.property_pane.mouse_sensitivity;
-                let motion = [dx as f32 * scale, dy as f32 * scale];
-                let [left, right, _] = egui_backend.mouse_buttons();
-                c64::apply_mouse(c64_sys, motion, [left, right], session.runtime.c64_input);
             }
         } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
             pce_sys.set_mouse_buttons(false, false);
