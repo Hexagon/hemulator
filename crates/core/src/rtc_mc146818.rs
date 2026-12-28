@@ -73,7 +73,7 @@ pub struct RtcDateTime {
 }
 
 impl RtcDateTime {
-    /// Derive a calendar time from seconds since the Unix epoch (UTC)
+    /// Derive a calendar time from seconds since 1970-01-01 00:00:00
     pub fn from_unix(secs: u64) -> Self {
         let days = secs / 86_400;
         let rem = secs % 86_400;
@@ -100,13 +100,14 @@ impl RtcDateTime {
         }
     }
 
-    /// Current host time (UTC)
+    /// Local time of the host, which is what these machines keep in their clock
     pub fn now() -> Self {
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        Self::from_unix(secs)
+        Self::from_local(chrono::Local::now())
+    }
+
+    fn from_local<Tz: chrono::TimeZone>(time: chrono::DateTime<Tz>) -> Self {
+        let local = time.naive_local().and_utc();
+        Self::from_unix(local.timestamp().max(0) as u64)
     }
 }
 
@@ -612,6 +613,16 @@ mod tests {
         assert_eq!(read(&mut rtc, 0x2F), 0xC2);
         write(&mut rtc, 0x8F, 0x0A); // NMI mask bit ignored for indexing
         assert_eq!(rtc.peek(0x0F), 0x0A);
+    }
+
+    #[test]
+    fn the_clock_has_the_local_time() {
+        let zone = chrono::FixedOffset::east_opt(3600).unwrap();
+        // 23:30 UTC on 28 February 2026, a Saturday
+        let time = chrono::DateTime::from_timestamp(1_772_321_400, 0).unwrap();
+        let t = RtcDateTime::from_local(time.with_timezone(&zone));
+        assert_eq!((t.year, t.month, t.day), (2026, 3, 1));
+        assert_eq!((t.hour, t.minute, t.weekday), (0, 30, 1));
     }
 
     #[test]

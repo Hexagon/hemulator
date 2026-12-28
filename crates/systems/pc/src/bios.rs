@@ -509,64 +509,18 @@ pub fn write_post_screen_to_vram(
     memory_kb: u32,
     cpu_speed_mhz: f64,
 ) {
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use emu_core::rtc_mc146818::RtcDateTime;
 
-    // Get current system time. Tests compare the memory of machines that
+    // Local time of the host. Tests compare the memory of machines that
     // were started at different moments, so they all show the same time.
     let now = if cfg!(test) {
-        std::time::Duration::from_secs(946_684_800)
+        RtcDateTime::from_unix(946_684_800)
     } else {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
+        RtcDateTime::now()
     };
 
-    let total_seconds = now.as_secs();
-    let seconds_in_day = total_seconds % 86400;
-
-    // Calculate time
-    let hours = (seconds_in_day / 3600) as u8;
-    let minutes = ((seconds_in_day % 3600) / 60) as u8;
-    let seconds = (seconds_in_day % 60) as u8;
-
-    // Calculate date
-    let days_since_epoch = total_seconds / 86400;
-    let mut year = 1970;
-    let mut remaining_days = days_since_epoch as u32;
-
-    loop {
-        let days_in_year = if (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0) {
-            366
-        } else {
-            365
-        };
-
-        if remaining_days >= days_in_year {
-            remaining_days -= days_in_year;
-            year += 1;
-        } else {
-            break;
-        }
-    }
-
-    // Simple month calculation
-    let days_per_month = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    let mut month = 1;
-    let mut day = remaining_days + 1;
-
-    for (m, &days) in days_per_month.iter().enumerate() {
-        if day > days {
-            day -= days;
-            month = m + 2;
-        } else {
-            month = m + 1;
-            break;
-        }
-    }
-
-    // Format date and time strings
-    let date_str = format!("{:02}/{:02}/{:04}", month, day, year);
-    let time_str = format!("{:02}:{:02}:{:02}", hours, minutes, seconds);
+    let date_str = format!("{:02}/{:02}/{:04}", now.month, now.day, now.year);
+    let time_str = format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second);
 
     // Video RAM offset for text mode (0xB8000 - 0xA0000 = 0x18000)
     let text_offset = 0x18000;
