@@ -6,7 +6,7 @@
 //! - **CPU**: Ricoh 2A03 (6502 without decimal mode)
 //! - **PPU**: 2C02 Picture Processing Unit that draws dot by dot
 //! - **APU**: Audio Processing Unit with 2 pulse channels (expandable)
-//! - **Mappers**: 157 cartridge mappers
+//! - **Mappers**: 156 cartridge mappers
 //! - **Controllers**: Pads for up to four players, light gun and paddle
 //! - **Timing**: Both NTSC (1.789773 MHz) and PAL (1.662607 MHz) modes
 //!
@@ -798,7 +798,7 @@ impl NesSystem {
         };
         // A taken branch that doesn't cross a page polls IRQ before its
         // final cycle, so it behaves like a 2-cycle instruction here. NMI is
-        // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
+        // left alone: delaying it changes the timing of Battletoads.
         let is_branch = opcode & 0x1F == 0x10;
         let poll_cycles = if is_branch && accesses == 3 {
             used - 1

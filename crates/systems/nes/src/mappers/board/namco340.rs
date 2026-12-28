@@ -1,4 +1,7 @@
 //! Namco 175 and 340 (210): Namco 163 without most of what is in it
+//!
+//! Sources: the page "INES Mapper 210" of the NESdev wiki, and MAME (BSD-3-Clause),
+//! src/devices/bus/nes/namcot.cpp, copyright Fabio Priuli.
 
 use super::banks::Banks;
 use super::Low;
@@ -7,12 +10,10 @@ use crate::ppu::Ppu;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
-    /// The header does not say it. What the game writes does.
-    #[default]
-    Unknown,
     /// Has RAM
     Namco175,
     /// Chooses the nametables
+    #[default]
     Namco340,
 }
 
@@ -23,11 +24,13 @@ pub struct Namco340 {
 }
 
 impl Namco340 {
-    pub fn power_on(&mut self, submapper: u8, banks: &mut Banks) {
+    /// Without a submapper, a battery tells the two apart: only the 175 has RAM.
+    pub fn power_on(&mut self, submapper: u8, has_battery: bool, banks: &mut Banks) {
         self.kind = match submapper {
             1 => Kind::Namco175,
             2 => Kind::Namco340,
-            _ => Kind::Unknown,
+            _ if has_battery => Kind::Namco175,
+            _ => Kind::Namco340,
         };
         banks.set_prg(0xE000, 8, -1);
     }
@@ -39,21 +42,15 @@ impl Namco340 {
                 let window = (address as usize - 0x8000) >> 11;
                 banks.set_chr(ppu, window * 0x400, 1, value as i32);
             }
-            0xC000 if self.kind != Kind::Namco340 => {
-                self.kind = Kind::Namco175;
-                self.can_write = value & 1 != 0;
-            }
+            0xC000 => self.can_write = value & 1 != 0,
             0xE000 => {
                 banks.set_prg(0x8000, 8, bank);
-                if self.kind == Kind::Unknown && value & 0xC0 != 0 {
-                    self.kind = Kind::Namco340;
-                }
                 if self.kind == Kind::Namco340 {
                     ppu.set_mirroring(match value >> 6 {
                         0 => Mirroring::SingleScreenLower,
                         1 => Mirroring::Vertical,
-                        2 => Mirroring::Horizontal,
-                        _ => Mirroring::SingleScreenUpper,
+                        2 => Mirroring::SingleScreenUpper,
+                        _ => Mirroring::Horizontal,
                     });
                 }
             }
@@ -67,7 +64,7 @@ impl Namco340 {
         match self.kind {
             Kind::Namco340 => Low::Nothing,
             Kind::Namco175 if !self.can_write => Low::ReadOnlyRam(0),
-            _ => Low::Ram(0),
+            Kind::Namco175 => Low::Ram(0),
         }
     }
 }

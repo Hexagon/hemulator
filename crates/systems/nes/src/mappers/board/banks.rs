@@ -25,6 +25,12 @@ pub struct Banks {
     chr_ram_windows: u8,
     /// The pattern memory does not answer
     chr_off: bool,
+    /// The program cannot write to the pattern RAM.
+    #[serde(default)]
+    chr_ram_locked: bool,
+    /// The windows of the CPU where nothing answers, one bit each
+    #[serde(default)]
+    prg_off: u8,
     /// The size of the RAM at $6000, which is not here
     pub ram_size: usize,
     /// How the nametables are connected before the game changes it
@@ -51,6 +57,8 @@ impl Banks {
             chr_ram: vec![0; if no_chr_rom { chr_ram } else { 0 }],
             chr_ram_windows: if no_chr_rom { 0xFF } else { 0 },
             chr_off: false,
+            chr_ram_locked: false,
+            prg_off: 0,
             ram_size: cart.ram_size,
             header_mirroring: cart.mirroring,
             flash: (cart.mapper == 30 && cart.has_battery && !cart.prg_rom.is_empty())
@@ -72,6 +80,15 @@ impl Banks {
         let start = (address as usize - 0x8000) / PRG_WINDOW;
         for i in 0..count {
             self.prg[start + i] = (first + i) % windows;
+            self.prg_off &= !(1 << (start + i));
+        }
+    }
+
+    /// Choose a socket without a ROM for the windows from `address`
+    pub fn remove_prg(&mut self, address: u16, size_kb: usize) {
+        let start = (address as usize - 0x8000) / PRG_WINDOW;
+        for window in start..start + size_kb / 8 {
+            self.prg_off |= 1 << window;
         }
     }
 
@@ -84,6 +101,10 @@ impl Banks {
     }
 
     pub fn read_prg(&self, address: u16) -> u8 {
+        if self.prg_off & (1 << ((address as usize - 0x8000) / PRG_WINDOW)) != 0 {
+            // The bus still has the upper half of the address, as the CPU has just read it.
+            return (address >> 8) as u8;
+        }
         self.prg_byte(self.prg_bank(address), address)
     }
 
@@ -115,6 +136,12 @@ impl Banks {
     /// Turn the pattern memory on or off
     pub fn set_chr_on(&mut self, ppu: &mut Ppu, on: bool) {
         self.chr_off = !on;
+        self.show_chr(ppu);
+    }
+
+    /// Let the program write to the pattern RAM, or not
+    pub fn set_chr_writable(&mut self, ppu: &mut Ppu, on: bool) {
+        self.chr_ram_locked = !on;
         self.show_chr(ppu);
     }
 
@@ -187,6 +214,8 @@ impl Banks {
                 None => shown.fill(0),
             }
         }
-        ppu.set_chr_ram_banks(std::array::from_fn(|window| self.chr_ram_bank(window)));
+        ppu.set_chr_ram_banks(std::array::from_fn(|window| {
+            self.chr_ram_bank(window).filter(|_| !self.chr_ram_locked)
+        }));
     }
 }

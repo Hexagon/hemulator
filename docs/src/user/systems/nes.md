@@ -1,7 +1,7 @@
 ---
 title: "NES"
 seo_title: "NES Emulator: Mappers, Saves and Limitations | Hemulator"
-description: "How NES games run in Hemulator: 157 mappers, arcade games, light gun, four players, cheat codes, saves, PAL, and the boards that do not work yet."
+description: "How NES games run in Hemulator: 156 mappers, arcade games, light gun, four players, cheat codes, saves, PAL, and the boards that do not work yet."
 parent: "Supported Systems"
 nav_order: 1
 ---
@@ -10,7 +10,7 @@ nav_order: 1
 
 **Status**: ✅ Fully Working
 
-Most NES games run, with 157 mappers. 176 of 181 test ROMs that report as text pass.
+Most NES games run, with 156 mappers. 176 of 181 test ROMs that report as text pass.
 
 ## Files
 
@@ -46,6 +46,10 @@ Some codes only do something after a reset, such as the number of lives at the s
 ## Arcade Games
 
 Games of the **Vs. System**, the arcade machines with the insides of an NES, run too, with the colors of their own picture chips. They are known by their contents, whatever the header says.
+
+**For one computer**: Atari R.B.I. Baseball, Battle City, Castlevania, Clu Clu Land, Dr. Mario, Duck Hunt, Excitebike, Freedom Force, Golf, The Goonies, Gradius, Hogan's Alley, Ice Climber, Mach Rider, Mighty Bomb Jack, Ninja Jajamaru-kun, Pinball, Platoon, Raid on Bungeling Bay, Slalom, Soccer, Star Luster, Super Mario Bros., Super Sky Kid, Super Xevious, Tetris, T.K.O. Boxing and Top Gun. Others, such as Gumshoe, need a NES 2.0 header.
+
+These games have not been tested much, so tell us if one does not work. The PlayChoice-10, the other arcade machine with NES games, is not supported.
 
 - **Select** throws in a coin, and **Start** starts. The first game needs one or two coins
 - **View → Machine** has the eight switches inside the cabinet, which set things such as the difficulty and the price of a game; what each does differs from game to game. Press reset after a change
@@ -85,7 +89,7 @@ These are supported:
 | 37, 44, 45, 47, 49, 52, 205 | MMC3 with several games |
 | 12, 114, 115, 121, 182, 187, 189, 245, 248, 254 | MMC3 with changes by makers of unlicensed games |
 | 38, 39, 41, 46, 57, 58, 61, 62, 107, 177, 228, 240, 241, 246 | Unlicensed boards with simple logic, such as those of Caltron and Action 52 |
-| 56, 83, 91, 117, 142, 193, 222 | Unlicensed boards with a timer, or many banks |
+| 56, 83, 91, 117, 142, 193 | Unlicensed boards with a timer, or many banks |
 | 90, 209, 211 | J.Y. Company |
 | 133, 149, 150, 243 | Sachen |
 | 99, 151 | Arcade machines (Vs. System) |

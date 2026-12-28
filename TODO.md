@@ -85,6 +85,8 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ### Medium
 - [ ] **Famicom Disk System**: no disk images. — `crates/systems/nes/`
 - [ ] **Samples of the Jaleco boards** 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
+- [ ] **Submappers of unlicensed boards**: 12.1 (Magic Card) and the pattern RAM of 52.13 and 52.14 are missing. — `crates/systems/nes/src/mappers/mmc3_outer.rs`
+- [ ] **Mapper 222**: refused, as neither the NESdev wiki nor MAME describes its timer well enough. — `crates/systems/nes/src/mappers/board/unlicensed.rs`
 
 ## SNES
 

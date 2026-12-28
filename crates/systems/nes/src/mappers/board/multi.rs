@@ -1,5 +1,9 @@
 //! Cartridges with many games, and others made of simple logic, mostly without a
 //! license. Often the address of a write says which bank to use, not the value.
+//!
+//! Sources for 15, 51, 53, 188, 230, 234 and 235: the pages "INES Mapper 015", "188",
+//! "230", "234" and "235" of the NESdev wiki, and MAME (BSD-3-Clause),
+//! src/devices/bus/nes/multigame.cpp, ave.cpp and karastudio.cpp, copyright Fabio Priuli.
 
 use super::banks::Banks;
 use super::{horizontal_if, Low};
@@ -47,7 +51,7 @@ fn is_register(number: u16, address: u16) -> bool {
 
 /// Maxi 15 also takes the numbers that the program reads here.
 fn is_seen_by_234(address: u16) -> bool {
-    matches!(address, 0xFF80..=0xFF9F | 0xFFE8..=0xFFF8)
+    matches!(address, 0xFF80..=0xFF9F | 0xFFE8..=0xFFF7)
 }
 
 /// Two banks of 16 KB
@@ -65,6 +69,20 @@ fn set_16_or_32(banks: &mut Banks, bank: i32, is_twice: bool) {
     }
 }
 
+/// Which part of 1 MB of the file is in one of the four sockets of 235. The second and
+/// the fourth are empty if there are only two ROMs.
+fn chip_235(size: usize, socket: i32) -> Option<i32> {
+    let is_every_second = size <= 0x20_0000;
+    let chip = if is_every_second { socket >> 1 } else { socket };
+    let is_empty = is_every_second && socket & 1 != 0 || chip as usize * 0x10_0000 >= size;
+    (!is_empty || socket == 0).then_some(chip)
+}
+
+/// The Karaoke Studio has 128 KB itself, and room for more.
+fn has_expansion_188(banks: &Banks) -> bool {
+    banks.prg_rom.len() > 0x20000
+}
+
 impl Multi {
     /// Pattern RAM that a board has if it has no pattern ROM
     pub fn chr_ram(number: u16) -> usize {
@@ -77,7 +95,7 @@ impl Multi {
     pub fn has_wram(number: u16) -> bool {
         matches!(
             number,
-            28 | 29 | 34 | 99 | 177 | 227 | 240 | 241 | 242 | 246
+            15 | 28 | 29 | 34 | 99 | 177 | 227 | 240 | 241 | 242 | 246
         )
     }
 
@@ -85,11 +103,17 @@ impl Multi {
         match number {
             28 | 29 => banks.set_prg(0xC000, 16, -1),
             246 => banks.set_prg(0xE000, 8, -1),
-            51 => self.select_51(1, 0, banks, ppu),
-            53 => self.select_53(banks, ppu),
+            51 => {
+                self.registers[0] = 2;
+                self.select_51(banks);
+            }
+            53 => banks.set_prg(0x8000, 32, 0),
             60 | 149 => set_pair(banks, 0, (number == 149) as i32),
             230 => self.press_reset(number, banks, ppu),
-            188 => set_pair(banks, 0, 7),
+            188 => {
+                let last = if has_expansion_188(banks) { 7 } else { -1 };
+                set_pair(banks, 0, last);
+            }
             34 | 99 | 133 | 150 | 234 | 240 | 243 => {}
             _ => self.write(number, 0x8000, 0, banks, ppu),
         }
@@ -111,20 +135,19 @@ impl Multi {
         let bit = |number: u32| a >> number & 1 != 0;
         match number {
             15 => {
-                let (bank, half) = ((v & 0x7F) << 1, v >> 7);
-                let windows = match a & 3 {
-                    0 => [0, 1, 2, 3].map(|window| (bank + window) ^ half),
-                    2 => [bank | half; 4],
-                    mode => {
-                        let bank = bank | half;
-                        let last = if mode == 3 { bank } else { bank | 0xE };
-                        [bank, bank + 1, last, last + 1]
+                let bank = v & 0x3F;
+                match a & 3 {
+                    0 => banks.set_prg(0x8000, 32, bank >> 1),
+                    1 => set_pair(banks, bank, bank | 7),
+                    2 => {
+                        for address in [0x8000, 0xA000, 0xC000, 0xE000] {
+                            banks.set_prg(address, 8, bank << 1 | v >> 7);
+                        }
                     }
-                };
-                for (window, bank) in windows.into_iter().enumerate() {
-                    banks.set_prg(0x8000 + window as u16 * 0x2000, 8, bank);
+                    _ => set_pair(banks, bank, bank),
                 }
                 ppu.set_mirroring(horizontal_if(v & 0x40 != 0));
+                banks.set_chr_writable(ppu, matches!(a & 3, 1 | 2));
             }
             28 if address < 0x8000 => self.selected = value >> 6 & 2 | value & 1,
             28 => self.write_action_53(value, banks, ppu),
@@ -162,17 +185,28 @@ impl Multi {
                 banks.set_chr(ppu, 0, 8, (outer & 0xF0) >> 1 | inner >> 4 & 7);
             }
             51 => {
-                let [bank, mode, ..] = self.registers;
-                let (bank, mode) = match address {
-                    0x6000..=0x7FFF => (bank, value >> 3 & 2 | value >> 1 & 1),
-                    0xC000..=0xDFFF => (value & 0xF, value >> 3 & 2 | mode & 1),
-                    _ => (value & 0xF, mode),
-                };
-                self.select_51(mode, bank, banks, ppu);
+                if address < 0x8000 {
+                    self.registers[0] = value & 2;
+                    ppu.set_mirroring(horizontal_if(v & 0x10 != 0));
+                } else {
+                    self.registers[1] = value & 0x1F;
+                }
+                self.select_51(banks);
             }
             53 => {
-                self.registers[(address >= 0x8000) as usize] = value;
-                self.select_53(banks, ppu);
+                // The menu cannot be left twice.
+                if address >= 0x8000 {
+                    self.registers[1] = value & 7;
+                } else if self.registers[0] & 0x10 == 0 {
+                    self.registers[0] = value;
+                    ppu.set_mirroring(horizontal_if(v & 0x20 != 0));
+                }
+                let [game, bank, ..] = self.registers.map(i32::from);
+                if game & 0x10 != 0 {
+                    // After the 32 KB of the menu
+                    let first = 2 + ((game & 0xF) << 3);
+                    set_pair(banks, first + bank, first + 7);
+                }
             }
             57 => {
                 self.registers[(a >> 11 & 1) as usize] = value;
@@ -243,11 +277,12 @@ impl Multi {
                 ppu.set_mirroring(horizontal_if(v & 0x20 != 0));
             }
             188 => {
-                // The ROM drives the bus too.
-                let v = v & banks.read_prg(address) as i32;
-                // The song cartridge on top, if there is one
-                let is_on_top = v & 0x10 == 0 && banks.prg_rom.len() > 0x2_0000;
-                banks.set_prg(0x8000, 16, v & 7 | (is_on_top as i32) << 3);
+                // The ROM of the unit comes before that of its expansion.
+                let is_expansion = v & 0x10 == 0;
+                banks.set_prg(0x8000, 16, v & 7 | (is_expansion as i32) << 3);
+                if is_expansion && !has_expansion_188(banks) {
+                    banks.remove_prg(0x8000, 16);
+                }
                 ppu.set_mirroring(horizontal_if(v & 0x20 != 0));
             }
             200 => {
@@ -326,26 +361,25 @@ impl Multi {
                 banks.set_chr(ppu, 0, 8, a & 0xFF);
                 ppu.set_mirroring(horizontal_if(bit(5)));
             }
-            230 if self.resets & 1 != 0 => banks.set_prg(0x8000, 16, v & 7),
+            // Contra, and a ROM with many games after it
+            230 if self.has_contra() => banks.set_prg(0x8000, 16, v & 7),
             230 => {
-                set_16_or_32(banks, (v & 0x1F) + 8, v & 0x20 != 0);
+                set_16_or_32(banks, 8 + (v & 0x1F), v & 0x20 != 0);
                 ppu.set_mirroring(horizontal_if(v & 0x40 == 0));
             }
+            // The ROM answers too, and the lines that either pulls down are 0.
             234 => {
-                // The ROM drives the bus too.
-                self.notice_read(number, address, value & banks.read_prg(address));
-                self.apply_read(number, banks, ppu);
+                if self.take_234(address, value & banks.read_prg(address)) {
+                    self.apply_read(number, banks, ppu);
+                }
             }
             235 => {
-                // The part of a larger ROM. Smaller ones have nothing in some parts.
-                let part = match (banks.prg_rom.len() >> 20, a >> 8 & 3) {
-                    (0 | 1, _) => 0,
-                    (2, part) => part >> 1,
-                    (3 | 4, part) => (part - 1).max(0),
-                    (_, part) => part,
-                };
-                let bank = part << 5 | a & 0x1F;
-                set_16_or_32(banks, bank << 1 | a >> 12 & 1, bit(11));
+                let bank = (a & 0x1F) << 1 | a >> 12 & 1;
+                let chip = chip_235(banks.prg_rom.len(), a >> 8 & 3);
+                set_16_or_32(banks, chip.unwrap_or(0) << 6 | bank, bit(11));
+                if chip.is_none() {
+                    banks.remove_prg(0x8000, 32);
+                }
                 ppu.set_mirroring(if bit(10) {
                     Mirroring::SingleScreenLower
                 } else {
@@ -377,50 +411,17 @@ impl Multi {
         }
     }
 
-    /// 11 games with balls (51), with ROM at $6000 too
-    fn select_51(&mut self, mode: u8, bank: u8, banks: &mut Banks, ppu: &mut Ppu) {
-        self.registers[..2].copy_from_slice(&[bank, mode]);
-        let bank = bank as i32;
-        if mode & 1 != 0 {
-            banks.set_prg(0x8000, 32, bank);
-        } else {
-            set_pair(banks, bank << 1 | mode as i32 >> 1, bank << 1 | 7);
-        }
-        ppu.set_mirroring(horizontal_if(mode == 3));
-    }
-
-    /// Supervision 16-in-1 (53). Its menu is in a ROM of its own, which can be before
-    /// or after the games.
-    fn select_53(&mut self, banks: &mut Banks, ppu: &mut Ppu) {
-        const MENU: u32 = 0x6379_4E25;
-        let [first, second, ..] = self.registers.map(i32::from);
-        let is_first = match banks.prg_rom.get(..0x8000) {
-            Some(start) => crate::rom_db::calculate_crc32(start) == MENU,
-            None => false,
-        };
-        self.selected = is_first as u8;
-        let start = (first & 0xF) << 3;
-        let skip = is_first as i32 * 2;
-        if first & 0x10 != 0 {
-            set_pair(banks, (start | second & 7) + skip, (start | 7) + skip);
-        } else {
-            let menu = if is_first { 0 } else { 0x80 };
-            set_pair(banks, menu, menu + 1);
-        }
-        ppu.set_mirroring(horizontal_if(first & 0x20 != 0));
-    }
-
     /// What is at $6000, on boards that do not have usual RAM there
     pub fn low(&self, number: u16, address: u16, banks: &Banks) -> Low {
         let [first, second, ..] = self.registers.map(usize::from);
         let bank = match number {
             // Arcade machines have 2 KB.
             99 => return Low::RamAt(address & 0x7FF),
-            51 if second & 1 != 0 => 0x23 | first << 2,
-            51 => 0x2F | first << 2,
-            // The microphone
-            188 => return Low::Nothing,
-            53 => ((first & 0xF) << 4 | 0xF) + self.selected as usize * 4,
+            51 => second << 2 | if first == 0 { 0x2F } else { 0x23 },
+            // The microphone, with silence and its two buttons up
+            188 => return Low::Bits { value: 3, mask: 7 },
+            // The last bank of the game, after the menu
+            53 => ((first & 0xF) << 4 | 0xF) + 4,
             _ => return Low::Ram(0),
         };
         Low::Rom(banks.prg_byte(bank, address))
@@ -439,14 +440,15 @@ impl Multi {
                 self.registers = [0; 8];
                 self.write(number, 0x8000, 0, banks, ppu);
             }
-            // Contra has a ROM of its own.
-            230 if game & 1 != 0 => {
+            230 if self.has_contra() => {
                 set_pair(banks, 0, 7);
                 ppu.set_mirroring(Mirroring::Vertical);
             }
-            230 => {
-                set_pair(banks, 8, 9);
-                ppu.set_mirroring(Mirroring::Horizontal);
+            230 => self.write(number, 0x8000, 0, banks, ppu),
+            15 | 51 | 53 | 188 | 234 | 235 => {
+                self.registers = [0; 8];
+                self.power_on(number, banks, ppu);
+                self.apply_read(number, banks, ppu);
             }
             _ => {}
         }
@@ -455,16 +457,7 @@ impl Multi {
     /// The program has read a number that the board takes too. Returns true if the board
     /// has to change its banks.
     pub fn notice_read(&mut self, number: u16, address: u16, value: u8) -> bool {
-        if number != 234 || !is_seen_by_234(address) {
-            return false;
-        }
-        let [outer, inner, ..] = &mut self.registers;
-        if address >= 0xFFE8 {
-            *inner = value & 0x71;
-        } else if *outer & 0x3F == 0 {
-            *outer = value;
-        }
-        true
+        number == 234 && self.take_234(address, value)
     }
 
     pub fn apply_read(&mut self, number: u16, banks: &mut Banks, ppu: &mut Ppu) {
@@ -472,14 +465,41 @@ impl Multi {
             return;
         }
         let [outer, inner, ..] = self.registers.map(i32::from);
-        if outer & 0x40 != 0 {
-            banks.set_prg(0x8000, 32, outer & 0xE | inner & 1);
-            banks.set_chr(ppu, 0, 8, outer << 2 & 0x38 | inner >> 4 & 7);
+        // There can be two pairs of ROMs.
+        let block = outer & 0xF | (outer & 0x20) >> 1;
+        // As on NINA-03, a game can choose more, but blocks are twice as large then.
+        let (prg, chr) = if outer & 0x40 != 0 {
+            (block & !1 | inner & 1, (block & !1) << 2 | inner >> 4 & 7)
         } else {
-            banks.set_prg(0x8000, 32, outer & 0xF);
-            banks.set_chr(ppu, 0, 8, outer << 2 & 0x3C | inner >> 4 & 3);
-        }
+            (block, block << 2 | inner >> 4 & 3)
+        };
+        banks.set_prg(0x8000, 32, prg);
+        banks.set_chr(ppu, 0, 8, chr);
         ppu.set_mirroring(horizontal_if(outer & 0x80 != 0));
+    }
+
+    /// The register for the block can be set only once. Returns true if anything changed.
+    fn take_234(&mut self, address: u16, value: u8) -> bool {
+        let register = match address {
+            0xFF80..=0xFF9F if self.registers[0] & 0x3F == 0 => &mut self.registers[0],
+            0xFFE8..=0xFFF7 => &mut self.registers[1],
+            _ => return false,
+        };
+        std::mem::replace(register, value) != value
+    }
+
+    /// Every second time, 230 starts with Contra.
+    fn has_contra(&self) -> bool {
+        self.resets & 1 == 1
+    }
+
+    fn select_51(&self, banks: &mut Banks) {
+        let [has_large_banks, bank, ..] = self.registers.map(i32::from);
+        if has_large_banks != 0 {
+            banks.set_prg(0x8000, 32, bank);
+        } else {
+            set_pair(banks, bank << 1 | bank >> 4, bank << 1 | 7);
+        }
     }
 
     /// A read below $6000

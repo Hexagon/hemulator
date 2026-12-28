@@ -1,6 +1,11 @@
 //! Boards on which other logic takes part in what MMC3 does: cartridges with several
 //! games, where a register chooses the part of the ROMs that MMC3 sees, and copies of
 //! games that hide the registers.
+//!
+//! Sources: the pages "INES Mapper 012", "044", "045", "049", "052", "114", "115",
+//! "121", "182", "187", "189", "205", "245", "248" and "254" of the NESdev wiki, and MAME
+//! (BSD-3-Clause), src/devices/bus/nes/mmc3_clones.cpp, rexsoft.cpp and waixing.cpp,
+//! copyright Fabio Priuli.
 
 /// The numbers of these boards
 pub const NUMBERS: [u16; 15] = [
@@ -20,138 +25,170 @@ pub struct Chip<'a> {
 
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Outer {
-    registers: [u8; 8],
+    submapper: u8,
+    registers: [u8; 4],
+    /// The register of 45 that the next write goes to
+    next: u8,
+    /// Banks of 121 in place of those of MMC3 at $A000, $C000 and $E000
+    protected: [Option<u8>; 3],
 }
 
-/// Bits 0 to 5 in the opposite order
-fn mirrored(value: u8) -> u8 {
-    value.reverse_bits() >> 2
+/// The part of the ROMs that MMC3 sees, in banks of 8 KB and 1 KB. The masks are for
+/// the lines that MMC3 still drives.
+struct Block {
+    prg: usize,
+    prg_mask: usize,
+    chr: usize,
+    chr_mask: usize,
+}
+
+/// What MMC3 sees if it chooses with all bits of its registers
+const WHOLE: Block = Block {
+    prg: 0,
+    prg_mask: 0xFF,
+    chr: 0,
+    chr_mask: 0xFF,
+};
+
+/// What the game reads from the protection of 121
+const ANSWERS_121: [u8; 4] = [0x83, 0x83, 0x42, 0x00];
+
+/// The boards by SuperGame have the registers of MMC3 in another order: by the lines A14,
+/// A13 and A0, for submapper 0 and 1.
+const ADDRESSES_114: [[u16; 8]; 2] = [
+    [
+        0xA001, 0xA000, 0x8000, 0xC000, 0x8001, 0xC001, 0xE000, 0xE001,
+    ],
+    [
+        0xA001, 0x8001, 0x8000, 0xC001, 0xA000, 0xC000, 0xE000, 0xE001,
+    ],
+];
+/// The same for the numbers of the banks
+const INDICES_114: [[u8; 8]; 2] = [[0, 3, 1, 5, 6, 7, 2, 4], [0, 2, 5, 3, 6, 1, 7, 4]];
+
+/// A bank of 16 KB twice, or a pair of them
+fn nrom(bank: usize, is_pair: bool) -> [usize; 4] {
+    let pair = is_pair as usize;
+    let (first, second) = (bank & !pair, bank | pair);
+    [first * 2, first * 2 + 1, second * 2, second * 2 + 1]
 }
 
 impl Outer {
-    pub fn power_on(&mut self, number: u16) {
-        self.registers = [0; 8];
-        match number {
-            45 => self.registers[2] = 0x0F,
-            121 => self.registers[3] = 0x80,
-            _ => {}
+    pub fn power_on(&mut self, number: u16, submapper: u8) {
+        *self = Self {
+            submapper,
+            ..Self::default()
+        };
+        if number == 45 {
+            // All of the patterns
+            self.registers[2] = 0x0F;
         }
     }
 
     /// The reset button brings back the menu of some.
     pub fn press_reset(&mut self, number: u16) {
-        if matches!(number, 44 | 45 | 49 | 52 | 121) {
-            self.power_on(number);
-        }
+        self.power_on(number, self.submapper);
     }
 
     /// Gives what MMC3 gets of a write
     pub fn write(&mut self, number: u16, address: u16, value: u8, chip: Chip) -> Option<(u16, u8)> {
-        let r = &mut self.registers;
-        let pass = Some((address, value));
-        match (number, address) {
-            (12, 0x4020..=0x5FFF) => r[0] = value,
-            (44, 0xA001..=0xBFFF) if address & 1 != 0 => {
-                r[0] = (value & 7).min(6);
-                return pass;
+        let in_ram = (0x6000..0x8000).contains(&address);
+        match number {
+            12 if address & 0xE100 == 0x4100 => self.registers[0] = value,
+            44 if address & 0xE001 == 0xA001 => self.registers[0] = value & 7,
+            45 if address & 0xF001 == 0x6001 => self.press_reset(number),
+            // Bit 6 of the last register locks all.
+            45 if in_ram && self.registers[3] & 0x40 == 0 => {
+                self.registers[self.next as usize & 3] = value;
+                self.next = (self.next + 1) & 3;
             }
-            // The four registers one after the other
-            (45, 0x6000..=0x7FFF) if r[3] & 0x40 == 0 => {
-                r[r[4] as usize & 3] = value;
-                r[4] = (r[4] + 1) & 3;
+            49 if in_ram && chip.is_open => self.registers[0] = value,
+            52 if in_ram && chip.is_open && self.registers[0] & 0x80 == 0 => {
+                self.registers[0] = value;
             }
-            (49, 0x6000..=0x7FFF) if chip.is_open => r[0] = value,
-            (52, 0x6000..=0x7FFF) if chip.is_open && r[0] & 0x80 == 0 => r[0] = value,
-            (114 | 182, 0x5000..=0x7FFF) => r[0] = value,
-            (114 | 182, 0x8000..) => return self.write_114(address, value),
-            (115 | 248, 0x5080) => r[2] = value,
-            (115 | 248, 0x4100..=0x7FFF) => r[(address & 1) as usize] = value,
-            (121, 0x5000..=0x5FFF) => {
-                r[4] = [0x83, 0x83, 0x42, 0][value as usize & 3];
-                if address & 0x180 == 0x180 {
-                    r[3] = value;
+            114 | 182 if in_ram => self.registers[address as usize & 1] = value,
+            114 | 182 if address >= 0x8000 => return Some(self.unscramble(address, value)),
+            115 | 248 if in_ram && address & 3 < 2 => {
+                self.registers[address as usize & 1] = value;
+            }
+            121 => return Some(self.write_121(address, value)),
+            187 if address & 0xF001 == 0x5000 => self.registers[0] = value,
+            189 if address < 0x8000 => self.registers[0] = (value >> 4 | value) & 0xF,
+            205 if in_ram => self.registers[0] = value & 3,
+            254 => match address & 0xE001 {
+                0x8000 => self.registers[1] = 1,
+                0xA001 => self.registers[0] = value,
+                _ => {}
+            },
+            _ => {}
+        }
+        Some((address, value))
+    }
+
+    fn unscramble(&self, address: u16, value: u8) -> (u16, u8) {
+        let order = (self.submapper == 1) as usize;
+        let address = ADDRESSES_114[order][(address >> 12 & 6 | address & 1) as usize];
+        if address == 0x8000 {
+            let index = INDICES_114[order][value as usize & 7];
+            return (address, value & 0xC0 | index);
+        }
+        (address, value)
+    }
+
+    /// 121 has its own way to choose banks. The value written to $8001 is used with its
+    /// bits in the opposite order, as the number written to $8003 says.
+    fn write_121(&mut self, address: u16, value: u8) -> (u16, u8) {
+        if address & 0xF000 == 0x5000 {
+            self.registers[0] = value & 3;
+        }
+        if address & 0xF180 == 0x5180 {
+            self.registers[1] = value >> 7;
+        }
+        let window = |command: u8| match command {
+            0x2A => Some(0),
+            0x28 => Some(1),
+            0x26 => Some(2),
+            _ => None,
+        };
+        match address & 0xE003 {
+            0x8001 => {
+                let bank = value.reverse_bits() >> 2;
+                self.registers[2] = bank;
+                if let Some(window) = window(self.registers[3]) {
+                    self.protected[window] = Some(bank);
                 }
             }
-            (121, 0x8000..=0x9FFF) => return self.write_121(address, value),
-            (187, 0x5000 | 0x6000) => r[0] = value,
-            (187, 0x8000) => {
-                r[1] = 1;
-                return pass;
-            }
-            (187, 0x8001) if r[1] != 1 => {}
-            (189, 0x4120..=0x7FFF) => r[0] = value,
-            (205, 0x6000..=0x7FFF) => r[0] = value & 3,
-            (254, 0x8000) => {
-                r[0] = 1;
-                return pass;
-            }
-            (254, 0xA001) => {
-                r[1] = value;
-                return pass;
-            }
-            _ => return pass,
-        }
-        None
-    }
-
-    /// The registers of MMC3 are at other addresses, and their numbers are mixed up.
-    fn write_114(&mut self, address: u16, value: u8) -> Option<(u16, u8)> {
-        const REGISTERS: [u8; 8] = [0, 3, 1, 5, 6, 7, 2, 4];
-        match address & 0xE001 {
-            0x8001 => Some((0xA000, value)),
-            0xA000 => {
-                self.registers[1] = 1;
-                let register = REGISTERS[value as usize & 7];
-                Some((0x8000, value & 0xC0 | register))
-            }
-            0xA001 => Some((0xC000, value)),
-            0xC000 => (std::mem::take(&mut self.registers[1]) != 0).then_some((0x8001, value)),
-            0xC001 | 0xE000 | 0xE001 => Some((address, value)),
-            _ => None,
-        }
-    }
-
-    /// The program writes its last three banks bit by bit in the wrong order.
-    fn write_121(&mut self, address: u16, value: u8) -> Option<(u16, u8)> {
-        let r = &mut self.registers;
-        let mut chooses = false;
-        match address & 3 {
-            3 => {
-                r[5] = value;
-                chooses = true;
-            }
-            1 => {
-                r[6] = mirrored(value);
-                chooses = r[7] == 0;
+            0x8003 => {
+                let (command, bank) = (value & 0x3F, self.registers[2]);
+                self.registers[3] = command;
+                match command {
+                    0x26 | 0x28 | 0x2A => {
+                        if let Some(window) = window(command) {
+                            self.protected[window] = Some(bank);
+                        }
+                    }
+                    0x2C if bank == 0 => {}
+                    0x20 | 0x29 | 0x2B | 0x2C | 0x3C | 0x3F => self.protected[2] = Some(bank),
+                    0x2F => {}
+                    _ => self.protected = [None; 3],
+                }
+                return (0x8000, value);
             }
             _ => {}
         }
-        if chooses {
-            let bank = r[6];
-            match r[5] & 0x3F {
-                0x20 | 0x29 | 0x2B | 0x3C | 0x3F => (r[7], r[0]) = (1, bank),
-                0x26 => (r[7], r[0]) = (0, bank),
-                0x2C => {
-                    r[7] = 1;
-                    if bank != 0 {
-                        r[0] = bank;
-                    }
-                }
-                0x28 => (r[7], r[1]) = (0, bank),
-                0x2A => (r[7], r[2]) = (0, bank),
-                0x2F => {}
-                _ => r[5] = 0,
-            }
-        }
-        Some((0x8000 | address & 1, value))
+        (address, value)
     }
 
     /// A read below $6000
     pub fn read(&self, number: u16, address: u16) -> Option<u8> {
-        match (number, address) {
-            (115 | 248, 0x5000..=0x5FFF) => Some(self.registers[2]),
-            (121, 0x5000..=0x5FFF) => Some(self.registers[4]),
-            (187, 0x5000..=0x5FFF) => Some([0x83, 0x83, 0x42, 0][self.registers[1] as usize & 3]),
+        let is_high = address >= 0x5000;
+        match number {
+            // The language: Chinese on all known boards
+            12 if address & 0xE100 == 0x4100 => Some(1),
+            // A switch with eight positions, one for each line from A4. It is in the first.
+            45 if is_high => Some((address >> 4 & 1) as u8),
+            121 if is_high => Some(ANSWERS_121[self.registers[0] as usize & 3]),
+            187 if is_high => Some(0x80),
             _ => None,
         }
     }
@@ -159,95 +196,124 @@ impl Outer {
     /// The bits of the RAM that the program reads inverted. 254 does this until the first
     /// bank is chosen, against copies on other boards.
     pub fn ram_mask(&self, number: u16) -> u8 {
-        match (number, self.registers) {
-            (254, [0, mask, ..]) => mask,
+        match number {
+            254 if self.registers[1] == 0 => self.registers[0],
             _ => 0,
+        }
+    }
+
+    fn block(&self, number: u16, chip: &Chip) -> Block {
+        let [first, second, third, fourth] = self.registers.map(usize::from);
+        // Blocks of 128 KB, or of 256 KB where MMC3 drives one line more
+        let blocks = |prg: usize, is_prg_large: bool, chr: usize, is_chr_large: bool| Block {
+            prg: prg << 4,
+            prg_mask: if is_prg_large { 0x1F } else { 0xF },
+            chr: chr << 7,
+            chr_mask: if is_chr_large { 0xFF } else { 0x7F },
+        };
+        match number {
+            44 => {
+                let game = first.min(6);
+                blocks(game, game == 6, game, game == 6)
+            }
+            45 => Block {
+                prg: (third & 0xC0) << 2 | second,
+                prg_mask: !fourth & 0x3F,
+                chr: (third & 0xF0) << 4 | first,
+                chr_mask: 0xFF >> (!third & 0xF),
+            },
+            49 => blocks(first >> 6, false, first >> 6, false),
+            52 => {
+                let (is_prg_large, is_chr_large) = (first & 8 == 0, first & 0x40 == 0);
+                let prg = first & if is_prg_large { 6 } else { 7 };
+                let chr = first & 4 | first >> 4 & if is_chr_large { 2 } else { 3 };
+                blocks(prg, is_prg_large, chr, is_chr_large)
+            }
+            205 => blocks(first, first < 2, first, first < 2),
+            114 | 182 => Block {
+                chr: (second & 1) << 8,
+                ..WHOLE
+            },
+            115 | 248 => Block {
+                prg: (first >> 6 & 1) << 5,
+                prg_mask: 0x1F,
+                chr: (second & 1) << 8,
+                chr_mask: 0xFF,
+            },
+            // The smaller board has no line for the outer bank.
+            121 if chip.prg_size > 0x40000 => Block {
+                prg: second << 5,
+                prg_mask: 0x1F,
+                chr: second << 8,
+                chr_mask: 0xFF,
+            },
+            // A line for the patterns goes to the program instead.
+            245 => {
+                let register = if chip.is_swapped { 2 } else { 0 };
+                Block {
+                    prg: (chip.registers[register] as usize & 2) << 5,
+                    prg_mask: 0x3F,
+                    ..WHOLE
+                }
+            }
+            _ => WHOLE,
         }
     }
 
     /// The banks of the program. In `banks` the last two are 0xFFFE and 0xFFFF.
     pub fn program(&self, number: u16, banks: [usize; 4], chip: Chip) -> [usize; 4] {
-        let r = self.registers.map(usize::from);
-        let first = r[0];
-        let part = |mask: usize, start: usize| banks.map(|bank| bank & mask | start);
-        let from = |start: usize| [start, start + 1, start + 2, start + 3];
-        let twice = |start: usize| [start, start + 1, start, start + 1];
+        let register = self.registers[0] as usize;
+        let is_pair = register & 0x20 != 0;
         match number {
-            44 if first <= 5 => part(0x0F, first << 4),
-            44 => part(0x1F, first << 4),
-            45 => part(0x3F ^ r[3] & 0x3F, r[1]),
-            49 if first & 1 == 0 => from((first >> 4 & 3) * 4),
-            49 => part(0x0F, (first >> 6) << 4),
-            52 if first & 8 != 0 => part(0x0F, (first & 7) << 4),
-            52 => part(0x1F, (first & 6) << 4),
-            114 | 182 if first & 0x80 != 0 => twice((first & 0xF) << 1),
-            115 | 248 if first & 0x80 != 0 => {
-                let bank = first & 0xF;
-                if first & 0x20 != 0 {
-                    from((bank & !1) << 1)
-                } else {
-                    twice(bank << 1)
-                }
+            // The program is chosen in 32 KB.
+            49 if register & 1 == 0 => {
+                let bank = (register >> 6 << 2 | register >> 4 & 3) * 4;
+                return [bank, bank + 1, bank + 2, bank + 3];
             }
-            121 => {
-                let half = (r[3] & 0x80) >> 2;
-                let usual = part(0x1F, half);
-                if r[5] & 0x3F != 0 {
-                    [usual[0], r[2] | half, r[1] | half, r[0] | half]
-                } else {
-                    usual
-                }
+            189 => return std::array::from_fn(|window| register * 4 + window),
+            114 | 182 if register & 0x80 != 0 => return nrom(register & 0xF, is_pair),
+            115 | 248 if register & 0x80 != 0 => {
+                return nrom(register >> 2 & 0x10 | register & 0xF, is_pair);
             }
-            187 if first & 0x80 != 0 => {
-                let bank = first & 0x1F;
-                match first & 0x60 {
-                    0x60 => from(bank & !3),
-                    0x20 => from((bank & !1) << 1),
-                    _ => twice(bank << 1),
-                }
-            }
-            187 => part(0x3F, 0),
-            189 => from(((first | first >> 4) & 7) << 2),
-            205 if first <= 1 => part(0x1F, first << 4),
-            205 => part(0x0F, first << 4),
-            245 => part(0x3F, (chip.registers[0] as usize & 2) << 5),
-            _ => banks,
+            187 if register & 0x80 != 0 => return nrom(register >> 1 & 0xF, is_pair),
+            _ => {}
         }
+        let block = self.block(number, &chip);
+        let count = chip.prg_size / 0x2000;
+        // The last banks are right for a ROM of any size, if it is all in one block.
+        let is_whole = block.prg == 0 && count <= block.prg_mask + 1;
+        let mut banks = banks.map(|bank| match bank {
+            0xFFFE | 0xFFFF if is_whole => count.saturating_sub(0x10000 - bank),
+            _ => block.prg | bank & block.prg_mask,
+        });
+        if number == 121 {
+            for (bank, protected) in banks[1..].iter_mut().zip(self.protected) {
+                if let Some(protected) = protected {
+                    *bank = block.prg | protected as usize & 0x1F;
+                }
+            }
+        }
+        banks
     }
 
     /// The banks of 1 KB of the patterns
     pub fn patterns(&self, number: u16, banks: [usize; 8], chip: Chip) -> [usize; 8] {
-        let r = self.registers.map(usize::from);
-        let first = r[0];
-        let part = |mask: usize, start: usize| banks.map(|bank| bank & mask | start);
-        // The banks of 2 KB are from the second 256 KB.
-        let split = || {
-            std::array::from_fn(|window| {
-                let is_large = (window < 4) != chip.is_swapped;
-                banks[window] | (is_large as usize) << 8
-            })
-        };
-        match number {
-            12 => std::array::from_fn(|window| {
-                let bit = if window < 4 { 1 } else { 0x10 };
-                banks[window] | ((first & bit != 0) as usize) << 8
-            }),
-            44 if first <= 5 => part(0x7F, first << 7),
-            44 => part(0xFF, first << 7),
-            45 if chip.chr_size > 0 => {
-                part(0xFF >> (0xF - (r[2] & 0xF)), first | (r[2] & 0xF0) << 4)
-            }
-            49 => part(0x7F, (first >> 6) << 7),
-            52 if first & 0x40 != 0 => part(0x7F, (first & 4 | first >> 4 & 3) << 7),
-            52 => part(0xFF, (first & 4 | first >> 4 & 2) << 7),
-            115 | 248 => part(0xFF, (r[1] & 1) << 8),
-            121 if chip.prg_size == chip.chr_size => part(0xFF, (r[3] & 0x80) << 1),
-            121 | 187 => split(),
-            205 if first >= 2 => part(0x7F, 0x100 | (first & 1) << 7),
-            205 => part(0xFF, first << 7),
-            // RAM, of which only the halves can change places
-            245 => std::array::from_fn(|window| window ^ (chip.is_swapped as usize) << 2),
-            _ => banks,
+        if number == 245 && chip.chr_size == 0 {
+            // The RAM is connected to the console, not to the chip.
+            return std::array::from_fn(|window| window);
         }
+        let block = self.block(number, &chip);
+        let register = self.registers[0] as usize;
+        std::array::from_fn(|window| {
+            // On these, the half of the patterns chooses the half of the ROM.
+            let is_right = window >= 4;
+            let half = match number {
+                12 => register >> if is_right { 4 } else { 0 } & 1,
+                121 if chip.prg_size <= 0x40000 => is_right as usize,
+                187 => is_right as usize,
+                _ => 0,
+            };
+            block.chr | half << 8 | banks[window] & block.chr_mask
+        })
     }
 }

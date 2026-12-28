@@ -52,7 +52,7 @@ pub fn name(mapper: u16) -> &'static str {
         56 | 142 => "Kaiser",
         83 => "Yoko",
         90 | 209 | 211 => "J.Y. Company",
-        91 | 117 | 193 | 222 => "Unlicensed",
+        91 | 117 | 193 => "Unlicensed",
         188 => "Bandai Karaoke Studio",
         105 => "Nintendo World Championships",
         133 | 149 | 150 | 243 => "Sachen",

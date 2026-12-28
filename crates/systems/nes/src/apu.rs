@@ -631,7 +631,8 @@ impl APU {
                 // write lands on an odd cycle); 5-step mode then clocks the
                 // quarter and half frame units immediately.
                 // `apu_cycles` excludes the write cycle itself, so an even count here
-                // means the write lands on an odd CPU cycle (Mesen2: odd -> 4).
+                // means the write lands on an odd CPU cycle (NESdev
+                // "APU Frame Counter": 4 cycles).
                 self.fc_reset_delay = Some(if self.apu_cycles.is_multiple_of(2) {
                     4
                 } else {
@@ -741,7 +742,7 @@ impl APU {
     ///
     /// Clocks envelopes / triangle linear counter (quarter frames), length
     /// counters / sweeps (half frames) and sets the frame IRQ flag at the
-    /// hardware cycle positions (NESdev "APU Frame Counter", Mesen2).
+    /// hardware cycle positions (NESdev "APU Frame Counter").
     fn clock_frame_sequencer(&mut self) {
         self.apu_cycles = self.apu_cycles.wrapping_add(1);
         if let Some(d) = self.fc_reset_delay {
