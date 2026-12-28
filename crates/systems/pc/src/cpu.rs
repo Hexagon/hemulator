@@ -884,7 +884,7 @@ impl PcCpu {
         for &n in HLE_SERVICES {
             self.set_interrupt_vector(n, BIOS_SEG, service_stub(n));
         }
-        if self.cpu.memory.hardware().modern_bios {
+        if self.cpu.memory.has_video_rom() {
             use crate::bios_tables::{VIDEO_ENTRY, VIDEO_ROM_SEGMENT};
             self.set_interrupt_vector(0x10, VIDEO_ROM_SEGMENT, VIDEO_ENTRY);
         }

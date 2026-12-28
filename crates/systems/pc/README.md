@@ -140,7 +140,8 @@ correctly. `VideoAdapterType` selects the adapter.
 - `pci.rs`: the PCI devices of the machine and the PCI BIOS.
 - `bios_tables.rs`: what the BIOS of the machine types with PCI has for later
   systems: the PCI interrupt routing table, the BIOS32 service directory, SMBIOS 2.1 (not for the 486)
-  and a video ROM at C0000h (X servers only call INT 10h there). In protected mode
+  and, for every machine with an EGA or later, a video ROM at C0000h (X servers
+  only call INT 10h there). In protected mode
   the trap opcodes cannot work, so the entries write to port B2h, the port that
   makes a real chipset run the BIOS, and `management_interrupt` does the work.
 - `acpi.rs`: the ACPI 1.0 tables of the 430TX, at the end of the

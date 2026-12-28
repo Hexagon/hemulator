@@ -6,7 +6,8 @@
 //! - `_SM_`: SMBIOS, a description of the machine, not in the BIOS of a 486
 //! - `RSD PTR `: where the ACPI tables are, see [`crate::acpi`]
 //! - A ROM of the video adapter at C000h, which INT 10h goes through. X servers
-//!   that use the VESA BIOS only call it there.
+//!   that use the VESA BIOS only call it there. Older machines have it too, with
+//!   an EGA or later.
 //!
 //! The services themselves are in Rust. In real and virtual-8086 mode the CPU
 //! gets there with a trap opcode; that cannot work in protected mode, where the
@@ -40,7 +41,7 @@ const ENTRY_CODE: [u8; 3] = [0xE6, 0xB2, 0xCB];
 
 /// Segment of the ROM of the video adapter, and its size
 pub const VIDEO_ROM_SEGMENT: u16 = 0xC000;
-const VIDEO_ROM_SIZE: usize = 0x8000;
+pub const VIDEO_ROM_SIZE: usize = 0x8000;
 /// INT 10h in it
 pub const VIDEO_ENTRY: u16 = 0x0100;
 

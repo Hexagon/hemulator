@@ -228,7 +228,7 @@ fn the_rom_runs_on_an_8088() {
     let run = |sys: &mut PcSystem, name: String| {
         for _ in 0..2000 {
             let regs = sys.debug_info();
-            if regs.cs < 0xF000 {
+            if regs.cs < 0xC000 {
                 return;
             }
             let opcode = sys.cpu.bus().read(sys.cpu.linear_pc());
@@ -267,7 +267,9 @@ fn the_rom_runs_on_an_8088() {
         start(&mut sys, &[0xB8, al, ah, 0xCD, n]);
         sys.cpu.step();
         sys.cpu.step();
-        assert_eq!(sys.debug_info().cs, 0xF000, "INT {n:02X}h");
+        // The video services are in the ROM of the adapter.
+        let rom = if n == 0x10 { 0xC000 } else { 0xF000 };
+        assert_eq!(sys.debug_info().cs, rom, "INT {n:02X}h");
         run(&mut sys, format!("INT {n:02X}h"));
         assert_eq!(sys.debug_info().ip, 0x7C05, "INT {n:02X}h");
     }
@@ -547,18 +549,21 @@ fn the_time_stamp_counter_runs_during_hlt() {
 
 /// X servers that use the VESA BIOS only accept INT 10h in the ROM of the adapter.
 #[test]
-fn the_video_adapter_has_its_rom_on_new_machines() {
+fn the_video_adapter_has_its_rom() {
     const VIDEO_ROM: u32 = 0xC_0000;
-    for setup in MACHINES {
-        let mut sys = machine(setup);
+    let adapters = [VideoAdapterType::Cga, VideoAdapterType::Svga];
+    let all = MACHINES.iter().flat_map(|m| adapters.map(|a| (*m, a)));
+    for setup in all {
+        let ((kind, cpu, memory_kb), adapter) = setup;
+        let mut sys = PcSystem::with_machine(kind, cpu, memory_kb, adapter);
         sys.cpu.bios_post();
-        let modern = setup.0.hardware(setup.1).modern_bios;
+        let has_rom = adapter == VideoAdapterType::Svga || kind.hardware(cpu).modern_bios;
         let bus = sys.cpu.bus();
         let segment = u16::from_le_bytes([bus.read(0x42), bus.read(0x43)]);
-        assert_eq!(segment, if modern { 0xC000 } else { 0xF000 }, "{setup:?}");
+        assert_eq!(segment, if has_rom { 0xC000 } else { 0xF000 }, "{setup:?}");
         let signature = [bus.read(VIDEO_ROM), bus.read(VIDEO_ROM + 1)];
-        assert_eq!(signature == [0x55, 0xAA], modern, "{setup:?}");
-        if modern {
+        assert_eq!(signature == [0x55, 0xAA], has_rom, "{setup:?}");
+        if has_rom {
             let size = bus.read(VIDEO_ROM + 2) as u32 * 512;
             let sum = (0..size).fold(0u8, |sum, i| sum.wrapping_add(bus.read(VIDEO_ROM + i)));
             assert_eq!(sum, 0);
