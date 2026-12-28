@@ -190,6 +190,14 @@ SET BLASTER=A220 I5 D1 H5 P330 T6
 
 Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
 
+**Gravis UltraSound** is a second sound card with 1 MB of memory for samples, which many demos and some games of the 1990s sound best with. Turn it on under **View → Machine**; it works beside the Sound Blaster and needs any motherboard but the XT. It is at port 240h with IRQ 11 and DMA channel 3. Programs find it with this line in `AUTOEXEC.BAT`:
+
+```
+SET ULTRASND=240,3,3,11,11
+```
+
+Choose the same values if a setup program asks for them. The card starts as `ULTRINIT` from its driver disk would set it up, so that program is not needed. Programs that bring their own samples, as most demos do, need nothing more. Programs that play music with the instruments of the card also need the files of the driver disk, which are not included, and `SET ULTRADIR=` with their folder.
+
 ### Modem and Internet
 
 Choose a U.S. Robotics Sportster under **View → Machine → Modem**: 28,800 bit/s, or 56K. It is on COM2 (2F8h, IRQ 3) and follows the usual AT commands. Dialing and the handshake are heard, until the connection is made, as with `ATM1`.
@@ -340,6 +348,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
+| `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029` (motherboards with PCI) |
 | `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
@@ -357,7 +366,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 ## Known Limitations
 
-- **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments, and the Gravis Ultrasound is not emulated
+- **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB

@@ -101,12 +101,14 @@ impl PcBus {
     }
 
     /// The interrupts that the PCI slots can have, as a set of bits: IRQ 9, 10
-    /// and 11, less the one that a network card on the ISA bus has taken
+    /// and 11, less those that cards on the ISA bus have taken
     pub fn pci_irqs(&self) -> u16 {
-        match self.network.card {
-            NetworkCardType::None | NetworkCardType::Rtl8029 => crate::pci::PCI_IRQS,
-            NetworkCardType::Ne2000 => crate::pci::PCI_IRQS & !(1 << IRQ),
-        }
+        let network = match self.network.card {
+            NetworkCardType::None | NetworkCardType::Rtl8029 => 0,
+            NetworkCardType::Ne2000 => 1 << IRQ,
+        };
+        let ultrasound = (self.has_ultrasound() as u16) << crate::bus::ULTRASOUND_IRQ;
+        crate::pci::PCI_IRQS & !(network | ultrasound)
     }
 
     /// Put in another network card, or none, and plug its cable in. A machine

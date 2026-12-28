@@ -50,6 +50,7 @@ use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
+use emu_core::ultrasound::{Ultrasound, UltrasoundHost};
 use emu_core::vga::{gd5446, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
 use emu_dialup::{Provider, Settings, SharedSettings};
@@ -228,6 +229,14 @@ impl VideoAdapterType {
             .find(|adapter| adapter.name().eq_ignore_ascii_case(name))
     }
 }
+
+/// The two groups of ports of the Gravis UltraSound, its interrupt and its DMA
+/// channel: none that the Sound Blaster, the network cards, the printer or the
+/// drives use
+const ULTRASOUND_PORT: u16 = 0x240;
+const ULTRASOUND_SYNTH_PORT: u16 = ULTRASOUND_PORT + 0x100;
+pub(crate) const ULTRASOUND_IRQ: u8 = 11;
+const ULTRASOUND_DMA: u8 = 3;
 
 /// The sound card of the machine
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
@@ -517,7 +526,10 @@ pub struct PcBus {
     pub(crate) power: PowerManagement,
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
-    /// Accesses to its ports that the processor has not waited for yet
+    /// A second card, for programs that play samples from its memory
+    #[serde(default)]
+    ultrasound: Option<Box<Ultrasound>>,
+    /// Accesses to the ports of both that the processor has not waited for yet
     sound_accesses: u32,
     /// Game port (201h)
     pub game_port: GamePort,
@@ -707,6 +719,7 @@ impl PcBus {
             ata: Default::default(),
             ide_dma: Default::default(),
             sound: None,
+            ultrasound: None,
             sound_accesses: 0,
             game_port: GamePort::default(),
             pci: None,
@@ -1070,42 +1083,52 @@ impl PcBus {
         line.filter(|_| card.irq())
     }
 
+    /// The lines that the sound cards hold up now, as a set of bits
+    fn sound_irqs(&self) -> u16 {
+        let sound = self.sound.as_ref().and_then(|sound| sound.irq());
+        let ultrasound = self.ultrasound.as_ref().map_or(0, |card| card.irqs());
+        sound.map_or(0, |line| 1 << line) | ultrasound
+    }
+
     fn update_isa_irq_lines(&mut self, pci: Option<u8>) {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(6, self.fdc.irq());
+        let sound_irqs = self.sound_irqs();
+        let sound = |line: u8| sound_irqs & 1 << line != 0;
         for port in &self.serial {
-            self.pic.set_irq(port.irq, port.irq_line());
+            self.pic
+                .set_irq(port.irq, port.irq_line() || sound(port.irq));
         }
-        let sound = self.sound.as_ref().and_then(|sound| sound.irq());
-        self.pic.set_irq(
-            7,
-            self.parallel.interrupt() || sound == Some(7) || pci == Some(7),
-        );
+        self.pic
+            .set_irq(7, self.parallel.interrupt() || sound(7) || pci == Some(7));
         if !self.hardware.at_chips {
             // The other lines are not in the slots, and nothing else is there.
             self.pic.set_irq(2, self.vga_active() && self.vga.irq());
             return;
         }
         self.pic.set_irq(8, self.rtc.irq());
-        self.pic.set_irq(12, self.kbc.irq12());
+        self.pic.set_irq(12, self.kbc.irq12() || sound(12));
         for (channel, irq) in self.ata.iter().zip([14, 15]) {
-            self.pic.set_irq(irq, channel.irq());
+            self.pic.set_irq(irq, channel.irq() || sound(irq));
         }
         self.pic.set_irq(13, self.fpu_error);
         // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
         let video = self.vga_active() && self.vga.irq();
-        self.pic
-            .set_irq(9, video || sound == Some(9) || self.power.irq());
-        if self.sound.is_some() {
+        self.pic.set_irq(9, video || sound(9) || self.power.irq());
+        if self.sound.is_some() || self.ultrasound.is_some() {
             for line in [5, 10] {
-                self.pic.set_irq(line, sound == Some(line));
+                self.pic.set_irq(line, sound(line));
             }
+        }
+        // Without this card, the line is for PCI devices alone.
+        if self.ultrasound.is_some() {
+            self.pic.set_irq(ULTRASOUND_IRQ, sound(ULTRASOUND_IRQ));
         }
         if let (Some(card), crate::network::NetworkCardType::Ne2000) =
             (&self.network_card, self.network.card)
         {
             let line = crate::network::IRQ;
-            self.pic.set_irq(line, card.irq() || sound == Some(line));
+            self.pic.set_irq(line, card.irq() || sound(line));
         }
     }
 
@@ -1227,6 +1250,10 @@ impl PcBus {
             sound.advance(ns, self);
             self.sound = Some(sound);
         }
+        if let Some(mut card) = self.ultrasound.take() {
+            card.advance(ns, self);
+            self.ultrasound = Some(card);
+        }
     }
 
     /// Read a port in the middle of a run of the processor, `cycles` clock
@@ -1264,6 +1291,18 @@ impl PcBus {
                 Some(card)
             }
         };
+    }
+
+    pub fn has_ultrasound(&self) -> bool {
+        self.ultrasound.is_some()
+    }
+
+    /// Put in a Gravis UltraSound, or take it out
+    pub fn set_ultrasound(&mut self, fitted: bool) {
+        let card = || Box::new(Ultrasound::new(ULTRASOUND_IRQ, ULTRASOUND_DMA));
+        self.ultrasound = fitted.then(card);
+        // The system has to keep its interrupt free of PCI devices.
+        self.set_pci(self.pci.is_some());
     }
 
     pub fn modem(&self) -> ModemType {
@@ -1320,6 +1359,17 @@ impl PcBus {
 
     /// Read a port of the sound card
     fn read_sound(&mut self, port: u16) -> Option<u8> {
+        if let Some(card) = &mut self.ultrasound {
+            let v = match port & !0xF {
+                ULTRASOUND_PORT => Some(card.read(port as u8)),
+                ULTRASOUND_SYNTH_PORT => Some(card.read_synth(port as u8)),
+                _ => None,
+            };
+            if v.is_some() {
+                self.sound_accesses += 1;
+                return v;
+            }
+        }
         let sound = self.sound.as_mut()?;
         let v = match port {
             0x220..=0x22F => sound.read(port as u8),
@@ -1333,6 +1383,24 @@ impl PcBus {
 
     /// Write a port of the sound card; whether it is one
     fn write_sound(&mut self, port: u16, v: u8) -> bool {
+        if let Some(card) = &mut self.ultrasound {
+            let register = port as u8;
+            let known = match port & !0xF {
+                ULTRASOUND_PORT => {
+                    card.write(register, v);
+                    true
+                }
+                ULTRASOUND_SYNTH_PORT => {
+                    card.write_synth(register, v);
+                    true
+                }
+                _ => false,
+            };
+            if known {
+                self.sound_accesses += 1;
+                return true;
+            }
+        }
         let Some(sound) = self.sound.as_mut() else {
             return false;
         };
@@ -1464,6 +1532,7 @@ impl PcBus {
         // Also resets the PCI devices
         self.set_accelerator(self.accelerator());
         self.set_sound_card(self.sound_card());
+        self.set_ultrasound(self.has_ultrasound());
         self.pit.reset();
         self.port61 = 0;
         self.keyboard_held_ns = Some(self.elapsed_ns);
@@ -1740,6 +1809,8 @@ impl PcBus {
             && self.code_watch.has_size_of(&running.code_watch)
             && self.vram.len() == running.vram.len()
             && self.sound.is_some() == running.sound.is_some()
+            && self.ultrasound.is_some() == running.ultrasound.is_some()
+            && self.ultrasound.iter().all(|card| card.is_valid())
             && self.voodoo.as_ref().map(|card| card.model())
                 == running.voodoo.as_ref().map(|card| card.model())
             && self.network_card.is_some() == running.network_card.is_some()
@@ -2084,7 +2155,7 @@ impl PcBus {
         self.cd_drive().disc().is_some()
     }
 
-    /// `count` stereo frames at 44.1 kHz of the speaker, the CD, the sound card
+    /// `count` stereo frames at 44.1 kHz of the speaker, the CD, the sound cards
     /// and the speaker of the modem
     pub fn audio_samples(&mut self, count: usize) -> Vec<i16> {
         let speaker = self.pit.speaker_samples(count);
@@ -2096,9 +2167,16 @@ impl PcBus {
                 Some(sound) => sound.output(cd),
                 None => cd,
             };
+            let ultrasound = self.ultrasound.as_mut();
+            let ultrasound = ultrasound.map_or([0; 2], |card| card.output());
             let modem = self.serial[1].modem_mut().map_or(0, Modem::audio_sample);
             let speakers = speaker.saturating_add(modem);
-            samples.extend(frame.map(|v| v.saturating_add(speakers)));
+            for (v, other) in frame.into_iter().zip(ultrasound) {
+                samples.push(v.saturating_add(other).saturating_add(speakers));
+            }
+        }
+        if let Some(card) = &mut self.ultrasound {
+            card.limit_waiting(count * 2);
         }
         if let Some(sound) = &mut self.sound {
             sound.limit_waiting(count * 2);
@@ -3095,11 +3173,11 @@ impl PcBus {
     }
 
     /// Take a cycle of a DMA channel (0-7): its physical address and direction
-    fn dma_cycle(&mut self, channel: u8) -> Option<(u32, DmaTransfer)> {
+    fn dma_cycle(&mut self, channel: u8) -> Option<(u32, DmaTransfer, bool)> {
         let controller = &mut self.dma[channel as usize / 4];
         let kind = controller.transfer_type(channel as usize & 3);
-        let (address, _) = controller.next_address(channel as usize & 3)?;
-        Some((self.dma_physical(channel as usize, address), kind))
+        let (address, last) = controller.next_address(channel as usize & 3)?;
+        Some((self.dma_physical(channel as usize, address), kind, last))
     }
 
     /// Physical address of a DMA cycle on `channel` (0-7)
@@ -3116,7 +3194,17 @@ impl PcBus {
 
 impl SoundHost for PcBus {
     fn dma_read(&mut self, channel: u8) -> Option<u16> {
-        let (address, kind) = self.dma_cycle(channel)?;
+        UltrasoundHost::dma_read(self, channel).map(|(v, _)| v)
+    }
+
+    fn dma_write(&mut self, channel: u8, v: u16) -> bool {
+        UltrasoundHost::dma_write(self, channel, v).is_some()
+    }
+}
+
+impl UltrasoundHost for PcBus {
+    fn dma_read(&mut self, channel: u8) -> Option<(u16, bool)> {
+        let (address, kind, last) = self.dma_cycle(channel)?;
         let mut v = 0;
         if kind == DmaTransfer::Read {
             v = Memory8086::read(self, address) as u16;
@@ -3124,13 +3212,11 @@ impl SoundHost for PcBus {
                 v |= (Memory8086::read(self, address + 1) as u16) << 8;
             }
         }
-        Some(v)
+        Some((v, last))
     }
 
-    fn dma_write(&mut self, channel: u8, v: u16) -> bool {
-        let Some((address, kind)) = self.dma_cycle(channel) else {
-            return false;
-        };
+    fn dma_write(&mut self, channel: u8, v: u16) -> Option<bool> {
+        let (address, kind, last) = self.dma_cycle(channel)?;
         if kind == DmaTransfer::Write {
             let [low, high] = v.to_le_bytes();
             Memory8086::write(self, address, low);
@@ -3138,7 +3224,7 @@ impl SoundHost for PcBus {
                 Memory8086::write(self, address + 1, high);
             }
         }
-        true
+        Some(last)
     }
 }
 
@@ -3746,5 +3832,48 @@ mod tests {
         let sound = bus.sound.as_mut().unwrap();
         let loudest = (0..1000).map(|_| sound.output([0; 2])[0]).max().unwrap();
         assert!(loudest > 1000, "{loudest}");
+    }
+
+    /// An interrupt of the UltraSound at the second controller, as IRQ 11, while
+    /// the Sound Blaster has its own
+    #[test]
+    fn both_sound_cards_have_an_interrupt() {
+        let mut bus = PcBus::new();
+        bus.set_sound_card(SoundCardType::SoundBlaster16);
+        bus.set_ultrasound(true);
+        // OCW3 of both controllers: read the requests
+        bus.io_write(0x20, 0x0A);
+        bus.io_write(0xA0, 0x0A);
+        let writes = [
+            // Out of reset, and the first timer: 80 us, with an interrupt
+            (0x343, 0x4C),
+            (0x345, 0x07),
+            (0x343, 0x46),
+            (0x345, 0xFF),
+            (0x343, 0x45),
+            (0x345, 0x04),
+            (0x248, 0x04),
+            (0x249, 0x01),
+        ];
+        for (port, v) in writes {
+            bus.io_write(port, v);
+        }
+        bus.tick(50, 1_000_000);
+        assert_eq!(bus.io_read(0xA0) & 0x08, 0);
+        bus.tick(50, 1_000_000);
+        assert_eq!(bus.io_read(0xA0) & 0x08, 0x08);
+        assert_eq!(bus.io_read(0x246), 0x04);
+        assert_eq!(bus.io_read(0x20) & 0x20, 0);
+        // The Sound Blaster is asked for an interrupt.
+        bus.io_write(0x22C, 0xF2);
+        assert_eq!(bus.io_read(0x20) & 0x20, 0x20);
+        bus.io_read(0x22E);
+        // Off and on again
+        for v in [0, 4] {
+            bus.io_write(0x345, 0);
+            bus.io_write(0x343, 0x45);
+            bus.io_write(0x345, v);
+            assert_eq!(bus.io_read(0xA0) & 0x08, 0);
+        }
     }
 }

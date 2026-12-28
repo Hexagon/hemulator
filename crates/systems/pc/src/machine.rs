@@ -374,6 +374,11 @@ impl MachineType {
         // The Sound Blaster 16 needs a slot with 16 bits.
         card == SoundCardType::None || self != Self::Xt
     }
+
+    pub fn fits_ultrasound(self, fitted: bool) -> bool {
+        // It needs an interrupt of the second controller here.
+        !fitted || self != Self::Xt
+    }
 }
 
 /// Processors with the 20 address lines of the 8086

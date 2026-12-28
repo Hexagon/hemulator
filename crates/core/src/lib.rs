@@ -98,6 +98,7 @@ pub mod sound_check;
 pub mod state_check;
 pub mod tms9918a;
 pub mod uart_8250;
+pub mod ultrasound;
 pub mod v9938;
 pub mod vga;
 pub mod voodoo;

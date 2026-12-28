@@ -214,6 +214,114 @@ fn a_state_is_only_for_the_same_machine() {
     assert!(!pc.internet().safe_mode);
 }
 
+/// A program that writes a table to the ports, with a wave behind it that the
+/// Gravis UltraSound fetches by DMA and plays at 440 Hz
+fn ultrasound_disk() -> Vec<u8> {
+    const WAVE: usize = 0x100;
+    let program = [
+        0x31, 0xC0, 0x8E, 0xD8, 0xFC, // XOR AX,AX; MOV DS,AX; CLD
+        0xBE, 0x20, 0x7C, // MOV SI,7C20h
+        0xAD, 0x89, 0xC2, // LODSW; MOV DX,AX
+        0x09, 0xC0, 0x74, 0x04, // OR AX,AX; JZ to the JMP $
+        0xAC, 0xEE, 0xEB, 0xF5, // LODSB; OUT DX,AL; JMP to the LODSW
+        0xEB, 0xFE, // JMP $
+    ];
+    let mut writes: Vec<(u16, u8)> = vec![
+        // DMA: channel 3, read, single, from 7D00h, 33 bytes
+        (0x0A, 0x07),
+        (0x0C, 0),
+        (0x0B, 0x4B),
+        (0x06, 0x00),
+        (0x06, 0x7D),
+        (0x82, 0x00),
+        (0x07, 0x20),
+        (0x07, 0x00),
+        (0x0A, 0x03),
+    ];
+    for (register, low, high) in [
+        // Out of reset, 14 voices
+        (0x4C, None, 0x07),
+        (0x0E, None, 0xCD),
+        // DMA to 100h
+        (0x42, Some(0x10), 0x00),
+        (0x41, None, 0x01),
+        // 32 samples in a loop at 14,040 Hz
+        (0x01, Some(0x46), 0x01),
+        (0x02, Some(0x02), 0x00),
+        (0x04, Some(0x02), 0x00),
+        (0x05, Some(0x00), 0x40),
+        (0x0A, Some(0x02), 0x00),
+        (0x09, Some(0x00), 0xE0),
+        (0x00, None, 0x08),
+    ] {
+        writes.push((0x343, register));
+        writes.extend(low.map(|low| (0x344, low)));
+        writes.push((0x345, high));
+    }
+    let mut disk = vec![0; 1_474_560];
+    disk[..program.len()].copy_from_slice(&program);
+    for (to, (port, v)) in disk[0x20..].chunks_mut(3).zip(writes) {
+        let [low, high] = port.to_le_bytes();
+        to.copy_from_slice(&[low, high, v]);
+    }
+    for (i, v) in disk[WAVE..=WAVE + 32].iter_mut().enumerate() {
+        let angle = i as f64 * std::f64::consts::TAU / 32.0;
+        *v = (angle.sin() * 100.0) as i8 as u8;
+    }
+    disk[510..512].copy_from_slice(&[0x55, 0xAA]);
+    disk
+}
+
+fn ultrasound_pc() -> PcSystem {
+    let mut pc = PcSystem::new();
+    for (id, value) in [
+        ("machine_type", "Unrestricted"),
+        ("sound_card", "SoundBlaster16"),
+        ("ultrasound", "on"),
+    ] {
+        pc.set_machine_option(id, value).unwrap();
+    }
+    pc.mount("FloppyA", &ultrasound_disk()).unwrap();
+    pc.boot_delay_frames = 0;
+    pc
+}
+
+#[test]
+fn the_ultrasound_plays_from_its_memory_also_after_loading_a_state() {
+    let mut pc = ultrasound_pc();
+    run(&mut pc, 20);
+    let mut heard = Vec::new();
+    for _ in 0..60 {
+        pc.step_frame().unwrap();
+        let samples = pc.get_audio_samples(735);
+        heard.extend(samples.chunks(2).map(|frame| frame[0]));
+    }
+    let rising = heard.windows(2).filter(|v| v[0] <= 0 && v[1] > 0).count();
+    assert!((436..=441).contains(&rising), "{rising} Hz");
+    let loudest = heard.iter().max().unwrap();
+    // 100 of 128, a quarter for the volume, and the place left of the middle
+    let expected = 25_600.0 / 4.0 * (8.0f64 / 15.0).sqrt();
+    assert!((*loudest as f64 - expected).abs() < 50.0, "{loudest}");
+
+    goes_on_the_same(&mut pc, &mut ultrasound_pc(), 40);
+}
+
+#[test]
+fn states_tell_of_the_ultrasound_only_with_the_card() {
+    let mut pc = PcSystem::new();
+    let mut state = pc.save_state();
+    assert!(state["settings"].get("ultrasound").is_none());
+    // As one from before there was this card
+    let bus = state["machine"]["bus"].as_object_mut().unwrap();
+    assert!(bus.remove("ultrasound").is_some());
+    pc.load_state(&state).unwrap();
+
+    let mut other = ultrasound_pc();
+    other.set_machine_option("sound_card", "None").unwrap();
+    let message = error(other.load_state(&state));
+    assert!(message.contains("no Gravis UltraSound"), "{message}");
+}
+
 /// The disk in the drive stays, and the machine is told that it is another one
 /// States from before the older machines had the ROM of the video adapter
 #[test]
