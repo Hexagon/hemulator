@@ -33,8 +33,20 @@ pub const ROM_DAC_256: u16 = 0xDB00; // 256 entries
 const _: () = assert!(SLOT_SIZE <= ROM_MODE_SLOT);
 const _: () = assert!(ROM_MODE_TABLES + 0x14 * ROM_MODE_SLOT <= ROM_DAC_EGA);
 const _: () = assert!(ROM_DAC_EGA + 64 * 3 <= ROM_DAC_256);
+/// What the video BIOS can do, for INT 10h AH=1Bh
+pub const ROM_FUNCTIONALITY: u16 = 0xDE00;
+const FUNCTIONALITY: [u8; 16] = [
+    0xFF, 0xE0, 0x0F, // modes 00h-07h and 0Dh-13h
+    0, 0, 0, 0,    //
+    0x07, // text modes with 200, 350 and 400 lines
+    2, 8,    // character maps: at once, in all
+    0xE7, // everything but summing to gray at a mode set, and more fonts
+    0x0C, // display combination code, blinking or bright background
+    0, 0, 0, 0,
+];
+const _: () = assert!(ROM_DAC_256 + 256 * 3 <= ROM_FUNCTIONALITY);
 // The System Configuration Table starts at F000:E000
-const _: () = assert!(ROM_DAC_256 as u32 + 256 * 3 <= 0xE000);
+const _: () = assert!(ROM_FUNCTIONALITY as usize + FUNCTIONALITY.len() <= 0xE000);
 
 /// Description of a BIOS video mode
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -675,6 +687,8 @@ pub fn font_ops(
 /// Write the mode register tables and default palettes into the BIOS ROM
 /// image (64KB, segment F000), for [`mode_port_ops`]
 pub fn write_rom_tables(rom: &mut [u8]) {
+    let functionality = ROM_FUNCTIONALITY as usize;
+    rom[functionality..functionality + FUNCTIONALITY.len()].copy_from_slice(&FUNCTIONALITY);
     for mode in 0..0x14u8 {
         let Some(t) = table(mode) else {
             continue;
