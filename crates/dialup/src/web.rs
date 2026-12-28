@@ -197,7 +197,7 @@ fn send_error(answers: &Answers, status: &str, why: &str) -> Result<(), Gone> {
 fn send_blocked(answers: &Answers, what: &str) -> Result<(), Gone> {
     let why = format!(
         "Safe mode does not let {what} through. You can turn it off in Hemulator, under \
-         View, Machine, Internet safe mode."
+         View, Machine, Modem: safe mode."
     );
     send_error(answers, "403 Forbidden", &why)
 }

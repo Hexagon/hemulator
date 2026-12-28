@@ -81,6 +81,9 @@ pub use keyboard::*;
 pub use machine::MachineType;
 pub use network::{NetworkCardType, NetworkType};
 
+/// Heading of the modem, the network card and their settings
+const NETWORK_GROUP: &str = "Network";
+
 /// The value of the option `network_address` that makes a new address
 pub const NEW_ADDRESS: &str = "New";
 pub use shared_folder::SyncReport; // Export keyboard scancodes for GUI integration
@@ -1301,18 +1304,20 @@ impl System for PcSystem {
                 .limited(MachineType::fits_sound_card)
                 .restarts()
                 .per_game(),
-            MachineOption::new("modem", "Modem", self.modem())
-                .restarts()
-                .per_game(),
-            MachineOption::new("network_card", "Network card", self.network_card())
-                .limited(MachineType::fits_network_card)
-                .restarts()
-                .per_game(),
             MachineOption::new("mouse", "Mouse", self.mouse_type())
                 .limited(MachineType::fits_mouse)
                 .restarts()
                 .per_game(),
             MachineOption::new("boot_priority", "Start from", self.boot_priority())
+                .restarts()
+                .per_game(),
+            MachineOption::new("modem", "Modem", self.modem())
+                .grouped(NETWORK_GROUP)
+                .restarts()
+                .per_game(),
+            MachineOption::new("network_card", "Network card", self.network_card())
+                .grouped(NETWORK_GROUP)
+                .limited(MachineType::fits_network_card)
                 .restarts()
                 .per_game(),
         ];
@@ -1328,45 +1333,49 @@ impl System for PcSystem {
             options.insert(adapter.map_or(0, |i| i + 1), color.per_game());
         }
         if self.modem() != ModemType::None {
+            // Between the modem and the network card: these are its provider's.
             let internet = self.internet();
-            for (id, label, is_on) in [
-                (
-                    "internet_safe_mode",
-                    "Internet safe mode",
-                    internet.safe_mode,
-                ),
+            let settings = [
+                ("internet_safe_mode", "Modem: safe mode", internet.safe_mode),
                 (
                     "internet_https_helper",
-                    "Internet HTTPS helper",
+                    "Modem: HTTPS helper",
                     internet.https_helper,
                 ),
                 (
                     "internet_small_pictures",
-                    "Internet: smaller pictures",
+                    "Modem: smaller pictures",
                     internet.small_pictures,
                 ),
                 (
                     "internet_simple_pages",
-                    "Internet: simpler pages",
+                    "Modem: simpler pages",
                     internet.simple_pages,
                 ),
                 (
                     "internet_local_network",
-                    "Internet: reach local network",
+                    "Modem: reach local network",
                     internet.local_network,
                 ),
-            ] {
-                options.push(MachineOption::new(id, label, is_on).per_game());
-            }
+            ]
+            .map(|(id, label, is_on)| {
+                let option = MachineOption::new(id, label, is_on);
+                option.grouped(NETWORK_GROUP).per_game()
+            });
+            let modem = options.iter().position(|option| option.id == "modem");
+            let place = modem.map_or(options.len(), |i| i + 1);
+            options.splice(place..place, settings);
         }
         if let (Some(address), true) = (
             self.network_address(),
             self.network_card() != NetworkCardType::None,
         ) {
-            options.push(MachineOption::new("network", "Network", self.network()).per_game());
+            let network = MachineOption::new("network", "Network card: network", self.network());
+            options.push(network.grouped(NETWORK_GROUP).per_game());
             let local = self.network_local_network();
-            let label = "Network: reach local network";
-            options.push(MachineOption::new("network_local_network", label, local).per_game());
+            let label = "Network card: reach local network";
+            let local = MachineOption::new("network_local_network", label, local);
+            options.push(local.grouped(NETWORK_GROUP).per_game());
             // The address is a free value. The other choice is not one that is
             // stored: it makes a new address.
             let choice = |value: String, label: String| emu_core::options::Choice {
@@ -1377,7 +1386,8 @@ impl System for PcSystem {
             let address = address.to_string();
             options.push(MachineOption {
                 id: "network_address",
-                label: "Network card address",
+                label: "Network card: address",
+                group: NETWORK_GROUP,
                 choices: vec![
                     choice(address.clone(), address.clone()),
                     choice(NEW_ADDRESS.into(), "Make a new address".into()),
@@ -4134,15 +4144,15 @@ mod freedos_regression {
                 "VGA",
                 "Voodoo2",
                 "SoundBlaster16",
-                "Sportster56K",
-                "None",
                 "Serial",
                 "HardDriveFirst",
+                "Sportster56K",
                 "off",
                 "on",
                 "on",
                 "on",
-                "on"
+                "on",
+                "None",
             ]
         );
         assert!(sys.set_machine_option("memory_kb", "4000000000").is_err());

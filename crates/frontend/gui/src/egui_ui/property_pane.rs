@@ -639,7 +639,15 @@ impl PropertyPane {
         let mut changed = Vec::new();
         let mut filter = None;
         let model = self.chosen_model();
+        let mut group = "";
         for option in &self.machine_options {
+            if option.group != group {
+                group = option.group;
+                ui.add_space(8.0);
+                if !group.is_empty() {
+                    ui.strong(group);
+                }
+            }
             if option.is_text() {
                 let text = render_text(ui, option, &mut self.machine_drafts);
                 changed.extend(text.map(|text| (option.id, text)));

@@ -272,6 +272,68 @@ mod tests {
         assert_eq!(option(&sys, "network"), None);
     }
 
+    /// Each device is followed by its own settings, and the last ones are those of the
+    /// network.
+    #[test]
+    fn settings_are_with_their_device() {
+        let mut sys = with_card();
+        let network = |sys: &PcSystem| {
+            let options = sys.machine_options();
+            let start = options.iter().position(|o| o.group == "Network").unwrap();
+            assert!(options[start..].iter().all(|o| o.group == "Network"));
+            let labels: Vec<_> = options[start..].iter().map(|o| o.label).collect();
+            labels
+        };
+        let card = [
+            "Network card",
+            "Network card: network",
+            "Network card: reach local network",
+            "Network card: address",
+        ];
+        assert_eq!(network(&sys), [&["Modem"], &card[..]].concat());
+        sys.set_machine_option("modem", "Sportster56K").unwrap();
+        let modem = [
+            "Modem",
+            "Modem: safe mode",
+            "Modem: HTTPS helper",
+            "Modem: smaller pictures",
+            "Modem: simpler pages",
+            "Modem: reach local network",
+        ];
+        assert_eq!(network(&sys), [&modem[..], &card[..]].concat());
+        sys.set_machine_option("network_card", "None").unwrap();
+        assert_eq!(network(&sys), [&modem[..], &["Network card"]].concat());
+    }
+
+    /// The provider of the modem has nothing to do with the network card.
+    #[test]
+    fn settings_of_the_modem_leave_the_card_alone() {
+        let mut sys = with_card();
+        sys.set_machine_option("modem", "Sportster56K").unwrap();
+        let of = |sys: &PcSystem, start: &str| {
+            let options = sys.machine_options().into_iter();
+            let options = options.filter(|o| o.id.starts_with(start));
+            options.map(|o| (o.id, o.value)).collect::<Vec<_>>()
+        };
+        let card = of(&sys, "network");
+        for (id, value) in of(&sys, "internet_") {
+            let other = if value == "on" { "off" } else { "on" };
+            sys.set_machine_option(id, other).unwrap();
+            assert_eq!(option(&sys, id).as_deref(), Some(other));
+            assert_eq!(of(&sys, "network"), card, "{id}");
+            assert!(!sys.cpu.bus().network().access.local_network(), "{id}");
+        }
+        let modem = of(&sys, "internet_");
+        sys.set_machine_option("internet_local_network", "off")
+            .unwrap();
+        sys.set_machine_option("network_local_network", "on")
+            .unwrap();
+        assert!(!sys.internet().local_network);
+        sys.set_machine_option("internet_local_network", "on")
+            .unwrap();
+        assert_eq!(of(&sys, "internet_"), modem);
+    }
+
     #[test]
     fn the_card_answers_at_its_ports_with_its_address() {
         let mut sys = with_card();

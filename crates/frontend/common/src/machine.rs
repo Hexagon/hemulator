@@ -46,8 +46,8 @@ pub fn set(
 /// The options that let a machine reach this computer and the local network,
 /// and what they are called
 const LOCAL_NETWORK: [(&str, &str); 2] = [
-    ("network_local_network", "Network: reach local network"),
-    ("internet_local_network", "Internet: reach local network"),
+    ("network_local_network", "Network card: reach local network"),
+    ("internet_local_network", "Modem: reach local network"),
 ];
 
 /// Whether setting the option to the value opens the local network
@@ -306,5 +306,17 @@ mod tests {
         let new = values(&sys, input);
         assert!(c64.iter().all(|(id, value)| new[id] == *value));
         assert_eq!(c64["expansion"], "Reu(512)");
+    }
+    /// The message about a project names the options as the window does.
+    #[test]
+    fn the_local_network_options_have_their_names() {
+        let mut sys = create_system(SystemType::PC, &Settings::default());
+        sys.set_machine_option("modem", "Sportster56K").unwrap();
+        sys.set_machine_option("network_card", "Ne2000").unwrap();
+        for (id, label) in LOCAL_NETWORK {
+            let options = sys.machine_options();
+            let option = options.iter().find(|option| option.id == id);
+            assert_eq!(option.unwrap().label, label);
+        }
     }
 }

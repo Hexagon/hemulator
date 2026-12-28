@@ -19,6 +19,9 @@ pub struct MachineOption {
     /// Unique in the system. It is stored in files, so it must not change.
     pub id: &'static str,
     pub label: &'static str,
+    /// Heading for the options next to each other that have the same one, or empty.
+    /// It is only shown, and never stored.
+    pub group: &'static str,
     /// Empty if it is a text that the user writes
     pub choices: Vec<Choice>,
     /// The value of one of the choices, or the text
@@ -118,6 +121,7 @@ impl MachineOption {
         Self {
             id,
             label,
+            group: "",
             choices: choices.into_iter().map(choice).collect(),
             value: value.value(),
             example: "",
@@ -133,6 +137,7 @@ impl MachineOption {
         Self {
             id,
             label,
+            group: "",
             choices: Vec::new(),
             value: value.into(),
             example,
@@ -144,6 +149,11 @@ impl MachineOption {
 
     pub fn is_text(&self) -> bool {
         self.choices.is_empty()
+    }
+
+    /// Show it under a heading, with the options beside it that have the same one.
+    pub fn grouped(self, group: &'static str) -> Self {
+        Self { group, ..self }
     }
 
     /// The other options depend on this one.
