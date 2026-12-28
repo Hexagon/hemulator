@@ -101,7 +101,8 @@ pub fn keep_closed(values: &mut Values, closed: &Values) {
 }
 
 /// Set several options, the model of the machine first: it decides what the
-/// others can be. Returns what could not be set.
+/// others can be. Those that the machine does not have yet come last, as another part
+/// brings them: a coprocessor needs the processor. Returns what could not be set.
 pub fn set_all(
     sys: &mut EmulatorSystem,
     c64_input: &mut c64::InputConfig,
@@ -109,11 +110,13 @@ pub fn set_all(
 ) -> Vec<OptionError> {
     let options = sys.machine_options();
     let model = machine_model(&options).map(|option| option.id);
-    let (first, rest): (Vec<_>, Vec<_>) = values
-        .into_iter()
-        .partition(|(id, _)| model == Some(id.as_str()));
-    let values = first.into_iter().chain(rest);
+    let mut values: Vec<_> = values.into_iter().collect();
+    values.sort_by_key(|(id, _)| {
+        let is_listed = options.iter().any(|option| option.id == id);
+        (model != Some(id.as_str()), !is_listed)
+    });
     values
+        .into_iter()
         .filter_map(|(id, value)| set(sys, c64_input, &id, &value).err())
         .collect()
 }
@@ -274,6 +277,31 @@ mod tests {
             values(&sys, c64::InputConfig::default())
         };
         assert_eq!(other(&settings), other(&Settings::default()));
+    }
+
+    #[test]
+    fn projects_keep_a_coprocessor() {
+        let config = c64::InputConfig::default();
+        let start = || create_system(SystemType::PC, &Settings::default());
+        for (machine, cpu) in [
+            ("Unrestricted", "Intel80386"),
+            ("At", "Intel80286"),
+            ("Intel420", "Intel80486SX"),
+        ] {
+            let mut sys = start();
+            for (id, value) in [
+                ("machine_type", machine),
+                ("cpu_model", cpu),
+                ("coprocessor", "on"),
+                ("cpu_speed", "16"),
+            ] {
+                sys.set_machine_option(id, value).unwrap();
+            }
+            let saved = values(&sys, config);
+            let mut opened = start();
+            assert_eq!(set_all(&mut opened, &mut config.clone(), saved.clone()), []);
+            assert_eq!(values(&opened, config), saved, "{machine}");
+        }
     }
 
     #[test]
