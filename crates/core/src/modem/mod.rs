@@ -547,9 +547,11 @@ impl Modem {
     /// `Sn?` and `Sn=v`
     fn register(&mut self, line: &mut Commands) -> Next {
         let register = usize::from(line.number());
-        let Some(value) = self.settings.registers.get_mut(register) else {
-            return Next::Result(ERROR);
-        };
+        // Other modems have more registers. The standard modem of Windows sets
+        // S95 for all of them, and does not dial after an error
+        let mut unused = 0;
+        let registers = &mut self.settings.registers;
+        let value = registers.get_mut(register).unwrap_or(&mut unused);
         match line.next() {
             Some('?') => {
                 let text = format!("{value:03}");
@@ -1116,6 +1118,9 @@ mod tests {
         let mut b = Bench::new(ModemModel::Sportster28800);
         assert_eq!(b.send("AT\r"), "AT\r\r\nOK\r\n");
         assert_eq!(b.send("ate0\r"), "ate0\r\r\nOK\r\n");
+        // What Windows XP sends to a "Standard 56000 bps Modem"
+        assert_eq!(b.send("AT&FE0V1&C1&D2S95=47S0=0\r"), "\r\nOK\r\n");
+        assert_eq!(b.send("ATS95?\r").trim(), "000\r\n\r\nOK");
         // What Windows 95 sends to a Sportster
         assert_eq!(
             b.send("AT &F1 E0 V1 &C1 &D2 Q0 S0=0 &B1 &A3\r"),
