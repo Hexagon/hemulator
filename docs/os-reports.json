@@ -242,8 +242,8 @@
       },
       "486 PCI": {
         "status": "works",
-        "version": "0.0.47",
-        "note": "Installs and starts to the desktop, with SVGA",
+        "version": "0.0.48-1",
+        "note": "Installs and runs, with SVGA, Sound Blaster 16 and modem",
         "reports": []
       },
       "430VX (Pentium)": {
