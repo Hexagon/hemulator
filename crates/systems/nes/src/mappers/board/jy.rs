@@ -142,18 +142,20 @@ impl JyCompany {
             let bank = self.pattern_bank(window * 8 / windows);
             banks.set_chr(ppu, window * 0x2000 / windows, 8 / windows, bank);
         }
+        self.connect(number, banks, ppu);
         if number == 90 || number == 209 && mode & 0x20 == 0 {
             ppu.set_mirroring(mirroring_of(self.modes[1]));
-        } else {
-            self.connect(number, banks, ppu);
         }
     }
 
     /// Show pattern ROM as nametables
     pub fn connect(&self, number: u16, banks: &Banks, ppu: &mut Ppu) {
         let mode = self.modes[0];
-        if number == 90 || number == 209 && mode & 0x20 == 0 {
+        if number == 90 {
             return;
+        }
+        if number == 209 && mode & 0x20 == 0 {
+            return ppu.reserve_tables();
         }
         let tables = self.tables.map(|bank| {
             let is_rom = mode & 0x40 != 0 || (bank as u8 ^ self.modes[2]) & 0x80 != 0;

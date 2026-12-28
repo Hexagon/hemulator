@@ -131,7 +131,7 @@ impl Mmc3 {
             _ => Wiring::Usual,
         };
         let mut outer = Outer::default();
-        outer.power_on(cart.mapper);
+        outer.power_on(cart.mapper, cart.submapper);
 
         let no_chr_rom = cart.chr_rom.is_empty();
         let chr_ram_size = cart.chr_ram_size.unwrap_or(0x2000);
@@ -207,7 +207,6 @@ impl Mmc3 {
         //
         // This was verified against:
         // - NESdev wiki MMC3 documentation
-        // - Mesen2 MMC3.cpp implementation
         // - Actual testing with Super Mario Bros. 3 (requires correct banking)
         //
         // Common mistake: Swapping R7 with second_last in mode 0, which breaks SMB3!
@@ -567,64 +566,6 @@ mod tests {
     }
 
     #[test]
-    fn copies_have_a_register_for_the_game() {
-        // Mapper, writes, the banks at $8000 and $E000, and the one of the patterns
-        type Expected<'a> = (u16, &'a [(u16, u8)], [u8; 2], u8);
-        #[rustfmt::skip]
-        let boards: [Expected; 11] = [
-            (44, &[(0xA001, 1)], [0x11, 0x1F], 0x83),
-            (45, &[(0x6000, 0), (0x6000, 0x10), (0x6000, 0x0F), (0x6000, 0x30)], [0x11, 0x1F], 3),
-            (49, &[(0xA001, 0x80), (0x6000, 0x41)], [0x11, 0x1F], 0x83),
-            (49, &[(0xA001, 0x80), (0x6000, 0x30)], [12, 15], 3),
-            (52, &[(0xA001, 0x80), (0x6000, 0x0A)], [0x21, 0x2F], 3),
-            (115, &[(0x6000, 0x82)], [4, 5], 3),
-            (121, &[], [0x21, 0x3F], 3),
-            (187, &[(0x5000, 0x82)], [4, 5], 3),
-            (189, &[(0x4120, 2)], [8, 11], 3),
-            (205, &[(0x6000, 1)], [0x11, 0x1F], 0x83),
-            (248, &[(0x6000, 0xA2)], [4, 7], 3),
-        ];
-        let numbered = |size: usize, bank: usize| (0..size).map(|i| (i / bank) as u8).collect();
-        let board = |number: u16| {
-            let (prg, chr) = (numbered(0x80000, 0x2000), numbered(0x40000, 0x400));
-            let horizontal = Mirroring::Horizontal;
-            let mut cart = Cartridge::new_test(prg, chr, 0, horizontal, TimingMode::Ntsc);
-            cart.mapper = number;
-            let mut ppu = Ppu::new(vec![0; 0x2000], horizontal, TimingMode::Ntsc);
-            (Mmc3::new(cart, &mut ppu), ppu)
-        };
-        const BANKS: [(u16, u8); 4] = [(0x8000, 6), (0x8001, 1), (0x8000, 2), (0x8001, 3)];
-        for (number, writes, prg, chr) in boards {
-            let (mut board, mut ppu) = board(number);
-            for (address, value) in writes.iter().copied().chain(BANKS) {
-                board.write_prg(address, value, &mut ppu, 0);
-            }
-            let shown = [0x8000, 0xE000].map(|address| board.read_prg(address));
-            assert_eq!(shown, prg, "{number} {writes:X?}");
-            assert_eq!(ppu.chr[0x1000], chr, "{number} {writes:X?}");
-        }
-
-        let (mut copy, mut ppu) = board(254);
-        copy.write_prg(0xA001, 0x9A, &mut ppu, 0);
-        assert_eq!(copy.ram_mask(), 0x9A);
-        copy.write_prg(0x8000, 6, &mut ppu, 0);
-        assert_eq!(copy.ram_mask(), 0);
-
-        // The registers are at other addresses, and their numbers are mixed up.
-        let (mut board, mut ppu) = board(114);
-        for (address, value) in [
-            (0xA000, 4),
-            (0xC000, 1),
-            (0xC000, 9),
-            (0xA000, 6),
-            (0xC000, 3),
-        ] {
-            board.write_prg(address, value, &mut ppu, 0);
-        }
-        assert_eq!((board.read_prg(0x8000), ppu.chr[0x1000]), (1, 3));
-    }
-
-    #[test]
     fn some_banks_can_be_ram() {
         for (number, first, count) in [(74, 8, 2), (192, 8, 4), (194, 0, 2), (195, 0, 4)] {
             let cart = Cartridge::new_test(
@@ -644,6 +585,438 @@ mod tests {
             assert_eq!(byte_of(first), 0, "{number}");
             assert_eq!(byte_of(first + count - 1), 0, "{number}");
             assert_eq!(byte_of(first + count), 0x11, "{number}");
+        }
+    }
+
+    /// A board of `mmc3_outer`, with numbered banks
+    struct Machine {
+        board: Mmc3,
+        ppu: Ppu,
+    }
+
+    impl Machine {
+        fn new(number: u8, submapper: u8, prg_kb: usize, chr_kb: usize) -> Self {
+            // The lower and the upper byte of the number begin each bank.
+            let numbered = |size_kb: usize, bank: usize| -> Vec<u8> {
+                let numbers = (0..size_kb * 0x400 / bank).flat_map(|number| {
+                    let mut rom = vec![0; bank];
+                    rom[..2].copy_from_slice(&(number as u16).to_le_bytes());
+                    rom
+                });
+                let mut rom: Vec<u8> = numbers.collect();
+                rom.resize(size_kb * 0x400, 0);
+                rom
+            };
+            let mut cart = Cartridge::new_test(
+                numbered(prg_kb, 0x2000),
+                numbered(chr_kb, 0x400),
+                number,
+                Mirroring::Horizontal,
+                TimingMode::Ntsc,
+            );
+            cart.submapper = submapper;
+            let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
+            let board = Mmc3::new(cart, &mut ppu);
+            Self { board, ppu }
+        }
+
+        fn write(&mut self, writes: &[(u16, u8)]) {
+            for &(address, value) in writes {
+                self.board.write_prg(address, value, &mut self.ppu, 0);
+            }
+        }
+
+        /// Give all registers of MMC3 a value, the patterns first.
+        fn write_banks(&mut self, banks: [u8; 8]) {
+            for (register, bank) in banks.into_iter().enumerate() {
+                self.write(&[(0x8000, register as u8), (0x8001, bank)]);
+            }
+        }
+
+        fn prg(&self) -> [u16; 4] {
+            [0x8000, 0xA000, 0xC000, 0xE000].map(|address| {
+                u16::from_le_bytes([address, address + 1].map(|a| self.board.read_prg(a)))
+            })
+        }
+
+        fn chr(&self) -> [u16; 8] {
+            std::array::from_fn(|window| {
+                let start = window * 0x400;
+                u16::from_le_bytes([self.ppu.chr[start], self.ppu.chr[start + 1]])
+            })
+        }
+
+        fn press_reset(&mut self) {
+            self.board.press_reset(&mut self.ppu);
+        }
+    }
+
+    /// What MMC3 itself chooses in the tests below
+    const BANKS: [u8; 8] = [0xF0, 0xF3, 0xF4, 0xF5, 0xF6, 0xF7, 0x35, 0x3A];
+
+    fn patterns(first: u16) -> [u16; 8] {
+        [0, 1, 2, 3, 4, 5, 6, 7].map(|window| first + window)
+    }
+
+    #[test]
+    fn boards_without_a_choice_are_mmc3() {
+        // The last banks are right also if the size is no power of two.
+        for number in [12, 114, 115, 121, 182, 187, 248, 254] {
+            let mut machine = Machine::new(number, 0, 96, 256);
+            assert_eq!(machine.prg(), [0, 1, 10, 11], "{number}");
+            assert_eq!(machine.board.number(), number as u16);
+            machine.press_reset();
+            assert_eq!(machine.prg(), [0, 1, 10, 11], "{number}");
+        }
+    }
+
+    #[test]
+    fn mapper_12_has_a_line_for_each_half_of_the_patterns() {
+        let mut machine = Machine::new(12, 0, 256, 512);
+        machine.write_banks(BANKS);
+        for (value, left, right) in [(0x01, 1, 0), (0x10, 0, 1), (0x11, 1, 1), (0xEE, 0, 0)] {
+            machine.write(&[(0x4132, value), (0x4032, 0xFF), (0x6100, 0xFF)]);
+            let mut expected = patterns(0xF0);
+            expected[..4].iter_mut().for_each(|bank| *bank += left << 8);
+            expected[4..]
+                .iter_mut()
+                .for_each(|bank| *bank += right << 8);
+            assert_eq!(machine.chr(), expected, "{value:02X}");
+        }
+        assert_eq!(machine.board.read_register(0x4132), Some(1));
+        assert_eq!(machine.board.read_register(0x4032), None);
+        assert!(machine.board.is_mmc3a);
+    }
+
+    #[test]
+    fn mapper_44_has_seven_blocks() {
+        let mut machine = Machine::new(44, 0, 1024, 1024);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [5, 10, 14, 15]);
+        machine.write(&[(0xA001, 0x83)]);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        assert_eq!(machine.chr(), patterns(0x1F0));
+        assert!(machine.board.wram_access().1);
+        // The last one is twice as large, and has two numbers.
+        for value in [6, 7] {
+            machine.write(&[(0xA001, value)]);
+            assert_eq!(machine.prg(), [0x75, 0x7A, 0x7E, 0x7F]);
+            assert_eq!(machine.chr(), patterns(0x3F0));
+        }
+        machine.press_reset();
+        assert_eq!(machine.prg(), [5, 10, 14, 15]);
+    }
+
+    #[test]
+    fn mapper_45_has_four_registers_and_a_lock() {
+        let mut machine = Machine::new(45, 0, 4096, 4096);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        assert_eq!(machine.chr(), patterns(0xF0));
+        // 128 KB of each, from bank $D0 of the program and $580 of the patterns
+        for value in [0x80, 0xD0, 0x5E, 0x30] {
+            machine.write(&[(0x6000, value)]);
+        }
+        assert_eq!(machine.prg(), [0x1D5, 0x1DA, 0x1DE, 0x1DF]);
+        assert_eq!(machine.chr(), patterns(0x5F0));
+        // Only 1 KB of patterns: all windows are the same.
+        for value in [0x12, 0x20, 0x17, 0x70] {
+            machine.write(&[(0x6000, value)]);
+        }
+        assert_eq!(machine.prg(), [0x25, 0x2A, 0x2E, 0x2F]);
+        assert_eq!(machine.chr(), [0x112; 8]);
+        // Now they are locked, until $6001 or the button.
+        for reset in [true, false] {
+            for value in [0, 0x40, 0x0F, 0x30] {
+                machine.write(&[(0x6000, value)]);
+            }
+            assert_eq!(machine.prg(), [0x25, 0x2A, 0x2E, 0x2F]);
+            if reset {
+                machine.press_reset();
+            } else {
+                machine.write(&[(0x6001, 0)]);
+            }
+            assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+            for value in [0x12, 0x20, 0x17, 0x70] {
+                machine.write(&[(0x6000, value)]);
+            }
+        }
+        let switch = [0x5010, 0x5020, 0x5800].map(|a| machine.board.read_register(a));
+        assert_eq!(switch, [Some(1), Some(0), Some(0)]);
+    }
+
+    #[test]
+    fn mapper_49_begins_with_32_kb() {
+        let mut machine = Machine::new(49, 0, 512, 512);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [0, 1, 2, 3]);
+        assert_eq!(machine.chr(), patterns(0x70));
+        machine.write(&[(0x6000, 0xA0)]);
+        assert_eq!(machine.prg(), [0x28, 0x29, 0x2A, 0x2B]);
+        assert_eq!(machine.chr(), patterns(0x170));
+        machine.write(&[(0x6000, 0xF1)]);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        // The register is closed with the RAM.
+        machine.write(&[(0xA001, 0xC0), (0x6000, 0), (0xA001, 0), (0x6000, 0)]);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        machine.press_reset();
+        assert_eq!(machine.prg(), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn mapper_52_has_blocks_of_two_sizes_and_a_lock() {
+        let mut machine = Machine::new(52, 0, 1024, 1024);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+        assert_eq!(machine.chr(), patterns(0xF0));
+        machine.write(&[(0xA001, 0), (0x6000, 0x0F), (0xA001, 0x80)]);
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+        // Large blocks do not use the lowest bit.
+        machine.write(&[(0x6000, 0x33)]);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        assert_eq!(machine.chr(), patterns(0x1F0));
+        machine.write(&[(0x6000, 0x5D)]);
+        assert_eq!(machine.prg(), [0x55, 0x5A, 0x5E, 0x5F]);
+        assert_eq!(machine.chr(), patterns(0x2F0));
+        machine.write(&[(0x6000, 0xEE), (0x6000, 0)]);
+        assert_eq!(machine.prg(), [0x65, 0x6A, 0x6E, 0x6F]);
+        assert_eq!(machine.chr(), patterns(0x370));
+        machine.press_reset();
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+        machine.write(&[(0x6000, 0x08)]);
+        assert_eq!(machine.prg(), [5, 10, 14, 15]);
+    }
+
+    #[test]
+    fn supergame_boards_have_their_registers_in_another_order() {
+        // The address and the number of each register, in the order of MMC3
+        type Order = ([u16; 8], [u8; 8]);
+        const FIRST: Order = (
+            [
+                0xA000, 0xC000, 0x8001, 0x8000, 0xA001, 0xC001, 0xE000, 0xE001,
+            ],
+            [0, 2, 6, 1, 7, 3, 4, 5],
+        );
+        const SECOND: Order = (
+            [
+                0xA000, 0x8001, 0xC000, 0x8000, 0xC001, 0xA001, 0xE000, 0xE001,
+            ],
+            [0, 5, 1, 3, 7, 2, 4, 6],
+        );
+        for (number, submapper, (addresses, numbers)) in
+            [(114, 0, FIRST), (182, 0, FIRST), (114, 1, SECOND)]
+        {
+            let mut machine = Machine::new(number, submapper, 256, 512);
+            let [select, data, mirroring, protect, latch, reload, off, on] = addresses;
+            for (number, bank) in numbers.into_iter().zip(BANKS) {
+                machine.write(&[(select, number), (data, bank)]);
+            }
+            assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+            assert_eq!(machine.chr(), patterns(0xF0));
+            machine.write(&[(select, 0xC0), (mirroring, 0), (protect, 0)]);
+            assert_eq!(machine.prg(), [0x1E, 0x1A, 0x15, 0x1F]);
+            assert_eq!(machine.chr()[4..], [0xF0, 0xF1, 0xF2, 0xF3]);
+            assert_eq!(machine.ppu.get_mirroring(), Mirroring::Vertical);
+            assert!(!machine.board.wram_access().0);
+            // These work although the RAM is off.
+            machine.write(&[(0x6000, 0x87), (0x6001, 1)]);
+            assert_eq!(machine.prg(), [14, 15, 14, 15]);
+            assert_eq!(machine.chr()[4], 0x1F0);
+            machine.write(&[(0x6000, 0xA7)]);
+            assert_eq!(machine.prg(), [12, 13, 14, 15]);
+
+            machine.write(&[(latch, 1), (reload, 0), (on, 0)]);
+            for has_irq in [false, true] {
+                machine.board.notify_a12(false);
+                machine.board.notify_a12(true);
+                assert_eq!(machine.board.take_irq_pending(), has_irq);
+            }
+            machine.write(&[(off, 0)]);
+            assert!(!machine.board.take_irq_pending());
+        }
+    }
+
+    #[test]
+    fn mapper_115_can_be_nrom() {
+        for number in [115, 248] {
+            let mut machine = Machine::new(number, 0, 512, 512);
+            machine.write_banks(BANKS);
+            assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+            machine.write(&[(0xA001, 0), (0x6000, 0x85), (0x6002, 0xFF)]);
+            assert_eq!(machine.prg(), [10, 11, 10, 11]);
+            assert_eq!(machine.chr(), patterns(0xF0));
+            machine.write(&[(0x6000, 0xE5), (0x6001, 1)]);
+            assert_eq!(machine.prg(), [0x28, 0x29, 0x2A, 0x2B]);
+            assert_eq!(machine.chr(), patterns(0x1F0));
+            machine.write(&[(0x6000, 0x40)]);
+            assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+            assert!(!machine.board.is_mmc3a);
+        }
+    }
+
+    #[test]
+    fn mapper_121_answers_and_has_hidden_banks() {
+        let mut machine = Machine::new(121, 0, 256, 512);
+        machine.write_banks(BANKS);
+        let mut expected = patterns(0xF0);
+        expected[4..].iter_mut().for_each(|bank| *bank += 0x100);
+        assert_eq!(machine.chr(), expected);
+        let answers = [0, 1, 2, 3].map(|index| {
+            machine.write(&[(0x5000, index)]);
+            machine.board.read_register(0x5ABC)
+        });
+        assert_eq!(answers, [Some(0x83), Some(0x83), Some(0x42), Some(0)]);
+
+        // The bits are in the opposite order: $28 is bank 5, $18 is 6, $38 is 7. The first
+        // is chosen before the command, and the others after it. MMC3 gets the writes too.
+        machine.write(&[(0x8001, 0x28), (0x8003, 0x26)]);
+        assert_eq!(machine.prg()[1..], [8, 0x1E, 5]);
+        machine.write(&[(0x8003, 0x28), (0x8001, 0x18)]);
+        assert_eq!(machine.prg()[1..], [8, 6, 5]);
+        machine.write(&[(0x8003, 0x2A), (0x8001, 0x38)]);
+        assert_eq!(machine.prg()[1..], [7, 6, 5]);
+        machine.write(&[(0x8003, 0x2F), (0x8001, 0x04)]);
+        assert_eq!(machine.prg()[1..], [7, 6, 5]);
+        machine.write(&[(0x8003, 0x20), (0x8001, 0)]);
+        assert_eq!(machine.prg()[1..], [7, 6, 8]);
+        machine.write(&[(0x8003, 0x2C)]);
+        assert_eq!(machine.prg()[1..], [7, 6, 8]);
+        machine.write(&[(0x8001, 0x20), (0x8003, 0x2C)]);
+        assert_eq!(machine.prg()[1..], [7, 6, 1]);
+        machine.write(&[(0x8003, 0x00)]);
+        assert_eq!(machine.prg()[1..], [4, 0x1E, 0x1F]);
+
+        let mut machine = Machine::new(121, 0, 512, 512);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+        machine.write(&[(0x5180, 0x80)]);
+        assert_eq!(machine.prg(), [0x35, 0x3A, 0x3E, 0x3F]);
+        assert_eq!(machine.chr(), patterns(0x1F0));
+        machine.press_reset();
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+    }
+
+    #[test]
+    fn mapper_187_can_be_nrom() {
+        let mut machine = Machine::new(187, 0, 256, 512);
+        machine.write_banks(BANKS);
+        let mut expected = patterns(0xF0);
+        expected[4..].iter_mut().for_each(|bank| *bank += 0x100);
+        assert_eq!(machine.chr(), expected);
+        machine.write(&[(0x5001, 0x80)]);
+        assert_eq!(machine.prg(), [0x15, 0x1A, 0x1E, 0x1F]);
+        machine.write(&[(0x5000, 0x8F)]);
+        assert_eq!(machine.prg(), [14, 15, 14, 15]);
+        machine.write(&[(0x5000, 0xAE)]);
+        assert_eq!(machine.prg(), [12, 13, 14, 15]);
+        assert_eq!(machine.board.read_register(0x5000).unwrap() & 0x80, 0x80);
+    }
+
+    #[test]
+    fn mapper_189_chooses_the_program_in_32_kb() {
+        let mut machine = Machine::new(189, 0, 256, 256);
+        machine.write_banks(BANKS);
+        assert_eq!(machine.prg(), [0, 1, 2, 3]);
+        assert_eq!(machine.chr(), patterns(0xF0));
+        for (address, value) in [(0x4132, 0x30), (0x6000, 0x03), (0x7003, 0x33)] {
+            machine.write(&[(0x4020, 0), (address, value)]);
+            assert_eq!(machine.prg(), [12, 13, 14, 15]);
+        }
+    }
+
+    #[test]
+    fn mapper_205_has_four_blocks() {
+        let mut machine = Machine::new(205, 0, 512, 512);
+        machine.write_banks(BANKS);
+        for (game, prg, chr) in [
+            (0, [0x15, 0x1A, 0x1E, 0x1F], 0xF0),
+            (1, [0x15, 0x1A, 0x1E, 0x1F], 0xF0),
+            (2, [0x25, 0x2A, 0x2E, 0x2F], 0x170),
+            (3, [0x35, 0x3A, 0x3E, 0x3F], 0x1F0),
+        ] {
+            machine.write(&[(0x6000, game)]);
+            assert_eq!(machine.prg(), prg, "game {game}");
+            assert_eq!(machine.chr(), patterns(chr), "game {game}");
+        }
+        machine.write(&[(0x6000, 1), (0x8000, 6), (0x8001, 5)]);
+        assert_eq!(machine.prg()[0], 0x15);
+        machine.press_reset();
+        assert_eq!(machine.prg()[0], 5);
+    }
+
+    #[test]
+    fn mapper_245_chooses_half_of_the_program_with_the_patterns() {
+        let mut machine = Machine::new(245, 0, 1024, 0);
+        machine.ppu.chr[0x1C00] = 0x77;
+        machine.write_banks([2, 2, 0, 0, 0, 0, 5, 6]);
+        assert_eq!(machine.prg(), [0x45, 0x46, 0x7E, 0x7F]);
+        // With the halves of the patterns exchanged, other registers count.
+        machine.write(&[(0x8000, 0x80)]);
+        assert_eq!(machine.prg(), [5, 6, 0x3E, 0x3F]);
+        machine.write(&[(0x8000, 0x82), (0x8001, 0xFF)]);
+        assert_eq!(machine.prg(), [0x45, 0x46, 0x7E, 0x7F]);
+        // The RAM has no banks.
+        assert_eq!(machine.ppu.chr[0x1C00], 0x77);
+        assert_eq!(machine.board.chr_banks, [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn mapper_254_inverts_its_ram_at_first() {
+        let mut machine = Machine::new(254, 0, 128, 128);
+        assert_eq!(machine.board.ram_mask(), 0);
+        machine.write(&[(0xA001, 0xA5), (0xA000, 0), (0x8001, 0)]);
+        assert_eq!(machine.board.ram_mask(), 0xA5);
+        machine.write(&[(0x8000, 0)]);
+        assert_eq!(machine.board.ram_mask(), 0);
+        machine.write(&[(0xA001, 0x5A)]);
+        assert_eq!(machine.board.ram_mask(), 0);
+        machine.press_reset();
+        machine.write(&[(0xA001, 0x5A)]);
+        assert_eq!(machine.board.ram_mask(), 0x5A);
+    }
+
+    /// Whatever a program does, with ROMs of any size, nothing panics, and a state goes on
+    /// as the machine that it was taken from.
+    #[test]
+    fn outer_boards_stand_any_program() {
+        let sizes = [(0, 0), (4, 1), (8, 0), (24, 3), (128, 40), (1024, 512)];
+        for number in mmc3_outer::NUMBERS {
+            for (submapper, (prg, chr)) in (0..2).flat_map(|s| sizes.map(|size| (s, size))) {
+                let mut machine = Machine::new(number as u8, submapper, prg, chr);
+                let mut restored: Option<Machine> = None;
+                let mut random = 1u32;
+                for step in 0..400 {
+                    random = random.wrapping_mul(0x41C6_4E6D).wrapping_add(0x3039);
+                    let (address, value) = ((random >> 12) as u16 | 0x4020, (random >> 24) as u8);
+                    let act = |machine: &mut Machine| {
+                        machine.write(&[(address, value)]);
+                        machine.board.notify_a12(value & 1 != 0);
+                        if value == 7 {
+                            machine.press_reset();
+                        }
+                        (
+                            (machine.prg(), machine.chr(), machine.board.ram_mask()),
+                            machine.board.read_register(address & 0x1FFF | 0x4000),
+                            machine.board.take_irq_pending(),
+                        )
+                    };
+                    let seen = act(&mut machine);
+                    if let Some(restored) = &mut restored {
+                        assert_eq!(act(restored), seen, "{number}.{submapper} at {step}");
+                    }
+                    if step == 200 {
+                        machine.board.store_chr_ram(&machine.ppu);
+                        let state = serde_json::to_string(&machine.board).unwrap();
+                        let mut other = Machine::new(number as u8, submapper, prg, chr);
+                        let mut board: Mmc3 = serde_json::from_str(&state).unwrap();
+                        board.prg_rom = std::mem::take(&mut other.board.prg_rom);
+                        board.chr_rom = std::mem::take(&mut other.board.chr_rom);
+                        board.update_chr_mapping(&mut other.ppu);
+                        other.board = board;
+                        restored = Some(other);
+                    }
+                }
+            }
         }
     }
 

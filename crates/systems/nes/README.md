@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with 157 mappers. 176 of the 181 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
+The NES emulator is **fully working** with 156 mappers. 176 of the 181 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -15,7 +15,7 @@ The NES emulator is **fully working** with 157 mappers. 176 of the 181 text-repo
   - 56 illegal/undocumented opcodes (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA)
 - ✅ **PPU (2C02)** - Full PPU emulation with background, sprites, scrolling
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
-- ✅ **Mappers** - 157 mappers
+- ✅ **Mappers** - 156 mappers
 - ✅ **Arcade** - Vs. System games with one computer or two: picture chips, coins, switches and protection (`src/vs.rs`, `src/picture_chip.rs`)
 - ✅ **Controllers** - Pads, Zapper, Power Pad, Four Score, the four-player adapter of the Famicom, and both Arkanoid controllers (`src/input.rs`). The header of NES 2.0 or the name of the file chooses them
 - ✅ **Cheat codes** - Game Genie, Pro Action Replay and plain addresses (`src/cheats.rs`). They change what the CPU reads
@@ -53,7 +53,7 @@ The NES emulator is **fully working** with 157 mappers. 176 of the 181 text-repo
 | 37, 44, 45, 47, 49, 52, 205 | MMC3 with several games |
 | 12, 114, 115, 121, 182, 187, 189, 245, 248, 254 | MMC3 with changes by makers of unlicensed games |
 | 38, 39, 41, 46, 57, 58, 61, 62, 107, 177, 228, 240, 241, 246 | Unlicensed boards with simple logic, such as those of Caltron and Action 52 |
-| 56, 83, 91, 117, 142, 193, 222 | Unlicensed boards with a timer, or many banks |
+| 56, 83, 91, 117, 142, 193 | Unlicensed boards with a timer, or many banks |
 | 90, 209, 211 | J.Y. Company |
 | 133, 149, 150, 243 | Sachen |
 | 99, 151 | Arcade machines (Vs. System) |

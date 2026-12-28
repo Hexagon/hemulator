@@ -113,7 +113,7 @@ impl Board {
         let mut chip = match number {
             1 | 105 | 155 => Chip::Mmc1(Default::default()),
             6 | 8 | 17 => Chip::Ffe(Default::default()),
-            56 | 83 | 91 | 117 | 142 | 193 | 222 => Chip::Unlicensed(Default::default()),
+            56 | 83 | 91 | 117 | 142 | 193 => Chip::Unlicensed(Default::default()),
             90 | 209 | 211 => Chip::Jy(Default::default()),
             5 => Chip::Mmc5(Default::default()),
             9 | 10 => Chip::Mmc2(Default::default()),
@@ -146,6 +146,7 @@ impl Board {
             _ if multi::NUMBERS.contains(&number) => Chip::Multi(Default::default()),
             _ => return Err(number),
         };
+        let has_battery = cart.has_battery;
         let chr_ram = cart.chr_ram_size.unwrap_or(match chip {
             Chip::Multi(_) => multi::Multi::chr_ram(number),
             Chip::Ffe(_) => ffe::CHR_RAM,
@@ -159,17 +160,17 @@ impl Board {
             Chip::Mmc1(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Ffe(chip) => chip.power_on(number, &mut banks),
             Chip::Jy(chip) => chip.power_on(number, &mut banks, ppu),
-            Chip::Unlicensed(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Unlicensed(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Mmc2(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc5(chip) => chip.power_on(&mut banks, ppu),
             Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Namco163(chip) => chip.power_on(&mut banks, ppu),
             Chip::Fme7(chip) => chip.power_on(&mut banks),
-            Chip::DiskGame(chip) => chip.power_on(number, &mut banks),
+            Chip::DiskGame(chip) => chip.power_on((number, submapper), &mut banks),
             Chip::G101(chip) => chip.power_on(submapper, &mut banks, ppu),
             Chip::H3001(chip) => chip.power_on(&mut banks),
             Chip::Multi(chip) => chip.power_on(number, &mut banks, ppu),
-            Chip::Namco340(chip) => chip.power_on(submapper, &mut banks),
+            Chip::Namco340(chip) => chip.power_on(submapper, has_battery, &mut banks),
             Chip::Rambo(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Ss88006(chip) => chip.power_on(&mut banks),
             Chip::Sunsoft3(chip) => chip.power_on(&mut banks),
@@ -349,13 +350,19 @@ impl Board {
 
     /// Whether [`Self::dot`] has to be called
     pub fn watches_ppu(&self) -> bool {
-        matches!(self.chip, Chip::Jy(_))
+        match self.chip {
+            Chip::Jy(_) => true,
+            Chip::Unlicensed(_) => unlicensed::Unlicensed::watches_ppu(self.number),
+            _ => false,
+        }
     }
 
     /// The PPU has gone on by a dot.
     pub fn dot(&mut self, has_read: bool, is_a12_high: bool) {
-        if let Chip::Jy(chip) = &mut self.chip {
-            chip.dot(has_read, is_a12_high);
+        match &mut self.chip {
+            Chip::Jy(chip) => chip.dot(has_read, is_a12_high),
+            Chip::Unlicensed(chip) => chip.dot(self.number, is_a12_high),
+            _ => {}
         }
     }
 

@@ -402,10 +402,10 @@ impl Ppu {
             ctrl: 0,
             mask: 0,
             // CRITICAL: VBlank starts true (DO NOT CHANGE - fixes Super Mario Bros. 3)
-            // This matches Mesen's power-on state behavior where VBlank is set randomly.
+            // On a console the flag is often set at power-on.
             // Many games (especially SMB3) rely on detecting VBlank on the first frame.
             // Starting with false causes SMB3 to hang waiting for VBlank.
-            // Reference: Mesen2 NesPpu.cpp power-on state initialization
+            // Reference: NESdev wiki, "PPU power up state"
             vblank: Cell::new(true),
             sprite_0_hit: Cell::new(false),
             sprite_overflow: Cell::new(false),
@@ -569,7 +569,9 @@ impl Ppu {
         let old_needs_4kb = self.mirroring == Mirroring::FourScreen;
         let new_needs_4kb = mirroring == Mirroring::FourScreen;
 
-        if old_needs_4kb != new_needs_4kb {
+        // Cartridges with their own nametables already have all the memory they need.
+        let is_extended = self.expansion.is_some() || self.chr_screens.is_some();
+        if old_needs_4kb != new_needs_4kb && !is_extended {
             let new_size = if new_needs_4kb { 0x1000 } else { 0x800 };
             let old_size = self.vram.len();
 
@@ -595,10 +597,17 @@ impl Ppu {
         });
     }
 
+    /// Take the memory for [`Self::connect_tables`], which a board can use later. Save
+    /// states of the cartridge always have it then.
+    pub(crate) fn reserve_tables(&mut self) {
+        self.vram.resize(TABLE_MEMORY, 0);
+        self.chr_screens.get_or_insert_default();
+    }
+
     /// Show pattern ROM in nametables, and screens of the console in the pattern
     /// tables (Namco 163). The PPU works on copies of both.
     pub(crate) fn connect_tables(&mut self, tables: [Table; 4], screens: [Option<u8>; 8]) {
-        self.vram.resize(TABLE_MEMORY, 0);
+        self.reserve_tables();
         let mut shown = [0; 4];
         for (number, table) in tables.into_iter().enumerate() {
             shown[number] = match table {
@@ -700,8 +709,7 @@ impl Ppu {
     ///
     /// CRITICAL: VBlank and NMI timing (DO NOT CHANGE)
     ///
-    /// Reference: Mesen2 NesPpu.cpp ProcessScanlineImpl() lines 869-893
-    /// Reference: NESdev wiki PPU frame timing
+    /// Reference: NESdev wiki, "PPU frame timing" and "PPU rendering"
     ///
     /// - VBlank set on scanline 241, cycle 1
     /// - VBlank cleared on pre-render scanline (-1), cycle 1
@@ -747,8 +755,7 @@ impl Ppu {
     /// NMI pending are cleared by reading $2002. Sprite flags persist until cleared by
     /// this function at the start of the pre-render scanline.
     ///
-    /// Reference: Mesen2 NesPpu.cpp ProcessScanlineImpl() - flags cleared on pre-render scanline
-    /// Reference: NESdev wiki - sprite flags persist through VBlank
+    /// Reference: NESdev wiki, "PPU registers" and "PPU rendering"
     #[cfg(test)]
     pub fn clear_sprite_flags(&self) {
         self.sprite_0_hit.set(false);
@@ -3870,6 +3877,14 @@ mod tests {
             val_2c00, 0xDD,
             "Vertical: $2C00 should mirror to same location as $2400"
         );
+    }
+
+    #[test]
+    fn memory_of_a_cartridge_stays_when_it_changes_the_mirroring() {
+        let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::FourScreen, TimingMode::Ntsc);
+        ppu.expand(Default::default());
+        ppu.set_mirroring(Mirroring::Vertical);
+        assert_eq!(ppu.vram.len(), TABLE_MEMORY);
     }
 
     #[test]
