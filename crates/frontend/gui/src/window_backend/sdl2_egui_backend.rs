@@ -8,6 +8,7 @@
 //! - Clipboard integration via SDL2's clipboard API
 //! - Cursor integration via SDL2's system cursor API
 
+use super::desktop_help::with_desktop_help;
 use crate::window_backend::sdl2_keys::key_of_event;
 use crate::window_backend::{Key, WindowBackend};
 use egui_glow::glow;
@@ -445,7 +446,10 @@ pub struct Sdl2EguiBackend {
 impl Sdl2EguiBackend {
     pub fn new(title: &str, width: u32, height: u32) -> Result<Self, Box<dyn Error>> {
         let sdl_context = sdl2::init()?;
-        let video_subsystem = sdl_context.video()?;
+        let video_subsystem = sdl_context
+            .video()
+            .map_err(|e| with_desktop_help(e, None))?;
+        let driver = video_subsystem.current_video_driver();
 
         // Set up OpenGL attributes for egui_glow
         let gl_attr = video_subsystem.gl_attr();
@@ -458,7 +462,8 @@ impl Sdl2EguiBackend {
             .opengl()
             .resizable()
             .position_centered()
-            .build()?;
+            .build()
+            .map_err(|e| with_desktop_help(e.to_string(), Some(driver)))?;
 
         // Set window icon
         Self::set_window_icon(&mut window);

@@ -10,6 +10,14 @@ nav_order: 8
 
 If a game still has problems after this, please send a [game report](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml). For faults in the program itself there is the [bug report](https://github.com/Hexagon/hemulator/issues/new?template=bug_report.yml).
 
+### The window does not open on Linux
+
+The error `No available video device` means that Hemulator found no desktop to open its window on.
+
+- Start `hemu` from a terminal on the desktop itself. It does not work over SSH, from a text console or with `sudo`.
+- `echo $DISPLAY $WAYLAND_DISPLAY` should print something, such as `:0` or `wayland-0`. If the line is empty, that terminal has no contact with the desktop. This also happens in an old `tmux` or `screen` session.
+- SDL2 must be built with support for X11 or Wayland. The SDL2 packages of the common distributions are.
+
 ### ROM won't load
 - Ensure the ROM is in the correct format:
   - NES: iNES, NES 2.0 (`.nes`) or UNIF (`.unf`)

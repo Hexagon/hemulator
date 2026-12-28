@@ -3,6 +3,7 @@
 //! An SDL2 window that egui draws in with OpenGL, and the keys and gamepads that
 //! the emulated systems read from it.
 
+mod desktop_help;
 mod sdl2_egui_backend;
 mod sdl2_keys;
 
