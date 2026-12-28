@@ -161,7 +161,7 @@ fn create_file_dialog(mount_point: &emu_core::MountPointInfo) -> rfd::FileDialog
         // Create a user-friendly name for the filter
         let filter_name = match ext.as_str() {
             "nes" => "NES ROM (*.nes)".to_string(),
-            "unf" => "UNIF ROM (*.unf)".to_string(),
+            "unf" | "unif" => format!("UNIF ROM (*.{ext})"),
             "gb" => "Game Boy ROM (*.gb)".to_string(),
             "gbc" => "Game Boy Color ROM (*.gbc)".to_string(),
             "a26" => "Atari 2600 ROM (*.a26)".to_string(),
@@ -2226,7 +2226,7 @@ fn main() {
                     all_games.push("zip");
                     let file = rfd::FileDialog::new()
                         .add_filter("All ROM Files", &all_games)
-                        .add_filter("NES ROMs", &["nes", "unf"])
+                        .add_filter("NES ROMs", &["nes", "unf", "unif"])
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
@@ -3307,6 +3307,7 @@ fn main() {
             EmulatorSystem::Atari7800(s) => s.uses_mouse(),
             EmulatorSystem::ColecoVision(s) => s.uses_mouse(),
             EmulatorSystem::SMS(s) => s.uses_mouse(),
+            EmulatorSystem::NES(s) => s.uses_mouse(),
             EmulatorSystem::PcEngine(s) => s.uses_mouse(),
             _ => false,
         };
@@ -3384,6 +3385,11 @@ fn main() {
                 let scale = egui_app.property_pane.mouse_sensitivity * 0.5;
                 let button = egui_backend.mouse_buttons()[0];
                 sms_sys.turn_paddle(dx as f32 * scale, button);
+            } else if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
+                let (dx, _) = egui_backend.take_mouse_motion();
+                let scale = egui_app.property_pane.mouse_sensitivity * 0.25;
+                let button = egui_backend.mouse_buttons()[0];
+                nes_sys.turn_paddle(dx as f32 * scale, button);
             } else if let EmulatorSystem::Atari800(atari_sys) = &mut session.sys {
                 // Both paddles of a pair: one for each axis
                 let (dx, dy) = egui_backend.take_mouse_motion();
@@ -3413,6 +3419,8 @@ fn main() {
             pce_sys.set_mouse_buttons(false, false);
         } else if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
             sms_sys.turn_paddle(0.0, false);
+        } else if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
+            nes_sys.turn_paddle(0.0, false);
         } else if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
             atari_sys.roll([0.0; 2], false);
         }
@@ -3427,6 +3435,12 @@ fn main() {
         }
         if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
             sms_sys.set_light_phaser(
+                pointer.map(|(position, _)| position),
+                pointer.is_some_and(|(_, button)| button),
+            );
+        }
+        if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
+            nes_sys.set_light_gun(
                 pointer.map(|(position, _)| position),
                 pointer.is_some_and(|(_, button)| button),
             );

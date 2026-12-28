@@ -228,6 +228,11 @@ mod tests {
                 let mut sys = start();
                 let mut input = c64::InputConfig::default();
                 let id = option.id;
+                if option.is_text() {
+                    set(&mut sys, &mut input, id, option.example).unwrap();
+                    assert_eq!(values(&sys, input)[id], option.example, "{system:?} {id}");
+                    continue;
+                }
                 assert!(option.choices.len() > 1, "{system:?} {id}");
                 assert!(option.choices.iter().any(|c| c.value == option.value));
                 for choice in &option.choices {

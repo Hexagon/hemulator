@@ -214,6 +214,20 @@ impl<M: Memory6502> Cpu6502<M> {
         self.pc = self.read_u16(0xFFFC);
     }
 
+    /// The RESET pin of a running CPU. The registers stay, but it goes through an
+    /// interrupt that does not write to the stack.
+    pub fn press_reset(&mut self) {
+        let registers = self.registers();
+        self.reset();
+        self.set_registers(Registers6502 {
+            sp: registers.sp.wrapping_sub(3),
+            status: registers.status | 0x04,
+            pc: self.pc,
+            jammed: false,
+            ..registers
+        });
+    }
+
     pub fn registers(&self) -> Registers6502 {
         Registers6502 {
             a: self.a,

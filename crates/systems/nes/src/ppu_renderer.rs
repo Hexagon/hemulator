@@ -23,8 +23,6 @@
 use emu_core::renderer::Renderer;
 use emu_core::types::Frame;
 
-use crate::ppu::Ppu;
-
 /// Trait for NES PPU rendering backends
 ///
 /// This trait follows the common `Renderer` pattern with NES-specific extensions.
@@ -48,13 +46,6 @@ pub trait NesPpuRenderer: Renderer + std::fmt::Debug {
     /// Take ownership of the current frame and replace it with a new empty frame.
     /// This avoids cloning the frame buffer (61,440 pixels) every frame.
     fn take_frame(&mut self) -> Frame;
-
-    /// Render a single scanline using PPU state
-    ///
-    /// # Arguments
-    /// * `ppu` - PPU chip state (registers, VRAM, OAM)
-    /// * `scanline` - Scanline number (0-239)
-    fn render_scanline(&mut self, ppu: &mut Ppu, scanline: u32);
 }
 
 /// Software NES PPU renderer (CPU-based tile/sprite rendering)
@@ -109,11 +100,6 @@ impl NesPpuRenderer for SoftwareNesPpuRenderer {
         // Take ownership of the current frame and replace with a new empty frame
         // This avoids cloning 61,440 pixels (245KB) every frame (60 times/second)
         std::mem::replace(&mut self.framebuffer, Frame::new(256, 240))
-    }
-
-    fn render_scanline(&mut self, ppu: &mut Ppu, scanline: u32) {
-        // Delegate to the PPU's existing scanline render logic
-        ppu.render_scanline(scanline, &mut self.framebuffer);
     }
 }
 

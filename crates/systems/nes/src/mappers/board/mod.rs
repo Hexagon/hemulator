@@ -3,16 +3,27 @@
 
 mod bandai;
 mod banks;
+mod disk_games;
+pub mod ffe;
 mod flash;
 mod fme7;
+mod irem;
+mod jaleco;
+mod jy;
 mod latch;
 mod mmc1;
 mod mmc2;
 mod mmc5;
+mod multi;
 mod namco108;
 mod namco163;
+mod namco340;
+mod rambo;
+mod sunsoft;
+mod taito;
 #[cfg(test)]
 mod tests;
+mod unlicensed;
 mod vrc;
 
 use crate::cartridge::{Cartridge, Mirroring};
@@ -26,6 +37,8 @@ pub enum Low {
     /// A bank of 8 KB of RAM, if there is any
     Ram(u8),
     ReadOnlyRam(u8),
+    /// A byte of the RAM, for chips that decode more of the address
+    RamAt(u16),
     Rom(u8),
     /// Some bits of a byte. Nothing drives the others.
     Bits {
@@ -46,17 +59,33 @@ pub struct Board {
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
 enum Chip {
     Bandai(bandai::Bandai),
+    DiskGame(disk_games::DiskGame),
+    Ffe(ffe::Ffe),
+    Jy(Box<jy::JyCompany>),
+    Unlicensed(unlicensed::Unlicensed),
     Latch(latch::Latch),
     Fme7(fme7::Fme7),
+    G101(irem::G101),
+    H3001(irem::H3001),
+    Multi(multi::Multi),
     Mmc1(mmc1::Mmc1),
     Mmc2(mmc2::Mmc2),
     Mmc5(Box<mmc5::Mmc5>),
     Namco108(namco108::Namco108),
     Namco163(Box<namco163::Namco163>),
+    Namco340(namco340::Namco340),
+    Rambo(rambo::Rambo),
+    Ss88006(jaleco::Ss88006),
+    Sunsoft3(sunsoft::Sunsoft3),
+    Sunsoft4(sunsoft::Sunsoft4),
+    Tc0190(taito::Tc0190),
+    X1005(taito::X1005),
+    X1017(taito::X1017),
     Vrc1(vrc::Vrc1),
     Vrc3(vrc::Vrc3),
     Vrc4(vrc::Vrc4),
     Vrc6(vrc::Vrc6),
+    Vrc7(Box<vrc::Vrc7>),
 }
 
 /// The four ways that most chips can connect the nametables
@@ -69,12 +98,23 @@ fn mirroring_of(value: u8) -> Mirroring {
     }
 }
 
+fn horizontal_if(is_horizontal: bool) -> Mirroring {
+    if is_horizontal {
+        Mirroring::Horizontal
+    } else {
+        Mirroring::Vertical
+    }
+}
+
 impl Board {
-    /// Gives the cartridge back if its board is not known here
-    pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, Cartridge> {
+    /// The error is the number of a board that is not known here.
+    pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Result<Self, u16> {
         let (number, submapper) = (cart.mapper, cart.submapper);
         let mut chip = match number {
-            1 | 155 => Chip::Mmc1(Default::default()),
+            1 | 105 | 155 => Chip::Mmc1(Default::default()),
+            6 | 8 | 17 => Chip::Ffe(Default::default()),
+            56 | 83 | 91 | 117 | 142 | 193 | 222 => Chip::Unlicensed(Default::default()),
+            90 | 209 | 211 => Chip::Jy(Default::default()),
             5 => Chip::Mmc5(Default::default()),
             9 | 10 => Chip::Mmc2(Default::default()),
             16 | 153 | 159 => Chip::Bandai(bandai::Bandai::new(
@@ -83,32 +123,65 @@ impl Board {
                 submapper != 0,
                 cart.has_battery,
             )),
+            18 => Chip::Ss88006(Default::default()),
             19 => Chip::Namco163(Default::default()),
             21 | 22 | 23 | 25 => Chip::Vrc4(Default::default()),
             24 | 26 => Chip::Vrc6(Default::default()),
+            32 => Chip::G101(Default::default()),
+            33 | 48 => Chip::Tc0190(Default::default()),
+            40 | 42 | 43 | 50 => Chip::DiskGame(Default::default()),
+            64 | 158 => Chip::Rambo(Default::default()),
+            65 => Chip::H3001(Default::default()),
+            67 => Chip::Sunsoft3(Default::default()),
+            68 => Chip::Sunsoft4(Default::default()),
             69 => Chip::Fme7(Default::default()),
             73 => Chip::Vrc3(Default::default()),
-            75 => Chip::Vrc1(Default::default()),
+            75 | 151 => Chip::Vrc1(Default::default()),
             76 | 88 | 95 | 154 | 206 => Chip::Namco108(Default::default()),
+            80 | 207 => Chip::X1005(Default::default()),
+            82 => Chip::X1017(Default::default()),
+            85 => Chip::Vrc7(Default::default()),
+            210 => Chip::Namco340(Default::default()),
             _ if latch::NUMBERS.contains(&number) => Chip::Latch(Default::default()),
-            _ => return Err(cart),
+            _ if multi::NUMBERS.contains(&number) => Chip::Multi(Default::default()),
+            _ => return Err(number),
         };
-        let chr_ram = cart.chr_ram_size.unwrap_or(latch::Latch::chr_ram(number));
+        let chr_ram = cart.chr_ram_size.unwrap_or(match chip {
+            Chip::Multi(_) => multi::Multi::chr_ram(number),
+            Chip::Ffe(_) => ffe::CHR_RAM,
+            _ => latch::Latch::chr_ram(number),
+        });
         let mut banks = Banks::new(cart, chr_ram);
         ppu.set_mirroring(banks.header_mirroring);
         match &mut chip {
             Chip::Bandai(chip) => chip.power_on(&mut banks),
             Chip::Latch(chip) => chip.power_on(number, &mut banks, ppu),
-            Chip::Mmc1(chip) => chip.power_on(submapper, &mut banks, ppu),
+            Chip::Mmc1(chip) => chip.power_on((number, submapper), &mut banks, ppu),
+            Chip::Ffe(chip) => chip.power_on(number, &mut banks),
+            Chip::Jy(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Unlicensed(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc2(chip) => chip.power_on(number, &mut banks, ppu),
             Chip::Mmc5(chip) => chip.power_on(&mut banks, ppu),
             Chip::Namco108(chip) => chip.power_on((number, submapper), &mut banks, ppu),
             Chip::Namco163(chip) => chip.power_on(&mut banks, ppu),
             Chip::Fme7(chip) => chip.power_on(&mut banks),
+            Chip::DiskGame(chip) => chip.power_on(number, &mut banks),
+            Chip::G101(chip) => chip.power_on(submapper, &mut banks, ppu),
+            Chip::H3001(chip) => chip.power_on(&mut banks),
+            Chip::Multi(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Namco340(chip) => chip.power_on(submapper, &mut banks),
+            Chip::Rambo(chip) => chip.power_on(number, &mut banks, ppu),
+            Chip::Ss88006(chip) => chip.power_on(&mut banks),
+            Chip::Sunsoft3(chip) => chip.power_on(&mut banks),
+            Chip::Sunsoft4(chip) => chip.power_on(&mut banks, ppu),
+            Chip::Tc0190(chip) => chip.power_on(&mut banks),
+            Chip::X1005(chip) => chip.power_on(&mut banks),
+            Chip::X1017(chip) => chip.power_on(&mut banks),
             Chip::Vrc1(chip) => chip.power_on(&mut banks),
             Chip::Vrc3(chip) => chip.power_on(&mut banks),
             Chip::Vrc4(chip) => chip.power_on(&mut banks),
             Chip::Vrc6(chip) => chip.power_on(&mut banks),
+            Chip::Vrc7(chip) => chip.power_on(&mut banks, ppu),
         }
         banks.show_chr(ppu);
         Ok(Self {
@@ -156,6 +229,8 @@ impl Board {
         match &self.chip {
             Chip::Mmc5(chip) => chip.connect(&self.banks, ppu),
             Chip::Namco163(chip) => chip.connect(&self.banks, ppu),
+            Chip::Sunsoft4(chip) => chip.connect(&self.banks, ppu),
+            Chip::Jy(chip) => chip.connect(self.number, &self.banks, ppu),
             _ => {}
         }
     }
@@ -222,6 +297,15 @@ impl Board {
             Chip::Fme7(chip) => chip.low(address, &self.banks),
             Chip::Mmc1(chip) => chip.low(self.number, &self.banks),
             Chip::Mmc5(chip) => chip.ram(address).unwrap_or(Low::Nothing),
+            Chip::DiskGame(chip) => chip.low(address, &self.banks),
+            Chip::Multi(chip) => chip.low(self.number, address, &self.banks),
+            Chip::Jy(chip) => chip.low(address, &self.banks),
+            Chip::Unlicensed(chip) => chip.low(self.number, address, &self.banks),
+            Chip::Namco340(chip) => chip.low(),
+            Chip::Sunsoft4(chip) => chip.low(),
+            Chip::Vrc7(chip) => chip.low(),
+            Chip::X1005(chip) => chip.low(address),
+            Chip::X1017(chip) => chip.low(address),
             _ => Low::Ram(0),
         }
     }
@@ -234,9 +318,55 @@ impl Board {
         }
     }
 
-    /// A read below $6000
-    pub fn read_register(&mut self, address: u16, ppu: &Ppu) -> Option<u8> {
+    pub fn press_reset(&mut self, ppu: &mut Ppu) {
         match &mut self.chip {
+            Chip::Multi(chip) => chip.press_reset(self.number, &mut self.banks, ppu),
+            Chip::Ffe(chip) => chip.power_on(self.number, &mut self.banks),
+            _ => {}
+        }
+    }
+
+    /// Whether this is a copier, with the changed game in its RAM
+    pub fn is_copier(&self) -> bool {
+        matches!(self.chip, Chip::Ffe(_))
+    }
+
+    /// Put code of 512 bytes into the RAM of a copier.
+    pub fn load_copier_code(&mut self, code: &[u8]) {
+        if let Chip::Ffe(chip) = &mut self.chip {
+            chip.load_code(code);
+        }
+    }
+
+    /// The program has read from the upper part of its ROM. Returns true if
+    /// [`Self::update_chr`] has to follow.
+    pub fn notice_read(&mut self, address: u16, value: u8) -> bool {
+        match &mut self.chip {
+            Chip::Multi(chip) => chip.notice_read(self.number, address, value),
+            _ => false,
+        }
+    }
+
+    /// Whether [`Self::dot`] has to be called
+    pub fn watches_ppu(&self) -> bool {
+        matches!(self.chip, Chip::Jy(_))
+    }
+
+    /// The PPU has gone on by a dot.
+    pub fn dot(&mut self, has_read: bool, is_a12_high: bool) {
+        if let Chip::Jy(chip) = &mut self.chip {
+            chip.dot(has_read, is_a12_high);
+        }
+    }
+
+    /// A read below $6000
+    pub fn read_register(&mut self, address: u16, open_bus: u8, ppu: &Ppu) -> Option<u8> {
+        match &mut self.chip {
+            Chip::DiskGame(chip) => chip.read(self.number, address, &self.banks),
+            Chip::Multi(chip) => chip.read(self.number, address, open_bus),
+            Chip::Unlicensed(chip) => chip.read(self.number, address, open_bus),
+            Chip::Ffe(chip) => chip.read(address),
+            Chip::Jy(chip) => chip.read(address),
             Chip::Mmc5(chip) => chip.read(address, ppu),
             Chip::Namco163(chip) => chip.read(address),
             _ => None,
@@ -250,13 +380,26 @@ impl Board {
         }
     }
 
+    /// The PPU has read the patterns of another line, on boards that count them
+    pub fn count_line(&mut self) {
+        match &mut self.chip {
+            Chip::Rambo(chip) => chip.count_line(),
+            Chip::Tc0190(chip) => chip.count_line(self.submapper),
+            Chip::Unlicensed(chip) => chip.count_line(self.number),
+            _ => {}
+        }
+    }
+
     /// Whether there is RAM at $6000 although the header does not say so
     pub fn has_wram(&self) -> bool {
-        // The one bit of memory that VRC2 has instead is covered by it
-        !matches!(
-            self.chip,
-            Chip::Latch(_) | Chip::Mmc2(_) | Chip::Namco108(_) | Chip::Vrc1(_)
-        )
+        match self.chip {
+            Chip::Multi(_) => multi::Multi::has_wram(self.number),
+            Chip::Latch(_) | Chip::Mmc2(_) | Chip::Namco108(_) | Chip::Vrc1(_) => false,
+            Chip::Rambo(_) | Chip::Sunsoft3(_) | Chip::Tc0190(_) => false,
+            Chip::Unlicensed(_) => matches!(self.number, 56 | 83 | 142),
+            // The one bit of memory that VRC2 has instead is covered by it
+            _ => true,
+        }
     }
 
     /// `instruction` is the same for all writes of one instruction
@@ -268,9 +411,25 @@ impl Board {
             Chip::Mmc5(chip) => chip.write(address, value, banks, ppu),
             Chip::Bandai(chip) => chip.write(self.submapper, address, value, banks, ppu),
             Chip::Namco163(chip) => chip.write(self.submapper, address, value, banks, ppu),
+            Chip::DiskGame(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::Multi(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::X1005(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::X1017(chip) => chip.write(address, value, banks, ppu),
+            Chip::Ffe(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::Jy(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::Unlicensed(chip) => chip.write(self.number, address, value, banks, ppu),
             _ if address < 0x8000 => {}
+            Chip::G101(chip) => chip.write(self.submapper, address, value, banks, ppu),
+            Chip::H3001(chip) => chip.write(address, value, banks, ppu),
+            Chip::Namco340(chip) => chip.write(address, value, banks, ppu),
+            Chip::Rambo(chip) => chip.write(self.number, address, value, banks, ppu),
+            Chip::Ss88006(chip) => chip.write(address, value, banks, ppu),
+            Chip::Sunsoft3(chip) => chip.write(address, value, banks, ppu),
+            Chip::Sunsoft4(chip) => chip.write(address, value, banks, ppu),
+            Chip::Tc0190(chip) => chip.write(board, address, value, banks, ppu),
+            Chip::Vrc7(chip) => chip.write(address, value, banks, ppu),
             Chip::Fme7(chip) => chip.write(address, value, banks, ppu),
-            Chip::Mmc1(chip) => chip.write(self.submapper, address, value, instruction, banks, ppu),
+            Chip::Mmc1(chip) => chip.write(board, address, value, instruction, banks, ppu),
             Chip::Mmc2(chip) => chip.write(self.number, address, value, banks, ppu),
             Chip::Namco108(chip) => chip.write(board, address, value, banks, ppu),
             Chip::Vrc1(chip) => chip.write(address, value, banks, ppu),
@@ -288,6 +447,17 @@ impl Board {
             Chip::Vrc3(chip) => chip.clock(cycles),
             Chip::Vrc4(chip) => chip.clock(cycles),
             Chip::Vrc6(chip) => chip.clock(cycles),
+            Chip::Vrc7(chip) => chip.clock(cycles),
+            Chip::DiskGame(chip) => chip.clock(self.number, cycles),
+            Chip::Ffe(chip) => chip.clock(cycles),
+            Chip::Jy(chip) => chip.clock(cycles),
+            Chip::Unlicensed(chip) => chip.clock(self.number, cycles),
+            Chip::Mmc1(chip) if self.number == 105 => chip.clock(cycles),
+            Chip::H3001(chip) => chip.clock(cycles),
+            Chip::Rambo(chip) => chip.clock(cycles),
+            Chip::Ss88006(chip) => chip.clock(cycles),
+            Chip::Sunsoft3(chip) => chip.clock(cycles),
+            Chip::Tc0190(chip) => chip.clock(cycles),
             _ => {}
         }
     }
@@ -305,8 +475,10 @@ impl Board {
 
     /// Show the banks that [`Self::chr_read`] has chosen
     pub fn update_chr(&mut self, ppu: &mut Ppu) {
-        if let Chip::Mmc2(chip) = &mut self.chip {
-            chip.update(&mut self.banks, ppu);
+        match &mut self.chip {
+            Chip::Mmc2(chip) => chip.update(&mut self.banks, ppu),
+            Chip::Multi(chip) => chip.apply_read(self.number, &mut self.banks, ppu),
+            _ => {}
         }
     }
 
@@ -319,6 +491,17 @@ impl Board {
             Chip::Vrc3(chip) => chip.irq,
             Chip::Vrc4(chip) => chip.irq(),
             Chip::Vrc6(chip) => chip.irq(),
+            Chip::Vrc7(chip) => chip.irq(),
+            Chip::DiskGame(chip) => chip.irq,
+            Chip::Ffe(chip) => chip.irq,
+            Chip::Jy(chip) => chip.irq,
+            Chip::Unlicensed(chip) => chip.irq,
+            Chip::Mmc1(chip) => chip.irq(),
+            Chip::H3001(chip) => chip.irq,
+            Chip::Rambo(chip) => chip.irq,
+            Chip::Ss88006(chip) => chip.irq,
+            Chip::Sunsoft3(chip) => chip.irq,
+            Chip::Tc0190(chip) => chip.irq,
             _ => false,
         }
     }
@@ -328,6 +511,7 @@ impl Board {
         match &mut self.chip {
             Chip::Mmc5(chip) => chip.sound(cycles),
             Chip::Vrc6(chip) => chip.sound(cycles),
+            Chip::Vrc7(chip) => chip.sound(cycles),
             Chip::Fme7(chip) => chip.sound(cycles),
             Chip::Namco163(chip) => chip.sound(self.submapper, cycles),
             _ => 0.0,

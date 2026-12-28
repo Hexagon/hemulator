@@ -14,7 +14,7 @@ nav_order: 1
 2. **The start page appears** with buttons to open a game or a project, and the files you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
-   - `.nes` for NES
+   - `.nes` or `.unf` for NES
    - `.smc`/`.sfc` for SNES
    - `.z64`/`.n64`/`.v64` for N64
    - `.sms` for Sega Master System and `.gg` for Game Gear

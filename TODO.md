@@ -80,12 +80,10 @@
 
 ## NES
 
-Test-ROM status (christopherpow/nes-test-roms, 84/92 text-reporting ROMs pass; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
+Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass; the others are `power_up_palette`, three for the MMC3A without a header that says so, and `count_errors_fast`; harness: `cargo test -p emu_nes --release testrom_harness -- --ignored` with `NES_TESTROMS=<rom>`).
 
 ### Medium
-- [ ] **DMA/DMC bus conflicts**: DMC DMA is clocked after each instruction and always takes 4 cycles, so the halted CPU's repeated $2007/$4016 reads (dmc_dma_during_read4) and the shorter DMC DMA during OAM DMA (sprdma_and_dmc_dma) are not emulated. Needs DMC clocking in the bus access path. — `crates/systems/nes/src/lib.rs`, `crates/systems/nes/src/bus.rs`
-- [ ] **Odd-frame dot skip timing** relative to enabling BG (ppu_vbl_nmi 10-even_odd_timing, test 3: a PPUMASK write a few dots after the skip point should still cause the skip). — `crates/systems/nes/src/ppu.rs`
-- [ ] **Scanline rendering granularity**: background/sprite content is rendered per scanline at dot 0 (palette and mask are per dot), so mid-scanline scroll/bank changes take effect on the next line. — `crates/systems/nes/src/ppu.rs`
+- [ ] **Famicom Disk System**: no disk images. — `crates/systems/nes/`
 - [ ] **Samples of the Jaleco boards** 72, 86 and 92: the registers are ignored. — `crates/systems/nes/src/mappers/board/`
 
 ## SNES

@@ -4,10 +4,10 @@
 //! from `emu_core`, along with NES-specific components:
 //!
 //! - **CPU**: Ricoh 2A03 (6502 without decimal mode)
-//! - **PPU**: 2C02 Picture Processing Unit with scanline-based rendering
+//! - **PPU**: 2C02 Picture Processing Unit that draws dot by dot
 //! - **APU**: Audio Processing Unit with 2 pulse channels (expandable)
-//! - **Mappers**: 54 cartridge mappers
-//! - **Controllers**: Standard NES controller support (D-pad, A, B, Select, Start)
+//! - **Mappers**: 157 cartridge mappers
+//! - **Controllers**: Pads for up to four players, light gun and paddle
 //! - **Timing**: Both NTSC (1.789773 MHz) and PAL (1.662607 MHz) modes
 //!
 //! ## Supported Mappers
@@ -23,8 +23,8 @@
 //! - Scrolling with nametable switching
 //! - Sprite rendering (8x8 and 8x16 modes)
 //! - Sprite priority and flipping
-//! - Sprite 0 hit detection (basic)
-//! - Scanline-based rendering (handles mid-frame register changes)
+//! - Sprite 0 hit detection
+//! - Dot-by-dot rendering (handles register changes in the middle of a line)
 //!
 //! ## APU Features
 //!
@@ -57,7 +57,7 @@
 //! - $2002 read race condition handling (reading during VBlank transition)
 //! - NMI suppression when reading $2002 at VBlank start
 //! - Sprite flags cleared at scanline 261, dot 1 (pre-render scanline)
-//! - Odd frame cycle skip (scanline 0, dot 0 -> dot 1 when rendering enabled)
+//! - Odd frame cycle skip (the last dot of the pre-render scanline, when rendering is enabled)
 //!
 //! This provides excellent accuracy for games with tight timing requirements
 //! while maintaining good performance.
@@ -70,24 +70,29 @@
 mod apu;
 mod bus;
 mod cartridge;
+mod cheats;
 mod cpu;
 mod debugger;
 mod expansion;
+pub mod input;
 mod mappers;
+mod picture_chip;
 mod ppu;
 pub mod ppu_renderer;
+mod rom_corrections;
 pub mod rom_db;
 mod save_state;
 #[cfg(test)]
 mod smoke_tests;
 #[cfg(test)]
 mod testrom_harness;
+mod unif;
+mod vs;
 
 // Re-export only the inspector-facing PPU types so the GUI doesn't accidentally
 // depend on PPU internals as stable API.
 pub use ppu::{Sprite0Config, Sprite0Status};
 
-use crate::bus::Bus;
 use crate::cartridge::Mirroring;
 use apu::OutputFilter;
 use bus::NesBus;
@@ -97,6 +102,8 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::media::SaveFile;
 use emu_core::options::{self, MachineOption, OptionError};
 use emu_core::{apu::TimingMode, types::Frame, MountKind, MountPointInfo, System};
+use input::Controllers;
+use picture_chip::PictureChip;
 use ppu::Ppu;
 use ppu_renderer::{NesPpuRenderer, SoftwareNesPpuRenderer};
 use std::borrow::Cow;
@@ -237,8 +244,17 @@ pub struct RuntimeStats {
     pub pc_hotspots: [PcHotspot; 3],
 }
 
+/// Whether this is the image of a cartridge, as iNES, NES 2.0 or UNIF
+pub fn is_cartridge(data: &[u8]) -> bool {
+    data.len() >= 16 && (data.starts_with(b"NES\x1A") || data.starts_with(unif::MAGIC))
+}
+
 /// Mount point of the save file of a cartridge with a battery
 pub const SAVE_RAM: &str = "SaveRam";
+
+/// Mount point of the ROMs for the other computer of an arcade machine with two, if they
+/// are in a file of their own
+pub const SECOND_COMPUTER: &str = "SecondComputer";
 
 /// NES system implementation.
 ///
@@ -264,36 +280,134 @@ pub struct NesSystem {
     total_cycles: u64,
     /// Cartridge information for inspector
     cartridge_info: Option<CartridgeInfo>,
+    /// What the user has plugged in. Otherwise it is what the game needs.
+    chosen_controllers: Option<Controllers>,
+    game_controllers: Controllers,
+    /// The codes that the user has given
+    cheats: String,
+    /// The picture chip of the arcade machine, if the user has chosen it
+    chosen_chip: Option<PictureChip>,
+    /// The switches in the arcade machine
+    switches: u8,
+    /// The second computer of an arcade machine with two
+    second: Option<Box<NesSystem>>,
+    /// The cartridge, if it has the ROMs of only one of the two computers
+    half: Option<Box<cartridge::Cartridge>>,
 }
 
-/// Run the APU through the `cycles` CPU cycles of an instruction, or of the
-/// start of an interrupt. The DMC is clocked here, since it reads memory: each
-/// fetch of a sample byte steals 4 CPU cycles (DMC DMA), during which the PPU
-/// and the APU keep running. The other channels run along cycle by cycle, so
-/// that each step of the DMC is heard at its own cycle.
-///
-/// Returns the cycles with the stolen ones.
-fn run_apu(b: &mut NesBus, mut cycles: u32) -> u32 {
-    let mut cycle = 1;
-    while cycle <= cycles {
-        let fetch = b.apu.borrow_mut().clock_dmc();
-        if let Some(addr) = fetch {
-            let byte = b.read(addr);
-            b.apu.borrow_mut().load_dmc_sample(byte);
-            b.run_ppu_dots(4 * 3);
-            cycles += 4;
-        }
-        b.run_apu_to(cycle);
-        cycle += 1;
-    }
-    cycles
+/// What the CPU did during a frame
+#[derive(Default)]
+struct Counts {
+    steps: u32,
+    cycles: u32,
+    irqs: u32,
+    nmis: u32,
 }
+
+/// The switches in an arcade machine
+const SWITCHES: [(&str, &str); 8] = [
+    ("dip_switch_1", "DIP switch 1"),
+    ("dip_switch_2", "DIP switch 2"),
+    ("dip_switch_3", "DIP switch 3"),
+    ("dip_switch_4", "DIP switch 4"),
+    ("dip_switch_5", "DIP switch 5"),
+    ("dip_switch_6", "DIP switch 6"),
+    ("dip_switch_7", "DIP switch 7"),
+    ("dip_switch_8", "DIP switch 8"),
+];
 
 impl NesSystem {
-    /// Set controller 0 or 1 button state (bits 0..7 correspond to controller buttons).
+    /// Set the buttons of a player's pad, 0 to 3 (bits 0..7 correspond to controller buttons).
     pub fn set_controller(&mut self, idx: usize, state: u8) {
-        if let Some(b) = self.cpu.bus_mut() {
-            b.set_controller(idx, state);
+        if let (2.., Some(second)) = (idx, &mut self.second) {
+            second.set_controller(idx - 2, state);
+        } else if let Some(b) = self.cpu.bus_mut() {
+            b.press(idx, state);
+        }
+    }
+
+    fn controllers(&self) -> Controllers {
+        self.chosen_controllers.unwrap_or(self.game_controllers)
+    }
+
+    fn connect_controllers(&mut self) {
+        let kind = self.controllers();
+        if let Some(bus) = self.cpu.bus_mut() {
+            bus.ports.kind = kind;
+        }
+    }
+
+    fn connect_cheats(&mut self) {
+        if let (Some(bus), Ok(cheats)) = (self.cpu.bus_mut(), cheats::parse(&self.cheats)) {
+            bus.cheats = cheats;
+        }
+    }
+
+    /// Whether this is an arcade machine
+    pub fn is_arcade(&self) -> bool {
+        let bus = self.cpu.bus();
+        bus.is_some_and(|bus| bus.cabinet.is_some())
+    }
+
+    /// Give the arcade machine what the user has chosen for it
+    fn set_up_cabinet(&mut self) {
+        let (chip, switches) = (self.chosen_chip, self.switches);
+        let Some(bus) = self.cpu.bus_mut() else {
+            return;
+        };
+        if let Some(cabinet) = &mut bus.cabinet {
+            cabinet.switches = switches;
+            bus.ppu.set_chip(chip.unwrap_or(cabinet.game.chip));
+        }
+        if let Some(second) = &mut self.second {
+            (second.chosen_chip, second.switches) = (chip, switches);
+            second.set_up_cabinet();
+        }
+    }
+
+    /// Plug in what the game with this name needs, if its header did not say it
+    pub fn set_game_name(&mut self, name: &str) {
+        if self.game_controllers == Controllers::Pads {
+            self.game_controllers = Controllers::from_name(name).unwrap_or_default();
+            self.connect_controllers();
+        }
+    }
+
+    pub fn pad_count(&self) -> usize {
+        if self.controllers().has_four_pads() || self.second.is_some() {
+            4
+        } else {
+            2
+        }
+    }
+
+    /// Point the light gun at a position in the picture, from 0 to 1
+    pub fn set_light_gun(&mut self, position: Option<[f32; 2]>, trigger: bool) {
+        if let Some(bus) = self.cpu.bus_mut() {
+            if bus.ports.kind == Controllers::Zapper {
+                bus.ports.aim(position, trigger);
+            }
+        }
+    }
+
+    /// Whether the mouse turns a knob
+    pub fn uses_mouse(&self) -> bool {
+        self.controllers().has_paddle()
+    }
+
+    /// Step on the spots 1 to 12 of the mat, from bit 0
+    pub fn set_mat(&mut self, spots: u16) {
+        if let Some(bus) = self.cpu.bus_mut() {
+            bus.ports.mat = spots;
+        }
+    }
+
+    /// Turn the knob of the paddle, to the right if `motion` is positive
+    pub fn turn_paddle(&mut self, motion: f32, button: bool) {
+        if let Some(bus) = self.cpu.bus_mut() {
+            if bus.ports.kind.has_paddle() {
+                bus.ports.turn(motion, button);
+            }
         }
     }
 
@@ -304,11 +418,17 @@ impl NesSystem {
 
     /// Get audio samples from the APU
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        if let Some(b) = self.cpu.bus_mut() {
-            b.take_samples(count)
-        } else {
-            vec![0; count]
+        let Some(bus) = self.cpu.bus_mut() else {
+            return vec![0; count];
+        };
+        let mut samples = bus.take_samples(count);
+        if let Some(second) = &mut self.second {
+            let others = second.get_audio_samples(count);
+            for (sample, other) in samples.iter_mut().zip(others) {
+                *sample = sample.saturating_add(other);
+            }
         }
+        samples
     }
 
     fn output_filter(&self) -> OutputFilter {
@@ -368,7 +488,7 @@ impl NesSystem {
             TileViewerData {
                 chr_data: Rc::new(b.ppu.chr.clone()),
                 palette: b.ppu.palette.to_vec(),
-                master_palette: Ppu::get_master_palette(),
+                master_palette: b.ppu.get_master_palette(),
                 oam: b.ppu.oam.to_vec(),
                 vram: b.ppu.vram.to_vec(),
                 chr_is_ram: b.ppu.chr_is_ram(),
@@ -385,7 +505,7 @@ impl NesSystem {
             TileViewerData {
                 chr_data: Rc::new(Vec::new()),
                 palette: Vec::new(),
-                master_palette: Ppu::get_master_palette(),
+                master_palette: Vec::new(),
                 oam: Vec::new(),
                 vram: Vec::new(),
                 chr_is_ram: false,
@@ -473,13 +593,28 @@ impl Default for NesSystem {
             breakpoint_manager: emu_core::breakpoints::BreakpointManager::new(),
             total_cycles: 0,
             cartridge_info: None,
+            chosen_controllers: None,
+            game_controllers: Controllers::Pads,
+            cheats: String::new(),
+            chosen_chip: None,
+            switches: 0,
+            second: None,
+            half: None,
         }
     }
 }
 
 impl NesSystem {
     /// Common cartridge setup logic
-    fn setup_cartridge(&mut self, cart: cartridge::Cartridge) -> Result<(), NesError> {
+    fn setup_cartridge(&mut self, mut cart: cartridge::Cartridge) -> Result<(), NesError> {
+        let second = cart.second.take();
+        let second = second
+            .map(|cart| Self::second_computer(*cart))
+            .transpose()?;
+        // The empty sockets of the other computer
+        let is_half = second.is_none() && cart.place() != vs::Place::Alone;
+        let half = is_half.then(|| Box::new(cart.clone()));
+
         // Build cartridge info for inspector before moving the cart
         let mapper_name = mappers::name(cart.mapper).to_string();
 
@@ -500,19 +635,15 @@ impl NesSystem {
             board_name: cart.board_name.clone(),
         };
 
-        // Derive the reset vector from the last PRG bank (mirrors hardware vectors).
         if cart.prg_rom.len() < 0x2000 {
             return Err(NesError::RomTooSmall {
                 expected: 0x2000,
                 actual: cart.prg_rom.len(),
             });
         }
-        let last_bank = cart.prg_rom.len() - 0x2000;
-        let reset_lo = cart.prg_rom.get(last_bank + 0x1FFC).copied().unwrap_or(0) as u16;
-        let reset_hi = cart.prg_rom.get(last_bank + 0x1FFD).copied().unwrap_or(0) as u16;
 
         // For mappers with CHR banking (e.g., MMC3), provide a 8KB pattern slot the mapper fills.
-        let chr_backing = if matches!(cart.mapper, 4 | 118 | 119) && !cart.chr_rom.is_empty() {
+        let chr_backing = if mappers::mmc3::has_number(cart.mapper) && !cart.chr_rom.is_empty() {
             vec![0u8; 0x2000]
         } else {
             cart.chr_rom.clone()
@@ -523,17 +654,59 @@ impl NesSystem {
         // Set APU timing to match cartridge
         nb.apu.borrow_mut().set_timing(cart.timing);
         nb.apu.borrow_mut().set_output_filter(self.output_filter());
+        if cart.needs_clone {
+            nb.apu.borrow_mut().write_register(0x4017, 0x40);
+        }
         let (timing, has_battery) = (cart.timing, cart.has_battery);
+        let controllers = match cart.arcade {
+            Some(game) if game.controls == vs::Controls::LightGun => Controllers::Zapper,
+            _ => cart.controllers.unwrap_or_default(),
+        };
+        if let Some(game) = cart.arcade {
+            nb.ppu.set_chip(game.chip);
+            nb.cabinet = Some(vs::Cabinet::new(game));
+        }
         nb.install_cart(cart).map_err(NesError::UnsupportedMapper)?;
+        let start = [0xFFFC, 0xFFFD].map(|address| nb.peek(address));
 
         // Now nothing can go wrong
         self.timing = timing;
         self.has_battery = has_battery || nb.has_eeprom();
         self.cartridge_info = Some(cartridge_info);
         self.save_file.detach();
-        self.cpu.set_pc((reset_hi << 8) | reset_lo);
+        self.cpu.set_pc(u16::from_le_bytes(start));
         self.cpu.set_bus(nb);
+        self.cpu.run_copier_code();
+        self.game_controllers = controllers;
+        self.connect_controllers();
+        self.connect_cheats();
+        self.second = second;
+        self.half = half;
+        self.set_up_cabinet();
         self.cartridge_loaded = true;
+        Ok(())
+    }
+
+    fn second_computer(cart: cartridge::Cartridge) -> Result<Box<Self>, NesError> {
+        let mut computer = Box::<Self>::default();
+        computer.setup_cartridge(cart)?;
+        Ok(computer)
+    }
+
+    /// Start an arcade machine again with the ROMs for its other computer.
+    fn add_computer(&mut self, data: &[u8]) -> Result<(), NesError> {
+        let other = cartridge::Cartridge::from_bytes(data)?;
+        let half = self.half.clone().ok_or(NesError::OneComputer)?;
+        let (mut first, second) = match half.place() {
+            vs::Place::Second => (other, *half.clone()),
+            _ => (*half.clone(), other),
+        };
+        if !vs::are_halves(first.crc32, second.crc32) {
+            return Err(NesError::WrongHalf);
+        }
+        first.second = Some(Box::new(second));
+        self.setup_cartridge(first)?;
+        self.half = Some(half);
         Ok(())
     }
 
@@ -545,16 +718,13 @@ impl NesSystem {
 
     /// Load a ROM from byte data
     pub fn load_rom(&mut self, data: &[u8]) -> Result<(), NesError> {
-        let cart = cartridge::Cartridge::from_bytes(data).map_err(|_| NesError::InvalidRom)?;
-        self.setup_cartridge(cart)
+        self.setup_cartridge(cartridge::Cartridge::from_bytes(data)?)
     }
 
     /// Mount a cartridge whose image is known to be European (see
     /// [`cartridge::Cartridge::new_european`]).
     pub fn mount_european_cartridge(&mut self, data: &[u8]) -> Result<(), NesError> {
-        cartridge::Cartridge::new_european(data)
-            .map_err(|_| NesError::InvalidRom)
-            .and_then(|cart| self.setup_cartridge(cart))
+        self.setup_cartridge(cartridge::Cartridge::new_european(data)?)
     }
 
     /// Load a mapper-0 (NROM) iNES ROM into CPU memory. This writes PRG ROM
@@ -566,6 +736,165 @@ impl NesSystem {
         let cart = cartridge::Cartridge::from_file(path)?;
         self.setup_cartridge(cart).map_err(std::io::Error::other)
     }
+
+    /// Run one instruction, and the start of an interrupt if there is one
+    #[inline]
+    fn run_instruction(&mut self, counts: &mut Counts) {
+        let mut irq_to_fire = false;
+        let mut nmi_to_fire = false;
+        let pc_before = self.cpu.pc();
+        // The 6502 polls IRQ during an instruction's last cycle using the I
+        // flag as it was *before* CLI/SEI/PLP change it.
+        let i_flag_before = self.cpu.status() & 0x04 != 0;
+        let opcode = self.cpu.bus().map(|b| b.peek(pc_before)).unwrap_or(0);
+        if let Some(b) = self.cpu.bus() {
+            b.begin_instruction();
+        }
+        let used = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
+        counts.steps = counts.steps.wrapping_add(1);
+
+        let Some(b) = self.cpu.bus_mut() else {
+            return;
+        };
+        let accesses = used;
+        let used = used + b.stopped_cycles();
+
+        // CYCLE-ACCURATE PPU EXECUTION
+        //
+        // PPU register accesses already ran the PPU up to the exact cycle of the
+        // access (see NesBus::on_access). Finish the remaining dots of this
+        // instruction here (3 PPU dots per CPU cycle).
+        b.run_ppu_to(used * 3);
+
+        // The 6502 samples the NMI line at the end of the penultimate cycle of
+        // an instruction. An NMI raised during the final cycle is only taken
+        // after the NEXT instruction.
+
+        b.flush_deferred();
+        b.run_apu_to(used);
+        let total_cycles = used;
+        counts.cycles = counts.cycles.wrapping_add(total_cycles);
+
+        // Record instruction if tracing is enabled
+        if self.instruction_tracer.is_enabled() {
+            if let Some(instr) = self.disassemble_instruction(pc_before as u32) {
+                let cpu_state = self.get_cpu_state();
+                self.instruction_tracer.trace(instr, cpu_state);
+            }
+        }
+
+        let Some(b) = self.cpu.bus_mut() else {
+            return;
+        };
+        b.add_cycles(total_cycles);
+
+        let irq_masked = if matches!(opcode, 0x58 | 0x78 | 0x28) {
+            i_flag_before
+        } else {
+            self.cpu.status() & 0x04 != 0
+        };
+        let Some(b) = self.cpu.bus_mut() else {
+            return;
+        };
+        // A taken branch that doesn't cross a page polls IRQ before its
+        // final cycle, so it behaves like a 2-cycle instruction here. NMI is
+        // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
+        let is_branch = opcode & 0x1F == 0x10;
+        let poll_cycles = if is_branch && accesses == 3 {
+            used - 1
+        } else {
+            used
+        };
+        if opcode == 0x00 {
+            // BRK: an NMI detected before the vector fetch hijacks it (the
+            // handler runs with B set on the stack). Like any interrupt
+            // sequence, BRK doesn't poll at its end, so the first handler
+            // instruction always runs before a later NMI/IRQ.
+            if b.take_nmi_hijack() {
+                let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                self.cpu.set_pc(vec);
+            }
+        } else {
+            if b.irq_pending_for(poll_cycles) && !irq_masked {
+                irq_to_fire = true;
+            }
+            if b.take_nmi(used) {
+                nmi_to_fire = true;
+            }
+        }
+
+        // Interrupt dispatch takes 7 CPU cycles (21 PPU dots); the PPU keeps
+        // running during the sequence.
+        if nmi_to_fire || irq_to_fire {
+            let cycles_before = self.cpu.cycles();
+            if let Some(b) = self.cpu.bus() {
+                b.begin_instruction();
+            }
+            if nmi_to_fire {
+                emu_core::watched_call!(self.breakpoint_manager, self.cpu.trigger_nmi());
+            } else {
+                emu_core::watched_call!(self.breakpoint_manager, self.cpu.trigger_irq_unmasked());
+            }
+            let int_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
+            if int_cycles > 0 {
+                if nmi_to_fire {
+                    counts.nmis = counts.nmis.wrapping_add(1);
+                } else {
+                    counts.irqs = counts.irqs.wrapping_add(1);
+                }
+                if let Some(b) = self.cpu.bus_mut() {
+                    let int_cycles = int_cycles + b.stopped_cycles();
+                    b.run_ppu_to(int_cycles * 3);
+                    b.flush_deferred();
+                    b.run_apu_to(int_cycles);
+                    counts.cycles = counts.cycles.wrapping_add(int_cycles);
+                    b.add_cycles(int_cycles);
+                    // An NMI arriving early in an IRQ sequence hijacks it.
+                    if !nmi_to_fire && b.take_nmi_hijack() {
+                        let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
+                        self.cpu.set_pc(vec);
+                        counts.nmis = counts.nmis.wrapping_add(1);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Let the second computer of an arcade machine come as far as the first
+    fn run_second_computer(&mut self) {
+        let (Some(second), Some(bus)) = (&mut self.second, self.cpu.bus_mut()) else {
+            return;
+        };
+        let now = bus.cycles();
+        loop {
+            let Some(other) = second.cpu.bus_mut() else {
+                return;
+            };
+            bus.connect_computers(other);
+            if other.cycles() >= now {
+                return;
+            }
+            second.run_instruction(&mut Counts::default());
+        }
+    }
+
+    /// The pictures of both computers of an arcade machine, next to each other
+    fn both_pictures(&self, second: &Self) -> Frame {
+        let mut both = Frame::new(512, 240);
+        for (place, computer) in [self, second].into_iter().enumerate() {
+            let Some(bus) = computer.cpu.bus() else {
+                continue;
+            };
+            let picture = bus.frame.borrow();
+            // The left and the right halves of the lines take turns.
+            let (halves, _) = both.pixels.as_chunks_mut::<256>();
+            let (lines, _) = picture.pixels.as_chunks::<256>();
+            for (to, from) in halves.iter_mut().skip(place).step_by(2).zip(lines) {
+                *to = *from;
+            }
+        }
+        both
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -574,14 +903,30 @@ pub enum NesError {
     InvalidRom,
     #[error("The cartridge has a board that is not supported (mapper {0})")]
     UnsupportedMapper(u16),
+    #[error("The cartridge has a board that is not supported ({0})")]
+    UnsupportedBoard(String),
     #[error("The save file has {actual} bytes, not {expected}")]
     SaveSize { expected: usize, actual: usize },
+    #[error("The machine has no place for a second computer")]
+    OneComputer,
+    #[error("These are not the ROMs of the other computer")]
+    WrongHalf,
     #[error("The cartridge has no battery")]
     NoBattery,
     #[error("Invalid mount point: {0}")]
     InvalidMountPoint(String),
     #[error("ROM too small: expected at least {expected} bytes, got {actual}")]
     RomTooSmall { expected: usize, actual: usize },
+}
+
+/// Of reading a cartridge image
+impl From<std::io::Error> for NesError {
+    fn from(error: std::io::Error) -> Self {
+        match error.kind() {
+            std::io::ErrorKind::Unsupported => Self::UnsupportedBoard(error.to_string()),
+            _ => Self::InvalidRom,
+        }
+    }
 }
 
 impl System for NesSystem {
@@ -609,9 +954,16 @@ impl System for NesSystem {
         ])
     }
 
+    /// Press the reset button. The memory stays as it is.
     fn reset(&mut self) {
-        self.cpu.reset();
+        if let Some(bus) = self.cpu.bus_mut() {
+            bus.press_reset();
+        }
+        self.cpu.press_reset();
         self.total_cycles = 0;
+        if let Some(second) = &mut self.second {
+            second.reset();
+        }
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
@@ -634,10 +986,7 @@ impl System for NesSystem {
             .unwrap_or(0);
         let target_ppu_frame = start_ppu_frame.wrapping_add(1);
 
-        let mut cpu_steps: u32 = 0;
-        let mut cpu_cycles_used: u32 = 0;
-        let mut irqs: u32 = 0;
-        let mut nmis: u32 = 0;
+        let mut counts = Counts::default();
         if let Some(b) = self.cpu.bus() {
             b.a12_edges.set(0);
         }
@@ -664,136 +1013,15 @@ impl System for NesSystem {
                 break;
             }
 
-            // Declare interrupt flags for this iteration
-            let mut irq_to_fire = false;
-            let mut nmi_to_fire = false;
-
             if let Some(h) = pc_hist.as_mut() {
                 let pc = self.cpu.pc();
                 let e = h.entry(pc).or_insert(0);
                 *e = e.saturating_add(1);
             }
 
-            let pc_before = self.cpu.pc();
-            // The 6502 polls IRQ during an instruction's last cycle using the I
-            // flag as it was *before* CLI/SEI/PLP change it.
-            let i_flag_before = self.cpu.status() & 0x04 != 0;
-            let opcode = self.cpu.bus().map(|b| b.peek(pc_before)).unwrap_or(0);
-            if let Some(b) = self.cpu.bus() {
-                b.begin_instruction();
-            }
-            let used = emu_core::watched_call!(self.breakpoint_manager, self.cpu.step());
-            cpu_steps = cpu_steps.wrapping_add(1);
-
-            let Some(b) = self.cpu.bus_mut() else {
-                break;
-            };
-
-            // CYCLE-ACCURATE PPU EXECUTION
-            //
-            // PPU register accesses already ran the PPU up to the exact cycle of the
-            // access (see NesBus::on_access). Finish the remaining dots of this
-            // instruction here (3 PPU dots per CPU cycle).
-            b.run_ppu_to(used * 3);
-
-            // The 6502 samples the NMI line at the end of the penultimate cycle of
-            // an instruction. An NMI raised during the final cycle is only taken
-            // after the NEXT instruction.
-
-            // OAM DMA stall: 513 cycles, +1 alignment cycle when the halt lands
-            // on a put cycle. Parity comes from the APU cycle count, which unlike
-            // the CPU's own counter includes earlier DMA stalls (calibrated with
-            // cpu_interrupts_v2/4-irq_and_dma). The PPU and APU keep running during the stall.
-            let mut dma_cycles = b.take_pending_dma_cycles();
-            if dma_cycles > 0 && !b.cycle_is_odd(used) {
-                dma_cycles += 1;
-            }
-            if dma_cycles > 0 {
-                b.run_ppu_dots(dma_cycles * 3);
-            }
-            b.flush_deferred();
-
-            let total_cycles = run_apu(b, used + dma_cycles);
-            cpu_cycles_used = cpu_cycles_used.wrapping_add(total_cycles);
-
-            // Record instruction if tracing is enabled
-            if self.instruction_tracer.is_enabled() {
-                if let Some(instr) = self.disassemble_instruction(pc_before as u32) {
-                    let cpu_state = self.get_cpu_state();
-                    self.instruction_tracer.trace(instr, cpu_state);
-                }
-            }
-
-            let Some(b) = self.cpu.bus_mut() else {
-                break;
-            };
-            b.add_cycles(total_cycles);
-
-            let irq_masked = if matches!(opcode, 0x58 | 0x78 | 0x28) {
-                i_flag_before
-            } else {
-                self.cpu.status() & 0x04 != 0
-            };
-            let Some(b) = self.cpu.bus_mut() else {
-                break;
-            };
-            // A taken branch that doesn't cross a page polls IRQ before its
-            // final cycle, so it behaves like a 2-cycle instruction here. NMI is
-            // left alone (as in Mesen); delaying it desyncs Battletoads vs FCEUX.
-            let is_branch = opcode & 0x1F == 0x10;
-            let poll_cycles = if is_branch && used == 3 { 2 } else { used };
-            if opcode == 0x00 {
-                // BRK: an NMI detected before the vector fetch hijacks it (the
-                // handler runs with B set on the stack). Like any interrupt
-                // sequence, BRK doesn't poll at its end, so the first handler
-                // instruction always runs before a later NMI/IRQ.
-                if b.take_nmi_hijack() {
-                    let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
-                    self.cpu.set_pc(vec);
-                }
-            } else {
-                if b.irq_pending_for(poll_cycles) && !irq_masked {
-                    irq_to_fire = true;
-                }
-                if b.take_nmi(used) {
-                    nmi_to_fire = true;
-                }
-            }
-
-            // Interrupt dispatch takes 7 CPU cycles (21 PPU dots); the PPU keeps
-            // running during the sequence.
-            if nmi_to_fire || irq_to_fire {
-                let cycles_before = self.cpu.cycles();
-                if nmi_to_fire {
-                    emu_core::watched_call!(self.breakpoint_manager, self.cpu.trigger_nmi());
-                } else {
-                    emu_core::watched_call!(
-                        self.breakpoint_manager,
-                        self.cpu.trigger_irq_unmasked()
-                    );
-                }
-                let int_cycles = (self.cpu.cycles().wrapping_sub(cycles_before)) as u32;
-                if int_cycles > 0 {
-                    if nmi_to_fire {
-                        nmis = nmis.wrapping_add(1);
-                    } else {
-                        irqs = irqs.wrapping_add(1);
-                    }
-                    if let Some(b) = self.cpu.bus_mut() {
-                        b.begin_instruction();
-                        b.run_ppu_to(int_cycles * 3);
-                        b.flush_deferred();
-                        let int_cycles = run_apu(b, int_cycles);
-                        cpu_cycles_used = cpu_cycles_used.wrapping_add(int_cycles);
-                        b.add_cycles(int_cycles);
-                        // An NMI arriving early in an IRQ sequence hijacks it.
-                        if !nmi_to_fire && b.take_nmi_hijack() {
-                            let vec = u16::from_le_bytes([b.peek(0xFFFA), b.peek(0xFFFB)]);
-                            self.cpu.set_pc(vec);
-                            nmis = nmis.wrapping_add(1);
-                        }
-                    }
-                }
+            self.run_instruction(&mut counts);
+            if self.second.is_some() {
+                self.run_second_computer();
             }
         }
 
@@ -819,8 +1047,8 @@ impl System for NesSystem {
         let (ppu_ctrl, ppu_mask, ppu_vblank, vec_nmi, vec_reset, vec_irq) =
             if let Some(b) = self.cpu.bus() {
                 let read_u16 = |a: u16| -> u16 {
-                    let lo = b.read(a) as u16;
-                    let hi = b.read(a.wrapping_add(1)) as u16;
+                    let lo = b.peek(a) as u16;
+                    let hi = b.peek(a.wrapping_add(1)) as u16;
                     (hi << 8) | lo
                 };
                 (
@@ -859,10 +1087,10 @@ impl System for NesSystem {
 
         self.last_stats = RuntimeStats {
             frame_index: self.frame_index,
-            cpu_steps,
-            cpu_cycles: cpu_cycles_used,
-            irqs,
-            nmis,
+            cpu_steps: counts.steps,
+            cpu_cycles: counts.cycles,
+            irqs: counts.irqs,
+            nmis: counts.nmis,
             mmc3_a12_edges: self.cpu.bus().map(|b| b.a12_edges.get()).unwrap_or(0),
             ppu_ctrl,
             ppu_mask,
@@ -914,7 +1142,11 @@ impl System for NesSystem {
         });
 
         // Track total cycles
-        self.total_cycles += cpu_cycles_used as u64;
+        self.total_cycles += counts.cycles as u64;
+
+        if let Some(second) = &self.second {
+            return Ok(self.both_pictures(second));
+        }
 
         // Return the rendered frame from the renderer by taking ownership
         // This avoids cloning 61,440 pixels (245KB) every frame (60 times/second)
@@ -943,7 +1175,22 @@ impl System for NesSystem {
 
     fn machine_options(&self) -> Vec<MachineOption> {
         let filter = self.output_filter();
-        vec![MachineOption::new("audio_filter", "Audio filter", filter)]
+        let controllers = self.chosen_controllers;
+        let mut options = vec![
+            MachineOption::new("audio_filter", "Audio filter", filter),
+            MachineOption::new("controllers", "Controllers", controllers).per_game(),
+            MachineOption::text("cheats", "Cheat codes", &self.cheats, "SXIOPO, 075A:09")
+                .per_game(),
+        ];
+        if self.is_arcade() {
+            let chip = MachineOption::new("picture_chip", "Picture chip", self.chosen_chip);
+            options.push(chip.per_game());
+            for (i, (id, label)) in SWITCHES.into_iter().enumerate() {
+                let is_on = self.switches >> i & 1 != 0;
+                options.push(MachineOption::new(id, label, is_on).per_game());
+            }
+        }
+        options
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
@@ -955,16 +1202,39 @@ impl System for NesSystem {
                 }
                 Ok(())
             }
-            _ => Err(OptionError::unknown_option(id)),
+            "controllers" => {
+                self.chosen_controllers = options::parse(id, value)?;
+                self.connect_controllers();
+                Ok(())
+            }
+            "cheats" => {
+                cheats::parse(value).map_err(OptionError::NotACode)?;
+                self.cheats = cheats::tidy(value);
+                self.connect_cheats();
+                Ok(())
+            }
+            "picture_chip" => {
+                self.chosen_chip = options::parse(id, value)?;
+                self.set_up_cabinet();
+                Ok(())
+            }
+            _ => {
+                let switch = SWITCHES.iter().position(|switch| switch.0 == id);
+                let switch = switch.ok_or_else(|| OptionError::unknown_option(id))?;
+                let is_on: bool = options::parse(id, value)?;
+                self.switches = self.switches & !(1 << switch) | (is_on as u8) << switch;
+                self.set_up_cabinet();
+                Ok(())
+            }
         }
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
-        vec![
+        let mut points = vec![
             MountPointInfo {
                 id: "Cartridge".to_string(),
                 name: "Cartridge Slot".to_string(),
-                extensions: vec!["nes".to_string(), "unf".to_string()],
+                extensions: ["nes", "unf", "unif"].map(str::to_string).to_vec(),
                 required: true,
                 kind: MountKind::Game,
             },
@@ -975,7 +1245,18 @@ impl System for NesSystem {
                 required: false,
                 kind: MountKind::Save,
             },
-        ]
+        ];
+        if self.half.is_some() {
+            let point = MountPointInfo {
+                id: SECOND_COMPUTER.to_string(),
+                name: "ROMs of the other computer".to_string(),
+                extensions: vec!["nes".to_string()],
+                required: true,
+                kind: MountKind::Game,
+            };
+            points.insert(1, point);
+        }
+        points
     }
 
     fn mount(&mut self, mount_point_id: &str, data: &[u8]) -> Result<(), Self::Error> {
@@ -998,6 +1279,9 @@ impl System for NesSystem {
             bus.load_saved_memory(memory);
             return Ok(());
         }
+        if mount_point_id == SECOND_COMPUTER {
+            return self.add_computer(data);
+        }
         if mount_point_id != "Cartridge" {
             return Err(NesError::InvalidMountPoint(mount_point_id.to_string()));
         }
@@ -1008,6 +1292,10 @@ impl System for NesSystem {
         if mount_point_id == SAVE_RAM {
             self.save_file.detach();
             return Ok(());
+        }
+        if mount_point_id == SECOND_COMPUTER {
+            let half = self.half.clone().ok_or(NesError::OneComputer)?;
+            return self.setup_cartridge(*half);
         }
         if mount_point_id != "Cartridge" {
             return Err(NesError::InvalidMountPoint(mount_point_id.to_string()));
@@ -1021,6 +1309,7 @@ impl System for NesSystem {
         match mount_point_id {
             "Cartridge" => self.cartridge_loaded,
             SAVE_RAM => self.save_file.is_attached(),
+            SECOND_COMPUTER => self.half.is_some() && self.second.is_some(),
             _ => false,
         }
     }
@@ -1054,6 +1343,7 @@ impl System for NesSystem {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bus::Bus;
 
     /// A program that plays a sample the way games do without the DMC's own
     /// playback: it writes the level to $4011 at an even pace. The square wave
@@ -1130,7 +1420,85 @@ mod tests {
         rom
     }
 
+    #[test]
+    fn code_of_a_copier_runs_before_the_game() {
+        let mut rom = image(6, 4, 16, 0);
+        let jump = |target: u16| [0x4C, target as u8, (target >> 8) as u8];
+        // In bank 7: a jump to itself, and the vector to it
+        let bank = 16 + 7 * 0x4000;
+        rom[bank..][..3].copy_from_slice(&jump(0xC000));
+        rom[bank + 0x3FFC..][..2].copy_from_slice(&[0, 0xC0]);
+        let mut trainer = vec![0; 512];
+        trainer[3..6].copy_from_slice(&jump(0x7010));
+        // inc $10; rts
+        trainer[0x10..0x13].copy_from_slice(&[0xE6, 0x10, 0x60]);
+        rom.splice(16..16, trainer);
+        let mut sys = NesSystem::default();
+        sys.mount("Cartridge", &rom).unwrap();
+        for times in 1..3 {
+            sys.step_frame().unwrap();
+            assert_eq!(sys.cpu.bus().unwrap().read(0x10), times);
+            assert_eq!(sys.cpu.pc(), 0xC000);
+            sys.reset();
+        }
+    }
+
     /// Bandai boards, whose old headers may not mention a battery
+    /// An arcade machine with two computers. The first asks the second one for a number
+    /// with an interrupt. That one adds what it finds at $4016 to the number.
+    #[test]
+    fn two_computers_work_together() {
+        #[rustfmt::skip]
+        let first = [
+            0xA9, 0x02, 0x8D, 0x16, 0x40, // LDA #2; STA $4016: no interrupt
+            0xA9, 0x05, 0x8D, 0x00, 0x60, // LDA #5; STA $6000
+            0xA9, 0x00, 0x8D, 0x16, 0x40, // LDA #0; STA $4016: an interrupt
+            0x4C, 0x0F, 0x80, // JMP *
+        ];
+        #[rustfmt::skip]
+        let second = [
+            0x58, // CLI
+            0x4C, 0x01, 0x80, // JMP *
+            0xAD, 0x16, 0x40, 0x29, 0x80, // interrupt: LDA $4016; AND #$80
+            0x18, 0x6D, 0x00, 0x60, // CLC; ADC $6000
+            0x8D, 0x01, 0x60, // STA $6001
+            0x4C, 0x10, 0x80, // JMP *
+        ];
+        let mut rom = b"NES\x1A".to_vec();
+        rom.extend([4, 2, 0x30, 0x69, 0, 0, 0, 0, 0, 0x50, 0, 4]);
+        for (program, interrupt) in [(&first[..], 0), (&second[..], 4)] {
+            let mut half = program.to_vec();
+            half.resize(0x8000, 0xEA);
+            half[0x7FFC..].copy_from_slice(&[0, 0x80, interrupt, 0x80]);
+            rom.extend(half);
+        }
+        rom.extend([0; 0x4000]);
+
+        let mut nes = NesSystem::default();
+        nes.load_rom(&rom).unwrap();
+        assert_eq!(nes.pad_count(), 4);
+        let picture = nes.step_frame().unwrap();
+        assert_eq!((picture.width, picture.height), (512, 240));
+        let ram = |nes: &NesSystem| {
+            let computers = [nes, nes.second.as_deref().unwrap()];
+            computers.map(|computer| computer.cpu.bus().unwrap().wram[..2].to_vec())
+        };
+        assert_eq!(ram(&nes), [[5, 0x85], [5, 0x85]]);
+
+        let state = nes.save_state();
+        let mut other = NesSystem::default();
+        other.load_rom(&rom).unwrap();
+        other.load_state(&state).unwrap();
+        assert_eq!(ram(&other), ram(&nes));
+        assert_eq!(other.save_state(), state);
+        nes.step_frame().unwrap();
+        other.step_frame().unwrap();
+        assert_eq!(other.save_state(), nes.save_state());
+        // Only half of the machine
+        nes.load_rom(&[&rom[..16 + 0x8000], &[0; 0x2000]].concat())
+            .unwrap_err();
+    }
+
     #[test]
     fn eeprom_is_saved() {
         for (mapper, size) in [(16, 0x100), (159, 0x80)] {
@@ -1337,12 +1705,12 @@ mod tests {
 
         // Verify controller state was set in the bus
         if let Some(bus) = sys.cpu.bus() {
-            assert_eq!(bus.controller_state[0], buttons);
+            assert_eq!(bus.ports.pad(0), buttons);
         }
 
         // Controller 1 should be unaffected
         if let Some(bus) = sys.cpu.bus() {
-            assert_eq!(bus.controller_state[1], 0);
+            assert_eq!(bus.ports.pad(1), 0);
         }
 
         // Set controller 1 state
@@ -1350,8 +1718,8 @@ mod tests {
         sys.set_controller(1, buttons2);
 
         if let Some(bus) = sys.cpu.bus() {
-            assert_eq!(bus.controller_state[0], buttons);
-            assert_eq!(bus.controller_state[1], buttons2);
+            assert_eq!(bus.ports.pad(0), buttons);
+            assert_eq!(bus.ports.pad(1), buttons2);
         }
 
         // Test controller strobe and shift behavior
@@ -1873,7 +2241,7 @@ mod tests {
 
             // After first frame, writes should work
             bus.write(0x2000, 0x80); // Enable NMI
-            bus.write(0x2001, 0x1E); // Enable rendering
+            bus.write(0x2001, 0x00); // While it draws, $2007 moves the address in another way
             bus.write(0x2006, 0x20); // Set VRAM address high
             bus.write(0x2006, 0x00); // Set VRAM address low
 

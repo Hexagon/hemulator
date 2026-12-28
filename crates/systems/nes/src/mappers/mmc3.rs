@@ -1,3 +1,4 @@
+use super::mmc3_outer::{self, Outer};
 use crate::cartridge::{Cartridge, Mirroring};
 use crate::ppu::Ppu;
 #[cfg(test)]
@@ -32,11 +33,10 @@ use emu_core::apu::TimingMode;
 ///   * Uses "new" MMC3B/C behavior: IRQ fires after counter decrements to 0
 ///
 /// # Implementation Notes
-/// - Supports MMC3A, MMC3B, and MMC3C variants via iNES 2.0 submapper:
-///   * Submapper 0 (default): MMC3C behavior (IRQ on counter decrement to 0)
-///   * Submapper 1: MMC3A behavior (IRQ when counter==0, including after reload)
-///   * Submapper 2: MMC3B behavior (IRQ on counter decrement to 0)
-///   * Submapper 3+: MC-ACC (treated as MMC3C)
+/// - The submapper of NES 2.0 tells the variant:
+///   * 0 and 2: MMC3B/C (IRQ on counter decrement to 0)
+///   * 1: MMC6, and 4: MMC3A (IRQ when counter == 0, but not when it stays there)
+///   * 3: MC-ACC (treated as MMC3C)
 /// - Respects 4-screen VRAM from cartridge header, ignoring $A000 when present
 /// - This covers F1 Sensation (mapper-controlled H/V) and Rad Racer 2 (4-screen VRAM)
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -70,6 +70,11 @@ pub struct Mmc3 {
     is_mmc3a: bool,
     #[serde(default)]
     wiring: Wiring,
+    /// The game that is chosen on a board with more than one
+    #[serde(default)]
+    game: u8,
+    #[serde(default)]
+    outer: Outer,
     /// The pattern RAM of TQROM
     #[serde(default, with = "emu_core::serde_state::blob")]
     chr_ram: Vec<u8>,
@@ -84,10 +89,24 @@ enum Wiring {
     Nametables,
     /// TQROM (119): bit 6 chooses RAM
     RomAndRam,
+    /// Some banks are RAM: the first of them, and how many (74, 192, 194, 195)
+    RamBanks(u16, u8, u8),
+    /// Super Mario Bros., Tetris and Nintendo World Cup (37)
+    ThreeGames,
+    /// Super Spike V'Ball and Nintendo World Cup (47)
+    TwoGames,
+    /// Other logic takes part: the number of the board
+    Outer(u16),
 }
 
 /// The bit of a pattern bank that chooses RAM on TQROM
 const RAM_BANK: usize = 0x40;
+
+/// Whether a board has this chip
+pub fn has_number(number: u16) -> bool {
+    matches!(number, 4 | 37 | 47 | 74 | 118 | 119 | 192 | 194 | 195)
+        || mmc3_outer::NUMBERS.contains(&number)
+}
 
 impl Mmc3 {
     pub fn new(cart: Cartridge, ppu: &mut Ppu) -> Self {
@@ -96,14 +115,23 @@ impl Mmc3 {
         // Check if cartridge has 4-screen VRAM (extra VRAM chips on board)
         let has_four_screen = initial_mirroring == Mirroring::FourScreen;
 
-        // Determine MMC3 variant from submapper (iNES 2.0)
-        // Submapper 1 = MMC3A (old IRQ behavior), others = MMC3B/C (new IRQ behavior)
-        let is_mmc3a = cart.submapper == 1;
+        let has_mmc6 = cart.mapper == 4 && cart.submapper == 1;
+        let is_mmc3a =
+            has_mmc6 || matches!((cart.mapper, cart.submapper), (4, 4) | (12 | 114 | 182, _));
         let wiring = match cart.mapper {
             118 => Wiring::Nametables,
             119 => Wiring::RomAndRam,
+            37 => Wiring::ThreeGames,
+            47 => Wiring::TwoGames,
+            74 => Wiring::RamBanks(74, 8, 2),
+            192 => Wiring::RamBanks(192, 8, 4),
+            194 => Wiring::RamBanks(194, 0, 2),
+            195 => Wiring::RamBanks(195, 0, 4),
+            number if mmc3_outer::NUMBERS.contains(&number) => Wiring::Outer(number),
             _ => Wiring::Usual,
         };
+        let mut outer = Outer::default();
+        outer.power_on(cart.mapper);
 
         let no_chr_rom = cart.chr_rom.is_empty();
         let chr_ram_size = cart.chr_ram_size.unwrap_or(0x2000);
@@ -130,9 +158,11 @@ impl Mmc3 {
             has_four_screen_vram: has_four_screen,
             is_mmc3a,
             wiring,
+            game: 0,
+            outer,
             chr_ram: vec![
                 0;
-                if wiring == Wiring::RomAndRam || no_chr_rom {
+                if matches!(wiring, Wiring::RomAndRam | Wiring::RamBanks(..)) || no_chr_rom {
                     chr_ram_size
                 } else {
                     0
@@ -156,10 +186,20 @@ impl Mmc3 {
     fn apply_banks(&mut self, ppu: &mut Ppu) {
         // PRG banking
         let prg_count = self.prg_bank_count();
-        let last = prg_count.saturating_sub(1);
-        let second_last = prg_count.saturating_sub(2);
-        let bank6 = (self.bank_regs[6] as usize) % prg_count;
-        let bank7 = (self.bank_regs[7] as usize) % prg_count;
+        // The banks that a game can choose, and the first of them
+        let (game_banks, game_start) = match (self.wiring, self.game) {
+            (Wiring::ThreeGames, 0..=2) => (8, 0),
+            (Wiring::ThreeGames, 3) => (8, 8),
+            (Wiring::ThreeGames, 7) => (8, 0x20),
+            (Wiring::ThreeGames, _) => (0x10, 0x10),
+            (Wiring::TwoGames, game) => (0x10, 0x10 * game as usize),
+            _ => (prg_count, 0),
+        };
+        let of_game = |bank: usize| (game_start + bank % game_banks) % prg_count;
+        let last = of_game(game_banks - 1);
+        let second_last = of_game(game_banks.saturating_sub(2));
+        let bank6 = of_game(self.bank_regs[6] as usize);
+        let bank7 = of_game(self.bank_regs[7] as usize);
 
         // CRITICAL: PRG bank ordering (DO NOT CHANGE - fixes Super Mario Bros. 3 and other games)
         // The key difference between mode 0 and mode 1 is WHERE the fixed banks appear,
@@ -181,6 +221,17 @@ impl Mmc3 {
             self.prg_banks = [second_last, bank7, bank6, last];
         }
 
+        if let Wiring::Outer(number) = self.wiring {
+            let [bank6, bank7] = [self.bank_regs[6], self.bank_regs[7]].map(usize::from);
+            let banks = if self.prg_mode {
+                [0xFFFE, bank7, bank6, 0xFFFF]
+            } else {
+                [bank6, bank7, 0xFFFE, 0xFFFF]
+            };
+            let banks = self.outer.program(number, banks, self.for_outer());
+            self.prg_banks = banks.map(|bank| bank % prg_count);
+        }
+
         self.store_chr_ram(ppu);
         // CHR banking (1KB units with two 2KB registers)
         let [r0, r1, r2, r3, r4, r5, ..] = self.bank_regs.map(usize::from);
@@ -197,7 +248,17 @@ impl Mmc3 {
             })));
             self.chr_banks = self.chr_banks.map(|bank| bank & 0x7F);
         }
-        if self.wiring != Wiring::RomAndRam && !self.chr_rom.is_empty() {
+        if let Wiring::ThreeGames | Wiring::TwoGames = self.wiring {
+            let is_upper = self.game >= 4 || self.wiring == Wiring::TwoGames && self.game == 1;
+            let start = if is_upper { 0x80 } else { 0 };
+            self.chr_banks = self.chr_banks.map(|bank| start | bank & 0x7F);
+        }
+        if let Wiring::Outer(number) = self.wiring {
+            let banks = self.chr_banks;
+            self.chr_banks = self.outer.patterns(number, banks, self.for_outer());
+        }
+        let has_ram = matches!(self.wiring, Wiring::RomAndRam | Wiring::RamBanks(..));
+        if !has_ram && !self.chr_rom.is_empty() {
             let chr_count = self.chr_bank_count();
             self.chr_banks = self.chr_banks.map(|bank| bank % chr_count);
         }
@@ -208,9 +269,17 @@ impl Mmc3 {
     /// The bank of the pattern RAM that a window shows
     fn chr_ram_bank(&self, window: usize) -> Option<usize> {
         let bank = self.chr_banks[window];
-        let is_ram =
-            self.chr_rom.is_empty() || self.wiring == Wiring::RomAndRam && bank & RAM_BANK != 0;
-        is_ram.then_some(bank % (self.chr_ram.len() / 0x400).max(1))
+        let ram_bank = match self.wiring {
+            Wiring::RomAndRam if bank & RAM_BANK == 0 => None,
+            Wiring::RamBanks(_, first, count) => {
+                let bank = bank.checked_sub(first as usize);
+                bank.filter(|&bank| bank < count as usize)
+            }
+            _ => Some(bank),
+        };
+        let has_ram = matches!(self.wiring, Wiring::RomAndRam | Wiring::RamBanks(..));
+        let ram_bank = ram_bank.filter(|_| has_ram || self.chr_rom.is_empty());
+        ram_bank.map(|bank| bank % (self.chr_ram.len() / 0x400).max(1))
     }
 
     /// Copy what the game wrote to the pattern RAM of TQROM back from the PPU
@@ -262,8 +331,64 @@ impl Mmc3 {
         self.prg_rom.get(idx).copied().unwrap_or(0)
     }
 
+    /// What other logic on the board sees of this chip
+    fn for_outer(&self) -> mmc3_outer::Chip<'_> {
+        mmc3_outer::Chip {
+            registers: &self.bank_regs,
+            is_swapped: self.chr_mode,
+            prg_size: self.prg_rom.len(),
+            chr_size: self.chr_rom.len(),
+            is_open: self.wram_access().1,
+        }
+    }
+
+    pub fn press_reset(&mut self, ppu: &mut Ppu) {
+        if let Wiring::Outer(number) = self.wiring {
+            self.outer.press_reset(number);
+            self.apply_banks(ppu);
+        }
+    }
+
+    /// See [`Outer::ram_mask`]
+    pub fn ram_mask(&self) -> u8 {
+        match self.wiring {
+            Wiring::Outer(number) => self.outer.ram_mask(number),
+            _ => 0,
+        }
+    }
+
+    /// A read below $6000
+    pub fn read_register(&self, addr: u16) -> Option<u8> {
+        match self.wiring {
+            Wiring::Outer(number) => self.outer.read(number, addr),
+            _ => None,
+        }
+    }
+
     pub fn write_prg(&mut self, addr: u16, val: u8, ppu: &mut Ppu, _cpu_cycles: u64) {
+        let Wiring::Outer(number) = self.wiring else {
+            self.write_chip(addr, val, ppu);
+            return;
+        };
+        let mut outer = std::mem::take(&mut self.outer);
+        let write = outer.write(number, addr, val, self.for_outer());
+        self.outer = outer;
+        if let Some((addr, val)) = write {
+            self.write_chip(addr, val, ppu);
+        }
+        self.apply_banks(ppu);
+    }
+
+    fn write_chip(&mut self, addr: u16, val: u8, ppu: &mut Ppu) {
         match addr {
+            0x6000..=0x7FFF if self.wram_access().1 => {
+                self.game = match self.wiring {
+                    Wiring::ThreeGames => val & 7,
+                    Wiring::TwoGames => val & 1,
+                    _ => return,
+                };
+                self.apply_banks(ppu);
+            }
             0x8000..=0x9FFF => {
                 if addr & 1 == 0 {
                     // Bank select
@@ -357,6 +482,9 @@ impl Mmc3 {
             Wiring::Usual => 4,
             Wiring::Nametables => 118,
             Wiring::RomAndRam => 119,
+            Wiring::ThreeGames => 37,
+            Wiring::TwoGames => 47,
+            Wiring::RamBanks(number, ..) | Wiring::Outer(number) => number,
         }
     }
 
@@ -364,7 +492,6 @@ impl Mmc3 {
         &self.prg_rom
     }
 
-    #[allow(dead_code)] // Part of mapper API, not yet integrated with bus
     pub fn wram_access(&self) -> (bool, bool) {
         // Bit 7: 1=Enable, 0=Disable
         // Bit 6: 0=Write Allow, 1=Write Deny
@@ -400,6 +527,124 @@ mod tests {
         mmc3.write_prg(0x8001, 1, &mut ppu, 0); // Set it to 1
 
         assert_eq!(mmc3.read_prg(0x8000), 0x22); // Now bank 1
+    }
+
+    #[test]
+    fn boards_with_games_have_an_outer_bank() {
+        let numbered =
+            |size: usize, bank: usize| -> Vec<u8> { (0..size).map(|i| (i / bank) as u8).collect() };
+        let boards: [(u8, u8, [u8; 2], u8); 5] = [
+            (37, 0, [1, 7], 3),
+            (37, 3, [9, 0xF], 3),
+            (37, 4, [0x11, 0x1F], 0x83),
+            (47, 0, [1, 0xF], 3),
+            (47, 1, [0x11, 0x1F], 0x83),
+        ];
+        for (number, game, prg, chr) in boards {
+            let cart = Cartridge::new_test(
+                numbered(0x40000, 0x2000),
+                numbered(0x40000, 0x400),
+                number,
+                Mirroring::Horizontal,
+                TimingMode::Ntsc,
+            );
+            let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
+            let mut board = Mmc3::new(cart, &mut ppu);
+            for (address, value) in [
+                (0x6000, game),
+                (0x8000, 6),
+                (0x8001, 1),
+                (0x8000, 2),
+                (0x8001, 3),
+            ] {
+                board.write_prg(address, value, &mut ppu, 0);
+            }
+            let shown = [0x8000, 0xE000].map(|address| board.read_prg(address));
+            assert_eq!(shown, prg, "{number} game {game}");
+            assert_eq!(ppu.chr[0x1000], chr, "{number} game {game}");
+            assert_eq!(board.number(), number as u16);
+        }
+    }
+
+    #[test]
+    fn copies_have_a_register_for_the_game() {
+        // Mapper, writes, the banks at $8000 and $E000, and the one of the patterns
+        type Expected<'a> = (u16, &'a [(u16, u8)], [u8; 2], u8);
+        #[rustfmt::skip]
+        let boards: [Expected; 11] = [
+            (44, &[(0xA001, 1)], [0x11, 0x1F], 0x83),
+            (45, &[(0x6000, 0), (0x6000, 0x10), (0x6000, 0x0F), (0x6000, 0x30)], [0x11, 0x1F], 3),
+            (49, &[(0xA001, 0x80), (0x6000, 0x41)], [0x11, 0x1F], 0x83),
+            (49, &[(0xA001, 0x80), (0x6000, 0x30)], [12, 15], 3),
+            (52, &[(0xA001, 0x80), (0x6000, 0x0A)], [0x21, 0x2F], 3),
+            (115, &[(0x6000, 0x82)], [4, 5], 3),
+            (121, &[], [0x21, 0x3F], 3),
+            (187, &[(0x5000, 0x82)], [4, 5], 3),
+            (189, &[(0x4120, 2)], [8, 11], 3),
+            (205, &[(0x6000, 1)], [0x11, 0x1F], 0x83),
+            (248, &[(0x6000, 0xA2)], [4, 7], 3),
+        ];
+        let numbered = |size: usize, bank: usize| (0..size).map(|i| (i / bank) as u8).collect();
+        let board = |number: u16| {
+            let (prg, chr) = (numbered(0x80000, 0x2000), numbered(0x40000, 0x400));
+            let horizontal = Mirroring::Horizontal;
+            let mut cart = Cartridge::new_test(prg, chr, 0, horizontal, TimingMode::Ntsc);
+            cart.mapper = number;
+            let mut ppu = Ppu::new(vec![0; 0x2000], horizontal, TimingMode::Ntsc);
+            (Mmc3::new(cart, &mut ppu), ppu)
+        };
+        const BANKS: [(u16, u8); 4] = [(0x8000, 6), (0x8001, 1), (0x8000, 2), (0x8001, 3)];
+        for (number, writes, prg, chr) in boards {
+            let (mut board, mut ppu) = board(number);
+            for (address, value) in writes.iter().copied().chain(BANKS) {
+                board.write_prg(address, value, &mut ppu, 0);
+            }
+            let shown = [0x8000, 0xE000].map(|address| board.read_prg(address));
+            assert_eq!(shown, prg, "{number} {writes:X?}");
+            assert_eq!(ppu.chr[0x1000], chr, "{number} {writes:X?}");
+        }
+
+        let (mut copy, mut ppu) = board(254);
+        copy.write_prg(0xA001, 0x9A, &mut ppu, 0);
+        assert_eq!(copy.ram_mask(), 0x9A);
+        copy.write_prg(0x8000, 6, &mut ppu, 0);
+        assert_eq!(copy.ram_mask(), 0);
+
+        // The registers are at other addresses, and their numbers are mixed up.
+        let (mut board, mut ppu) = board(114);
+        for (address, value) in [
+            (0xA000, 4),
+            (0xC000, 1),
+            (0xC000, 9),
+            (0xA000, 6),
+            (0xC000, 3),
+        ] {
+            board.write_prg(address, value, &mut ppu, 0);
+        }
+        assert_eq!((board.read_prg(0x8000), ppu.chr[0x1000]), (1, 3));
+    }
+
+    #[test]
+    fn some_banks_can_be_ram() {
+        for (number, first, count) in [(74, 8, 2), (192, 8, 4), (194, 0, 2), (195, 0, 4)] {
+            let cart = Cartridge::new_test(
+                vec![0; 0x8000],
+                vec![0x11; 0x40000],
+                number,
+                Mirroring::Horizontal,
+                TimingMode::Ntsc,
+            );
+            let mut ppu = Ppu::new(vec![0; 0x2000], Mirroring::Horizontal, TimingMode::Ntsc);
+            let mut board = Mmc3::new(cart, &mut ppu);
+            let mut byte_of = |bank: u8| {
+                board.write_prg(0x8000, 2, &mut ppu, 0);
+                board.write_prg(0x8001, bank, &mut ppu, 0);
+                ppu.chr[0x1000]
+            };
+            assert_eq!(byte_of(first), 0, "{number}");
+            assert_eq!(byte_of(first + count - 1), 0, "{number}");
+            assert_eq!(byte_of(first + count), 0x11, "{number}");
+        }
     }
 
     #[test]

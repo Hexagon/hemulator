@@ -26,6 +26,9 @@
 /// empty and bytes remain, the memory reader fetches the next byte via DMA
 /// (stalling the CPU); fetching the last byte of a non-looping sample raises
 /// the DMC IRQ (if enabled).
+///
+/// Switching the channel on or off with $4015 reaches the memory reader some
+/// cycles later.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DmcChannel {
     /// IRQ enable flag ($4010 bit 7)
@@ -55,6 +58,20 @@ pub struct DmcChannel {
     pub irq_pending: bool,
     /// Mirrors $4015 bit 4 as last written (kept for status/logging).
     pub enabled: bool,
+    /// Cycles until the memory reader starts or stops, 0 if it does not
+    #[serde(default)]
+    start_delay: u8,
+    #[serde(default)]
+    stop_delay: u8,
+}
+
+/// What the memory reader asks of the CPU
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DmaRequest {
+    /// Stop the CPU, and read the byte at [`DmcChannel::fetch_address`]
+    Start,
+    /// Leave it, if that is still possible
+    Cancel,
 }
 
 const DMC_RATE_TABLE_NTSC: [u16; 16] = [
@@ -79,11 +96,15 @@ impl DmcChannel {
             sample_buffer: None,
             shift_register: 0,
             bits_remaining: 8,
-            timer: DMC_RATE_TABLE_NTSC[0],
+            // All periods are even, so from now on it ends in odd cycles of the CPU. That
+            // makes a fetch take four cycles.
+            timer: DMC_RATE_TABLE_NTSC[0] + 1,
             timer_period: DMC_RATE_TABLE_NTSC[0],
             silence: true,
             irq_pending: false,
             enabled: false,
+            start_delay: 0,
+            stop_delay: 0,
         }
     }
 
@@ -119,70 +140,91 @@ impl DmcChannel {
         self.sample_length = (val as u16) * 16 + 1;
     }
 
-    /// $4015 bit 4 set: restart the sample only if no bytes remain.
-    pub fn start_sample(&mut self) {
+    /// $4015 bit 4 set: restart the sample only if no bytes remain. The write is in an
+    /// even or odd cycle of the CPU.
+    pub fn start_sample(&mut self, is_even: bool) {
         self.enabled = true;
         if self.bytes_remaining == 0 {
-            self.current_address = self.sample_address;
-            self.bytes_remaining = self.sample_length;
+            self.restart();
+            self.start_delay = if is_even { 3 } else { 4 };
         }
     }
 
+    fn restart(&mut self) {
+        self.current_address = self.sample_address;
+        self.bytes_remaining = self.sample_length;
+    }
+
     /// $4015 bit 4 clear: stop fetching (the buffer and output unit keep running).
-    pub fn stop(&mut self) {
+    pub fn stop(&mut self, is_even: bool) {
         self.enabled = false;
-        self.bytes_remaining = 0;
+        if self.stop_delay == 0 {
+            self.stop_delay = if is_even { 3 } else { 4 };
+        }
     }
 
     pub fn has_bytes_remaining(&self) -> bool {
         self.bytes_remaining > 0
     }
 
-    /// Complete a memory-reader DMA fetch with the byte read from the address
-    /// returned by [`clock`](Self::clock) / [`pending_fetch`](Self::pending_fetch).
+    /// Complete a memory-reader DMA fetch with the byte read from
+    /// [`fetch_address`](Self::fetch_address).
     pub fn load_sample_byte(&mut self, byte: u8) {
+        if self.bytes_remaining == 0 {
+            // It was switched off in the meantime.
+            return;
+        }
         self.sample_buffer = Some(byte);
         self.current_address = if self.current_address == 0xFFFF {
             0x8000
         } else {
             self.current_address + 1
         };
-        if self.bytes_remaining > 0 {
-            self.bytes_remaining -= 1;
-        }
+        self.bytes_remaining -= 1;
         if self.bytes_remaining == 0 {
             if self.loop_enabled {
-                self.current_address = self.sample_address;
-                self.bytes_remaining = self.sample_length;
+                self.restart();
             } else if self.irq_enabled {
                 self.irq_pending = true;
             }
         }
     }
 
-    /// Address the memory reader wants to fetch now, if any.
-    pub fn pending_fetch(&self) -> Option<u16> {
-        if self.sample_buffer.is_none() && self.bytes_remaining > 0 {
-            Some(self.current_address)
-        } else {
-            None
-        }
+    /// Address of the byte that the memory reader fetches next
+    pub fn fetch_address(&self) -> u16 {
+        self.current_address
     }
 
-    /// Clock the DMC for one CPU cycle. Returns the address of a sample byte
-    /// that must be fetched (DMA) now; the caller reads it and calls
-    /// [`load_sample_byte`](Self::load_sample_byte).
-    pub fn clock(&mut self) -> Option<u16> {
+    /// Clock the DMC for one CPU cycle.
+    pub fn clock(&mut self) -> Option<DmaRequest> {
+        let mut request = None;
         if self.timer > 1 {
             self.timer -= 1;
         } else {
             self.timer = self.timer_period;
-            self.clock_output();
+            // The buffer is empty now, so it needs the next byte.
+            if self.clock_output() && self.start_delay == 0 && self.bytes_remaining > 0 {
+                request = Some(DmaRequest::Start);
+            }
         }
-        self.pending_fetch()
+        if self.stop_delay > 0 {
+            self.stop_delay -= 1;
+            if self.stop_delay == 0 {
+                self.bytes_remaining = 0;
+                request = Some(DmaRequest::Cancel);
+            }
+        }
+        if self.start_delay > 0 {
+            self.start_delay -= 1;
+            if self.start_delay == 0 && self.sample_buffer.is_none() && self.bytes_remaining > 0 {
+                request = Some(DmaRequest::Start);
+            }
+        }
+        request
     }
 
-    fn clock_output(&mut self) {
+    /// Whether it took the byte from the buffer
+    fn clock_output(&mut self) -> bool {
         if !self.silence {
             if self.shift_register & 1 != 0 {
                 if self.output_level <= 125 {
@@ -200,10 +242,12 @@ impl DmcChannel {
                 Some(b) => {
                     self.shift_register = b;
                     self.silence = false;
+                    return true;
                 }
                 None => self.silence = true,
             }
         }
+        false
     }
 
     pub fn output(&self) -> u8 {

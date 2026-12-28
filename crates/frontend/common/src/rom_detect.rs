@@ -365,9 +365,9 @@ pub fn detect_rom_type_with_extension(
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),
             "pce" | "sgx" => return Ok(SystemType::PcEngine),
             "prg" | "p00" | "crt" | "d64" | "g64" | "t64" | "tap" => return Ok(SystemType::C64),
-            "nes" => {
-                // For .nes extension, still verify it has iNES header
-                if data.len() >= 16 && &data[0..4] == b"NES\x1A" {
+            "nes" | "unf" | "unif" => {
+                // For these extensions, still verify it has the header
+                if emu_nes::is_cartridge(data) {
                     return Ok(SystemType::NES);
                 }
                 // If no header, fall through to content detection
@@ -545,7 +545,7 @@ pub fn detect_rom_type_with_extension(
                     // but still do basic validation
                     match preferred {
                         SystemType::NES => {
-                            if data.len() >= 16 && &data[0..4] == b"NES\x1A" {
+                            if emu_nes::is_cartridge(data) {
                                 return Ok(SystemType::NES);
                             }
                         }
@@ -590,8 +590,8 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
         return Ok(SystemType::Atari7800);
     }
 
-    // Check for NES (iNES format)
-    if data.len() >= 16 && &data[0..4] == b"NES\x1A" {
+    // Check for NES (iNES or UNIF format)
+    if emu_nes::is_cartridge(data) {
         return Ok(SystemType::NES);
     }
 

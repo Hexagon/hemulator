@@ -12,7 +12,7 @@ If a game still has problems after this, please send a [game report](https://git
 
 ### ROM won't load
 - Ensure the ROM is in the correct format:
-  - NES: iNES format (.nes files)
+  - NES: iNES, NES 2.0 (`.nes`) or UNIF (`.unf`)
   - SNES: SMC/SFC format (.smc, .sfc files) - supports 512-byte SMC headers
   - N64: Z64/N64/V64 format (.z64, .n64, .v64 files) - all byte orders supported
   - Atari 2600: Raw binary (.a26 or .bin files) up to 512K

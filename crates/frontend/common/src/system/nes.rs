@@ -20,11 +20,16 @@ impl Machine for NesSystem {
     }
 
     fn controller_ports(&self) -> usize {
-        2
+        self.pad_count()
     }
 
     fn set_pad(&mut self, port: usize, pad: &PadState, _connected: bool) {
         self.set_controller(port, pad.standard_u8());
+        if port == 0 {
+            // The keys are in the order 0 to 9, * and #, and 0 is spot 10.
+            let keys = pad.keypad_u16();
+            self.set_mat(keys >> 1 & 0x1FF | (keys & 1) << 9 | keys & 0xC00);
+        }
     }
 
     fn mount_file(
@@ -33,10 +38,17 @@ impl Machine for NesSystem {
         data: &[u8],
         path: &Path,
     ) -> Result<(), Box<dyn Error>> {
-        if mount_point_id.eq_ignore_ascii_case("cartridge") && loader::is_european(path) {
-            return Ok(self.mount_european_cartridge(data)?);
+        if !mount_point_id.eq_ignore_ascii_case("cartridge") {
+            return AnySystem::mount(self, mount_point_id, data);
         }
-        AnySystem::mount(self, mount_point_id, data)
+        if loader::is_european(path) {
+            self.mount_european_cartridge(data)?;
+        } else {
+            AnySystem::mount(self, mount_point_id, data)?;
+        }
+        let name = path.file_stem().unwrap_or_default();
+        self.set_game_name(&name.to_string_lossy());
+        Ok(())
     }
 
     common_parts!();

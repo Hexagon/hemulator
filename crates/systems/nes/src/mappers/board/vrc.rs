@@ -1,9 +1,10 @@
 //! The VRC chips by Konami
 
 use super::banks::Banks;
-use super::mirroring_of;
+use super::{mirroring_of, Low};
 use crate::cartridge::Mirroring;
 use crate::ppu::Ppu;
+use emu_core::apu::ym2413::{Variant, Ym2413};
 
 /// The interrupt timer of VRC4, VRC6 and VRC7: counts CPU cycles or lines
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -390,5 +391,100 @@ impl Vrc6Sound {
             sum += self.output();
         }
         sum as f64 / cycles.max(1) as f64 * STEP_LEVEL
+    }
+}
+
+/// VRC7 (85), with the FM chip DS1001 (Lagrange Point)
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub struct Vrc7 {
+    timer: VrcTimer,
+    control: u8,
+    sound: Ym2413,
+    /// The last sample
+    level: i16,
+}
+
+impl Default for Vrc7 {
+    fn default() -> Self {
+        Self {
+            timer: VrcTimer::default(),
+            control: 0,
+            sound: Ym2413::new(Variant::Ds1001),
+            level: 0,
+        }
+    }
+}
+
+/// The sound chip has its own clock, twice as fast as the CPU.
+const FM_CLOCKS_PER_CYCLE: u32 = 2;
+/// Volume of one step. A channel at its loudest is 15 dB above a pulse wave of the
+/// console.
+const FM_LEVEL: f64 = 0.0016;
+
+impl Vrc7 {
+    pub fn irq(&self) -> bool {
+        self.timer.irq
+    }
+
+    pub fn clock(&mut self, cycles: u32) {
+        self.timer.clock(cycles);
+    }
+
+    pub fn power_on(&self, banks: &mut Banks, ppu: &mut Ppu) {
+        banks.set_prg(0xE000, 8, -1);
+        ppu.set_mirroring(mirroring_of(self.control));
+    }
+
+    pub fn write(&mut self, address: u16, value: u8, banks: &mut Banks, ppu: &mut Ppu) {
+        let is_silent = self.control & 0x40 != 0;
+        match address & 0xF030 {
+            0x9010 if !is_silent => return self.sound.write(0, value),
+            0x9030 if !is_silent => return self.sound.write(1, value),
+            0x9010 | 0x9030 => return,
+            _ => {}
+        }
+        // The two games use different lines for the second register.
+        let is_second = address & 0x18 != 0;
+        let bank = value as i32;
+        match (address & 0xF000, is_second) {
+            (0x8000, _) => banks.set_prg(0x8000 + is_second as u16 * 0x2000, 8, bank & 0x3F),
+            (0x9000, false) => banks.set_prg(0xC000, 8, bank & 0x3F),
+            (0xA000..=0xD000, _) => {
+                let window = ((address as usize >> 12) - 0xA) * 2 + is_second as usize;
+                banks.set_chr(ppu, window * 0x400, 1, bank);
+            }
+            (0xE000, false) => {
+                self.control = value;
+                ppu.set_mirroring(mirroring_of(value));
+                if value & 0x40 != 0 {
+                    self.sound.reset();
+                    self.level = 0;
+                }
+            }
+            (0xE000, true) => self.timer.set_latch(value),
+            (0xF000, false) => self.timer.set_control(value),
+            (0xF000, true) => self.timer.acknowledge(),
+            _ => {}
+        }
+    }
+
+    pub fn low(&self) -> Low {
+        if self.control & 0x80 != 0 {
+            Low::Ram(0)
+        } else {
+            Low::Nothing
+        }
+    }
+
+    /// The mean level during a number of CPU cycles
+    pub fn sound(&mut self, cycles: u32) -> f64 {
+        let mut sum = 0;
+        for _ in 0..cycles {
+            let level = &mut self.level;
+            self.sound
+                .run(FM_CLOCKS_PER_CYCLE, |sample| *level = sample.melody);
+            sum += self.level as i32;
+        }
+        sum as f64 / cycles.max(1) as f64 * FM_LEVEL
     }
 }

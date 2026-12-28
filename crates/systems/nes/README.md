@@ -6,7 +6,7 @@ This crate implements Nintendo Entertainment System emulation for the Hemulator 
 
 ## Current Status
 
-The NES emulator is **fully working** with 58 mappers. 84 of 92 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
+The NES emulator is **fully working** with 157 mappers. 176 of the 181 text-reporting test ROMs from christopherpow/nes-test-roms pass (remaining failures are listed in TODO.md).
 
 ### What Works
 
@@ -15,8 +15,10 @@ The NES emulator is **fully working** with 58 mappers. 84 of 92 text-reporting t
   - 56 illegal/undocumented opcodes (LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA)
 - ✅ **PPU (2C02)** - Full PPU emulation with background, sprites, scrolling
 - ✅ **APU (RP2A03)** - Complete audio with all 5 channels
-- ✅ **Mappers** - 58 mappers
-- ✅ **Controllers** - Full input support
+- ✅ **Mappers** - 157 mappers
+- ✅ **Arcade** - Vs. System games with one computer or two: picture chips, coins, switches and protection (`src/vs.rs`, `src/picture_chip.rs`)
+- ✅ **Controllers** - Pads, Zapper, Power Pad, Four Score, the four-player adapter of the Famicom, and both Arkanoid controllers (`src/input.rs`). The header of NES 2.0 or the name of the file chooses them
+- ✅ **Cheat codes** - Game Genie, Pro Action Replay and plain addresses (`src/cheats.rs`). They change what the CPU reads
 - ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **Battery saves** - PRG RAM at $6000-$7FFF of cartridges with the battery flag, as the `SaveRam` mount point (8 KB)
 - ✅ **PAL/NTSC** - Auto-detection and timing support
@@ -27,40 +29,63 @@ The NES emulator is **fully working** with 58 mappers. 84 of 92 text-reporting t
 |--------|-------|
 | 0 | NROM, Family BASIC |
 | 1, 155 | MMC1 (SxROM) |
+| 105 | Nintendo World Championships 1990 (the contest takes 6 minutes and 15 seconds) |
 | 2, 94, 180 | UxROM and its variants |
 | 3, 185 | CNROM, also with copy protection |
 | 4, 118, 119 | MMC3 (TxROM, TxSROM, TQROM) |
 | 5 | MMC5 (ExROM), with its sound |
+| 6, 8, 17 | Games changed for the copiers of Front Fareast |
 | 7 | AxROM |
 | 9, 10 | MMC2 and MMC4 |
 | 11, 144 | Color Dreams |
 | 13 | CPROM |
+| 15, 51, 53, 59, 60, 200–204, 212, 213, 225–227, 229–231, 233–235, 242, 255 | Cartridges with many games. Some choose the game with the reset button |
 | 16, 153, 159 | Bandai FCG-1/2 and LZ93D50, which can save to an EEPROM |
+| 18 | Jaleco SS 88006 (samples that some play are missing) |
 | 19 | Namco 129 and 163, with its sound |
 | 21, 22, 23, 25 | Konami VRC2 and VRC4 |
 | 24, 26 | Konami VRC6, with its sound |
+| 28, 29 | Action 53 and Sealie Computing (homebrew) |
 | 30 | UNROM 512 (homebrew), which can save to its flash memory |
-| 34 | BNROM |
+| 32, 65 | Irem G-101 and H3001 |
+| 33, 48 | Taito TC0190 and TC0690 |
+| 34 | BNROM and NINA-001 |
+| 37, 44, 45, 47, 49, 52, 205 | MMC3 with several games |
+| 12, 114, 115, 121, 182, 187, 189, 245, 248, 254 | MMC3 with changes by makers of unlicensed games |
+| 38, 39, 41, 46, 57, 58, 61, 62, 107, 177, 228, 240, 241, 246 | Unlicensed boards with simple logic, such as those of Caltron and Action 52 |
+| 56, 83, 91, 117, 142, 193, 222 | Unlicensed boards with a timer, or many banks |
+| 90, 209, 211 | J.Y. Company |
+| 133, 149, 150, 243 | Sachen |
+| 99, 151 | Arcade machines (Vs. System) |
+| 188 | Bandai Karaoke Studio, without its microphone |
+| 40, 42, 43, 50 | Copies of the disk game Super Mario Bros. 2 |
+| 64, 158 | Tengen RAMBO-1 |
 | 66, 140 | GxROM, Jaleco JF-11 and JF-14 |
+| 67, 68 | Sunsoft-3 and Sunsoft-4 |
 | 69 | Sunsoft FME-7 and 5B, with its sound |
 | 70, 152 | Bandai 74161/32 |
 | 71, 232 | Camerica, Quattro |
 | 72, 86, 87, 92, 101 | Jaleco boards with simple logic (samples that some play are missing) |
 | 73, 75 | Konami VRC3 and VRC1 |
+| 74, 192, 194, 195 | MMC3 with pattern ROM and RAM |
 | 76, 88, 95, 154, 206 | Namco 108 family |
+| 80, 82, 207 | Taito X1-005 and X1-017 |
+| 85 | Konami VRC7, with its sound |
 | 78, 97 | Irem and Jaleco boards with simple logic |
 | 79, 113, 146, 148 | NINA-03/06, HES, Sachen |
 | 89, 93, 184 | Sunsoft-1 and Sunsoft-2 |
+| 210 | Namco 175 and 340 |
 
 A cartridge with another board is refused with a message that names its mapper.
 
-Boards made of simple logic, and the chips by Bandai, Konami, Sunsoft and Namco, share
+Boards made of simple logic, and the chips by Bandai, Irem, Jaleco, Konami, Namco, Sunsoft, Taito and Tengen, share
 one implementation in `src/mappers/board/`: `banks.rs` has the memory and its
 windows, and each chip only moves them. What MMC5 adds to the background is in
 `src/expansion.rs`; Namco 163 uses `Ppu::connect_tables` to swap patterns and
 nametables. Its channels are mixed as their mean, and are 12 dB louder than those of
-the console, or more if a submapper says so. A new board is an entry in `latch.rs` or a
-new chip there.
+the console, or more if a submapper says so. A new board is an entry in `latch.rs` or
+`multi.rs`, or a new chip there. What unlicensed boards add to MMC3 is in
+`src/mappers/mmc3_outer.rs`.
 
 ## Architecture
 
@@ -111,7 +136,7 @@ The 2C02 PPU implements:
   - Sprite overflow detection (>8 sprites per scanline)
   - 8-sprite-per-scanline hardware limit
   - Correct sprite priority (front-to-back buffer fill)
-  - Drawn on the CPU line by line, so that changes in the middle of a frame work
+  - `Ppu::tick` runs the chip for one dot: it reads the nametables and patterns in the order of the hardware and outputs one pixel, so that changes in the middle of a line work
   
 - **Memory**:
   - 2KB internal VRAM for nametables (4KB for four-screen)
@@ -119,7 +144,7 @@ The 2C02 PPU implements:
   - 8KB CHR memory (ROM or RAM)
   - 256-byte OAM (Object Attribute Memory)
   
-- **Timing Model**: Cycle-accurate CPU/PPU/APU interleaving (PPU registers accessed on the right CPU cycle, NMI hijacking, OAM DMA alignment); background/sprite fetches are still done per scanline
+- **Timing Model**: Cycle-accurate CPU/PPU/APU interleaving (PPU registers accessed on the right CPU cycle, NMI hijacking, OAM DMA alignment, repeated reads while the DMC takes the bus)
   - **NTSC**: 262 scanlines per frame (60.1 Hz refresh rate)
     - 240 visible scanlines (0-239)
     - Post-render scanline (240)
@@ -135,9 +160,6 @@ The 2C02 PPU implements:
   - **Dynamic Switching**: Can change timing mode at runtime via `set_timing()`
 
 - **APU Timing**: Audio timing automatically adjusts to match ROM timing mode
-  - Renders complete 256x240 frames on-demand
-  - Scanline rendering for mid-frame register changes
-  - Suitable for ~90%+ of games
 
 ### APU Implementation
 
@@ -276,6 +298,8 @@ Some NES ROM files have corrupted or incorrect headers due to:
 
 The ROM database allows overriding the mapper number and mirroring mode based on the ROM's CRC32 checksum.
 
+`src/rom_corrections.rs` has a longer list of the same kind for common dumps. It goes by the CRC32 of the program and patterns without the header, so it also finds copies with different headers. `ROM_DATABASE` comes first.
+
 ### Adding Database Entries
 
 To add a ROM to the database:
@@ -322,14 +346,13 @@ See [User Manual](https://hemulator.56k.guru/user/systems/nes/) for user-facing 
 
 **Technical Limitations**:
 - MMC2/MMC4 latch switching happens per tile: the tiles $FD and $FE change the bank of the tiles after them on the same line
-- Some games requiring dot-level PPU rendering may not work perfectly
 
 **Cycle-Accurate Features** (implemented):
 - ✅ **NMI/VBlank timing**: Cycle-accurate with scanline 241, dot 1 precision
 - ✅ **$2002 race condition**: Proper NMI suppression when reading PPUSTATUS at VBlank start
 - ✅ **Sprite overflow bug**: Hardware-accurate m/n pointer increment bug with false positives/negatives
 - ✅ **Sprite flags**: Cleared at exact cycle (scanline 261, dot 1)
-- ✅ **Odd frame skip**: Scanline 0, dot 0 skipped on odd frames when rendering enabled
+- ✅ **Odd frame skip**: The last dot of the pre-render scanline is skipped on odd frames when rendering is enabled
 
 **Supported Edge Cases**:
 - ✅ **Illegal/undocumented 6502 opcodes**: Full support for LAX, SAX, DCP, ISC, SLO, RLA, SRE, RRA with all addressing modes
@@ -350,29 +373,23 @@ See [User Manual](https://hemulator.56k.guru/user/systems/nes/) for user-facing 
 The NES emulator includes cycle-accurate PPU timing with the following rendering optimizations:
 
 **Implemented Optimizations**:
-- ✅ **CHR Fetch Optimization**: Fast-path CHR reads during rendering bypass RefCell overhead while maintaining MMC2/MMC4 mapper compatibility
-- ✅ **Background Tile Batching**: Processes background in 8-pixel tile chunks instead of per-pixel, reducing divisions and improving cache locality
+- ✅ **Pixels in registers**: the next 16 pixels of the background are one 64-bit number, and the sprites of a line are drawn into a small buffer when they are read
+- ✅ **Events by dot**: a dot only checks for what can happen in its line
 
 **Cycle Accuracy**: All optimizations preserve perfect cycle accuracy. The emulator maintains exact timing regardless of display framerate:
 - VBlank/NMI timing: Scanline 241, dot 1 (hardware-accurate)
-- Sprite evaluation: Dot 192 (hardware-accurate)
 - PPU clock ratio: 3× CPU clock (hardware-accurate)
 - Low FPS does NOT affect emulation accuracy - time-based model preserves timing
 
 **Future Performance Enhancements** (not yet implemented):
-- **Sprite Pre-filtering**: Build per-scanline sprite lists to avoid checking all 64 sprites (5-10% improvement, requires careful timing preservation for sprite overflow flag)
 - **PPU Tick Batching**: Batch multiple PPU ticks when no timing events pending (5-10% improvement, requires careful preservation of exact event timing)
-
-## Known Limitations of the Sound
-
-- A read of the DMC always takes 4 CPU cycles and happens after the instruction, so the repeated reads of `$2007` and `$4016` while the DMC takes the bus are not emulated
 
 The [reference page](https://hemulator.56k.guru/references/nes-apu/) has the details.
 
 ## Future Improvements
 
-- Expansion audio of VRC7
-- More boards: VRC7, Namco 175/340 (210), Bandai Datach (157), Taito, Irem G-101/H3001
+- Famicom Disk System
+- More boards: Bandai Datach (157), Oeka Kids (96)
 
 ## Contributing
 

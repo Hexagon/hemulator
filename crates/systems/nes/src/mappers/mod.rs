@@ -9,7 +9,8 @@ pub mod board;
 mod camerica;
 mod cnrom;
 mod colordreams;
-mod mmc3;
+pub mod mmc3;
+mod mmc3_outer;
 mod nrom;
 mod uxrom;
 
@@ -45,6 +46,16 @@ pub fn name(mapper: u16) -> &'static str {
     match mapper {
         0 => "NROM",
         1 | 155 => "MMC1/SxROM",
+        6 | 8 | 17 => "Front Fareast copier",
+        12 | 114 | 115 | 121 | 182 | 187 | 189 | 245 | 248 | 254 => "MMC3 (unlicensed)",
+        44 | 45 | 49 | 52 | 205 => "MMC3 with several games",
+        56 | 142 => "Kaiser",
+        83 => "Yoko",
+        90 | 209 | 211 => "J.Y. Company",
+        91 | 117 | 193 | 222 => "Unlicensed",
+        188 => "Bandai Karaoke Studio",
+        105 => "Nintendo World Championships",
+        133 | 149 | 150 | 243 => "Sachen",
         2 => "UxROM",
         3 => "CNROM",
         4 => "MMC3/TxROM",
@@ -54,6 +65,43 @@ pub fn name(mapper: u16) -> &'static str {
         10 => "MMC4/FxROM",
         11 => "Color Dreams",
         13 => "CPROM",
+        15 => "K-1029 (multicart)",
+        18 => "Jaleco SS 88006",
+        28 => "Action 53",
+        29 => "Sealie Computing",
+        32 => "Irem G-101",
+        33 => "Taito TC0190",
+        37 | 47 => "MMC3 with several games",
+        38 => "Bit Corp. PCI556",
+        39 => "BNROM (Subor)",
+        40 | 42 | 43 | 50 => "Super Mario Bros. 2 (disk game)",
+        41 => "Caltron 6-in-1",
+        46 => "Color Dreams Rumble Station",
+        48 => "Taito TC0690",
+        51
+        | 53
+        | 57..=62
+        | 200..=204
+        | 212
+        | 213
+        | 225..=227
+        | 229..=231
+        | 233..=235
+        | 242
+        | 255 => "Multicart",
+        64 | 158 => "Tengen RAMBO-1",
+        65 => "Irem H3001",
+        67 => "Sunsoft-3",
+        68 => "Sunsoft-4",
+        74 | 192 | 194 | 195 => "MMC3 with ROM and RAM",
+        80 | 207 => "Taito X1-005",
+        82 => "Taito X1-017",
+        85 => "VRC7",
+        107 => "Magic Dragon",
+        177 => "Henggedianzi",
+        210 => "Namco 175/340",
+        228 => "Active Enterprises",
+        240 | 241 | 246 => "Waixing/Computer & Entertainment",
         16 | 153 | 159 => "Bandai FCG/LZ93D50",
         19 => "Namco 129/163",
         21 | 23 | 25 => "VRC2/VRC4",
@@ -67,9 +115,10 @@ pub fn name(mapper: u16) -> &'static str {
         71 => "Camerica",
         72 => "Jaleco JF-17",
         73 => "VRC3",
-        75 => "VRC1",
+        75 | 151 => "VRC1",
         78 => "Irem 74161/Jaleco JF-16",
         79 | 146 => "NINA-03/06",
+        99 => "Vs. System",
         86 => "Jaleco JF-13",
         87 | 101 => "Jaleco JF-xx",
         89 | 93 => "Sunsoft-2",
@@ -148,15 +197,15 @@ impl Mapper {
             0 => Mapper::Nrom(Nrom::new(cart)),
             2 => Mapper::Uxrom(Uxrom::new(cart, ppu)),
             3 => Mapper::Cnrom(Cnrom::new(cart, ppu)),
-            4 | 118 | 119 => Mapper::Mmc3(Mmc3::new(cart, ppu)),
+            number if mmc3::has_number(number) => Mapper::Mmc3(Mmc3::new(cart, ppu)),
             7 => Mapper::Axrom(Axrom::new(cart, ppu)),
             11 => Mapper::ColorDreams(ColorDreams::new(cart, ppu)),
-            34 => Mapper::Bnrom(Bnrom::new(cart, ppu)),
+            // NINA-001 is another board with the same number.
+            34 if cart.submapper != 1 && cart.chr_rom.is_empty() => {
+                Mapper::Bnrom(Bnrom::new(cart, ppu))
+            }
             71 => Mapper::Camerica(Camerica::new(cart, ppu)),
-            _ => match Board::new(cart, ppu) {
-                Ok(board) => Mapper::Board(Box::new(board)),
-                Err(cart) => return Err(cart.mapper),
-            },
+            _ => Mapper::Board(Box::new(Board::new(cart, ppu)?)),
         })
     }
 
@@ -284,6 +333,14 @@ impl Mapper {
         }
     }
 
+    /// The bits of the RAM at $6000 that the program reads inverted
+    pub fn ram_mask(&self) -> u8 {
+        match self {
+            Mapper::Mmc3(m) => m.ram_mask(),
+            _ => 0,
+        }
+    }
+
     /// The RAM that the cartridge has at an address in the program area, if any
     pub fn ram_in_program(&self, addr: u16) -> Option<Low> {
         match self {
@@ -293,10 +350,51 @@ impl Mapper {
     }
 
     /// A read below $6000, of something other than RAM
-    pub fn read_register(&mut self, addr: u16, ppu: &Ppu) -> Option<u8> {
+    pub fn read_register(&mut self, addr: u16, open_bus: u8, ppu: &Ppu) -> Option<u8> {
         match self {
-            Mapper::Board(m) => m.read_register(addr, ppu),
+            Mapper::Board(m) => m.read_register(addr, open_bus, ppu),
+            Mapper::Mmc3(m) => m.read_register(addr),
             _ => None,
+        }
+    }
+
+    pub fn press_reset(&mut self, ppu: &mut Ppu) {
+        match self {
+            Mapper::Board(m) => m.press_reset(ppu),
+            Mapper::Mmc3(m) => m.press_reset(ppu),
+            _ => {}
+        }
+    }
+
+    pub fn is_copier(&self) -> bool {
+        matches!(self, Mapper::Board(m) if m.is_copier())
+    }
+
+    /// Put code of 512 bytes into the RAM of a copier.
+    pub fn load_copier_code(&mut self, code: &[u8]) {
+        if let Mapper::Board(m) = self {
+            m.load_copier_code(code);
+        }
+    }
+
+    /// The program has read from the upper part of its ROM. Returns true if
+    /// [`Self::apply_chr_update`] has to follow.
+    pub fn notice_read(&mut self, addr: u16, value: u8) -> bool {
+        match self {
+            Mapper::Board(m) => m.notice_read(addr, value),
+            _ => false,
+        }
+    }
+
+    /// Whether [`Self::dot`] has to be called
+    pub fn watches_ppu(&self) -> bool {
+        matches!(self, Mapper::Board(m) if m.watches_ppu())
+    }
+
+    /// The PPU has gone on by a dot.
+    pub fn dot(&mut self, has_read: bool, is_a12_high: bool) {
+        if let Mapper::Board(m) = self {
+            m.dot(has_read, is_a12_high);
         }
     }
 
@@ -318,8 +416,10 @@ impl Mapper {
 
     /// Notify mapper of PPU A12 line transitions (for IRQ timing)
     pub fn notify_a12(&mut self, a12_high: bool) {
-        if let Mapper::Mmc3(m) = self {
-            m.notify_a12(a12_high);
+        match self {
+            Mapper::Mmc3(m) => m.notify_a12(a12_high),
+            Mapper::Board(m) if a12_high => m.count_line(),
+            _ => {}
         }
     }
 
