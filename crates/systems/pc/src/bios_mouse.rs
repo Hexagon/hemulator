@@ -9,7 +9,7 @@
 //! Interrupt List, INT 15h AH=C2h.
 
 use crate::bios::HLE_TRAP_OPCODE;
-use crate::cpu::{PcCpu, EBDA_SEGMENT};
+use crate::cpu::PcCpu;
 
 pub const IRQ12_HANDLER: u16 = 0x9100;
 pub const TRAP_MOUSE_IRQ: u8 = 0x74;
@@ -71,8 +71,8 @@ pub fn write(bios: &mut [u8]) {
 }
 
 impl PcCpu {
-    fn mouse_data(offset: u16) -> u32 {
-        ((EBDA_SEGMENT as u32) << 4) + offset as u32
+    fn mouse_data(&self, offset: u16) -> u32 {
+        ((self.ebda_segment() as u32) << 4) + offset as u32
     }
 
     /// Bit 2 of the equipment word
@@ -121,7 +121,7 @@ impl PcCpu {
     fn mouse_function(&mut self) -> Result<(), u8> {
         const RATES: [u8; 7] = [10, 20, 40, 60, 80, 100, 200];
         let [_, value, ..] = self.cpu.bx.to_le_bytes();
-        let size = self.mem_read(Self::mouse_data(PACKET_SIZE));
+        let size = self.mem_read(self.mouse_data(PACKET_SIZE));
         let set = |register: &mut u32, low: u8| *register = *register & !0xFF | low as u32;
         match self.cpu.ax as u8 {
             0x00 => match value {
@@ -129,7 +129,7 @@ impl PcCpu {
                 1 if size & HAS_HANDLER == 0 => return Err(NO_HANDLER),
                 1 => {
                     self.start_mouse();
-                    self.mem_write(Self::mouse_data(RECEIVED), 0);
+                    self.mem_write(self.mouse_data(RECEIVED), 0);
                     self.mouse_command(&[0xF4])?;
                 }
                 _ => return Err(BAD_VALUE),
@@ -140,9 +140,9 @@ impl PcCpu {
                         return Err(BAD_VALUE);
                     }
                     let size = size & HAS_HANDLER | (value - 1);
-                    self.mem_write(Self::mouse_data(PACKET_SIZE), size);
+                    self.mem_write(self.mouse_data(PACKET_SIZE), size);
                 }
-                self.mem_write(Self::mouse_data(RECEIVED), 0);
+                self.mem_write(self.mouse_data(RECEIVED), 0);
                 let answer = self.mouse_command(&[0xFF])?;
                 let [test, id] = answer[..] else {
                     return Err(NO_ANSWER);
@@ -175,12 +175,12 @@ impl PcCpu {
                     .to_le_bytes()
                     .into_iter()
                     .chain(segment.to_le_bytes());
-                for (address, byte) in (Self::mouse_data(HANDLER)..).zip(handler) {
+                for (address, byte) in (self.mouse_data(HANDLER)..).zip(handler) {
                     self.mem_write(address, byte);
                 }
                 let has_handler = (offset, segment) != (0, 0);
                 let flag = if has_handler { HAS_HANDLER } else { 0 };
-                self.mem_write(Self::mouse_data(PACKET_SIZE), size & !HAS_HANDLER | flag);
+                self.mem_write(self.mouse_data(PACKET_SIZE), size & !HAS_HANDLER | flag);
             }
             _ => return Err(BAD_FUNCTION),
         }
@@ -190,14 +190,15 @@ impl PcCpu {
     /// A byte from the mouse, in AL
     pub(crate) fn bios_mouse_irq(&mut self) {
         let byte = self.cpu.ax as u8;
-        let flags = self.mem_read(Self::mouse_data(PACKET_SIZE));
-        let received = self.mem_read(Self::mouse_data(RECEIVED)) & 7;
-        self.mem_write(Self::mouse_data(PACKET + received as u16), byte);
+        let flags = self.mem_read(self.mouse_data(PACKET_SIZE));
+        let received = self.mem_read(self.mouse_data(RECEIVED)) & 7;
+        self.mem_write(self.mouse_data(PACKET + received as u16), byte);
         let is_whole = received >= flags & 7;
         let next = if is_whole { 0 } else { received + 1 };
-        self.mem_write(Self::mouse_data(RECEIVED), next);
+        self.mem_write(self.mouse_data(RECEIVED), next);
 
-        let packet = |i| self.mem_read(Self::mouse_data(PACKET + i)) as u32;
+        let segment = self.ebda_segment();
+        let packet = |i| self.mem_read(self.mouse_data(PACKET + i)) as u32;
         let (status, x, y) = (packet(0), packet(1), packet(2));
         let calls = is_whole && flags & HAS_HANDLER != 0;
         let word = |register: &mut u32, value| *register = *register & 0xFFFF_0000 | value;
@@ -205,6 +206,6 @@ impl PcCpu {
         word(&mut self.cpu.bx, x);
         word(&mut self.cpu.cx, y);
         word(&mut self.cpu.dx, calls as u32);
-        word(&mut self.cpu.bp, EBDA_SEGMENT as u32);
+        word(&mut self.cpu.bp, segment as u32);
     }
 }

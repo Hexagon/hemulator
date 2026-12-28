@@ -695,6 +695,39 @@ fn a_ps2_mouse_reaches_its_driver() {
     sys.mouse_buttons(true, false, false);
     run(&mut sys);
     assert_eq!([0x500, 0x506].map(|at| word(&sys, at)), [0x09, 2]);
+
+    // Also when DOS has moved the data of the BIOS and uses the memory
+    let bus = sys.cpu.bus_mut();
+    for i in 0..0x400 {
+        let byte = bus.read(0x9FC00 + i);
+        bus.write(0x800 + i, byte);
+        bus.write(0x9FC00 + i, 0x5A);
+    }
+    bus.write(0x40E, 0x80);
+    bus.write(0x40F, 0x00);
+    sys.mouse_buttons(false, false, false);
+    run(&mut sys);
+    assert_eq!([0x500, 0x506].map(|at| word(&sys, at)), [0x08, 3]);
+}
+
+/// DOS 7 moves the extended BIOS data area down. Windows 98 looks for it again
+/// when it starts for the second time without a reset, and stopped with a
+/// protection error when it got the old place.
+#[test]
+fn the_bios_finds_its_data_after_a_move() {
+    let mut sys = machine((MachineType::PciPentium, CpuModel::IntelPentium, 8192));
+    sys.cpu.bios_post();
+    let segment = |sys: &mut PcSystem| {
+        start(sys, &[0xB4, 0xC1, 0xCD, 0x15, 0xEB, 0xFE]); // MOV AH,C1h; INT 15h
+        for _ in 0..100 {
+            sys.cpu.step();
+        }
+        sys.cpu.get_registers().es
+    };
+    assert_eq!(segment(&mut sys), 0x9FC0);
+    sys.cpu.bus_mut().write(0x40E, 0x0B);
+    sys.cpu.bus_mut().write(0x40F, 0x02);
+    assert_eq!(segment(&mut sys), 0x020B);
 }
 
 #[test]

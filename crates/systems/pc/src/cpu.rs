@@ -127,7 +127,7 @@ pub struct PcCpu {
 }
 
 /// Extended BIOS data area: 1 KB below 640 KB
-pub(crate) const EBDA_SEGMENT: u16 = 0x9FC0;
+const EBDA_SEGMENT: u16 = 0x9FC0;
 /// Where [`PcCpu::set_drive_table`] puts its tables of 16 bytes in it
 const DRIVE_TABLES: u16 = 0x60;
 
@@ -3573,7 +3573,7 @@ impl PcCpu {
                 if let Some(index) = table {
                     let offset = DRIVE_TABLES + 16 * index as u16;
                     result.extend(offset.to_le_bytes());
-                    result.extend(EBDA_SEGMENT.to_le_bytes());
+                    result.extend(self.ebda_segment().to_le_bytes());
                 }
                 for (address, byte) in (buffer..).zip(result) {
                     self.mem_write(address, byte);
@@ -4556,12 +4556,21 @@ impl PcCpu {
         51
     }
 
+    /// Where the extended BIOS data area is now. DOS moves it down to free the
+    /// end of the conventional memory, and leaves the new place in 0040:000Eh.
+    pub(crate) fn ebda_segment(&self) -> u16 {
+        match self.read_word_linear(0x40E) {
+            0 => EBDA_SEGMENT,
+            segment => segment,
+        }
+    }
+
     /// INT 15h, AH=C1h - Get Extended BIOS Data Area Segment, in ES
     #[allow(dead_code)] // Called from handle_int15h
     fn int15h_get_extended_bios_data_area(&mut self) -> u32 {
         let has_area = self.cpu.memory.hardware().modern_bios;
         if has_area {
-            self.cpu.es = EBDA_SEGMENT;
+            self.cpu.es = self.ebda_segment();
             self.cpu.ax &= 0xFFFF_00FF;
         } else {
             self.cpu.ax = self.cpu.ax & 0xFFFF_00FF | 0x8600; // Not supported
