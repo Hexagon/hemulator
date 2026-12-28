@@ -166,15 +166,15 @@ K-Meleon 1.5 "for Windows 9x" installs, but does not start in Windows 95.
 
 ### Safe Mode and Other Help from the Provider
 
-Old browsers have known security holes, and the web of today is too heavy for a modem. The provider takes care of both, so Windows needs no firewall. These settings are under **View → Machine** when a modem is connected. They work at once, also during a call:
+Old browsers have known security holes, and the web of today is too heavy for a modem. The provider takes care of both, so Windows needs no firewall. These settings are under **View → Machine → Network**, below the modem, when one is connected. They work at once, also during a call:
 
 | Setting | From the start | What it does |
 |---|---|---|
-| **Internet safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
-| **Internet HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
-| **Internet: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
-| **Internet: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
-| **Internet: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
+| **Modem: safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
+| **Modem: HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
+| **Modem: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
+| **Modem: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
+| **Modem: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
 
 Nothing on the internet can connect to the emulated PC, whatever you choose.
 

@@ -206,7 +206,7 @@ Whatever number it calls, a provider in Hemulator answers. It needs no extra sof
 - **Help for old browsers**: pictures get smaller, in formats that they know, and pages lose what only new browsers understand
 - **Security**: the PC reaches the public internet, but not your computer or local network, unless you allow it. Nothing can connect to the PC from outside
 
-Each of these can be turned on and off under **View → Machine**, also during a call.
+Each of these can be turned on and off below the modem under **View → Machine → Network**, also during a call.
 
 The guide shows [how to set it up in Windows](../../guides/windows-95-3.1-emulator.md#dial-up-to-the-internet).
 
@@ -231,11 +231,11 @@ Choose a card under **View → Machine → Network card**:
 
 The cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
 
-- **Network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, or **Not connected**. It changes at once, without a restart
-- **Network: reach local network** lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
-- **Network card address** is the hardware (MAC) address of the card. It is made when the card is added, and saved in the project. Two copies of a project have the same address, which does not matter behind this router. **Make a new address** gives the card another one
-- **A project cannot open your network by itself.** When you open a project that someone else made, or that you moved or unpacked from a package, and it wants to reach the local network, that is turned off and the status bar says so. Turn it on under **View → Machine** to allow it. Hemulator remembers that for this project file. The project file keeps what it asked for, also when you save it again without allowing it. The same holds for **Internet: reach local network** of the modem. Projects in **File → Recent** that had it on in an earlier version, before this permission existed, keep it on
-- The settings of the modem (**Internet …**) do not apply to the card, also in a PC that has both
+- **Network card: network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, or **Not connected**. It changes at once, without a restart
+- **Network card: reach local network** lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
+- **Network card: address** is the hardware (MAC) address of the card. It is made when the card is added, and saved in the project. Two copies of a project have the same address, which does not matter behind this router. **Make a new address** gives the card another one
+- **A project cannot open your network by itself.** When you open a project that someone else made, or that you moved or unpacked from a package, and it wants to reach the local network, that is turned off and the status bar says so. Turn it on under **View → Machine** to allow it. Hemulator remembers that for this project file. The project file keeps what it asked for, also when you save it again without allowing it. The same holds for **Modem: reach local network**. Projects in **File → Recent** that had it on in an earlier version, before this permission existed, keep it on
+- The settings of the modem (**Modem: …**) do not apply to the card, also in a PC that has both
 - An old browser gets web pages as they are, so sites that demand modern encryption do not open in it. The modem's provider helps with that; the card is a plain network connection
 
 In the PC, the driver of the NE2000 compatible card needs the ports and the interrupt above. The rest comes from DHCP.
