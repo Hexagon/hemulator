@@ -2,6 +2,21 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.49](https://github.com/Hexagon/hemulator/releases/tag/v0.0.49) - 2026-12-28
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.49 -->
+
+### What's Changed
+#### Bug fixes
+* PC: show Windows XP the memory of the SVGA adapter by @Hexagon in https://github.com/Hexagon/hemulator/pull/1260
+* Sound Blaster 16: the driver of Windows 98 starts by @Hexagon in https://github.com/Hexagon/hemulator/pull/1262
+* PC, MSX: keep the local time in the clock by @Hexagon in https://github.com/Hexagon/hemulator/pull/1261
+* PC: Windows 98 restarts without a protection error in EBIOS by @Hexagon in https://github.com/Hexagon/hemulator/pull/1285
+#### Documentation
+* Site: download links for v0.0.48 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1257
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.48...v0.0.49
+
 ## [v0.0.48](https://github.com/Hexagon/hemulator/releases/tag/v0.0.48) - 2026-12-28
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.48 -->
