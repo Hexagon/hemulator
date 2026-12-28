@@ -223,11 +223,15 @@ impl PcSystem {
         cpu: CpuModel,
         memory_kb: u32,
         pci_irqs: u16,
+        video_adapter: VideoAdapterType,
     ) -> Vec<u8> {
         let mut bios = generate_minimal_bios(hardware);
         bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs);
         if hardware.modern_bios {
             bios_mouse::write(&mut bios);
+        }
+        // The newer machines have it with any adapter.
+        if hardware.modern_bios || video_adapter.has_rom() {
             // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
             let mut rom = bios_tables::video_rom();
             rom.resize(0x4_0000 - bios.len(), 0xFF);
@@ -235,6 +239,14 @@ impl PcSystem {
             return rom;
         }
         bios
+    }
+
+    /// The built-in BIOS of this machine as it is now
+    fn own_bios(&self) -> Vec<u8> {
+        let bus = self.cpu.bus();
+        let (cpu, memory_kb, video) =
+            (self.cpu_model(), self.memory_kb(), bus.video_adapter_type());
+        Self::built_in_bios(bus.hardware(), cpu, memory_kb, bus.pci_irqs(), video)
     }
 
     /// What the printer on LPT1 has printed since the last call. A document ends
@@ -265,7 +277,13 @@ impl PcSystem {
 
         // The BIOS of this motherboard
         let hardware = machine.hardware(cpu_model);
-        let bios = Self::built_in_bios(&hardware, cpu_model, memory_kb, pci::PCI_IRQS);
+        let bios = Self::built_in_bios(
+            &hardware,
+            cpu_model,
+            memory_kb,
+            pci::PCI_IRQS,
+            video_adapter,
+        );
         bus.load_bios(&bios);
 
         // Write BIOS POST screen to video RAM with actual CPU model and memory
@@ -597,9 +615,7 @@ impl PcSystem {
         self.cpu.bus_mut().set_network(settings);
         // Without a card the BIOS is the one that is there
         if self.custom_bios.is_none() && self.cpu.bus().pci_irqs() != pci::PCI_IRQS {
-            let bus = self.cpu.bus();
-            let (hardware, irqs) = (*bus.hardware(), bus.pci_irqs());
-            let bios = Self::built_in_bios(&hardware, self.cpu_model(), self.memory_kb(), irqs);
+            let bios = self.own_bios();
             self.cpu.bus_mut().load_bios(&bios);
         }
     }
@@ -1689,9 +1705,7 @@ impl System for PcSystem {
     fn unmount(&mut self, mount_point_id: &str) -> Result<(), Self::Error> {
         match mount_point_id {
             "BIOS" => {
-                let hardware = self.cpu.bus().hardware();
-                let irqs = self.cpu.bus().pci_irqs();
-                let bios = Self::built_in_bios(hardware, self.cpu_model(), self.memory_kb(), irqs);
+                let bios = self.own_bios();
                 self.cpu.bus_mut().load_built_in_bios(&bios);
                 self.custom_bios = None;
                 Ok(())

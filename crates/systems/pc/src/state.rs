@@ -234,6 +234,19 @@ impl PcSystem {
             .unwrap_or_else(|e| serde_json::json!({ "error": e.to_string() }))
     }
 
+    /// The BIOS that states of this machine can have from the time when only
+    /// the newest machines had the ROM of the video adapter. They go on with
+    /// INT 10h in the BIOS of the motherboard, which is still there.
+    fn older_bios(&self) -> Option<u64> {
+        let bus = self.cpu.bus();
+        let changed = !bus.hardware().modern_bios && self.custom_bios.is_none();
+        (changed && bus.has_video_rom()).then(|| {
+            let mut rom = bus.rom.clone();
+            rom[..crate::bios_tables::VIDEO_ROM_SIZE].fill(0xFF);
+            content_hash(&rom)
+        })
+    }
+
     /// The pieces of the hard disks to put back for the state with this
     /// header, or why it is not for the machine as it is now, with `media` in
     /// its drives
@@ -268,7 +281,7 @@ impl PcSystem {
             ));
         }
         let bus = self.cpu.bus();
-        if header.bios != content_hash(&bus.rom) {
+        if header.bios != content_hash(&bus.rom) && Some(header.bios) != self.older_bios() {
             return Err("it was saved with another BIOS".into());
         }
         if !self.can_save_state() {

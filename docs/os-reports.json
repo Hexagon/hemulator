@@ -403,9 +403,9 @@
         "reports": []
       },
       "Generic (no limits)": {
-        "status": "partly",
-        "version": "0.0.46",
-        "note": "Starts from the CD to a command prompt, with network card. The desktop needs a motherboard with PCI",
+        "status": "works",
+        "version": "0.0.50",
+        "note": "Starts from the CD to the desktop, with SVGA. The network card was tried in 0.0.46",
         "reports": []
       }
     }

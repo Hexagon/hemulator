@@ -188,6 +188,12 @@ impl emu_core::options::OptionValue for VideoAdapterType {
 }
 
 impl VideoAdapterType {
+    /// Whether the card brings its own BIOS in a ROM at C000h. For the adapters
+    /// before the EGA, the BIOS of the motherboard has what they need.
+    pub fn has_rom(self) -> bool {
+        !matches!(self, Self::Mda | Self::Hercules | Self::Cga)
+    }
+
     pub const ALL: [Self; 7] = [
         Self::Mda,
         Self::Hercules,
@@ -1648,17 +1654,19 @@ impl PcBus {
         self.rom[dst_offset..dst_offset + len].copy_from_slice(&data[src_start..]);
     }
 
+    /// Whether the video adapter has a ROM at C000h
+    pub(crate) fn has_video_rom(&self) -> bool {
+        self.rom.starts_with(&[0x55, 0xAA])
+    }
+
     /// Load a BIOS from a file. It gets the machine as it is when it is turned
     /// on, and finds the ROM of the video adapter.
     pub fn load_external_bios(&mut self, image: &[u8]) {
         self.load_bios(image);
         let bios = ExternalBios::new(image);
-        let has_rom = !matches!(
-            self.video_adapter_type,
-            VideoAdapterType::Mda | VideoAdapterType::Hercules | VideoAdapterType::Cga
-        );
+        let has_rom = self.video_adapter_type.has_rom();
         // An image can have a ROM for the video adapter in front.
-        let has_own = self.rom.starts_with(&[0x55, 0xAA]);
+        let has_own = self.has_video_rom();
         if !has_own {
             // A large image is only seen as a whole at the end of the address
             // space.

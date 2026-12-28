@@ -215,6 +215,36 @@ fn a_state_is_only_for_the_same_machine() {
 }
 
 /// The disk in the drive stays, and the machine is told that it is another one
+/// States from before the older machines had the ROM of the video adapter
+#[test]
+fn states_without_the_video_rom_go_on() {
+    let new = || full_pc(MachineType::Unrestricted, CpuModel::Intel80486);
+    let mut older = new();
+    let bus = older.cpu.bus_mut();
+    bus.rom[..crate::bios_tables::VIDEO_ROM_SIZE].fill(0xFF);
+    assert!(!bus.has_video_rom());
+    run(&mut older, 400);
+    let int_10h = |pc: &PcSystem| pc.cpu.bus().read(0x43);
+    assert_eq!(int_10h(&older), 0xF0);
+    let state = older.save_state();
+
+    let mut pc = new();
+    pc.load_state(&state).unwrap();
+    assert_eq!(int_10h(&pc), 0xF0);
+    for _ in 0..200 {
+        let picture = older.step_frame().unwrap();
+        assert!(picture.pixels == pc.step_frame().unwrap().pixels);
+    }
+    pc.reset();
+    run(&mut pc, 400);
+    assert_eq!(int_10h(&pc), 0xC0, "from the next start on");
+
+    // Not for another BIOS
+    let mut other = new();
+    other.mount("BIOS", &[0x90; 0x1_0000]).unwrap();
+    assert!(error(other.load_state(&state)).contains("another BIOS"));
+}
+
 #[test]
 fn another_floppy_disk_counts_as_changed() {
     let mut pc = full_pc(MachineType::Unrestricted, CpuModel::Intel80486);

@@ -33,7 +33,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ✅ |
 | **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? |
-| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | 🟡 |
+| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **OpenBSD 7.8** | – | – | – | ? | 🟡 | 🟡 | 🟡 | ? | 🟡 |
 | **KolibriOS** | – | – | ? | ? | ✅ | ✅ | ✅ | ? | ✅ |
 | **ReactOS 0.4.15** | – | – | – | – | – | 🟡 | 🟡 | ? | ❌ |
@@ -220,7 +220,7 @@ Any processor with any parts. Projects from before there was a choice of motherb
 | Windows 95 OSR2 | ✅ Works | 0.0.43 | Installs and runs, with sound, modem and 3D card |
 | Windows 98 SE | 🟡 Partly | 0.0.46 | The CD starts, and an installed system runs with its own disk driver. Setup has not been tested |
 | Small Linux 0.8.1 | ✅ Works | 0.0.39 | Starts from floppies to a shell |
-| Tiny Core Linux 15 | 🟡 Partly | 0.0.46 | Starts from the CD to a command prompt, with network card. The desktop needs a motherboard with PCI |
+| Tiny Core Linux 15 | ✅ Works | 0.0.50 | Starts from the CD to the desktop, with SVGA. The network card was tried in 0.0.46 |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
 | ReactOS 0.4.15 | ❌ Does not start | 0.0.46 | Needs disks with DMA. Use a motherboard with PCI |
