@@ -44,6 +44,8 @@ pub enum CpuModel {
     IntelPentiumMMX,
     /// Intel Pentium II (1997) - P6 family: conditional moves, SYSENTER, FXSAVE
     IntelPentiumII,
+    /// Intel Pentium III (1999) - Pentium II with SSE
+    IntelPentiumIII,
 }
 
 impl crate::options::OptionValue for CpuModel {
@@ -58,7 +60,7 @@ impl crate::options::OptionValue for CpuModel {
 
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
-    pub const ALL: [CpuModel; 14] = [
+    pub const ALL: [CpuModel; 15] = [
         CpuModel::Intel8086,
         CpuModel::Intel8088,
         CpuModel::Intel80186,
@@ -73,6 +75,7 @@ impl CpuModel {
         CpuModel::IntelPentium,
         CpuModel::IntelPentiumMMX,
         CpuModel::IntelPentiumII,
+        CpuModel::IntelPentiumIII,
     ];
 
     /// Stable identifier used in project files, e.g. "Intel80486SX"
@@ -92,6 +95,7 @@ impl CpuModel {
             CpuModel::IntelPentium => "IntelPentium",
             CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
             CpuModel::IntelPentiumII => "IntelPentiumII",
+            CpuModel::IntelPentiumIII => "IntelPentiumIII",
         }
     }
 
@@ -135,6 +139,7 @@ impl CpuModel {
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
+                | CpuModel::IntelPentiumIII
         )
     }
 
@@ -152,6 +157,7 @@ impl CpuModel {
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
+                | CpuModel::IntelPentiumIII
         )
     }
 
@@ -168,6 +174,7 @@ impl CpuModel {
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
+                | CpuModel::IntelPentiumIII
         )
     }
 
@@ -183,20 +190,25 @@ impl CpuModel {
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
+                | CpuModel::IntelPentiumIII
         )
     }
 
     /// Returns true if this CPU model supports Pentium+ instructions
     pub fn supports_pentium_instructions(&self) -> bool {
-        matches!(
-            self,
-            CpuModel::IntelPentium | CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII
-        )
+        matches!(self, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX)
+            || self.supports_p6_instructions()
     }
 
     /// Returns true if this CPU model has the instructions of the P6 family
     pub fn supports_p6_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentiumII)
+        matches!(self, CpuModel::IntelPentiumII | CpuModel::IntelPentiumIII)
+    }
+
+    /// Returns true if this CPU model has SSE and the other instructions of the
+    /// Pentium III
+    pub fn supports_sse_instructions(&self) -> bool {
+        matches!(self, CpuModel::IntelPentiumIII)
     }
 
     /// Bits 12-15 and 1 of the flags as they are after a reset. The 8086 to
@@ -218,7 +230,7 @@ impl CpuModel {
 
     /// Returns true if this CPU model supports MMX instructions
     pub fn supports_mmx_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII)
+        matches!(self, CpuModel::IntelPentiumMMX) || self.supports_p6_instructions()
     }
 
     /// Returns the name of the CPU model as a string
@@ -238,6 +250,7 @@ impl CpuModel {
             CpuModel::IntelPentium => "Intel Pentium",
             CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
             CpuModel::IntelPentiumII => "Intel Pentium II",
+            CpuModel::IntelPentiumIII => "Intel Pentium III",
         }
     }
 }
@@ -350,10 +363,12 @@ mod fast;
 mod fpu;
 mod mmx;
 mod op386;
+mod p3;
 mod p6;
 mod paging;
 mod pmode;
 mod segmentation;
+mod sse;
 mod string_ops;
 mod task;
 use division::DivisionStep;
@@ -477,6 +492,13 @@ pub struct Cpu8086<M: Memory8086> {
     /// Floating point unit; its registers are also the MMX registers
     fpu: crate::x87::X87,
 
+    /// The registers of SSE (Pentium III), four numbers each, and its control and
+    /// status register
+    #[serde(default)]
+    xmm: [sse::Xmm; 8],
+    #[serde(default = "sse::mxcsr_after_reset")]
+    mxcsr: u32,
+
     /// The FPU is on the chip, or a coprocessor is in its socket
     fpu_fitted: bool,
 
@@ -516,9 +538,14 @@ pub struct Cpu8086<M: Memory8086> {
     cr2: u32,
     cr3: u32,
 
-    /// CR4 (Pentium). TSD, PSE, PGE and PCE have an effect; the features of the
-    /// other bits are not reported by CPUID
+    /// CR4 (Pentium). VME, PVI, DE and MCE have no effect; CPUID does not report
+    /// the features of the first three
     cr4: u32,
+
+    /// The four entries of the page directory pointer table, which are read when
+    /// CR3 is written (CR4.PAE)
+    #[serde(default)]
+    pdpt: [u64; 4],
 
     /// Paging translation cache
     tlb: paging::Tlb,
@@ -635,6 +662,9 @@ impl<M: Memory8086> Cpu8086<M> {
             cr2: 0,
             cr3: 0,
             cr4: 0,
+            pdpt: [0; 4],
+            xmm: [[0; 4]; 8],
+            mxcsr: sse::MXCSR_RESET,
             tlb: paging::Tlb::default(),
             fast: fast::Fast::default(),
             fault_snapshot: [0; 8],
@@ -689,6 +719,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.cr2 = 0;
         self.cr3 = 0;
         self.cr4 = 0;
+        self.pdpt = [0; 4];
         self.flush_tlb();
         self.debug_regs = [0; 8];
         self.debug_trap = 0;
@@ -698,6 +729,8 @@ impl<M: Memory8086> Cpu8086<M> {
         self.msrs.clear();
         // Reset MMX registers
         self.fpu = crate::x87::X87::new();
+        self.xmm = [[0; 4]; 8];
+        self.mxcsr = sse::MXCSR_RESET;
     }
 
     /// Get reference to protected mode state (80286+ only)
@@ -4270,6 +4303,14 @@ impl<M: Memory8086> Cpu8086<M> {
                         let value = self.get_reg32(rm);
                         match reg {
                             0 => {
+                                // PG, CD or NW changes, and paging is on after it
+                                let changed = value ^ self.cr0_high;
+                                if changed & 0xE000_0000 != 0
+                                    && value & paging::CR0_PG != 0
+                                    && !self.load_page_directory_pointers(self.cr3, self.cr4)
+                                {
+                                    return 10;
+                                }
                                 let old_pe = self.in_protected_mode();
                                 let msw = self.protected_mode.get_msw();
                                 // ET (bit 4) is hardwired to 1 on a 386 with a 387
@@ -4285,22 +4326,28 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             2 => self.cr2 = value,
                             3 => {
+                                if self.paging()
+                                    && !self.load_page_directory_pointers(value, self.cr4)
+                                {
+                                    return 10;
+                                }
                                 self.cr3 = value;
                                 self.flush_local_tlb();
                             }
                             4 if self.model.supports_pentium_instructions() => {
-                                let bits = if self.model.supports_p6_instructions() {
-                                    p6::CR4_P6
-                                } else {
-                                    CR4_PENTIUM
-                                };
-                                if value & !bits != 0 {
+                                if value & !self.cr4_bits() != 0 {
                                     self.raise_gp(0);
                                     return 10;
                                 }
-                                let changed = self.cr4 ^ value;
+                                let changed = (self.cr4 ^ value) & paging::CR4_PAGING != 0;
+                                if changed
+                                    && self.paging()
+                                    && !self.load_page_directory_pointers(self.cr3, value)
+                                {
+                                    return 10;
+                                }
                                 self.cr4 = value;
-                                if changed & (paging::CR4_PSE | paging::CR4_PGE) != 0 {
+                                if changed {
                                     self.flush_tlb();
                                 }
                             }
@@ -4352,8 +4399,10 @@ impl<M: Memory8086> Cpu8086<M> {
                         let value = (self.ax as u64) | ((self.dx as u64) << 32);
                         if msr_index == MSR_TIME_STAMP {
                             self.tsc = value;
-                        } else {
+                        } else if self.may_write_msr(msr_index, value) {
                             self.msrs.insert(msr_index, value);
+                        } else {
+                            self.raise_gp(0);
                         }
                         self.cycles += 30;
                         30
@@ -4387,7 +4436,7 @@ impl<M: Memory8086> Cpu8086<M> {
                         let value = if msr_index == MSR_TIME_STAMP {
                             self.tsc
                         } else {
-                            self.msrs.get(&msr_index).copied().unwrap_or(0)
+                            self.msr(msr_index)
                         };
                         // Split 64-bit value into EDX:EAX (high:low)
                         self.ax = (value & 0xFFFFFFFF) as u32;
@@ -4426,7 +4475,10 @@ impl<M: Memory8086> Cpu8086<M> {
                                              // FPU, TSC, MSR, CMPXCHG8B and MMX
                                 self.dx = 0x0000_0131 | (mmx as u32) << 23;
                                 self.cx = 0; // Extended features
-                                if p6 {
+                                if self.model.supports_sse_instructions() {
+                                    let features = p6::FEATURES | p3::FEATURE_SSE;
+                                    (self.ax, self.dx) = (p3::SIGNATURE, features);
+                                } else if p6 {
                                     (self.ax, self.dx) = (p6::SIGNATURE, p6::FEATURES);
                                 }
                             }
@@ -7949,6 +8001,7 @@ mod tests {
     mod tests_jumps;
     mod tests_misc;
     mod tests_models; // differences between the models, debug exceptions
+    mod tests_p3; // Pentium III
     mod tests_p6; // Pentium II
     mod tests_pr192_fixes;
     mod tests_protected; // 286/386 protected mode // Tests for PR #192 bug fixes

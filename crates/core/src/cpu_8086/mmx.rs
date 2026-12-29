@@ -124,6 +124,21 @@ pub(super) fn operate(op: u8, a: u64, b: u64) -> u64 {
         0xFC => map_bytes(a, b, u8::wrapping_add),
         0xFD => map_words(a, b, u16::wrapping_add),
         0xFE => map_dwords(a, b, u32::wrapping_add),
+        // Those of the Pentium III: PMINUB, PMAXUB, PMINSW, PMAXSW
+        0xDA => map_bytes(a, b, u8::min),
+        0xDE => map_bytes(a, b, u8::max),
+        0xEA => map_words(a, b, |a, b| (a as i16).min(b as i16) as u16),
+        0xEE => map_words(a, b, |a, b| (a as i16).max(b as i16) as u16),
+        // PAVGB, PAVGW
+        0xE0 => map_bytes(a, b, |a, b| (a as u16 + b as u16).div_ceil(2) as u8),
+        0xE3 => map_words(a, b, |a, b| (a as u32 + b as u32).div_ceil(2) as u16),
+        // PMULHUW
+        0xE4 => map_words(a, b, |a, b| ((a as u32 * b as u32) >> 16) as u16),
+        // PSADBW
+        0xF6 => {
+            let (a, b) = (bytes(a), bytes(b));
+            (0..8).map(|i| a[i].abs_diff(b[i]) as u64).sum()
+        }
         // PAND, PANDN, POR, PXOR
         0xDB => a & b,
         0xDF => !a & b,
@@ -131,6 +146,22 @@ pub(super) fn operate(op: u8, a: u64, b: u64) -> u64 {
         0xEF => a ^ b,
         _ => unreachable!("not an MMX operation"),
     }
+}
+
+/// Whether [`operate`] has the instruction only from the Pentium III on
+pub(super) fn is_new_operation(op: u8) -> bool {
+    matches!(op, 0xDA | 0xDE | 0xE0 | 0xE3 | 0xE4 | 0xEA | 0xEE | 0xF6)
+}
+
+/// PSHUFW: two bits of `order` for each word
+pub(super) fn shuffle_words(v: u64, order: u8) -> u64 {
+    let v = words(v);
+    from_words(std::array::from_fn(|i| v[(order >> (2 * i) & 3) as usize]))
+}
+
+/// PMOVMSKB: the highest bit of every byte
+pub(super) fn signs(v: u64) -> u32 {
+    (0..8).fold(0, |mask, i| mask | ((v >> (8 * i + 7) & 1) as u32) << i)
 }
 
 fn interleave_bytes(a: u32, b: u32) -> u64 {

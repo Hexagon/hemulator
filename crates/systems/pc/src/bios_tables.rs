@@ -187,6 +187,7 @@ fn smbios_tables(cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
     let pentium = cpu.supports_pentium_instructions();
     let p6 = cpu.supports_p6_instructions();
     let family = match pentium {
+        _ if cpu.supports_sse_instructions() => 0x11,
         _ if p6 => 0x0D,
         true => 0x0B,
         false => 0x06,

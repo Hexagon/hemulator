@@ -14,6 +14,7 @@
 //! - `decode.rs`: machine code to operations, clock cycles
 //! - `ops.rs`: the operations
 //! - `float.rs`: floating point and MMX
+//! - `sse.rs`: SSE
 //! - `segments.rs`: segment registers and far transfers
 //! - `jit.rs`: native code for blocks that run often (feature `x86-jit`)
 //!
@@ -48,6 +49,7 @@ mod float;
 mod jit;
 mod ops;
 mod segments;
+mod sse;
 
 use super::*;
 use crate::code_watch::{CodeWatch, PAGE_SIZE};
@@ -392,6 +394,8 @@ pub(super) struct Fast<M: Memory8086> {
     mode: u64,
     /// Floating point and MMX instructions can be executed
     fpu: bool,
+    /// Those on XMM registers can
+    sse: bool,
     /// Which link of the block to follow after `JUMP`; 2 for none
     link: usize,
     /// Cycles of this run before the block that is executed
@@ -512,6 +516,7 @@ impl<M: Memory8086> Default for Fast<M> {
             user: 0,
             mode: 0,
             fpu: false,
+            sse: false,
             link: 2,
             run_cycles: 0,
             extra_cycles: 0,
@@ -873,6 +878,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
         self.fast.stack_mask = self.sp_mask();
         self.fast.fpu = self.fpu_available();
+        self.fast.sse = self.sse_available();
         self.fast.user = if self.cpl() == 3 { TLB_SIZE } else { 0 };
         self.fast.mode = if self.code32() { MODE_CODE32 } else { 0 }
             | if self.stack32() { MODE_STACK32 } else { 0 };

@@ -29,7 +29,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     #[inline]
-    fn addr32(&self) -> bool {
+    pub(super) fn addr32(&self) -> bool {
         self.address_size_override
     }
 
@@ -198,7 +198,8 @@ impl<M: Memory8086> Cpu8086<M> {
             return self
                 .exec_386_0f()
                 .or_else(|| self.exec_486_0f())
-                .or_else(|| self.exec_p6_0f());
+                .or_else(|| self.exec_p6_0f())
+                .or_else(|| self.exec_p3_0f());
         }
         if opcode == 0x8C {
             // MOV r/m, Sreg including FS/GS; a 32-bit register destination
