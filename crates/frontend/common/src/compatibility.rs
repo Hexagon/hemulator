@@ -204,6 +204,10 @@ fn make_samples() {
         ("files/sub/a.txt", b"text".into()),
         ("game.nes", nes),
         ("game.sav", pattern(0x2000)),
+        (
+            "game.chd",
+            include_bytes!("../../../../test_roms/chd/saturn.chd").into(),
+        ),
     ];
     for (file, data) in files {
         fs::write(dir.join(file), data).unwrap();
@@ -224,7 +228,12 @@ fn make_samples() {
         ],
     ];
     let nes: [&[(&str, &str)]; 2] = [&[("Cartridge", "game.nes"), ("SaveRam", "game.sav")], &[]];
-    for (system, [mounts, options]) in [(SystemType::PC, pc), (SystemType::NES, nes)] {
+    let saturn: [&[(&str, &str)]; 2] = [&[("disc", "game.chd")], &[]];
+    for (system, [mounts, options]) in [
+        (SystemType::PC, pc),
+        (SystemType::NES, nes),
+        (SystemType::Saturn, saturn),
+    ] {
         let mut sys = create_system(system, &Settings::default());
         let mut state = RuntimeState::new();
         for (id, value) in options {

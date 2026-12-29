@@ -270,6 +270,14 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 
 --------------------------------------------------------------------------------
+chd
+
+Reads discs in CHD files
+https://github.com/SnowflakePowered/chd-rs
+
+Copyright (c) Ronny Chan. BSD 3-Clause License, further down
+
+--------------------------------------------------------------------------------
 Fonts of the user interface
 
 They come with egui, https://github.com/emilk/egui

@@ -15,6 +15,7 @@ use crate::rom_detect::{
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
 use crate::{c64, create_system, media, project, EmulatorSystem, RuntimeState};
+use emu_core::optical::{chd, Disc};
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -117,17 +118,38 @@ pub fn system_of(
     current: Option<SystemType>,
 ) -> Result<SystemType, UnsupportedRomError> {
     let extension = path.extension().and_then(|e| e.to_str());
+    if chd::is_chd(data) {
+        let disc = archive::peek_disc(path, data).map_err(|e| UnsupportedRomError {
+            reason: e.to_string(),
+        })?;
+        return Ok(system_of_disc(&disc).unwrap_or_else(|| any_system_of_disc(&disc, current)));
+    }
     if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
-        if let Some(system) = system_of_cue(data, path) {
+        let disc = archive::peek_disc(path, data).ok();
+        if let Some(system) = disc.as_ref().and_then(system_of_disc) {
             return Ok(system);
         }
     }
     detect_rom_type_with_extension(data, extension, current)
 }
 
-/// The system that the disc of a CUE sheet is for, if its sectors tell
-fn system_of_cue(data: &[u8], path: &Path) -> Option<SystemType> {
-    let disc = archive::peek_disc(path, data).ok()?;
+/// A system for a disc that does not tell which one it is for
+fn any_system_of_disc(disc: &Disc, current: Option<SystemType>) -> SystemType {
+    use SystemType::{PcEngine, Saturn, PC, PS1};
+    let volume = disc.read_data(16).unwrap_or_default();
+    let is_volume = volume.get(1..6) == Some(b"CD001");
+    if is_volume && volume[8..].starts_with(b"PLAYSTATION") {
+        return PS1;
+    }
+    match current {
+        Some(current @ (PcEngine | Saturn | PC | PS1)) => current,
+        _ if is_volume => PC,
+        _ => PS1,
+    }
+}
+
+/// The system that a disc is for, if the start of its tracks tells
+fn system_of_disc(disc: &Disc) -> Option<SystemType> {
     if disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)) {
         return Some(SystemType::Saturn);
     }
@@ -237,17 +259,21 @@ fn load_pc(
     settings: &Settings,
 ) -> Result<Loaded, String> {
     let mut sys = create_system(SystemType::PC, settings);
-    let (point, message) = match request.system {
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let extension = match chd::is_chd(data) {
+        true => "chd".into(),
+        false => extension.to_lowercase(),
+    };
+    let (point, message) = match pc_disk_mount_target(&extension, data.len()) {
+        disc @ ("CDROM", _) => disc,
         // A disk of any kind, next to the one to start from
-        Some(_) => ("FloppyB", "PC floppy B: loaded"),
-        None => {
-            let extension = path.extension().unwrap_or_default().to_string_lossy();
-            pc_disk_mount_target(&extension.to_lowercase(), data.len())
-        }
+        _ if request.system.is_some() => ("FloppyB", "PC floppy B: loaded"),
+        target => target,
     };
     let mut mounts = Vec::new();
     if !point.is_empty() {
-        sys.mount(point, data).map_err(|e| e.to_string())?;
+        sys.mount_file(point, data, path)
+            .map_err(|e| e.to_string())?;
         mounts.push((point.to_string(), text(path)));
     }
     sys.update_post_screen();
@@ -856,6 +882,62 @@ mod tests {
         )
         .unwrap();
         assert_eq!(file_of(&open(request(&path)).unwrap(), "bios"), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn discs_in_chd_files() {
+        let dir = test_dir("loader-chd");
+        let files: [(SystemType, &str, &[u8]); 4] = [
+            (
+                SystemType::Saturn,
+                "disc",
+                include_bytes!("../../../../test_roms/chd/saturn.chd"),
+            ),
+            (
+                SystemType::PS1,
+                "disc",
+                include_bytes!("../../../../test_roms/chd/ps1.chd"),
+            ),
+            (
+                SystemType::PcEngine,
+                "disc",
+                include_bytes!("../../../../test_roms/chd/pcengine.chd"),
+            ),
+            (
+                SystemType::PC,
+                "CDROM",
+                include_bytes!("../../../../test_roms/chd/pc.chd"),
+            ),
+        ];
+        for (system, point, data) in files {
+            let path = dir.join(format!("{}.chd", system.id()));
+            fs::write(&path, data).unwrap();
+            let zip = path.with_extension("zip");
+            archive::write_zip(&zip, &[("Game.chd", data)]);
+            for path in [&path, &zip] {
+                for chosen in [None, Some(system)] {
+                    let loaded = open(Request {
+                        system: chosen,
+                        ..request(path)
+                    });
+                    let loaded = loaded.unwrap();
+                    assert_eq!(loaded.sys.system_type(), system);
+                    assert!(loaded.sys.is_mounted(point), "{}", system.id());
+                    assert!(file_of(&loaded, point).is_some());
+                }
+            }
+            // The library reads only the start of a large file.
+            assert_eq!(system_of(&data[..200], &path, None).unwrap(), system);
+        }
+        let path = dir.join("disk.chd");
+        fs::write(
+            &path,
+            include_bytes!("../../../../test_roms/chd/hard_disk.chd"),
+        )
+        .unwrap();
+        let error = open(request(&path)).err().unwrap();
+        assert!(error.contains("hard disk"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 

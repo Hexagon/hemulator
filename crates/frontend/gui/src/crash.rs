@@ -20,6 +20,10 @@ static HAS_WINDOW: AtomicBool = AtomicBool::new(false);
 pub fn install() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        // Only a damaged file, which the user is told about
+        if emu_core::optical::chd::is_reading() {
+            return;
+        }
         default(info);
         let log = write_log(storage::data_dir(), &report(info));
         // The window tells it, and goes on with the other machines.

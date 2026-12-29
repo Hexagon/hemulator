@@ -19,15 +19,15 @@ nav_order: 1
    - `.z64`/`.n64`/`.v64` for N64
    - `.sms` for Sega Master System and `.gg` for Game Gear
    - `.md`/`.gen`/`.smd` for Mega Drive
-   - `.pce` for PC Engine / TurboGrafx-16 and `.sgx` for SuperGrafx. `.cue` for CD-ROM² games, with a [system card](systems/pc-engine.md#bios)
+   - `.pce` for PC Engine / TurboGrafx-16 and `.sgx` for SuperGrafx. `.cue`/`.chd` for CD-ROM² games, with a [system card](systems/pc-engine.md#bios)
    - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.crt` for C64 (needs the C64 ROMs)
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
    - `.xex`, `.atr`, `.cas` and `.car` for Atari 400/800, XL and XE
    - `.a78` for Atari 7800
    - `.gb`/`.gbc` for Game Boy, `.gba` for Game Boy Advance and `.nds` for Nintendo DS
-   - `.cue`/`.iso` for PlayStation (needs a BIOS)
-   - `.cue`/`.iso` for Saturn
+   - `.cue`/`.chd`/`.iso` for PlayStation (needs a BIOS)
+   - `.cue`/`.chd`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
    - `.col` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
@@ -44,6 +44,8 @@ You can also drop a game or a project file on the window, or give the path of a 
 ### Games in Zip Archives
 
 A game in a `.zip` file does not have to be unpacked. Open the archive as you would open the game, or choose it for a mount point. If it has several games or disks, Hemulator asks which one to use. This also works for discs with a `.cue` file and its `.bin` files.
+
+A `.chd` file is a whole disc, compressed, and does not have to be unpacked either. The PlayStation, Saturn, PC Engine and PC read those made from CDs, but not those of hard disks, GD-ROMs or DVDs. Save files and save states belong to the file that was opened: if you make a `.chd` of a game that you have played from a `.cue` file, it starts without them.
 
 - To start one of several games from the command line, give its name after the archive: `./hemu "games.zip/disk 2.d64"`. Without a name, the first is used
 - The archive is never changed. When a game saves to a disk in it, the changed disk is kept in `saves/zip/` in the [data folder](configuration.md#settings-file-config-json) and used from then on. Delete that copy to get the original disk back

@@ -1,0 +1,7 @@
+file game.chd 0efeee59a0076d23604ce22ad6db8cc5f24ca7c1df644b025e2e6cdf86c1204a
+filter Commodore1702
+host key RightCtrl
+key a Q
+mount disc game.chd
+option cartridge Ram4M
+system saturn

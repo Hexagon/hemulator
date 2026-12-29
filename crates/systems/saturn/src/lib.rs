@@ -147,8 +147,8 @@ impl SaturnSystem {
         self.hw.smpc.pads.get_mut(port)?.as_mut()
     }
 
-    /// Open a disc image (.cue with its files, .bin, .img or .iso) and put it in
-    /// the drive.
+    /// Open a disc image (.cue with its files, .chd, .bin, .img or .iso) and
+    /// put it in the drive.
     pub fn insert_disc_path(&mut self, path: &Path) -> Result<(), SaturnError> {
         let disc = Disc::open(path).map_err(|error| SaturnError::InvalidDisc(error.to_string()))?;
         self.insert_disc(disc);
@@ -459,7 +459,7 @@ impl System for SaturnSystem {
             mount(
                 DISC,
                 "Disc Image",
-                &["cue", "bin", "img", "iso"],
+                &["cue", "chd", "bin", "img", "iso"],
                 true,
                 Disc,
             ),

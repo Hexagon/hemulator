@@ -2259,6 +2259,7 @@ fn main() {
                         .add_filter("NES ROMs", &["nes", "unf", "unif"])
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
+                        .add_filter("Nintendo DS ROMs", &["nds"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
                         .add_filter("Atari 5200 ROMs", &["a52", "car", "bin", "rom"])
                         .add_filter(
@@ -2272,8 +2273,13 @@ fn main() {
                         .add_filter("Mega Drive ROMs", &["md", "gen", "smd", "bin"])
                         .add_filter(
                             "PC Engine HuCards and discs",
-                            &["pce", "sgx", "cue", "iso", "bin"],
+                            &["pce", "sgx", "cue", "chd", "iso", "bin"],
                         )
+                        .add_filter(
+                            "PlayStation discs and programs",
+                            &["cue", "chd", "iso", "bin", "img", "exe", "psexe"],
+                        )
+                        .add_filter("Saturn discs", &["cue", "chd", "iso", "bin", "img"])
                         .add_filter(
                             "C64 programs, disks, tapes and cartridges",
                             &["prg", "p00", "t64", "d64", "g64", "tap", "crt"],
@@ -2291,6 +2297,10 @@ fn main() {
                         .add_filter("CHIP-8 Programs", &["ch8", "c8"])
                         .add_filter("Game & Watch ROMs", &["zip", "gw", "mgw"])
                         .add_filter("PC Executables", &["com", "exe", "bin"])
+                        .add_filter(
+                            "PC disks and discs",
+                            &["img", "ima", "vhd", "iso", "cue", "chd"],
+                        )
                         .add_filter("All Files", &["*"])
                         .pick_file();
                     match file {
