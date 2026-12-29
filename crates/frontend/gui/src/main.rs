@@ -10,6 +10,7 @@ pub mod snapshot;
 mod system_adapter;
 pub mod window_backend;
 
+use egui_ui::input_panel::InputView;
 use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
@@ -726,11 +727,18 @@ impl FileJob {
         settings: &Settings,
     ) -> (FileJobResult, bool) {
         let mut closed = false;
+        // The user cannot change it now.
+        let mut input = InputView {
+            cfg: &mut settings.input.clone(),
+            system: None,
+            pads: &[],
+            changed: false,
+        };
         while !self.work.is_finished() {
             closed |= !backend.handle_events();
             backend.begin_frame();
             let ctx = backend.egui_ctx();
-            egui_app.ui(ctx, settings.scaling_mode);
+            egui_app.ui(ctx, settings.scaling_mode, &mut input);
             egui::Modal::new(egui::Id::unique("file_job")).show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -869,7 +877,7 @@ fn show_machine(egui_app: &mut EguiApp, session: &Session) {
     egui_app.tab_manager.clear_debug_state();
     egui_app.property_pane.reset_choices();
     egui_app.property_pane.system_name = name.to_string();
-    // At once, so that the start page knows if a cartridge is needed
+    // At once, so that the tab knows if a cartridge is needed
     egui_app.set_system_loaded(session.loaded, name);
     update_tab_mount_info(egui_app, session);
 }
@@ -1684,7 +1692,7 @@ fn main() {
     }
     egui_app.property_pane.gpu_name = gpu_name;
     egui_app.show_panels(settings.panels);
-    egui_app.show_side_panel(settings.side_panel_at_start());
+    egui_app.choose_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.reopen_machines = settings.reopen_machines;
     egui_app.menu_bar.inspector_beside = settings.inspector_beside;
@@ -1846,7 +1854,6 @@ fn main() {
                 egui_app.status_bar.set_message(String::new());
             }
             egui_app.bring_inspector();
-            egui_app.input_dialog.open = false;
             egui_app.archive_dialog.close();
             egui_app.package_dialog.close();
             egui_backend.set_mouse_captured(false);
@@ -2140,36 +2147,40 @@ fn main() {
         egui_app.set_square_pixels(settings.square_pixels);
         // Without menus there is only the picture, unless there is none or it has
         // stopped for something that the user must see
+        let is_fullscreen = egui_backend.is_fullscreen();
+        egui_app.panel_called &= is_fullscreen;
         egui_app.picture_only = (cli_args.no_gui
-            || egui_backend.is_fullscreen() && !settings.fullscreen_with_gui)
+            || is_fullscreen && !settings.fullscreen_with_gui && !egui_app.panel_called)
             && session.loaded
             && session.sys.has_required_mounts()
             && !session.runtime.stopped;
-        egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode);
-        add_tab |= egui_app.take_add_tab();
-
-        // Input configuration dialog (edits the active input config)
-        if egui_app.input_dialog.open {
-            let system_id = session.sys.system_name().to_string();
-            let system_id = (system_id != "pc").then_some(system_id.as_str());
-            let pads = egui_backend.gamepads();
-            let global = session.runtime.input_override.is_none();
-            let cfg = match session.runtime.input_override.as_mut() {
-                Some(c) => c,
+        // The panel for the input edits the configuration that is in use.
+        let system_id = session.sys.system_name();
+        let is_configured = egui_app.side_panel() == SidePanel::Input;
+        let global = session.runtime.input_override.is_none();
+        let mut input = InputView {
+            system: (session.loaded && system_id != "pc").then_some(system_id),
+            pads: &match is_configured {
+                true => egui_backend.gamepads(),
+                false => Vec::new(),
+            },
+            cfg: match session.runtime.input_override.as_mut() {
+                Some(cfg) => cfg,
                 None => &mut settings.input,
-            };
-            let mut changed = egui_app
-                .input_dialog
-                .poll_capture(&egui_backend, cfg, system_id);
-            changed |= egui_app
-                .input_dialog
-                .show(egui_backend.egui_ctx(), cfg, system_id, &pads);
-            if changed && global {
-                if let Err(e) = settings.save() {
-                    eprintln!("Failed to save input config: {}", e);
-                }
+            },
+            changed: false,
+        };
+        if is_configured {
+            let panel = &mut egui_app.input_panel;
+            input.changed = panel.poll_capture(&egui_backend, input.cfg, input.system);
+        }
+        egui_app.ui(egui_backend.egui_ctx(), settings.scaling_mode, &mut input);
+        if input.changed && global {
+            if let Err(e) = settings.save() {
+                eprintln!("Failed to save input config: {}", e);
             }
         }
+        add_tab |= egui_app.take_add_tab();
 
         // Keyboard shortcuts do the same as the menus. While a text is edited or a
         // binding is captured the keys belong to the GUI.
@@ -2184,7 +2195,7 @@ fn main() {
         );
         if let Some((key, command)) = shortcut {
             if !egui_backend.egui_ctx().egui_wants_keyboard_input()
-                && !egui_app.input_dialog.is_capturing()
+                && !egui_app.input_panel.is_capturing()
             {
                 egui_backend.consume_key(key);
                 egui_app.menu_bar.run(command);
@@ -2194,7 +2205,7 @@ fn main() {
         // Tab makes the system run faster while it is held, unless a game uses the key
         let free = session.loaded
             && !egui_backend.egui_ctx().egui_wants_keyboard_input()
-            && !egui_app.input_dialog.is_capturing()
+            && !egui_app.input_panel.is_capturing()
             && (needs_host_key || {
                 let input = session.runtime.input(&settings);
                 !input.uses_key(Some(session.sys.system_name()), shortcuts::FAST_FORWARD)
@@ -2313,9 +2324,8 @@ fn main() {
                 Command::NewMachine => egui_app.new_machine_dialog.open(),
                 Command::NewPc => egui_app.new_pc_dialog.open(),
                 Command::Library => {
-                    let screen = egui_app.machine().screen.clone();
-                    machines::save_picture(&mut egui_app, session, &screen);
-                    egui_app.tab_manager.show_tab(Tab::Library);
+                    egui_app.close_panel_beside();
+                    add_tab = true;
                 }
                 Command::AddLibraryFolder | Command::RemoveLibraryFolder(_) => {
                     let folders = &mut settings.library_folders;
@@ -2329,7 +2339,7 @@ fn main() {
                         if !folders.contains(&folder) {
                             folders.push(folder);
                         }
-                        egui_app.tab_manager.show_tab(Tab::Library);
+                        add_tab = true;
                     }
                     egui_app.library_tab.set_folders(folders);
                     if let Err(e) = settings.save() {
@@ -2494,30 +2504,36 @@ fn main() {
                     let message = format!("The next start {does} the machines again");
                     egui_app.status_bar.set_message(message);
                 }
-                Command::Settings => egui_app.tab_manager.show_tab(Tab::Settings),
+                Command::Settings => {
+                    egui_app.close_panel_beside();
+                    egui_app.tab_manager.show_tab(Tab::Settings);
+                }
                 Command::CommandPalette => egui_app.command_palette.toggle(),
-                Command::ShowPanels(_) | Command::ShowSidePanel(_) | Command::ToggleSidePanel => {
-                    let side_panel = match action {
+                Command::ShowPanels(_)
+                | Command::ShowSidePanel(_)
+                | Command::ToggleSidePanel
+                | Command::KeepSidePanel(_)
+                | Command::ConfigureInput => {
+                    match action {
                         Command::ShowPanels(panels) => {
                             egui_app.show_panels(panels);
                             settings.panels = panels;
-                            SidePanel::Machine
+                            egui_app.show_side_panel(SidePanel::Machine);
                         }
-                        Command::ShowSidePanel(panel) => panel,
-                        _ if egui_app.side_panel() == SidePanel::Hidden => SidePanel::Machine,
-                        _ => SidePanel::Hidden,
-                    };
-                    egui_app.show_side_panel(side_panel);
-                    settings.side_panel = side_panel;
+                        Command::ShowSidePanel(panel) => egui_app.show_side_panel(panel),
+                        Command::KeepSidePanel(true) => {
+                            egui_app.choose_side_panel(SidePanel::Machine);
+                        }
+                        Command::KeepSidePanel(false) => {
+                            egui_app.choose_side_panel(SidePanel::Hidden);
+                        }
+                        Command::ConfigureInput => egui_app.show_side_panel(SidePanel::Input),
+                        _ => egui_app.toggle_side_panel(),
+                    }
+                    settings.side_panel = egui_app.chosen_side_panel();
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save settings: {e}");
                     }
-                }
-                Command::ConfigureInput => {
-                    let id = session.sys.system_name().to_string();
-                    egui_app
-                        .input_dialog
-                        .open((id != "pc").then_some(id.as_str()));
                 }
                 Command::Screenshot => {
                     // Take screenshot of current frame
@@ -2940,12 +2956,7 @@ fn main() {
                         s.press_freeze();
                     }
                 }
-                PropertyAction::ConfigureInput => {
-                    let id = session.sys.system_name().to_string();
-                    egui_app
-                        .input_dialog
-                        .open((id != "pc").then_some(id.as_str()));
-                }
+                PropertyAction::ConfigureInput => egui_app.show_side_panel(SidePanel::Input),
                 PropertyAction::SetInputSource(source) => {
                     use egui_ui::InputConfigSource;
                     match source {
@@ -3221,7 +3232,7 @@ fn main() {
             && escape_is_free
             && egui_backend.is_key_pressed(Key::Escape, false)
             && !egui_backend.egui_ctx().egui_wants_keyboard_input()
-            && !egui_app.input_dialog.is_capturing()
+            && !egui_app.input_panel.is_capturing()
             && !egui::Popup::is_any_open(egui_backend.egui_ctx())
         {
             egui_backend.consume_key(Key::Escape);
@@ -3291,7 +3302,7 @@ fn main() {
             if let EmulatorSystem::C64(c64_sys) = &mut session.sys {
                 let input_cfg = session.runtime.input(&settings);
                 let keys = egui_backend.get_sdl2_key_events().to_vec();
-                let typing = !egui_wants_input && !egui_app.input_dialog.is_capturing();
+                let typing = !egui_wants_input && !egui_app.input_panel.is_capturing();
                 let config = session.runtime.c64_input;
                 apply_c64_input(c64_sys, &egui_backend, input_cfg, config, &keys, typing);
                 if egui_backend.take_keyboard_focus_lost() {
@@ -3301,7 +3312,7 @@ fn main() {
                 // Always update, even if egui has focus
                 let input_cfg = session.runtime.input(&settings);
                 // While a binding is captured the press must not reach the game
-                if !egui_app.input_dialog.is_capturing() {
+                if !egui_app.input_panel.is_capturing() {
                     apply_controller_input(&mut session.sys, &mut egui_backend, input_cfg);
                 }
             }

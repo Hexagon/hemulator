@@ -12,9 +12,9 @@ nav_order: 3
 
 ![A Super Nintendo game and a PC with FreeDOS beside each other in Hemulator](/img/window-tabs.png)
 
-- **Icons at the left edge**: open the [library](#library), the side panel with the machine or its save states, the Inspector, the input configuration and the settings. Click the icon of an open panel to close it
-- **Side panel**: the media and the hardware of the machine, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width
-- **Tabs**: one for each [machine](#several-machines), and one for the settings when they are open. Drag a tab to put it beside another one
+- **Icons at the left edge**: the [library](#library) and the settings at the ends get the whole window. The others choose what the side panel shows: the machine, its save states, the debugger or the input configuration. The icon with the line is that of what you see. Click the icon of an open panel to close it
+- **Side panel**: for the machine, it has the media and the hardware, its controllers, and measurements such as the frame rate. Click a heading to open or close that part. Drag the edge to change the width. The panel comes back when you go from the library to a machine
+- **Tabs**: one for each [machine](#several-machines), and one for the settings when they are open. A tab without a machine shows the library. Drag a tab to put it beside another one
 - **Search** in the menu bar (Ctrl+Shift+P): finds commands, systems, filters and recent games
 - **Settings** (Ctrl+,): display, sound, input and window, with a search. **Size** makes the texts and controls of the window bigger or smaller
 - **Keyboard**: F6 (with the [host key](controls.md) on computers) gives the keys to the window. Tab goes on, Enter chooses, and Esc gives the keys back to the machine
@@ -23,7 +23,7 @@ In fullscreen without menus only the picture is shown.
 
 ### Library
 
-**File → Library** (Ctrl+L) shows the games and projects that you used last, and those in the folders that you add to it. Click one to open it.
+The library is what you see when Hemulator starts, unless the machines from the last time are opened, and in each new tab. **File → Library** (Ctrl+L) goes to it. It shows the games and projects that you used last, and those in the folders that you add to it. Click one to open it. The buttons at the top open other games and projects, and new machines.
 
 ![The library with free homebrew games](/img/window-library.png)
 
@@ -37,7 +37,7 @@ In fullscreen without menus only the picture is shown.
 
 ### Several Machines
 
-Each game, project or system that you open gets a tab of its own. An empty tab is used first. **+** or Ctrl+T opens an empty one.
+Each game, project or system that you open gets a tab of its own. An empty tab is used first. **+** or Ctrl+T opens an empty one, with the library.
 
 - **The machine whose tab you clicked last** gets the keyboard, the mouse and the gamepads, and it is the one you hear. The side panel, the menus and the status bar are about it
 - **Side by side**: drag a tab to an edge of the picture. All machines that you can see run
@@ -47,7 +47,7 @@ Each game, project or system that you open gets a tab of its own. An empty tab i
 
 ## Inspector Panel
 
-The Inspector is a panel with debugging tools for the active machine. Show or hide it with Ctrl+J, the icon at the left edge or **View → Inspector**. It is below the picture; **View → Inspector Beside the Picture** moves it to the right of it, where it gets more height.
+The Inspector is a panel with debugging tools for the active machine. Show or hide it with Ctrl+J or **View → Inspector**. The icon of the debugger at the left edge brings it together with a panel that pauses the machine, goes on picture by picture and chooses a view. It is below the picture; **View → Inspector Beside the Picture** moves it to the right of it, where it gets more height.
 
 ![The Inspector beside the picture, with registers and disassembly](/img/window-inspector.png)
 

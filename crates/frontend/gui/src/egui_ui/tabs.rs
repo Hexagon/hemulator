@@ -18,7 +18,9 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
+    /// A machine, or the library if there is none in it yet
     Machine(MachineId),
+    /// The library in the saved tabs of version 0.0.50 and older. It is not opened any more.
     Library,
     Settings,
     About,
@@ -553,10 +555,8 @@ pub struct TabManager {
     pub system_loaded: bool,
     pub system_name: String,
     pub pending_action: Option<TabAction>,
-    /// Something picked on the start page that the menus do too
+    /// Something picked in the library or the settings that the menus do too
     pub pending_menu_action: Option<Command>,
-    /// Shown on the start page
-    pub recent_files: Vec<String>,
     pub pending_debug_action: Option<DebugAction>,
     pub selected_memory_region_index: usize,
     pub memory_view_address: u32,
@@ -628,7 +628,6 @@ impl TabManager {
             system_name: String::new(),
             pending_action: None,
             pending_menu_action: None,
-            recent_files: Vec::new(),
             pending_debug_action: None,
             selected_memory_region_index: 0,
             memory_view_address: 0,
@@ -745,7 +744,7 @@ impl TabManager {
         self.requested_tab.take()
     }
 
-    /// The picture, or the start page while there is none
+    /// The picture, or a page to pick a cartridge if the machine needs one
     pub fn picture(&mut self, ui: &mut Ui, view: &MachineView, scaling_mode: ScalingMode) {
         if view.screen.frame().is_some() {
             let area = ui.max_rect();
@@ -758,23 +757,14 @@ impl TabManager {
         let screen = &view.screen;
         let needs_cartridge = view.needs_cartridge();
 
-        // Show emulator view only if there is a picture AND don't need a cartridge
-        // Otherwise show welcome/ready screen
-        let frame = match screen.frame() {
-            Some(frame) if !needs_cartridge => frame,
-            _ if needs_cartridge => {
-                if start_page::cartridge_page(ui, &view.system_name) {
-                    self.pending_action = Some(TabAction::SelectCartridge);
-                }
-                return;
+        if needs_cartridge {
+            if start_page::cartridge_page(ui, &view.system_name) {
+                self.pending_action = Some(TabAction::SelectCartridge);
             }
-            _ => {
-                if let Some(action) = start_page::start_page(ui, &self.recent_files) {
-                    self.pending_menu_action = Some(action);
-                }
-                return;
-            }
-        };
+            return;
+        }
+        // A machine that has just been started has no picture yet.
+        let Some(frame) = screen.frame() else { return };
 
         ui.centered_and_justified(|ui| {
             let available_size = ui.available_size();

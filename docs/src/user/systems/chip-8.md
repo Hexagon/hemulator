@@ -25,7 +25,7 @@ CHIP-8 of the COSMAC VIP (also with two pages, 64x64), CHIP-48, SUPER-CHIP and X
 
 ## Controls
 
-Arrow keys, Space and Enter, or a gamepad, press the keys that the program uses for directions and buttons. For programs that are not in the database, they are 5, 7, 8, 9 (directions), 6 and 4. The whole hexadecimal keypad is at the left of the keyboard, and everything can be changed in [Input Configuration](../controls.md#input-configuration-dialog):
+Arrow keys, Space and Enter, or a gamepad, press the keys that the program uses for directions and buttons. For programs that are not in the database, they are 5, 7, 8, 9 (directions), 6 and 4. The whole hexadecimal keypad is at the left of the keyboard, and everything can be changed in [Input Configuration](../controls.md#input-configuration):
 ```
 CHIP-8 Keypad:     Keyboard Mapping:
 1 2 3 C            1 2 3 4
