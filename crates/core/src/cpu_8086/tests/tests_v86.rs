@@ -107,6 +107,13 @@ impl Default for Setup {
 }
 
 fn boot(setup: Setup, v86_code: &[u8]) -> Cpu8086<Mem> {
+    let mut cpu = start(setup, v86_code);
+    run(&mut cpu, 10_000);
+    cpu
+}
+
+/// The machine just before its first instruction
+fn start(setup: Setup, v86_code: &[u8]) -> Cpu8086<Mem> {
     let mut cpu = Cpu8086::with_model(
         Mem {
             data: vec![0; 0x20_0000],
@@ -200,7 +207,6 @@ fn boot(setup: Setup, v86_code: &[u8]) -> Cpu8086<Mem> {
     cpu.memory.load(0x2_8000 + 0xFFF0, &setup.v86_stack);
     cpu.cs = 0;
     cpu.ip = 0x7C00;
-    run(&mut cpu, 10_000);
     cpu
 }
 
@@ -278,7 +284,6 @@ fn iopl_sensitive_instructions_fault_below_iopl_3() {
         &[0x9C],       // pushf
         &[0x9D],       // popf
         &[0xCD, 0x30], // int 30h
-        &[0xCC],       // int3
         &[0xCF],       // iret
         &[0x66, 0x9C], // pushfd
     ] {
@@ -286,6 +291,28 @@ fn iopl_sensitive_instructions_fault_below_iopl_3() {
         assert_in_handler(&cpu, H_HLT);
         assert_eq!(frame(&cpu, F_ERR), 0, "{code:02X?} -> #GP(0)");
         assert_eq!(frame(&cpu, F_EIP), 0, "{code:02X?} restarts");
+    }
+}
+
+#[test]
+fn int3_and_into_do_not_need_iopl_3() {
+    // The gates of vectors 3 and 4 have DPL 0, which the error code of #GP tells
+    for (code, vector, gate) in [
+        (&[0xCC][..], 3, 0x8E),                     // int3
+        (&[0xCC], 3, 0xEE),                         // int3
+        (&[0xB0, 0x7F, 0x04, 0x01, 0xCE], 4, 0xEE), // mov al,7Fh / add al,1 / into
+    ] {
+        let mut cpu = start(Setup::default(), code);
+        cpu.memory.data[(IDT + vector * 8 + 5) as usize] = gate;
+        run(&mut cpu, 200);
+        assert_in_handler(&cpu, H_HLT);
+        if gate == 0x8E {
+            assert_eq!(frame(&cpu, F_ERR), vector * 8 + 2);
+            assert_eq!(frame(&cpu, F_EIP), 0);
+        } else {
+            assert_eq!(frame(&cpu, F_EIP), code.len() as u32, "behind it");
+            assert_eq!(cpu.sp, ESP0 - 36, "no error code");
+        }
     }
 }
 

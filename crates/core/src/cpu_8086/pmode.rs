@@ -207,8 +207,10 @@ impl Descriptor {
 /// Why an interrupt is being delivered
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum IntSource {
-    /// INT n / INT3 / INTO: gate DPL is checked against CPL
+    /// INT n: gate DPL is checked against CPL, and virtual-8086 mode needs IOPL 3
     Software,
+    /// INT3 and INTO: the same, but at any IOPL
+    Trap,
     /// External interrupt from a PIC
     Hardware,
     /// CPU exception (may carry an error code)
@@ -871,11 +873,12 @@ impl<M: Memory8086> Cpu8086<M> {
         }
         let from_v86 = self.in_v86_mode();
         if from_v86 && src == IntSource::Software && self.iopl() < 3 {
-            // INT n/INT3/INTO are IOPL-sensitive in V86: the monitor emulates them
+            // INT n is IOPL-sensitive in V86: the monitor emulates it
             self.raise_gp(0);
             return;
         }
-        let ext = if src == IntSource::Software { 0 } else { 1 };
+        let by_program = matches!(src, IntSource::Software | IntSource::Trap);
+        let ext = if by_program { 0 } else { 1 };
         let idt_sel = (vector as u16) * 8 + 2 + ext;
         let idt = self.protected_mode.idtr;
         let off = (vector as u32) * 8;
@@ -893,7 +896,7 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_gp(idt_sel);
             return;
         }
-        if src == IntSource::Software && gate.dpl() < self.cpl() {
+        if by_program && gate.dpl() < self.cpl() {
             self.raise_gp(idt_sel);
             return;
         }
@@ -1559,7 +1562,6 @@ impl<M: Memory8086> Cpu8086<M> {
     /// True when CLI/STI are allowed (CPL <= IOPL); raises #GP(0) otherwise
     pub(crate) fn check_io_privilege(&mut self) -> bool {
         if self.in_protected_mode() && self.cpl() > self.iopl() {
-            // TODO: 386 I/O permission bitmap in the TSS
             self.raise_gp(0);
             return false;
         }
@@ -1585,7 +1587,8 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_ud();
             return;
         }
-        if !self.check_cpl0() {
+        if !self.check_cpl0() || self.pending_fault.is_some() {
+            // Not allowed, or the selector could not be read
             return;
         }
         if sel & !3 == 0 {

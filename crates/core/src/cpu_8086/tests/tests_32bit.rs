@@ -1525,6 +1525,27 @@ fn test_invd_wbinvd() {
 }
 
 #[test]
+fn instructions_of_later_models_are_undefined() {
+    for (model, code) in [
+        (CpuModel::Intel80386, &[0x0F, 0x08][..]),     // INVD
+        (CpuModel::Intel80386, &[0x0F, 0x09]),         // WBINVD
+        (CpuModel::Intel80486, &[0x0F, 0x30]),         // WRMSR
+        (CpuModel::Intel80486, &[0x0F, 0x31]),         // RDTSC
+        (CpuModel::Intel80486, &[0x0F, 0x32]),         // RDMSR
+        (CpuModel::IntelPentium, &[0x0F, 0x01, 0xE8]), // group 7, /5
+        (CpuModel::IntelPentium, &[0x0F, 0x00, 0xF0]), // group 6, /6
+    ] {
+        let mut cpu = Cpu8086::with_model(ArrayMemory::new(), model);
+        (cpu.cs, cpu.ip, cpu.sp) = (0x1000, 0, 0x1000);
+        cpu.memory.load_program(0x10000, code);
+        // INT 6 goes to 2000:0000
+        cpu.memory.load_program(6 * 4, &[0, 0, 0, 0x20]);
+        cpu.step();
+        assert_eq!((cpu.cs, cpu.ip), (0x2000, 0), "{model:?} {code:02X?}");
+    }
+}
+
+#[test]
 fn test_cpuid() {
     let mem = ArrayMemory::new();
     let mut cpu = Cpu8086::with_model(mem, CpuModel::IntelPentium);
@@ -1615,7 +1636,7 @@ fn test_rdmsr_wrmsr() {
     cpu.cs = 0xFFFF;
 
     // Write to MSR - WRMSR uses full 32-bit registers
-    cpu.cx = 0x0010; // MSR index
+    cpu.cx = 0x0174; // MSR index
     cpu.ax = 0x12345678; // Low 32 bits
     cpu.dx = 0xABCDEF00; // High 32 bits
 
@@ -1627,7 +1648,7 @@ fn test_rdmsr_wrmsr() {
     cpu.ip = 0x0000;
     cpu.ax = 0;
     cpu.dx = 0;
-    cpu.cx = 0x0010; // Same MSR index
+    cpu.cx = 0x0174; // Same MSR index
 
     // RDMSR (0x0F 0x32)
     cpu.memory.load_program(0xFFFF0, &[0x0F, 0x32]);
@@ -1635,6 +1656,18 @@ fn test_rdmsr_wrmsr() {
 
     assert_eq!(cpu.ax, 0x12345678, "Low 32 bits should match");
     assert_eq!(cpu.dx, 0xABCDEF00, "High 32 bits should match");
+
+    // Register 10h is the time stamp counter
+    cpu.ip = 0x0000;
+    cpu.cx = 0x0010;
+    cpu.tsc = 0x1_2345_6789;
+    cpu.step();
+    assert_eq!((cpu.dx, cpu.ax), (1, 0x2345_6789));
+    cpu.ip = 0x0000;
+    (cpu.dx, cpu.ax) = (5, 0);
+    cpu.memory.load_program(0xFFFF0, &[0x0F, 0x30]);
+    cpu.step();
+    assert!((0x5_0000_0000..0x5_0000_0100).contains(&cpu.tsc));
 }
 
 #[test]
