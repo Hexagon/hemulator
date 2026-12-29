@@ -738,84 +738,10 @@ impl Ppu {
             }
 
             // $2118 - VMDATAL - VRAM Data Write (low byte)
-            0x2118 => {
-                // VRAM can only be written during VBlank or when screen is force blanked
-                if !self.is_vram_accessible() {
-                    log(LogCategory::PPU, LogLevel::Warn, || {
-                        format!(
-                            "SNES PPU: VRAM Write L attempted during active display (ignored) - addr ${:04X}",
-                            self.vram_addr.get()
-                        )
-                    });
-                    return; // Ignore write during active display
-                }
-
-                // Use remapped address for writing
-                let orig_addr = self.vram_addr.get();
-                let addr = self.get_remapped_vram_addr();
-                self.vram[addr * 2] = val;
-                log(LogCategory::PPU, LogLevel::Trace, || {
-                    if orig_addr as usize != addr {
-                        format!(
-                            "SNES PPU: VRAM Write L ${:04X}->${:04X} = ${:02X} (remapped)",
-                            orig_addr,
-                            addr * 2,
-                            val
-                        )
-                    } else {
-                        format!("SNES PPU: VRAM Write L ${:04X} = ${:02X}", addr * 2, val)
-                    }
-                });
-                // Auto-increment VRAM address if VMAIN bit 7 is CLEAR (increment on low byte write)
-                // Hardware: bit 7 = 0 means increment after low byte, bit 7 = 1 means increment after high byte
-                if self.vmain & 0x80 == 0 {
-                    let current = self.vram_addr.get();
-                    self.vram_addr
-                        .set(current.wrapping_add(self.get_vram_increment()));
-                }
-            }
+            0x2118 => self.write_vram(0, val),
 
             // $2119 - VMDATAH - VRAM Data Write (high byte)
-            0x2119 => {
-                // VRAM can only be written during VBlank or when screen is force blanked
-                if !self.is_vram_accessible() {
-                    log(LogCategory::PPU, LogLevel::Warn, || {
-                        format!(
-                            "SNES PPU: VRAM Write H attempted during active display (ignored) - addr ${:04X}",
-                            self.vram_addr.get()
-                        )
-                    });
-                    return; // Ignore write during active display
-                }
-
-                // For high byte write, always use the current address (no subtraction needed)
-                let orig_addr = self.vram_addr.get();
-                let addr = self.get_remapped_vram_addr();
-                self.vram[addr * 2 + 1] = val;
-                log(LogCategory::PPU, LogLevel::Trace, || {
-                    if orig_addr as usize != addr {
-                        format!(
-                            "SNES PPU: VRAM Write H ${:04X}->${:04X} = ${:02X} (remapped)",
-                            orig_addr,
-                            addr * 2 + 1,
-                            val
-                        )
-                    } else {
-                        format!(
-                            "SNES PPU: VRAM Write H ${:04X} = ${:02X}",
-                            addr * 2 + 1,
-                            val
-                        )
-                    }
-                });
-                // Auto-increment VRAM address if VMAIN bit 7 is SET (increment on high byte write)
-                // Hardware: bit 7 = 0 means increment after low byte, bit 7 = 1 means increment after high byte
-                if self.vmain & 0x80 != 0 {
-                    let current = self.vram_addr.get();
-                    self.vram_addr
-                        .set(current.wrapping_add(self.get_vram_increment()));
-                }
-            }
+            0x2119 => self.write_vram(1, val),
 
             // $2121 - CGADD - CGRAM Address
             0x2121 => {
@@ -1481,19 +1407,35 @@ impl Ppu {
         }
     }
 
-    /// Check if VRAM is accessible.
-    ///
-    /// On real hardware, VRAM access via $2118/$2119 is available during VBlank,
-    /// during HBlank, or when the screen is force-blanked.
-    fn is_vram_accessible(&self) -> bool {
-        // Force blank: bit 7 of screen_display register ($2100)
-        let force_blank = (self.screen_display & 0x80) != 0;
-        // VBlank: bit 7 of HVBJOY register ($4212)
-        let in_vblank = (self.hvbjoy & 0x80) != 0;
-        // HBlank: bit 6 of HVBJOY register ($4212)
-        let in_hblank = (self.hvbjoy & 0x40) != 0;
+    /// Write the low (0) or high (1) byte of the current VRAM word.
+    fn write_vram(&mut self, byte: usize, value: u8) {
+        let target = self.get_remapped_vram_addr() * 2 + byte;
+        if self.is_vram_accessible() {
+            self.vram[target] = value;
+            log(LogCategory::PPU, LogLevel::Trace, || {
+                format!("SNES PPU: VRAM write ${target:04X} = ${value:02X}")
+            });
+        } else {
+            log(LogCategory::PPU, LogLevel::Warn, || {
+                format!("SNES PPU: VRAM write ${target:04X} ignored, the picture is being drawn")
+            });
+        }
+        // The address goes on after the byte that VMAIN names, also when the write is
+        // ignored
+        if usize::from(self.vmain >> 7) == byte {
+            let next = self.vram_addr.get().wrapping_add(self.get_vram_increment());
+            self.vram_addr.set(next);
+        }
+    }
 
-        force_blank || in_vblank || in_hblank
+    /// VRAM is free in vertical blanking and while the screen is off, but not in
+    /// horizontal blanking: the PPU then reads the sprites of the next line.
+    ///
+    /// Reference: <https://snes.nesdev.org/wiki/PPU_registers#VMDATA>
+    fn is_vram_accessible(&self) -> bool {
+        let is_screen_off = self.screen_display & 0x80 != 0;
+        let in_vblank = self.hvbjoy & 0x80 != 0;
+        is_screen_off || in_vblank
     }
 
     /// Prefetch VRAM word at current address into read buffer
@@ -1926,6 +1868,8 @@ mod tests {
 
         // Test 2: VRAM writes should succeed during V-blank
         ppu.set_vblank(true);
+        ppu.write_register(0x2116, 0x00);
+        ppu.write_register(0x2117, 0x10);
         ppu.write_register(0x2118, 0xCC);
         ppu.write_register(0x2119, 0xDD);
 
@@ -1933,17 +1877,17 @@ mod tests {
         assert_eq!(ppu.vram[0x1000 * 2], 0xCC);
         assert_eq!(ppu.vram[0x1000 * 2 + 1], 0xDD);
 
-        // Test 3: VRAM writes should succeed during H-blank
+        // Test 3: they are ignored in H-blank, but the address goes on
         ppu.set_vblank(false);
         ppu.set_hblank(true);
+        ppu.write_register(0x2115, 0x80); // Go on after the high byte
         ppu.write_register(0x2116, 0x00);
         ppu.write_register(0x2117, 0x20);
         ppu.write_register(0x2118, 0xEE);
+        assert_eq!(ppu.vram_addr.get(), 0x2000);
         ppu.write_register(0x2119, 0xFF);
-
-        // Data should have been written
-        assert_eq!(ppu.vram[0x2000 * 2], 0xEE);
-        assert_eq!(ppu.vram[0x2000 * 2 + 1], 0xFF);
+        assert_eq!(ppu.vram_addr.get(), 0x2001);
+        assert_eq!(ppu.vram[0x2000 * 2..0x2000 * 2 + 2], [0, 0]);
 
         // Test 4: VRAM writes should succeed when screen is force-blanked
         ppu.write_register(0x2100, 0x80); // Force blank
