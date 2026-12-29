@@ -49,6 +49,7 @@ default n64 accessory4 ControllerPak
 default nes audio_filter Off
 default nes cheats
 default nes controllers Automatic
+default nes hide_edges off
 default pc accelerator None
 default pc boot_priority FloppyFirst
 default pc coprocessor off
@@ -479,6 +480,8 @@ option nes dip_switch_7 off
 option nes dip_switch_7 on
 option nes dip_switch_8 off
 option nes dip_switch_8 on
+option nes hide_edges off
+option nes hide_edges on
 option nes picture_chip Automatic
 option nes picture_chip Mixed1
 option nes picture_chip Mixed2

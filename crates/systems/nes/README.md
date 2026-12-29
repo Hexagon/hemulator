@@ -19,6 +19,7 @@ The NES emulator is **fully working** with 156 mappers. 176 of the 181 text-repo
 - ✅ **Arcade** - Vs. System games with one computer or two: picture chips, coins, switches and protection (`src/vs.rs`, `src/picture_chip.rs`)
 - ✅ **Controllers** - Pads, Zapper, Power Pad, Four Score, the four-player adapter of the Famicom, and both Arkanoid controllers (`src/input.rs`). The header of NES 2.0 or the name of the file chooses them
 - ✅ **Cheat codes** - Game Genie, Pro Action Replay and plain addresses (`src/cheats.rs`). They change what the CPU reads
+- ✅ **Hide picture edges** setting - leaves out what a TV hid (`INNER` in `src/lib.rs`): 8 pixels at the top and the sides, 16 at the bottom. Only the finished picture is cut, so save states and timing are the same
 - ✅ **Save States** - The whole machine except the ROM, for all mappers (`src/save_state.rs`); 261 test ROMs go on identically after loading
 - ✅ **Battery saves** - PRG RAM at $6000-$7FFF of cartridges with the battery flag, as the `SaveRam` mount point (8 KB)
 - ✅ **PAL/NTSC** - Auto-detection and timing support

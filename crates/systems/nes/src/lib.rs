@@ -293,7 +293,16 @@ pub struct NesSystem {
     second: Option<Box<NesSystem>>,
     /// The cartridge, if it has the ROMs of only one of the two computers
     half: Option<Box<cartridge::Cartridge>>,
+    /// Leave out what a TV hid behind its frame
+    hides_edges: bool,
 }
+
+/// The part of the picture that is left when its edges are hidden: X, Y, width and
+/// height. The size of the hidden part differed from TV to TV. This one covers what
+/// games leave there because it was not seen: 8 pixels at the sides, where columns of
+/// tiles are changed, and the last 16 lines, which Micro Machines turns off to have
+/// time for that, but not always.
+const INNER: [usize; 4] = [8, 8, 240, 216];
 
 /// What the CPU did during a frame
 #[derive(Default)]
@@ -381,8 +390,29 @@ impl NesSystem {
         }
     }
 
+    /// Size of the picture of a game for the console
+    pub fn resolution(&self) -> (usize, usize) {
+        if self.crops() {
+            (INNER[2], INNER[3])
+        } else {
+            (256, 240)
+        }
+    }
+
+    /// Whether the edges are left out. The monitor of an arcade machine shows them.
+    fn crops(&self) -> bool {
+        self.hides_edges && !self.is_arcade()
+    }
+
     /// Point the light gun at a position in the picture, from 0 to 1
     pub fn set_light_gun(&mut self, position: Option<[f32; 2]>, trigger: bool) {
+        let position = position.map(|[x, y]| {
+            if !self.crops() {
+                return [x, y];
+            }
+            let [left, top, width, height] = INNER.map(|n| n as f32);
+            [(left + x * width) / 256.0, (top + y * height) / 240.0]
+        });
         if let Some(bus) = self.cpu.bus_mut() {
             if bus.ports.kind == Controllers::Zapper {
                 bus.ports.aim(position, trigger);
@@ -600,6 +630,7 @@ impl Default for NesSystem {
             switches: 0,
             second: None,
             half: None,
+            hides_edges: false,
         }
     }
 }
@@ -895,6 +926,21 @@ impl NesSystem {
         }
         both
     }
+
+    /// The picture without its edges
+    fn inner_picture(&self) -> Frame {
+        let [left, top, width, height] = INNER;
+        let mut inner = Frame::new(width as u32, height as u32);
+        if let Some(bus) = self.cpu.bus() {
+            let picture = bus.frame.borrow();
+            let (lines, _) = picture.pixels.as_chunks::<256>();
+            let lines = lines.iter().skip(top);
+            for (to, from) in inner.pixels.chunks_exact_mut(width).zip(lines) {
+                to.copy_from_slice(&from[left..left + width]);
+            }
+        }
+        inner
+    }
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -1148,6 +1194,10 @@ impl System for NesSystem {
             return Ok(self.both_pictures(second));
         }
 
+        if self.crops() {
+            return Ok(self.inner_picture());
+        }
+
         // Return the rendered frame from the renderer by taking ownership
         // This avoids cloning 61,440 pixels (245KB) every frame (60 times/second)
         if let Some(b) = self.cpu.bus() {
@@ -1182,7 +1232,11 @@ impl System for NesSystem {
             MachineOption::text("cheats", "Cheat codes", &self.cheats, "SXIOPO, 075A:09")
                 .per_game(),
         ];
-        if self.is_arcade() {
+        if !self.is_arcade() {
+            let hides_edges =
+                MachineOption::new("hide_edges", "Hide picture edges", self.hides_edges);
+            options.push(hides_edges);
+        } else {
             let chip = MachineOption::new("picture_chip", "Picture chip", self.chosen_chip);
             options.push(chip.per_game());
             for (i, (id, label)) in SWITCHES.into_iter().enumerate() {
@@ -1200,6 +1254,10 @@ impl System for NesSystem {
                 if let Some(bus) = self.cpu.bus_mut() {
                     bus.apu.borrow_mut().set_output_filter(filter);
                 }
+                Ok(())
+            }
+            "hide_edges" => {
+                self.hides_edges = options::parse(id, value)?;
                 Ok(())
             }
             "controllers" => {
@@ -2278,6 +2336,51 @@ mod tests {
                 read_data, 0x42,
                 "After first frame, PPUDATA should be readable"
             );
+        }
+    }
+
+    #[test]
+    fn hidden_edges_only_change_the_picture() {
+        let rom = include_bytes!("../../../../test_roms/nes/test.nes");
+        let mut systems = [NesSystem::default(), NesSystem::default()];
+        for sys in &mut systems {
+            sys.load_rom(rom).unwrap();
+        }
+        let [whole, inner] = &mut systems;
+        let option = |sys: &NesSystem| {
+            let mut options = sys.machine_options().into_iter();
+            options.find(|option| option.id == "hide_edges").unwrap()
+        };
+        assert_eq!(option(inner).value, options::OFF);
+        inner.set_machine_option("hide_edges", options::ON).unwrap();
+        assert_eq!(option(inner).value, options::ON);
+        for _ in 0..10 {
+            let (all, part) = (whole.step_frame().unwrap(), inner.step_frame().unwrap());
+            assert_eq!((all.width, all.height), (256, 240));
+            assert_eq!((part.width, part.height), (240, 216));
+            for (y, line) in part.pixels.as_chunks::<240>().0.iter().enumerate() {
+                assert_eq!(line[..], all.pixels[(y + 8) * 256 + 8..][..240]);
+            }
+        }
+        assert_eq!(whole.save_state(), inner.save_state());
+    }
+
+    #[test]
+    fn light_gun_points_at_the_same_spot_without_the_edges() {
+        let mut sys = NesSystem::default();
+        sys.set_machine_option("controllers", "Zapper").unwrap();
+        sys.set_machine_option("hide_edges", options::ON).unwrap();
+        // Pixel 0, 0 and the middle of what is shown
+        for (seen, pixel) in [([0.0, 0.0], [8.0, 8.0]), ([0.5, 0.5], [128.0, 116.0])] {
+            sys.set_light_gun(Some(seen), false);
+            let ports = &sys.cpu.bus().unwrap().ports;
+            let aimed = std::cell::Cell::new([0.0; 2]);
+            ports.light_gun(|at| {
+                aimed.set(at);
+                true
+            });
+            let aim = aimed.get();
+            assert_eq!([aim[0] * 256.0, aim[1] * 240.0].map(f32::round), pixel);
         }
     }
 }
