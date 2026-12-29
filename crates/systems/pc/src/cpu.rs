@@ -601,7 +601,7 @@ impl PcCpu {
     }
 
     /// Read a byte at segment:offset as the running code sees it
-    fn read_far_byte(&self, segment: u16, offset: u16) -> u8 {
+    pub(crate) fn read_far_byte(&self, segment: u16, offset: u16) -> u8 {
         self.mem_read(self.cpu.linear_address(segment, offset))
     }
 
@@ -645,7 +645,7 @@ impl PcCpu {
         self.mem_write(addr + 3, (seg >> 8) as u8);
     }
 
-    fn read_word_linear(&self, addr: u32) -> u16 {
+    pub(crate) fn read_word_linear(&self, addr: u32) -> u16 {
         self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8
     }
 
@@ -2600,6 +2600,16 @@ impl PcCpu {
             format!("INT 13h AH=0x{:02X}", ah)
         });
 
+        // The BIOS uses the lower halves of the registers
+        let before = [
+            self.cpu.ax,
+            self.cpu.bx,
+            self.cpu.cx,
+            self.cpu.dx,
+            self.cpu.di,
+        ];
+        let drive = self.cpu.dx as u8;
+
         // Execute the appropriate INT 13h function
         // These functions will set AX (status in AH) and carry flag
         let extensions = self.cpu.memory.hardware().bios_extensions;
@@ -2612,6 +2622,7 @@ impl PcCpu {
             0x04 => self.int13h_verify_sectors(),
             0x05 => self.int13h_format_track(),
             0x08 => self.int13h_get_drive_params(),
+            0x09 | 0x0C | 0x0D | 0x10 | 0x11 | 0x14 => self.int13h_hard_disk_command(ah),
             0x15 => self.int13h_get_disk_type(),
             0x16 => self.int13h_get_disk_change_status(),
             0x17 => self.int13h_set_disk_type(),
@@ -2628,6 +2639,22 @@ impl PcCpu {
             0x4E => self.int13h_get_media_status(), // CD-ROM: Get media status
             _ => self.int13h_unsupported(ah),
         };
+
+        let cpu = &mut self.cpu;
+        let results = [
+            &mut cpu.ax,
+            &mut cpu.bx,
+            &mut cpu.cx,
+            &mut cpu.dx,
+            &mut cpu.di,
+        ];
+        for (register, before) in results.into_iter().zip(before) {
+            *register = before & 0xFFFF_0000 | *register & 0xFFFF;
+        }
+        // AH=15h returns a kind of drive in AH
+        if !matches!(ah, 0x01 | 0x15) {
+            self.note_disk_status(drive);
+        }
 
         if ah == 0x02 && self.cpu.flags & 1 == 0 {
             self.show_disk_ports();
@@ -2749,9 +2776,9 @@ impl PcCpu {
         // AL = number of sectors to read
         let count = (self.cpu.ax & 0xFF) as u8;
 
-        // Validate count: must be < 128
+        // Validate count: 80h sectors fill a segment
         // NOTE: count=0 is valid and means "do nothing successfully" (used by DOS to test disk readiness)
-        if count >= 128 {
+        if count > 128 {
             log(LogCategory::Bus, LogLevel::Debug, || {
                 format!("INT 13h AH=02h: Invalid sector count={}", count)
             });
@@ -2782,7 +2809,7 @@ impl PcCpu {
 
         // ES:BX = buffer address
         let buffer_seg = self.cpu.es;
-        let buffer_offset = self.cpu.bx;
+        let buffer_offset = self.cpu.bx & 0xFFFF;
 
         // Check for 64KB boundary crossing and handle it by splitting the read
         let bytes_needed = (count as u32) * 512;
@@ -2919,9 +2946,9 @@ impl PcCpu {
         // AL = number of sectors to write
         let count = (self.cpu.ax & 0xFF) as u8;
 
-        // Validate count: must be < 128
+        // Validate count: 80h sectors fill a segment
         // NOTE: count=0 is valid and means "do nothing successfully"
-        if count >= 128 {
+        if count > 128 {
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Invalid parameter
             self.set_carry_flag(true);
             return 51;
@@ -2949,7 +2976,7 @@ impl PcCpu {
 
         // ES:BX = buffer address
         let buffer_seg = self.cpu.es;
-        let buffer_offset = self.cpu.bx;
+        let buffer_offset = self.cpu.bx & 0xFFFF;
 
         // Read data from memory at ES:BX
         let buffer_size = (count as usize) * 512;
@@ -3074,85 +3101,6 @@ impl PcCpu {
         }
 
         51 // Approximate INT instruction timing
-    }
-
-    /// INT 13h, AH=01h: Get disk status
-    fn int13h_get_status(&mut self) -> u32 {
-        // DL = drive number
-        let _drive = (self.cpu.dx & 0xFF) as u8;
-
-        // Return last status from disk controller
-        let status = self.cpu.memory.disk_controller().status();
-
-        // AH = status
-        self.cpu.ax = (self.cpu.ax & 0x00FF) | ((status as u32) << 8);
-
-        // Clear carry flag if status is 0, set if error
-        self.set_carry_flag(status != 0x00);
-
-        51
-    }
-
-    /// INT 13h, AH=04h: Verify sectors
-    fn int13h_verify_sectors(&mut self) -> u32 {
-        // AL = number of sectors to verify
-        let count = (self.cpu.ax & 0xFF) as u8;
-
-        // Parse CHS parameters (same as read/write)
-        let ch = ((self.cpu.cx >> 8) & 0xFF) as u8;
-        let cl = (self.cpu.cx & 0xFF) as u8;
-        let _cylinder = ((cl as u16 & 0xC0) << 2) | (ch as u16);
-        let _sector = cl & 0x3F;
-        let _head = ((self.cpu.dx >> 8) & 0xFF) as u8;
-        let _drive = (self.cpu.dx & 0xFF) as u8;
-
-        // For now, always succeed (verification is implicit in read operations)
-        // In a real system, this would read sectors and verify ECC/checksums
-
-        // AH = 0 (success)
-        self.cpu.ax &= 0x00FF;
-
-        // AL = number of sectors verified
-        self.cpu.ax = (self.cpu.ax & 0xFF00) | (count as u32);
-
-        // Clear carry flag (success)
-        self.set_carry_flag(false);
-
-        51
-    }
-
-    /// INT 13h, AH=05h: Format track
-    fn int13h_format_track(&mut self) -> u32 {
-        // AL = number of sectors to format
-        let _count = (self.cpu.ax & 0xFF) as u8;
-
-        // Parse CHS parameters
-        let ch = ((self.cpu.cx >> 8) & 0xFF) as u8;
-        let cl = (self.cpu.cx & 0xFF) as u8;
-        let _cylinder = ((cl as u16 & 0xC0) << 2) | (ch as u16);
-        let _head = ((self.cpu.dx >> 8) & 0xFF) as u8;
-        let drive = (self.cpu.dx & 0xFF) as u8;
-
-        // ES:BX = pointer to address field buffer
-        // Each entry is 4 bytes: C, H, S, N (cylinder, head, sector, sector size code)
-
-        // For now, just mark track as formatted (fill with zeros in a real implementation)
-        // This is a destructive operation that would write sector headers
-
-        if self.cpu.memory.is_on_cd(drive) {
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x03 << 8); // Write protected
-            self.set_carry_flag(true);
-        } else if drive < 0x80 {
-            // Floppy: format succeeds
-            self.cpu.ax &= 0x00FF; // AH = 0 (success)
-            self.set_carry_flag(false);
-        } else {
-            // Hard drive: format not typically supported via this function
-            self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Error
-            self.set_carry_flag(true);
-        }
-
-        51
     }
 
     /// INT 13h, AH=15h: Get disk type
@@ -3295,7 +3243,7 @@ impl PcCpu {
         // DL = drive number (00h-7Fh for floppies)
         let drive = (self.cpu.dx & 0xFF) as u8;
 
-        // CH = lower 8 bits of track number (usually number of tracks)
+        // CH = lower 8 bits of the last track number
         let ch = ((self.cpu.cx >> 8) & 0xFF) as u8;
 
         // CL = sectors per track
@@ -3303,7 +3251,7 @@ impl PcCpu {
 
         log(LogCategory::Bus, LogLevel::Debug, || {
             format!(
-                "INT 13h AH=18h: Set media type for drive 0x{:02X}, tracks={}, sectors={}",
+                "INT 13h AH=18h: Set media type for drive 0x{:02X}, last track={}, sectors={}",
                 drive, ch, cl
             )
         });
@@ -3330,8 +3278,9 @@ impl PcCpu {
         // - 80 tracks, 9 sectors = 720K (3.5" DD)
         // - 80 tracks, 15 sectors = 1.2M (5.25" HD)
         // - 80 tracks, 18 sectors = 1.44M (3.5" HD)
+        // - 80 tracks, 36 sectors = 2.88M (3.5" ED)
         let is_valid_format =
-            matches!((ch, cl), (40, 9) | (80, 9) | (80, 15) | (80, 18) | (80, 36));
+            matches!((ch, cl), (39, 9) | (79, 9) | (79, 15) | (79, 18) | (79, 36));
 
         if !is_valid_format {
             // Media type not supported
@@ -3370,9 +3319,11 @@ impl PcCpu {
         // DL = drive number
 
         let bx = self.cpu.bx as u16;
-        let _drive = (self.cpu.dx & 0xFF) as u8;
+        let drive = self.cpu.dx as u8;
+        let is_missing_disk =
+            (0x80..0xE0).contains(&drive) && self.cpu.memory.disk_image(drive).is_none();
 
-        if bx == 0x55AA {
+        if bx == 0x55AA && !is_missing_disk {
             // Extended INT 13h supported for all drives (floppy and hard disk)
             // Modern BIOS implementations support extensions for both drive types
             // BX = 0xAA55 (signature)
@@ -3393,7 +3344,7 @@ impl PcCpu {
 
             self.set_carry_flag(false);
         } else {
-            // Extensions not supported or invalid parameters (invalid BX signature)
+            // No such hard disk, or invalid BX signature
             self.cpu.ax = (self.cpu.ax & 0x00FF) | (0x01 << 8); // Error
             self.set_carry_flag(true);
         }
@@ -5595,7 +5546,7 @@ mod tests {
         assert_eq!(result[16..], [0xB4, 5, 0, 0, 0, 0, 0, 0, 0, 8]);
 
         cpu.cpu.memory.end_cd_emulation();
-        assert_eq!(format(&mut cpu, 0x00).1, 0, "the real drive");
+        assert_eq!(format(&mut cpu, 0x00), (0x80, 1), "the real drive is empty");
         cpu.cpu.memory.eject_disc();
         assert_eq!(parameters(&mut cpu, 0x1E), (0x80, 1), "no disc");
     }
@@ -6048,6 +5999,89 @@ mod tests {
     }
 
     #[test]
+    fn int13h_formats_and_verifies_a_floppy() {
+        let mut bus = PcBus::new();
+        bus.mount_floppy_a(vec![0x11; 1_474_560]);
+        let mut cpu = PcCpu::new(bus);
+        // The parameter table: sectors are filled with F6h
+        for (at, byte) in [
+            (0x78, 0x00),
+            (0x79, 0x05),
+            (0x7A, 0),
+            (0x7B, 0),
+            (0x508, 0xF6),
+        ] {
+            cpu.mem_write(at, byte);
+        }
+        // Cylinder 3, head 1: sectors 1 to 18
+        for n in 0..18 {
+            for (i, byte) in (0..).zip([3, 1, n as u8 + 1, 2]) {
+                cpu.mem_write(0x2000 + 4 * n + i, byte);
+            }
+        }
+        let call = |cpu: &mut PcCpu, ax: u32, cx: u32, dx: u32| {
+            (cpu.cpu.cs, cpu.cpu.ip) = (0, 0x1000);
+            (cpu.cpu.es, cpu.cpu.bx) = (0x200, 0xABCD_0000);
+            cpu.mem_write(0x1000, 0xCD);
+            cpu.mem_write(0x1001, 0x13);
+            (cpu.cpu.ax, cpu.cpu.cx, cpu.cpu.dx) = (0x1234_0000 | ax, cx, dx);
+            cpu.step();
+            assert_eq!(cpu.cpu.ax >> 16, 0x1234);
+            assert_eq!(cpu.cpu.flags & 1 != 0, cpu.cpu.ax & 0xFF00 != 0);
+            cpu.cpu.ax >> 8 & 0xFF
+        };
+        assert_eq!(call(&mut cpu, 0x0512, 0x0301, 0x0100), 0);
+        let track = (3 * 2 + 1) * 18 * 512;
+        let mut data = vec![0; 20 * 512];
+        let disk = cpu.cpu.memory.disk_image(0).unwrap();
+        assert!(disk.read_at(track as u64 - 512, &mut data));
+        assert!(data[..512].iter().all(|&b| b == 0x11));
+        assert!(data[512..19 * 512].iter().all(|&b| b == 0xF6));
+        assert!(data[19 * 512..].iter().all(|&b| b == 0x11));
+        // The fields are for another cylinder; no disk in B:; a hard disk
+        assert_eq!(call(&mut cpu, 0x0512, 0x0401, 0x0100), 0x20);
+        assert_eq!(call(&mut cpu, 0x0512, 0x0301, 0x0101), 0x80);
+        assert_eq!(call(&mut cpu, 0x0512, 0x0301, 0x0180), 0x01);
+
+        assert_eq!(call(&mut cpu, 0x0412, 0x0301, 0x0100), 0);
+        assert_eq!(call(&mut cpu, 0x0401, 0x0013, 0x0000), 0x04, "sector 19");
+        assert_eq!(call(&mut cpu, 0x0100, 0, 0), 0x04, "the last status");
+        assert_eq!(call(&mut cpu, 0x0401, 0x0001, 0x0001), 0x80);
+        assert_eq!(call(&mut cpu, 0x0C00, 0x0001, 0x0000), 0x01);
+    }
+
+    #[test]
+    fn int13h_hard_disk_commands() {
+        let mut bus = PcBus::new();
+        bus.mount_hard_drive(0, vec![0x5A; 20 * 1024 * 1024]);
+        let mut cpu = PcCpu::new(bus);
+        let call = |cpu: &mut PcCpu, ax: u32, cx: u32, dx: u32| {
+            (cpu.cpu.cs, cpu.cpu.ip) = (0, 0x1000);
+            (cpu.cpu.es, cpu.cpu.bx) = (0x2000, 0);
+            cpu.mem_write(0x1000, 0xCD);
+            cpu.mem_write(0x1001, 0x13);
+            (cpu.cpu.ax, cpu.cpu.cx, cpu.cpu.dx) = (ax, cx, dx);
+            cpu.step();
+            assert_eq!(cpu.cpu.flags & 1 != 0, cpu.cpu.ax & 0xFF00 != 0);
+            cpu.cpu.ax >> 8 & 0xFF
+        };
+        for function in [0x09, 0x0C, 0x0D, 0x10, 0x11, 0x14] {
+            assert_eq!(call(&mut cpu, function << 8, 1, 0x80), 0, "{function:X}");
+            assert_eq!(call(&mut cpu, function << 8, 1, 0x81), 1, "{function:X}");
+        }
+        assert_eq!(call(&mut cpu, 0x0C00, 0xFFC1, 0x80), 0x40);
+        for (drive, is_there) in [(0x80, true), (0x81, false)] {
+            (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.dx) = (0x4100, 0x55AA, drive);
+            cpu.int13h_check_extensions();
+            assert_eq!(cpu.cpu.flags & 1 == 0, is_there, "{drive:X}");
+        }
+        // 80h sectors fill a segment
+        assert_eq!(call(&mut cpu, 0x0280, 1, 0x80), 0);
+        assert_eq!([0x2_0000, 0x2_FFFF].map(|at| cpu.mem_read(at)), [0x5A; 2]);
+        assert_eq!(call(&mut cpu, 0x0281, 1, 0x80), 1);
+    }
+
+    #[test]
     fn extended_int13h_ignores_the_upper_half_of_the_registers() {
         // INT 13h with a 32-bit program's leftovers above BX and SI
         let run = |ax: u32, packet: &[u8]| {
@@ -6104,9 +6138,9 @@ mod tests {
         cpu.cpu.memory.write(addr + 1, 0x13); // 13h
 
         // Setup registers for AH=18h (set media type)
-        // CH = 80 tracks, CL = 18 sectors (1.44MB format)
+        // CH = last track, CL = 18 sectors (1.44MB format)
         cpu.cpu.ax = 0x1800; // AH=18h
-        cpu.cpu.cx = 0x5012; // CH=80, CL=18
+        cpu.cpu.cx = 0x4F12; // CH=79, CL=18
         cpu.cpu.dx = 0x0000; // DL=00h (drive A:)
 
         // Execute INT 13h
@@ -6144,7 +6178,7 @@ mod tests {
 
         // Setup registers for AH=18h with no drive mounted
         cpu.cpu.ax = 0x1800; // AH=18h
-        cpu.cpu.cx = 0x5012; // CH=80, CL=18
+        cpu.cpu.cx = 0x4F12; // CH=79, CL=18
         cpu.cpu.dx = 0x0000; // DL=00h (drive A:)
 
         // Execute INT 13h
@@ -6178,7 +6212,7 @@ mod tests {
 
         // Setup registers for AH=18h with hard drive (should fail)
         cpu.cpu.ax = 0x1800; // AH=18h
-        cpu.cpu.cx = 0x5012; // CH=80, CL=18
+        cpu.cpu.cx = 0x4F12; // CH=79, CL=18
         cpu.cpu.dx = 0x0080; // DL=80h (hard drive C:)
 
         // Execute INT 13h

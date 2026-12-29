@@ -8,6 +8,7 @@
 mod acpi; // ACPI tables and registers
 mod apm; // Advanced Power Management (INT 15h AH=53h)
 mod bios;
+mod bios_disk; // INT 13h: verify, format, commands for hard disks
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bios_mouse; // PS/2 mouse BIOS (INT 15h AH=C2h, IRQ 12)
