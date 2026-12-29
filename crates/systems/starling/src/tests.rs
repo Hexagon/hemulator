@@ -248,3 +248,78 @@ fn hostile_games_only_get_an_error() {
     let thread = std::thread::Builder::new().stack_size(8 << 20);
     thread.spawn(test).unwrap().join().unwrap();
 }
+
+/// Mount a small game, the test ROM of the smoke tests
+fn game(text: &str) -> StarlingSystem {
+    let mut sys = StarlingSystem::new();
+    sys.mount(CARTRIDGE, text.as_bytes()).unwrap();
+    assert_eq!(sys.error(), None);
+    sys
+}
+
+#[test]
+fn smoke_graphics() {
+    // Dark blue, a red box, a pixel in a color of its own and a sprite
+    let mut sys = game(
+        "pal(200, 0x123456)
+function draw()
+  cls(1)
+  rectfill(16, 32, 64, 8, 8)
+  pset(200, 100, 200)
+  spr(1, 128, 160)
+end
+@sprite 1
+a...............
+",
+    );
+    let frame = sys.step_frame().unwrap();
+    assert_eq!((frame.width, frame.height), (256, 224));
+    let pixel = |x: usize, y: usize| frame.pixels[y * 256 + x] & 0xFF_FFFF;
+    assert_eq!(pixel(0, 0), 0x1b1f3b);
+    assert_eq!(pixel(255, 223), 0x1b1f3b);
+    assert_eq!(pixel(16, 32), 0xe8344c);
+    assert_eq!(pixel(79, 39), 0xe8344c);
+    assert_eq!(pixel(15, 32), 0x1b1f3b);
+    assert_eq!(pixel(80, 39), 0x1b1f3b);
+    assert_eq!(pixel(200, 100), 0x123456);
+    assert_eq!(pixel(128, 160), 0xfde74c);
+    assert_eq!(pixel(129, 160), 0x1b1f3b);
+}
+
+#[test]
+fn smoke_sound() {
+    // One long A4 (440 Hz) on the first voice
+    let mut sys = game("function init() tone(0, \"A4\", 600, \"square\") end");
+    let mut sound = Vec::new();
+    for _ in 0..30 {
+        sys.step_frame().unwrap();
+        sound.extend(sys.generate_audio_samples(735));
+    }
+    emu_core::sound_check::assert_tone(&sound, 1, 44_100, 440.0);
+}
+
+#[test]
+fn smoke_controls() {
+    // Every button lights its own square
+    let mut sys = game(
+        "names = {\"up\", \"down\", \"left\", \"right\", \"a\", \"b\", \"x\", \"y\", \"l\", \"r\", \"start\", \"select\"}
+function draw()
+  cls(0)
+  for i = 1, #names do
+    if btn(names[i]) then pset(i, 0, 7) end
+  end
+end",
+    );
+    let mut lit = |buttons: u16| -> Vec<usize> {
+        sys.set_buttons(buttons);
+        let frame = sys.step_frame().unwrap();
+        (0..256)
+            .filter(|&x| frame.pixels[x] & 0xFF_FFFF != 0)
+            .collect()
+    };
+    assert!(lit(0).is_empty());
+    for (i, name) in machine::BUTTONS.iter().enumerate() {
+        assert_eq!(lit(button_bit(name).unwrap()), [i + 1], "{name}");
+    }
+    assert!(lit(0).is_empty());
+}
