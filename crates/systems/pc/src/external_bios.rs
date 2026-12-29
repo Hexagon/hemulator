@@ -18,6 +18,7 @@
 use crate::bios::HLE_TRAP_OPCODE;
 use crate::bios_io::{RUNNER, RUNNER_OFFSET};
 use crate::bios_tables::set_checksum;
+use crate::bus::VideoAdapterType;
 use crate::shadow::ShadowMemory;
 
 pub const VIDEO_ROM_SEGMENT: u16 = 0xC000;
@@ -56,10 +57,10 @@ pub struct ExternalBios {
 }
 
 impl ExternalBios {
-    pub fn new(image: &[u8]) -> Self {
+    pub fn new(image: &[u8], video: VideoAdapterType) -> Self {
         Self {
             image: image.to_vec(),
-            video_rom: video_rom(),
+            video_rom: video_rom(video),
             ..Self::default()
         }
     }
@@ -85,7 +86,25 @@ impl ExternalBios {
     }
 }
 
-fn video_rom() -> Vec<u8> {
+/// What a BIOS for PCI wants to know about the ROM of a video adapter
+pub fn write_pci_data(rom: &mut [u8], video: VideoAdapterType) {
+    let mut put = |at: usize, bytes: &[u8]| rom[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0x18, &(PCI_DATA as u16).to_le_bytes());
+    // For the PCI adapters: a VGA with code for PCs, the only one in the ROM
+    let units = (VIDEO_ROM_SIZE / 512) as u8;
+    let id = if video == VideoAdapterType::GeForce3 {
+        b"\xDE\x10\x00\x02"
+    } else {
+        b"\x13\x10\xB8\x00"
+    };
+    put(PCI_DATA, b"PCIR");
+    put(PCI_DATA + 4, id);
+    put(PCI_DATA + 0x0A, &[0x18, 0, 0, 0, 0, 0x03]);
+    put(PCI_DATA + 0x10, &[units, 0, 0, 0, 0, 0x80]);
+}
+
+/// The ROM of a video adapter
+pub fn video_rom(video: VideoAdapterType) -> Vec<u8> {
     // The tables are the same as in the built-in BIOS.
     let mut bios = vec![0; 0x1_0000];
     crate::bios::write_video_data(&mut bios);
@@ -93,23 +112,21 @@ fn video_rom() -> Vec<u8> {
     let tables = TABLES.start - MOVED as usize..TABLES.end - MOVED as usize;
     rom[tables].copy_from_slice(&bios[TABLES]);
 
+    write_pci_data(&mut rom, video);
     let mut put = |at: usize, bytes: &[u8]| rom[at..at + bytes.len()].copy_from_slice(bytes);
     // The signature, the size in units of 512 bytes, and a jump to the start
     let [low, high] = (VIDEO_START as u16 - 6).to_le_bytes();
     put(0, &[0x55, 0xAA, (VIDEO_ROM_SIZE / 512) as u8]);
     put(3, &[0xE9, low, high]);
-    put(0x18, &(PCI_DATA as u16).to_le_bytes());
     // Programs look for "IBM" here to tell a VGA from other adapters.
     put(0x1E, b"IBM VGA Compatible");
-    // For the SVGA adapter: a VGA with code for PCs, the only one in the ROM
-    let units = (VIDEO_ROM_SIZE / 512) as u8;
-    put(PCI_DATA, b"PCIR\x13\x10\xB8\x00");
-    put(PCI_DATA + 0x0A, &[0x18, 0, 0, 0, 0, 0x03]);
-    put(PCI_DATA + 0x10, &[units, 0, 0, 0, 0, 0x80]);
     // IRET after the service, and a far return after the start
     put(VIDEO_ENTRY as usize, &[HLE_TRAP_OPCODE, 0x10, 0xCF]);
     put(VIDEO_START, &[HLE_TRAP_OPCODE, TRAP_VIDEO_START, 0xCB]);
     put(RUNNER_OFFSET as usize, RUNNER);
+    if video == VideoAdapterType::GeForce3 {
+        crate::geforce_bios::write_driver_tables(&mut rom);
+    }
     set_checksum(&mut rom, VIDEO_ROM_SIZE - 1);
     rom
 }
@@ -195,6 +212,7 @@ mod tests {
             (Pci486, CpuModel::Intel80486, Vga),
             (PciPentium, CpuModel::IntelPentium, Svga),
             (Pentium440Fx, CpuModel::IntelPentium, Svga),
+            (Pentium440Fx, CpuModel::IntelPentiumII, GeForce3),
             (Unrestricted, CpuModel::Intel80386, Ega),
         ] {
             let mut sys = machine(kind, cpu, video);

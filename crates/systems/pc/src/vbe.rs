@@ -1,28 +1,27 @@
-//! INT 10h services of the GD5446 BIOS beyond those of a VGA BIOS: the VESA
-//! BIOS Extension (AH=4Fh) and the functions of the chip (AH=12h, BL=80h and
-//! up)
+//! INT 10h services of the BIOSes of the GD5446 and the GeForce 3 beyond those of a
+//! VGA BIOS: the VESA BIOS Extension (AH=4Fh), and the functions of the GD5446
+//! (AH=12h, BL=80h and up)
 //!
 //! Not implemented: saving the state (4F04h), the protected mode interface
-//! (4F0Ah) and DDC (4F15h). They fail as the standard says.
+//! (4F0Ah) and, with the GD5446, DDC (4F15h). They fail as the standard says.
 //!
 //! # References
 //! - VESA BIOS Extension (VBE) Core Functions 2.0
+//! - VESA BIOS Extension/Display Data Channel (VBE/DDC) 1.1
 //! - Cirrus Logic, CL-GD5446 Technical Reference Manual, appendix C3
 
 use crate::bios_io::IoOp;
 use crate::cpu::PcCpu;
+use crate::geforce_bios;
 use crate::svga_bios::{self, SvgaMode};
 use crate::vga_bios;
 use crate::vga_int10::BDA_MODE;
-use emu_core::vga::gd5446::MEMORY_SIZE;
+use emu_core::vga::Model;
 
 /// AX: the function is there and worked
 const OK: u32 = 0x004F;
 /// AX: it is there and failed
 const FAILED: u32 = 0x014F;
-
-/// 64 KB blocks of display memory
-const MEMORY_BLOCKS: u16 = (MEMORY_SIZE >> 16) as u16;
 
 impl PcCpu {
     /// Write a register of the sequencer (3C4h), the graphics controller
@@ -44,6 +43,37 @@ impl PcCpu {
 
     fn svga_mode(&self) -> Option<&'static SvgaMode> {
         SvgaMode::from_number(self.mem_read(BDA_MODE) & 0x7F)
+    }
+
+    fn is_geforce(&self) -> bool {
+        self.cpu.memory.vga.model() == Model::Nv20
+    }
+
+    /// Bytes of display memory
+    fn svga_memory(&self) -> u32 {
+        svga_bios::memory_size(self.cpu.memory.vga.model())
+    }
+
+    /// 64 KB blocks of it
+    fn memory_blocks(&self) -> u16 {
+        (self.svga_memory() >> 16) as u16
+    }
+
+    /// Set a register in the memory range of the GeForce 3, through its ports
+    fn geforce_write(&mut self, register: u32, v: u32) {
+        for op in geforce_bios::register_ops(0x3D4, register, v) {
+            if let IoOp::Out16(port, v) = op {
+                let [low, high] = v.to_le_bytes();
+                self.cpu.memory.vga.io_write(port, low);
+                self.cpu.memory.vga.io_write(port + 1, high);
+            }
+            self.vga_log(op);
+        }
+    }
+
+    fn geforce_read(&self, register: u32) -> u32 {
+        let vga = &self.cpu.memory.vga;
+        u32::from_le_bytes([0, 1, 2, 3].map(|i| vga.nv_register_read(register + i)))
     }
 
     /// Bytes from a line to the next, in a plane if there are planes
@@ -83,11 +113,7 @@ impl PcCpu {
             0x05 => self.vbe_window(),
             0x06 => self.vbe_line_length(),
             0x07 => self.vbe_display_start(),
-            0x08 => {
-                // The DAC has six bits for each color, whatever is asked for
-                self.cpu.bx = 0x0600 | self.bl() as u32;
-                self.bl() <= 1
-            }
+            0x08 => self.vbe_palette_width(),
             0x09 => self.vbe_palette(),
             0x10 => match self.bl() {
                 // Power management 1.0: only on
@@ -102,6 +128,7 @@ impl PcCpu {
                 }
                 _ => false,
             },
+            0x15 if self.is_geforce() => self.vbe_ddc(),
             _ => false,
         };
         self.cpu.ax = if status { OK } else { FAILED };
@@ -121,15 +148,20 @@ impl PcCpu {
         let extended = &signature == b"VBE2";
         let mut block = vec![0; if extended { 512 } else { 256 }];
         let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
-        let name = self.video_rom_pointer(svga_bios::OEM_STRING).to_le_bytes();
+        let is_geforce = self.is_geforce();
+        let (name, modes) = if is_geforce {
+            (geforce_bios::OEM_STRING, geforce_bios::MODE_LIST)
+        } else {
+            (svga_bios::OEM_STRING, svga_bios::MODE_LIST)
+        };
+        let [name, modes] = [name, modes].map(|at| self.video_rom_pointer(at).to_le_bytes());
         put(0x00, b"VESA");
         put(0x04, &0x0200u16.to_le_bytes());
         put(0x06, &name);
-        put(
-            0x0E,
-            &self.video_rom_pointer(svga_bios::MODE_LIST).to_le_bytes(),
-        );
-        put(0x12, &MEMORY_BLOCKS.to_le_bytes());
+        // The palette can have 8 bits
+        put(0x0A, &[is_geforce as u8]);
+        put(0x0E, &modes);
+        put(0x12, &self.memory_blocks().to_le_bytes());
         if extended {
             put(0x14, &0x0100u16.to_le_bytes());
             put(0x16, &name);
@@ -142,7 +174,8 @@ impl PcCpu {
 
     /// 4F01h: about mode CX
     fn vbe_mode_info(&mut self) -> bool {
-        let Some(mode) = SvgaMode::from_vesa(self.cpu.cx as u16 & 0x1FF) else {
+        let model = self.cpu.memory.vga.model();
+        let Some(mode) = SvgaMode::from_vesa(model, self.cpu.cx as u16 & 0x1FF) else {
             return false;
         };
         let linear = if mode.is_planar() {
@@ -156,15 +189,15 @@ impl PcCpu {
         let attributes = 0x1F | if linear.is_some() { 0x80 } else { 0 };
         put(0x00, &[attributes, 0]);
         put(0x02, &[0x07]); // window A: there, can be read and written
-        put(0x04, &svga_bios::GRANULARITY.to_le_bytes());
+        let window_function = if self.is_geforce() {
+            geforce_bios::WINDOW_FUNCTION
+        } else {
+            svga_bios::WINDOW_FUNCTION
+        };
+        put(0x04, &self.bank_kb().to_le_bytes());
         put(0x06, &64u16.to_le_bytes());
         put(0x08, &0xA000u16.to_le_bytes());
-        put(
-            0x0C,
-            &self
-                .video_rom_pointer(svga_bios::WINDOW_FUNCTION)
-                .to_le_bytes(),
-        );
+        put(0x0C, &self.video_rom_pointer(window_function).to_le_bytes());
         put(0x10, &(mode.pitch() as u16).to_le_bytes());
         put(0x12, &mode.width.to_le_bytes());
         put(0x14, &mode.height.to_le_bytes());
@@ -175,12 +208,14 @@ impl PcCpu {
             _ => (1, 6),
         };
         put(0x18, &[planes, mode.bpp, 1, model, 0]);
-        put(0x1D, &[(mode.pages() - 1).min(0xFF) as u8, 1]);
+        let pages = mode.pages(self.svga_memory());
+        put(0x1D, &[(pages - 1).min(0xFF) as u8, 1]);
         // Size and position of red, green, blue and the rest
         let colors: [u8; 8] = match mode.bpp {
             15 => [5, 10, 5, 5, 5, 0, 1, 15],
             16 => [5, 11, 6, 5, 5, 0, 0, 0],
             24 => [8, 16, 8, 8, 8, 0, 0, 0],
+            32 => [8, 16, 8, 8, 8, 0, 8, 24],
             _ => [0; 8],
         };
         put(0x1F, &colors);
@@ -192,14 +227,14 @@ impl PcCpu {
     /// 4F02h. Bit 15 keeps the memory; bit 14 asks for linear addresses,
     /// which always work next to the window.
     fn vbe_set_mode(&mut self, requested: u16) -> bool {
+        let model = self.cpu.memory.vga.model();
         let number = requested & 0x1FF;
-        let number = match SvgaMode::from_vesa(number) {
+        let number = match SvgaMode::from_vesa(model, number) {
             Some(mode) if requested & 0x4000 != 0 && mode.is_planar() => return false,
             Some(mode) => mode.number,
             None if number < 0x80 => number as u8,
             None => return false,
         };
-        let model = self.cpu.memory.vga.model();
         if vga_bios::mode_info_for(model, number).is_none() {
             return false;
         }
@@ -207,20 +242,38 @@ impl PcCpu {
         true
     }
 
+    /// KB in a step of the bank of the window
+    fn bank_kb(&self) -> u16 {
+        if self.is_geforce() {
+            geforce_bios::GRANULARITY
+        } else {
+            svga_bios::GRANULARITY
+        }
+    }
+
     /// 4F05h: the bank of window A
     fn vbe_window(&mut self) -> bool {
-        let units = 64 / svga_bios::GRANULARITY as u32;
+        // The GeForce has a bank for writes and one for reads.
+        let (port, registers): (u16, &[u8]) = if self.is_geforce() {
+            (0x3D4, &[0x1D, 0x1E])
+        } else {
+            (0x3CE, &[0x09])
+        };
         match (self.bh(), self.bl()) {
             (0, 0) => {
                 let bank = self.cpu.dx & 0xFFFF;
-                if bank >= MEMORY_BLOCKS as u32 * units {
+                let banks = self.svga_memory() / (self.bank_kb() as u32 * 1024);
+                // The registers have 8 bits, which do not reach all of a large memory.
+                if bank >= banks.min(256) {
                     return false;
                 }
-                self.svga_write(0x3CE, 0x09, bank as u8);
+                for register in registers {
+                    self.svga_write(port, *register, bank as u8);
+                }
                 true
             }
             (1, 0) => {
-                self.cpu.dx = self.svga_read(0x3CE, 0x09) as u32;
+                self.cpu.dx = self.svga_read(port, registers[0]) as u32;
                 true
             }
             _ => false,
@@ -238,7 +291,7 @@ impl PcCpu {
         } else {
             (1, mode.bytes_per_pixel(), 8)
         };
-        let longest = 0x1FF * unit;
+        let longest = if self.is_geforce() { 0xFFF } else { 0x1FF } * unit;
         let wanted = self.cpu.cx & 0xFFFF;
         let pitch = match self.bl() {
             0 => wanted.div_ceil(pixels) * bytes,
@@ -253,14 +306,20 @@ impl PcCpu {
         }
         if matches!(self.bl(), 0 | 2) {
             let offset = pitch / unit;
-            let extended = self.svga_read(0x3D4, 0x1B) & !0x10;
             self.svga_write(0x3D4, 0x13, offset as u8);
-            self.svga_write(0x3D4, 0x1B, extended | (offset >> 4 & 0x10) as u8);
+            if self.is_geforce() {
+                let [offset_8, offset_11] = geforce_bios::pitch_registers(pitch);
+                self.svga_write(0x3D4, 0x19, offset_8);
+                self.svga_write(0x3D4, 0x42, offset_11);
+            } else {
+                let extended = self.svga_read(0x3D4, 0x1B) & !0x10;
+                self.svga_write(0x3D4, 0x1B, extended | (offset >> 4 & 0x10) as u8);
+            }
         }
         let planes = if mode.is_planar() { 4 } else { 1 };
         self.cpu.bx = pitch;
         self.cpu.cx = pitch * pixels / bytes;
-        self.cpu.dx = (MEMORY_SIZE as u32 / planes / pitch).min(0xFFFF);
+        self.cpu.dx = (self.svga_memory() / planes / pitch).min(0xFFFF);
         true
     }
 
@@ -282,8 +341,14 @@ impl PcCpu {
                     let at = y * pitch + x * pixel;
                     (at / 4, (at & 3) * 2)
                 };
-                if start >= MEMORY_SIZE as u32 / 4 {
+                if start >= self.svga_memory() / 4 {
                     return false;
+                }
+                if self.is_geforce() {
+                    // TODO: move the picture by single pixels as well, with register
+                    // 13h of the attribute controller
+                    self.geforce_write(geforce_bios::START, start * 4);
+                    return true;
                 }
                 let extended = self.svga_read(0x3D4, 0x1B) & !0x0D;
                 let overlay = self.svga_read(0x3D4, 0x1D) & !0x80;
@@ -308,6 +373,39 @@ impl PcCpu {
                 } else {
                     rest / pixel
                 };
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// 4F08h: bits for each color of the palette
+    fn vbe_palette_width(&mut self) -> bool {
+        let register = geforce_bios::GENERAL_CONTROL;
+        let control = self.geforce_read(register);
+        let mut is_wide = self.is_geforce() && control & geforce_bios::WIDE_PALETTE != 0;
+        if self.bl() == 0 && self.is_geforce() {
+            is_wide = self.bh() >= 8;
+            let bit = is_wide as u32 * geforce_bios::WIDE_PALETTE;
+            self.geforce_write(register, control & !geforce_bios::WIDE_PALETTE | bit);
+        }
+        // Without it, the DAC has six bits, whatever is asked for.
+        let width = if is_wide { 8 } else { 6 };
+        self.cpu.bx = width << 8 | self.bl() as u32;
+        self.bl() <= 1
+    }
+
+    /// 4F15h: what the monitor says about itself
+    fn vbe_ddc(&mut self) -> bool {
+        match self.bl() {
+            // DDC2B, with less than a second for a block
+            0x00 => {
+                self.cpu.bx = 0x0102;
+                true
+            }
+            // The only block
+            0x01 if self.cpu.dx as u16 == 0 => {
+                self.write_block(&emu_core::ddc::monitor());
                 true
             }
             _ => false,
@@ -356,7 +454,7 @@ impl PcCpu {
             }
             0x81 => self.cpu.ax = 0x0100,
             0x82 => self.set_al(0),
-            0x85 => self.set_al(MEMORY_BLOCKS as u8),
+            0x85 => self.set_al(self.memory_blocks() as u8),
             // 60 Hz in all modes, 1024 lines at most
             0x9A => {
                 self.cpu.ax = 0;
@@ -394,9 +492,15 @@ mod tests {
     /// Where the buffer for the BIOS is
     const BUFFER: u32 = 0x2_0000;
 
+    const ADAPTERS: [VideoAdapterType; 2] = [VideoAdapterType::Svga, VideoAdapterType::GeForce3];
+
     fn machine() -> PcCpu {
+        machine_with(VideoAdapterType::Svga)
+    }
+
+    fn machine_with(adapter: VideoAdapterType) -> PcCpu {
         let mut bus = PcBus::new();
-        bus.set_video_adapter_type(VideoAdapterType::Svga);
+        bus.set_video_adapter_type(adapter);
         bus.load_bios(&crate::bios::bios_for(CpuModel::Intel80486));
         let mut cpu = PcCpu::with_model(bus, CpuModel::Intel80486);
         cpu.cpu.es = (BUFFER >> 4) as u16;
@@ -434,7 +538,11 @@ mod tests {
 
     #[test]
     fn every_listed_mode_can_be_set() {
-        let mut cpu = machine();
+        ADAPTERS.into_iter().for_each(check_listed_modes);
+    }
+
+    fn check_listed_modes(adapter: VideoAdapterType) {
+        let mut cpu = machine_with(adapter);
         assert_eq!(call(&mut cpu, [0x4F00, 0, 0, 0]), OK);
         let list = (word(&cpu, BUFFER + 0x10) as u32) << 4;
         let list = list + word(&cpu, BUFFER + 0x0E) as u32;
@@ -456,25 +564,32 @@ mod tests {
             assert_eq!(call(&mut cpu, [0x4F03, 0, 0, 0]), OK);
             assert_eq!(cpu.cpu.bx, mode as u32);
         }
-        assert_eq!(modes, svga_bios::MODES.len() as u32);
+        let all = svga_bios::modes(cpu.cpu.memory.vga.model());
+        assert_eq!(modes, all.len() as u32);
         assert_eq!(call(&mut cpu, [0x4F02, 0x1FF, 0, 0]), FAILED);
     }
 
     #[test]
     fn window_and_linear_addresses_draw_pixels() {
-        let mut cpu = machine();
+        check_window(VideoAdapterType::Svga, 0xE000_0000);
+        check_window(VideoAdapterType::GeForce3, 0xE800_0000);
+    }
+
+    fn check_window(adapter: VideoAdapterType, address: u32) {
+        let mut cpu = machine_with(adapter);
         assert_eq!(call(&mut cpu, [0x4F01, 0, 0x111, 0]), OK);
         let linear = word(&cpu, BUFFER + 0x28) as u32 | (word(&cpu, BUFFER + 0x2A) as u32) << 16;
-        assert_eq!(linear, 0xE000_0000);
+        assert_eq!(linear, address);
+        let bank_size = word(&cpu, BUFFER + 0x04) as u32 * 1024;
         assert_eq!(call(&mut cpu, [0x4F02, 0x4111, 0, 0]), OK);
         // Green at the start of line 100, blue next to it
         let at = 100 * 1280;
         cpu.cpu.memory.write(linear + at + 1, 0x07);
         cpu.cpu.memory.write(linear + at, 0xE0);
         assert_eq!(pixel(&mut cpu, 0, 100), 0xFF00_FF00);
-        let bank = at / 0x4000;
+        let bank = at / bank_size;
         assert_eq!(call(&mut cpu, [0x4F05, 0, 0, bank]), OK);
-        let window = 0xA_0000 + at % 0x4000;
+        let window = 0xA_0000 + at % bank_size;
         assert_eq!(cpu.cpu.memory.read(window), 0xE0);
         cpu.cpu.memory.write(window + 2, 0x1F);
         assert_eq!(pixel(&mut cpu, 1, 100), 0xFF00_00FF);
@@ -504,8 +619,13 @@ mod tests {
 
     #[test]
     fn text_works_in_every_mode() {
-        for mode in svga_bios::MODES {
-            let mut cpu = machine();
+        for (adapter, mode) in ADAPTERS.into_iter().flat_map(|adapter| {
+            let vga = machine_with(adapter).cpu.memory.vga.model();
+            svga_bios::modes(vga)
+                .iter()
+                .map(move |mode| (adapter, mode))
+        }) {
+            let mut cpu = machine_with(adapter);
             call(&mut cpu, [0x4F02, mode.vesa as u32, 0, 0]);
             call(&mut cpu, [0x0200, 0, 0, 0x0502]);
             call(&mut cpu, [0x09DB, 0x07, 1, 0]);
@@ -517,6 +637,78 @@ mod tests {
             call(&mut cpu, [mode.number as u32, 0, 0, 0]);
             assert_eq!(pixel(&mut cpu, 20, 85), 0xFF00_0000, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn the_geforce_moves_its_screen_and_has_a_wide_palette() {
+        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+        call(&mut cpu, [0x4F02, 0x4118, 0, 0]);
+        // 2000 pixels in a line need bits above those of the VGA
+        assert_eq!(call(&mut cpu, [0x4F06, 0, 2000, 0]), OK);
+        assert_eq!((cpu.cpu.bx, cpu.cpu.dx), (8000, 8388));
+        let linear = cpu.cpu.memory.linear_display().unwrap();
+        cpu.cpu.memory.write(linear + 5000 * 8000 + 7 * 4 + 1, 0xFF);
+        assert_eq!(call(&mut cpu, [0x4F07, 0x80, 7, 5000]), OK);
+        assert_eq!(pixel(&mut cpu, 0, 0), 0xFF00_FF00);
+        assert_eq!(call(&mut cpu, [0x4F07, 1, 0, 0]), OK);
+        assert_eq!((cpu.cpu.cx, cpu.cpu.dx), (7, 5000));
+
+        call(&mut cpu, [0x4F02, 0x101, 0, 0]);
+        assert_eq!(call(&mut cpu, [0x4F08, 1, 0, 0]), OK);
+        assert_eq!(cpu.cpu.bx >> 8, 6);
+        assert_eq!(call(&mut cpu, [0x4F08, 0x0800, 0, 0]), OK);
+        assert_eq!(cpu.cpu.bx >> 8, 8);
+        cpu.mem_write(BUFFER + 2, 0x81);
+        assert_eq!(call(&mut cpu, [0x4F09, 0, 1, 0]), OK);
+        assert_eq!(pixel(&mut cpu, 0, 0), 0xFF81_0000);
+        // A mode set brings back the six bits.
+        call(&mut cpu, [0x03, 0, 0, 0]);
+        assert_eq!(call(&mut cpu, [0x4F08, 1, 0, 0]), OK);
+        assert_eq!(cpu.cpu.bx >> 8, 6);
+    }
+
+    #[test]
+    fn the_monitor_of_the_geforce_tells_about_itself() {
+        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+        assert_eq!(call(&mut cpu, [0x4F15, 0, 0, 0]), OK);
+        assert_eq!(call(&mut cpu, [0x4F15, 1, 0, 0]), OK);
+        assert_eq!(word(&cpu, BUFFER), 0xFF00);
+        let sum = (0..128).fold(0u8, |sum, i| sum.wrapping_add(cpu.mem_read(BUFFER + i)));
+        assert_eq!(sum, 0);
+        let mut other = machine();
+        assert_eq!(call(&mut other, [0x4F15, 0, 0, 0]), FAILED);
+    }
+
+    /// The code in the ROM that programs call for a new bank
+    #[test]
+    fn the_window_function_of_the_geforce_sets_both_banks() {
+        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+        call(&mut cpu, [0x4F02, 0x101, 0, 0]);
+        call(&mut cpu, [0x4F01, 0, 0x101, 0]);
+        let function = [BUFFER + 0x0C, BUFFER + 0x0E].map(|at| word(&cpu, at));
+        for (bh, dx) in [(0, 5), (1, 0)] {
+            // CALL FAR
+            let [offset, segment] = function.map(u16::to_le_bytes);
+            let code = [0x9A, offset[0], offset[1], segment[0], segment[1]];
+            for (at, byte) in (0x1_0000..).zip(code) {
+                cpu.mem_write(at, byte);
+            }
+            (cpu.cpu.cs, cpu.cpu.ip) = (0x1000, 0);
+            (cpu.cpu.ss, cpu.cpu.sp) = (0x3000, 0x100);
+            (cpu.cpu.bx, cpu.cpu.dx) = (bh << 8, dx);
+            for _ in 0..30 {
+                cpu.step();
+                if (cpu.cpu.cs, cpu.cpu.ip) == (0x1000, 5) {
+                    break;
+                }
+            }
+            assert_eq!((cpu.cpu.cs, cpu.cpu.ip), (0x1000, 5));
+        }
+        assert_eq!(cpu.cpu.dx as u16, 5);
+        cpu.cpu.memory.write(0xA_0001, 0x77);
+        assert_eq!(cpu.cpu.memory.read(0xA_0001), 0x77);
+        let linear = cpu.cpu.memory.linear_display().unwrap();
+        assert_eq!(cpu.cpu.memory.read(linear + 5 * 0x8000 + 1), 0x77);
     }
 
     #[test]

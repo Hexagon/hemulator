@@ -98,9 +98,9 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
 | **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
-| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA | ✅ | ✅ | All | Serial, PS/2 |
+| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
 | **Generic (no limits)** | All | All | All | ✅ | ✅ | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -139,7 +139,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 - A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the others
 - The BIOS file does the start-up test, the start screen, the keyboard and the disks. Power management and ACPI are only there if the BIOS brings them
-- An EGA, VGA or SVGA adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
+- An EGA, VGA, SVGA or GeForce 3 adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
 - **Start from** is stored in the clock memory the way SeaBIOS reads it. Another BIOS may have its own setup for that
 - An installed Windows can ask for new drivers when you change to **440FX (external BIOS)**, since it is another motherboard
 
@@ -168,6 +168,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
+- **GeForce 3**: the NVIDIA card from 2001 with 64 MB, for the Pentium models. It does everything the VGA does, shows up to 1600x1200 in true color, and draws in 2D and 3D, with vertex and pixel shaders. The 3D has been tried with OpenGL programs in Linux (the driver `nouveau`), but not with games. NVIDIA's own drivers and Windows have not been tried, so an SVGA adapter and a 3dfx card are the safer choice for games. The processor of your computer draws the 3D, on several cores, so large pictures with many layers are slow
 
 With the MDA and the Hercules, **Monitor color** in **View → Machine** makes the picture green, amber or white. It changes at once.
 
@@ -286,7 +287,7 @@ What a router with NAT cannot carry:
 
 ### PCI Bus
 
-The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter and the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter or the GeForce 3, the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -346,7 +347,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233` |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
-| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA` |
+| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
@@ -373,6 +374,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
+- **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**

@@ -1475,7 +1475,7 @@ impl PcCpu {
         // accesses so a monitor that traps VGA ports sees them
         let record = matches!(
             self.cpu.memory.video_adapter_type(),
-            VideoAdapterType::Vga | VideoAdapterType::Svga
+            VideoAdapterType::Vga | VideoAdapterType::Svga | VideoAdapterType::GeForce3
         ) && self.hle_from_stub
             && self.cpu.in_v86_mode();
         let snapshot = record.then(|| self.cpu.memory.vga.registers());

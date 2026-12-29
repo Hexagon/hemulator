@@ -46,7 +46,7 @@ pub const VIDEO_ROM_SIZE: usize = 0x8000;
 pub const VIDEO_ENTRY: u16 = 0x0100;
 
 /// The ROM of the video adapter. The BIOS ROM has the functions; this jumps there.
-pub fn video_rom() -> Vec<u8> {
+pub fn video_rom(video: crate::VideoAdapterType) -> Vec<u8> {
     let mut rom = vec![0; VIDEO_ROM_SIZE];
     // The signature, the size in units of 512 bytes, and the entry for the
     // self-test: a far return
@@ -56,6 +56,10 @@ pub fn video_rom() -> Vec<u8> {
     let service = crate::bios::service_stub(0x10).to_le_bytes();
     let entry = VIDEO_ENTRY as usize;
     rom[entry..entry + 5].copy_from_slice(&[0xEA, service[0], service[1], 0x00, 0xF0]);
+    if video == crate::VideoAdapterType::GeForce3 {
+        crate::external_bios::write_pci_data(&mut rom, video);
+        crate::geforce_bios::write_driver_tables(&mut rom);
+    }
     set_checksum(&mut rom, VIDEO_ROM_SIZE - 1);
     rom
 }

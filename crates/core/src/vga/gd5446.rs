@@ -892,7 +892,7 @@ impl Vga {
     pub(super) fn rows_per_line(&self) -> usize {
         match &self.gd {
             Some(gd) if self.is_packed() => 1 + (gd.regs.crtc[CR_CONTROL] as usize & 1),
-            _ => 1,
+            _ => 1 + self.nv_interlaced() as usize,
         }
     }
 
@@ -1028,7 +1028,10 @@ impl Vga {
 
     pub(super) fn dac_color(&self, index: u8) -> u32 {
         let (r, g, b) = self.dac_entry(index);
-        dac_rgb([r, g, b])
+        if self.dac_component_mask() == 0xFF {
+            return u32::from_be_bytes([0xFF, r, g, b]);
+        }
+        dac_rgb([r, g, b].map(|c| c & 0x3F))
     }
 }
 
@@ -1039,7 +1042,7 @@ fn dac_rgb(rgb: [u8; 3]) -> u32 {
 }
 
 /// The color of a pixel of 15 bits, or 16 with `wide_green`
-fn color_16(v: u16, wide_green: bool) -> u32 {
+pub(super) fn color_16(v: u16, wide_green: bool) -> u32 {
     let five = |v: u16| {
         let v = v as u32 & 0x1F;
         v << 3 | v >> 2

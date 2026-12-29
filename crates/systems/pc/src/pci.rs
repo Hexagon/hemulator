@@ -15,8 +15,8 @@
 //! The registers for shadow memory keep their values. They only have an effect
 //! with a BIOS from a file ([`crate::external_bios`]): the built-in one needs no
 //! shadow memory, and installed systems have never seen any with it. The
-//! registers for interrupt routing connect the interrupt of the network card
-//! for PCI, the only device that raises one; without that card the BIOS
+//! registers for interrupt routing connect the interrupts of the network card for
+//! PCI and the GeForce, the only devices that raise one; without them the BIOS
 //! leaves the lines unconnected.
 //!
 //! # References
@@ -34,7 +34,7 @@ use crate::bus::{PcBus, VideoAdapterType};
 use crate::cpu::PcCpu;
 use crate::machine::Hardware;
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
-use emu_core::vga::gd5446;
+use emu_core::vga::{gd5446, nv20};
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
 
@@ -112,8 +112,13 @@ const DISPLAY_ADDRESS: u32 = 0xE000_0000;
 /// Same for the 3D card
 const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 
+/// The registers and the memory of the GeForce, which are larger
+const GEFORCE_REGISTERS: u32 = 0xE400_0000;
+const GEFORCE_MEMORY: u32 = 0xE800_0000;
+
 /// Where the BIOS puts the ports of a network card
 const NETWORK_PORT: u16 = 0xC000;
+
 /// The interrupt that the BIOS gives it
 pub const NETWORK_IRQ: u8 = 11;
 
@@ -127,13 +132,15 @@ const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
 
 /// The devices as the BIOS leaves them. `display_rom` is the size of the ROM of
-/// the display adapter, if a BIOS is to find it on the bus.
+/// the display adapter, if a BIOS is to find it on the bus, and `irq` the interrupt
+/// for the devices that raise one.
 pub fn devices(
     video: VideoAdapterType,
     accelerator: Option<Function>,
     network: Option<Function>,
     hardware: &Hardware,
     display_rom: Option<u32>,
+    irq: u8,
 ) -> PciBus {
     let places = places(hardware);
     let identity = |vendor, device, class| Identity {
@@ -219,6 +226,30 @@ pub fn devices(
         }
         functions.push((places.display, display));
     }
+    // Slots with a device that raises an interrupt
+    let mut irq_places = Vec::new();
+    if video == VideoAdapterType::GeForce3 {
+        let memory = |size, prefetchable| Region::Memory { size, prefetchable };
+        let mut display = Function::new(Identity {
+            revision: nv20::REVISION,
+            ..identity(nv20::VENDOR, nv20::DEVICE, 0x03_0000)
+        })
+        .with_bar(0, memory(nv20::REGISTERS_SIZE, false))
+        .with_bar(1, memory(nv20::MEMORY_SIZE as u32, true));
+        // It gets its commands from the memory by itself.
+        display.set_writable(0x04, &[0x27]);
+        display.set(0x04, &[0x07, 0x00, 0xA0, 0x02]);
+        display.set(0x10, &GEFORCE_REGISTERS.to_le_bytes());
+        display.set(0x14, &(GEFORCE_MEMORY | 8).to_le_bytes());
+        // Pin A, and how long it may have the bus
+        display.set(0x3C, &[irq, 0x01, 0x05, 0x01]);
+        display.set_writable(0x3C, &[0xFF]);
+        if let Some(size) = display_rom {
+            display = display.with_rom(size);
+        }
+        functions.push((places.display, display));
+        irq_places.push(places.display);
+    }
     if let Some(mut card) = accelerator {
         card.set_writable(0x04, &[0x02]);
         card.set(0x04, &[0x02]);
@@ -228,13 +259,15 @@ pub fn devices(
     if let Some(mut card) = network {
         card.set(0x04, &[0x01]);
         card.set(0x10, &(NETWORK_PORT as u32 | 1).to_le_bytes());
-        card.set(0x3C, &[NETWORK_IRQ]);
+        card.set(0x3C, &[irq]);
         functions.push((places.network, card));
-        // The BIOS connects the interrupt line of the slot. Without a card
-        // that uses one, the lines stay as they always were: unconnected.
+        irq_places.push(places.network);
+    }
+    // The BIOS connects the interrupt lines of these slots. Without a card that
+    // uses one, the lines stay as they always were: unconnected.
+    for place in irq_places {
         let (_, isa) = &mut functions[1];
-        let register = irq_link(places, places.network);
-        isa.set(usize::from(register), &[NETWORK_IRQ]);
+        isa.set(usize::from(irq_link(places, place)), &[irq]);
     }
     PciBus::new(functions)
 }

@@ -24,6 +24,9 @@ mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod external_bios; // A BIOS from a file, and the ROM of the video adapter for it
 mod font; // Fonts of the video adapters
+mod geforce_bios; // Modes and tables of the BIOS of the GeForce 3
+#[cfg(test)]
+mod geforce_tests;
 mod keyboard;
 mod machine; // Types of machines: what is on the motherboard and in the BIOS
 #[cfg(test)]
@@ -235,7 +238,7 @@ impl PcSystem {
         // The newer machines have it with any adapter.
         if hardware.modern_bios || video_adapter.has_rom() {
             // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
-            let mut rom = bios_tables::video_rom();
+            let mut rom = bios_tables::video_rom(video_adapter);
             rom.resize(0x4_0000 - bios.len(), 0xFF);
             rom.append(&mut bios);
             return rom;
