@@ -51,7 +51,10 @@ impl MainMemory<'_> {
 
 impl DmaSource for MainMemory<'_> {
     fn read_dma(&self, addr: u32) -> u16 {
-        self.read(addr).unwrap_or(0xFFFF)
+        match (self.cartridge, addr >> 20 & 0xF) {
+            (Some(cartridge), 0x0..=0x7) => cartridge.read_dma(addr),
+            _ => self.read(addr).unwrap_or(0xFFFF),
+        }
     }
 }
 
@@ -352,7 +355,11 @@ impl MainBus {
     /// Let all chips except the sound catch up.
     pub fn sync(&mut self) {
         let now = self.control.clock;
-        self.hardware_mut().run_vdp(now);
+        let hardware = self.hardware_mut();
+        if let Some(cartridge) = &mut hardware.cartridge {
+            cartridge.run(now);
+        }
+        hardware.run_vdp(now);
         self.run_z80();
         self.control.clock += std::mem::take(&mut self.hardware_mut().stolen);
     }
@@ -464,6 +471,11 @@ impl MainBus {
                 0x0000 if addr & 0xE0 == 0 => self.hardware().read_io(addr, now) as u16 * 0x101,
                 // Bit 0 of the upper byte is 0 when the Z80 has let go of its bus.
                 0x1100 => open & !0x0100 | (!self.is_z80_bus_free() as u16) << 8,
+                0x5000 => {
+                    let cartridge = self.hardware_mut().cartridge.as_mut();
+                    let svp = cartridge.and_then(Cartridge::svp_mut);
+                    svp.map_or(open, |svp| svp.read_register(addr))
+                }
                 _ => open,
             },
             0xC0..=0xDF if addr & 0x07_00E0 == 0 => {
@@ -495,6 +507,12 @@ impl MainBus {
                 0x3000 => {
                     if let Some(cartridge) = &mut self.hardware_mut().cartridge {
                         cartridge.write_register(addr | 1, val as u8);
+                    }
+                }
+                0x5000 => {
+                    let cartridge = self.hardware_mut().cartridge.as_mut();
+                    if let Some(svp) = cartridge.and_then(Cartridge::svp_mut) {
+                        svp.write_register(addr, val);
                     }
                 }
                 _ => {}

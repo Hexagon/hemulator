@@ -15,6 +15,7 @@ mod debugger;
 mod eeprom;
 mod j_cart;
 mod pad;
+mod svp;
 mod system;
 #[cfg(test)]
 mod tests;
