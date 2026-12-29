@@ -1,11 +1,14 @@
 //! HuC6270 video display controller (VDC)
 //!
 //! It draws a background of 8x8 tiles and 64 sprites from its own 64 KB of video
-//! memory, and gives the number of a colour for every dot. The HuC6260 ([`crate::vce`])
+//! memory, and gives the number of a colour for every dot. The HuC6260 ([`crate::huc6260`])
 //! turns the numbers into colours, and tells when a line and a field begin.
 //!
 //! [`Vdc::dot`] runs the chip for one dot. A line has four phases, whose lengths are
 //! in registers: sync, start, display and end. A field has the same four, in lines.
+//!
+//! A pin of the chip selects a data bus of 8 bits ([`Vdc::read`], [`Vdc::write`]), as in
+//! the PC Engine, or of 16 bits ([`Vdc::read_word`], [`Vdc::write_word`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -264,10 +267,10 @@ fn empty_sprites() -> Vec<u16> {
 /// HuC6270 state
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Vdc {
-    #[serde(with = "emu_core::serde_state::blob")]
+    #[serde(with = "crate::serde_state::blob")]
     vram: Vec<u16>,
     /// Copy of the sprite table inside the chip
-    #[serde(with = "emu_core::serde_state::blob")]
+    #[serde(with = "crate::serde_state::blob")]
     sprite_table: Vec<u16>,
     regs: [u16; 20],
     selected: u8,
@@ -443,6 +446,11 @@ impl Vdc {
         }
     }
 
+    /// Read both bytes at once, over a data bus of 16 bits.
+    pub fn read_word(&mut self, address: u8) -> u16 {
+        u16::from_le_bytes([self.read(address & 2), self.read(address | 1)])
+    }
+
     /// Read without side effects.
     pub fn peek(&self, address: u8) -> u8 {
         match address & 3 {
@@ -499,6 +507,13 @@ impl Vdc {
             reg::SATB => self.sprite_copy_asked = true,
             _ => {}
         }
+    }
+
+    /// Write both bytes at once, over a data bus of 16 bits.
+    pub fn write_word(&mut self, address: u8, val: u16) {
+        let [low, high] = val.to_le_bytes();
+        self.write(address & 2, low);
+        self.write(address | 1, high);
     }
 
     // --- Memory ---
@@ -1337,5 +1352,36 @@ mod tests {
             val
         };
         assert_eq!([read(), read()], [[0x34, 0x12], [0x78, 0x56]]);
+    }
+
+    #[test]
+    fn words_do_the_same_as_two_bytes() {
+        let mut bytes = chip(1 << 11);
+        let mut words = bytes.clone();
+        for (n, val) in [
+            (reg::MAWR, 0x1000),
+            (reg::DATA, 0x1234),
+            (reg::MARR, 0x1000),
+            (reg::BYR, 0xFFFF),
+        ] {
+            set(&mut bytes, n, val);
+            words.write_word(0, n as u16);
+            words.write_word(2, val);
+            for vdc in [&mut bytes, &mut words] {
+                vdc.dot();
+            }
+            assert_eq!(bytes.regs, words.regs);
+        }
+        assert_eq!(words.vram[0x1000], 0x1234);
+        assert_eq!(words.read_word(2), 0x1234);
+        // The high byte asks for the next word, but only when the data is selected.
+        assert!(!words.must_wait(2));
+        words.write_word(0, reg::DATA as u16);
+        words.read_word(2);
+        assert!(words.must_wait(2));
+        // The status is in the low byte, and is cleared by reading it.
+        words.dot();
+        words.status = status::RASTER;
+        assert_eq!([words.read_word(0), words.read_word(0)], [4, 0]);
     }
 }

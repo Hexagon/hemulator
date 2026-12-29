@@ -2,7 +2,7 @@
 
 use super::pixel_canvas::PixelCanvas;
 use egui::{Color32, Id, Response, RichText, ScrollArea, Sense, Ui, Vec2};
-use emu_pcengine::vdc::{tile_dots, Sprite};
+use emu_core::huc6270::{tile_dots, Sprite};
 
 /// Points on the screen for a dot
 const SCALE: f32 = 2.0;

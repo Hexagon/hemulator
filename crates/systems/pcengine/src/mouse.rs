@@ -7,7 +7,7 @@
 //! The left button is II and the right one is I. Run and Select are there too.
 
 use crate::pad::buttons;
-use crate::vce::MASTER_HZ;
+use emu_core::huc6260::MASTER_HZ;
 use emu_core::options::OptionValue;
 use serde::{Deserialize, Serialize};
 
