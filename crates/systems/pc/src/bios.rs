@@ -158,7 +158,12 @@ fn write_hle_code(bios: &mut [u8]) {
     let irq8: &[u8] = &[
         0x50, // PUSH AX
         HLE_TRAP_OPCODE,
-        TRAP_RTC_IRQ, // acknowledge RTC (read register C)
+        TRAP_RTC_IRQ, // event wait, acknowledges the clock; CF = alarm
+        0x73,
+        0x03, // JNC +3
+        0xFB, // STI
+        0xCD,
+        0x4A, // INT 4Ah (alarm)
         0xB0,
         0x20, // MOV AL,20h
         0xE6,
@@ -168,6 +173,7 @@ fn write_hle_code(bios: &mut [u8]) {
         0x58, // POP AX
         0xCF, // IRET
     ];
+    const _: () = assert!(IRQ8_HANDLER + 16 <= MASTER_EOI_HANDLER);
     let master_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF];
     let slave_eoi: &[u8] = &[0x50, 0xB0, 0x20, 0xE6, 0xA0, 0xE6, 0x20, 0x58, 0xCF];
     // The AT BIOS hands coprocessor errors on to INT 2, where programs for

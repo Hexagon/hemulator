@@ -645,8 +645,14 @@ impl PcCpu {
         self.mem_write(addr + 3, (seg >> 8) as u8);
     }
 
-    fn read_word_linear(&self, addr: u32) -> u16 {
+    pub(crate) fn read_word_linear(&self, addr: u32) -> u16 {
         self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8
+    }
+
+    /// Whether the routine of [`Self::firmware_call`] met a page that is not
+    /// there, and will run again
+    pub(crate) fn is_page_missing(&self) -> bool {
+        self.missing_page.get().is_some()
     }
 
     /// Execute a BIOS ROM trap (`F1 nn` at F000:ip)
@@ -699,11 +705,11 @@ impl PcCpu {
                 60
             }
             TRAP_RTC_IRQ if (IRQ8_HANDLER..IRQ8_HANDLER + 0x10).contains(&ip) => {
-                self.cpu.ip = ip.wrapping_add(2) as u32;
-                // Reading register C acknowledges the RTC interrupt
-                self.cpu.memory.rtc.write_index(0x0C);
-                let _ = self.cpu.memory.rtc.read_data();
-                self.cpu.memory.update_irq_lines();
+                self.firmware_call(|bios| {
+                    bios.cpu.ip = ip.wrapping_add(2) as u32;
+                    let is_alarm = bios.bios_clock_irq();
+                    bios.set_carry_flag(is_alarm);
+                });
                 20
             }
             n if has_external_bios
@@ -1353,7 +1359,7 @@ impl PcCpu {
         self.mem_write(BDA_LEDS, st.leds);
     }
 
-    fn write_word_linear(&mut self, addr: u32, value: u16) {
+    pub(crate) fn write_word_linear(&mut self, addr: u32, value: u16) {
         self.mem_write(addr, value as u8);
         self.mem_write(addr + 1, (value >> 8) as u8);
     }
@@ -3834,6 +3840,8 @@ impl PcCpu {
             0x03 => self.int1ah_set_real_time_clock(),
             0x04 => self.int1ah_read_date(),
             0x05 => self.int1ah_set_date(),
+            0x06 => self.int1ah_set_alarm(),
+            0x07 => self.int1ah_reset_alarm(),
             0xB1 => {
                 self.pci_bios();
                 51
@@ -3845,6 +3853,7 @@ impl PcCpu {
                     Some(ah),
                     "Time/Date Services (unsupported subfunction)",
                 );
+                self.set_carry_flag(true);
                 51
             }
         }
@@ -4089,6 +4098,7 @@ impl PcCpu {
                 self.set_carry_flag(false);
                 51
             }
+            0x83 => self.int15h_event_wait(),
             0x84 => self.int15h_joystick(),
             0x53 if hardware.modern_bios => self.apm_bios(),
             0x86 => self.int15h_wait(),
