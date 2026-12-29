@@ -785,6 +785,24 @@ impl<M: Memory8086> Cpu8086<M> {
         self.store::<1>(self.address(op), v as u32)
     }
 
+    /// CMOVcc
+    pub(super) fn move_reg_if<const W: u32, const CC: u32>(&mut self, op: &Op) -> Flow {
+        if self.condition::<CC>() {
+            let v = self.reg::<W>(op.rm);
+            self.set_reg::<W>(op.reg, v);
+        }
+        NEXT
+    }
+
+    /// CMOVcc from memory, which is read in any case
+    pub(super) fn move_mem_if<const W: u32, const CC: u32>(&mut self, op: &Op) -> Flow {
+        let v = get!(self.load::<W>(self.address(op)));
+        if self.condition::<CC>() {
+            self.set_reg::<W>(op.reg, v);
+        }
+        NEXT
+    }
+
     pub(super) fn bswap(&mut self, op: &Op) -> Flow {
         let r = &mut self.fast.r[op.rm as usize & 7];
         *r = r.swap_bytes();

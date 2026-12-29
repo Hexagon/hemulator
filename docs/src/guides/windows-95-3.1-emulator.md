@@ -121,7 +121,7 @@ Choose the modem under **View → Machine → Modem**, or with `"modem": "Sports
 2. **Install the modem**: open **Control Panel → Modems** and let Windows look for it. It finds a *Standard Modem* on COM2, which works. For the right name, press **Change...** and choose *U.S. Robotics, Inc.* and *Sportster 28800 External*.
 3. **Make the connection**: open **My Computer → Dial-Up Networking → Make New Connection**, and type the phone number `555-0156`.
 4. **Call**: open the new connection, type the user name and password, and press **Connect**.
-5. **Start Internet Explorer** and go to `http://hemulator/`.
+5. **Start Internet Explorer** and go to `http://www.hemulator/`.
 
 **Windows 98** waits a minute at *Logging on to network*. It looks for a Windows network, which an internet provider does not have, so it does the same [on a real PC](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/130/073.HTM). To connect at once, right-click the connection, choose **Properties → Server Types**, and clear **Log on to network**.
 

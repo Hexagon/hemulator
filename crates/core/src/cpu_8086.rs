@@ -42,6 +42,8 @@ pub enum CpuModel {
     IntelPentium,
     /// Intel Pentium MMX (1997) - Pentium with MMX SIMD extensions
     IntelPentiumMMX,
+    /// Intel Pentium II (1997) - P6 family: conditional moves, SYSENTER, FXSAVE
+    IntelPentiumII,
 }
 
 impl crate::options::OptionValue for CpuModel {
@@ -56,7 +58,7 @@ impl crate::options::OptionValue for CpuModel {
 
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
-    pub const ALL: [CpuModel; 13] = [
+    pub const ALL: [CpuModel; 14] = [
         CpuModel::Intel8086,
         CpuModel::Intel8088,
         CpuModel::Intel80186,
@@ -70,6 +72,7 @@ impl CpuModel {
         CpuModel::Intel80486DX4,
         CpuModel::IntelPentium,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ];
 
     /// Stable identifier used in project files, e.g. "Intel80486SX"
@@ -88,6 +91,7 @@ impl CpuModel {
             CpuModel::Intel80486DX4 => "Intel80486DX4",
             CpuModel::IntelPentium => "IntelPentium",
             CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
+            CpuModel::IntelPentiumII => "IntelPentiumII",
         }
     }
 
@@ -130,6 +134,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -146,6 +151,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -161,6 +167,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -175,12 +182,21 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
     /// Returns true if this CPU model supports Pentium+ instructions
     pub fn supports_pentium_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX)
+        matches!(
+            self,
+            CpuModel::IntelPentium | CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII
+        )
+    }
+
+    /// Returns true if this CPU model has the instructions of the P6 family
+    pub fn supports_p6_instructions(&self) -> bool {
+        matches!(self, CpuModel::IntelPentiumII)
     }
 
     /// Bits 12-15 and 1 of the flags as they are after a reset. The 8086 to
@@ -202,7 +218,7 @@ impl CpuModel {
 
     /// Returns true if this CPU model supports MMX instructions
     pub fn supports_mmx_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentiumMMX)
+        matches!(self, CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII)
     }
 
     /// Returns the name of the CPU model as a string
@@ -221,6 +237,7 @@ impl CpuModel {
             CpuModel::Intel80486DX4 => "Intel 80486 DX4",
             CpuModel::IntelPentium => "Intel Pentium",
             CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
+            CpuModel::IntelPentiumII => "Intel Pentium II",
         }
     }
 }
@@ -333,6 +350,7 @@ mod fast;
 mod fpu;
 mod mmx;
 mod op386;
+mod p6;
 mod paging;
 mod pmode;
 mod segmentation;
@@ -498,8 +516,8 @@ pub struct Cpu8086<M: Memory8086> {
     cr2: u32,
     cr3: u32,
 
-    /// CR4 (Pentium). Only TSD has an effect; the features of the other bits are
-    /// not reported by CPUID
+    /// CR4 (Pentium). TSD, PSE, PGE and PCE have an effect; the features of the
+    /// other bits are not reported by CPUID
     cr4: u32,
 
     /// Paging translation cache
@@ -537,6 +555,8 @@ pub struct Cpu8086<M: Memory8086> {
 }
 
 // Flag bit positions in FLAGS/EFLAGS register
+/// The model-specific register that RDTSC reads too
+const MSR_TIME_STAMP: u32 = 0x10;
 /// CR4 TSD: RDTSC only in ring 0
 const CR4_TSD: u32 = 1 << 2;
 /// The bits of CR4 that a Pentium has: VME, PVI, TSD, DE, PSE and MCE
@@ -3656,6 +3676,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                     return 10;
                                 }
                                 let val = self.read_rm16(modbits, rm);
+                                if self.pending_fault.is_some() {
+                                    return 10;
+                                }
                                 let old = self.protected_mode.get_msw();
                                 let old_pe = old & 1 != 0;
                                 self.protected_mode.set_msw((val & 0x000F) | (old & 1));
@@ -3669,6 +3692,9 @@ impl<M: Memory8086> Cpu8086<M> {
                                     self.raise_ud();
                                     return 2;
                                 }
+                                if !self.check_cpl0() {
+                                    return 2;
+                                }
                                 let (segment, offset, _) = self.calc_effective_address(modbits, rm);
                                 let lin = self.linear(segment, offset);
                                 self.flush_tlb_page(lin);
@@ -3677,7 +3703,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             _ => {
                                 // Reserved
-                                self.cycles += 10;
+                                self.raise_ud();
                                 10
                             }
                         }
@@ -3826,7 +3852,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             }
                             _ => {
                                 // Reserved
-                                self.cycles += 10;
+                                self.raise_ud();
                                 10
                             }
                         }
@@ -4260,14 +4286,23 @@ impl<M: Memory8086> Cpu8086<M> {
                             2 => self.cr2 = value,
                             3 => {
                                 self.cr3 = value;
-                                self.flush_tlb();
+                                self.flush_local_tlb();
                             }
                             4 if self.model.supports_pentium_instructions() => {
-                                if value & !CR4_PENTIUM != 0 {
+                                let bits = if self.model.supports_p6_instructions() {
+                                    p6::CR4_P6
+                                } else {
+                                    CR4_PENTIUM
+                                };
+                                if value & !bits != 0 {
                                     self.raise_gp(0);
                                     return 10;
                                 }
+                                let changed = self.cr4 ^ value;
                                 self.cr4 = value;
+                                if changed & (paging::CR4_PSE | paging::CR4_PGE) != 0 {
+                                    self.flush_tlb();
+                                }
                             }
                             _ => self.raise_ud(),
                         }
@@ -4278,7 +4313,10 @@ impl<M: Memory8086> Cpu8086<M> {
                     // INVD - Invalidate Cache (0x0F 0x08) - 80486+
                     0x08 => {
                         if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
+                            self.raise_ud();
+                            return 2;
+                        }
+                        if !self.check_cpl0() {
                             return 2;
                         }
                         // Invalidate internal caches without writing back
@@ -4289,7 +4327,10 @@ impl<M: Memory8086> Cpu8086<M> {
                     // WBINVD - Write-Back and Invalidate Cache (0x0F 0x09) - 80486+
                     0x09 => {
                         if !self.model.supports_80486_instructions() {
-                            self.cycles += 2;
+                            self.raise_ud();
+                            return 2;
+                        }
+                        if !self.check_cpl0() {
                             return 2;
                         }
                         // Write back and invalidate internal caches
@@ -4300,20 +4341,27 @@ impl<M: Memory8086> Cpu8086<M> {
                     // WRMSR - Write Model-Specific Register (0x0F 0x30) - Pentium+
                     0x30 => {
                         if !self.model.supports_pentium_instructions() {
-                            self.cycles += 2;
+                            self.raise_ud();
+                            return 2;
+                        }
+                        if !self.check_cpl0() {
                             return 2;
                         }
                         // ECX contains MSR index, value comes from EDX:EAX (full 32-bit)
                         let msr_index = self.cx as u32;
                         let value = (self.ax as u64) | ((self.dx as u64) << 32);
-                        self.msrs.insert(msr_index, value);
+                        if msr_index == MSR_TIME_STAMP {
+                            self.tsc = value;
+                        } else {
+                            self.msrs.insert(msr_index, value);
+                        }
                         self.cycles += 30;
                         30
                     }
                     // RDTSC - Read Time-Stamp Counter (0x0F 0x31) - Pentium+
                     0x31 => {
                         if !self.model.supports_pentium_instructions() {
-                            self.cycles += 2;
+                            self.raise_ud();
                             return 2;
                         }
                         if self.cr4 & CR4_TSD != 0 && !self.check_cpl0() {
@@ -4328,12 +4376,19 @@ impl<M: Memory8086> Cpu8086<M> {
                     // RDMSR - Read Model-Specific Register (0x0F 0x32) - Pentium+
                     0x32 => {
                         if !self.model.supports_pentium_instructions() {
-                            self.cycles += 2;
+                            self.raise_ud();
+                            return 2;
+                        }
+                        if !self.check_cpl0() {
                             return 2;
                         }
                         // ECX contains MSR index, result goes in EDX:EAX - Full 32-bit registers
                         let msr_index = self.cx as u32;
-                        let value = self.msrs.get(&msr_index).copied().unwrap_or(0);
+                        let value = if msr_index == MSR_TIME_STAMP {
+                            self.tsc
+                        } else {
+                            self.msrs.get(&msr_index).copied().unwrap_or(0)
+                        };
                         // Split 64-bit value into EDX:EAX (high:low)
                         self.ax = (value & 0xFFFFFFFF) as u32;
                         self.dx = ((value >> 32) & 0xFFFFFFFF) as u32;
@@ -4350,11 +4405,12 @@ impl<M: Memory8086> Cpu8086<M> {
                         // Input: EAX = function number
                         // Output: EAX, EBX, ECX, EDX contain CPU information (full 32-bit)
                         let function = self.ax;
+                        let p6 = self.model.supports_p6_instructions();
                         match function {
                             0 => {
                                 // Maximum supported function and vendor ID
-                                self.ax = 1; // Supports function 0 and 1
-                                             // "GenuineIntel" in EBX, EDX, ECX
+                                self.ax = 1 + p6 as u32;
+                                // "GenuineIntel" in EBX, EDX, ECX
                                 self.bx = 0x756E6547; // "Genu"
                                 self.dx = 0x49656E69; // "ineI"
                                 self.cx = 0x6C65746E; // "ntel"
@@ -4370,6 +4426,15 @@ impl<M: Memory8086> Cpu8086<M> {
                                              // FPU, TSC, MSR, CMPXCHG8B and MMX
                                 self.dx = 0x0000_0131 | (mmx as u32) << 23;
                                 self.cx = 0; // Extended features
+                                if p6 {
+                                    (self.ax, self.dx) = (p6::SIGNATURE, p6::FEATURES);
+                                }
+                            }
+                            2 if p6 => {
+                                // Caches and TLBs
+                                (self.ax, self.dx) = p6::CACHES;
+                                self.bx = 0;
+                                self.cx = 0;
                             }
                             _ => {
                                 // Unsupported function - return zeros
@@ -6677,8 +6742,7 @@ impl<M: Memory8086> Cpu8086<M> {
 
             // INT 3 (0xCC) - Breakpoint interrupt
             0xCC => {
-                // Software interrupt - use current IP
-                self.trigger_interrupt(3, false);
+                self.deliver_interrupt(3, None, IntSource::Trap);
                 self.cycles += 52;
                 52
             }
@@ -6686,8 +6750,7 @@ impl<M: Memory8086> Cpu8086<M> {
             // INTO - Interrupt on Overflow (0xCE)
             0xCE => {
                 if self.get_flag(FLAG_OF) {
-                    // Software interrupt - use current IP
-                    self.trigger_interrupt(4, false);
+                    self.deliver_interrupt(4, None, IntSource::Trap);
                     self.cycles += 53;
                     53
                 } else {
@@ -7886,6 +7949,7 @@ mod tests {
     mod tests_jumps;
     mod tests_misc;
     mod tests_models; // differences between the models, debug exceptions
+    mod tests_p6; // Pentium II
     mod tests_pr192_fixes;
     mod tests_protected; // 286/386 protected mode // Tests for PR #192 bug fixes
     mod tests_segment_override; // Segment override scoping, HLT wake-up (issue #169)

@@ -100,7 +100,7 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
 | **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
 | **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA | ✅ | ✅ | All | Serial, PS/2 |
-| **440FX (external BIOS)** | Pentium, Pentium MMX | 16 to 256 MB | SVGA | ✅ | ✅ | All | Serial, PS/2 |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA | ✅ | ✅ | All | Serial, PS/2 |
 | **Generic (no limits)** | All | All | All | ✅ | ✅ | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -121,7 +121,7 @@ What the built-in BIOS and the chips offer:
 - A project from an earlier version keeps all its parts, also those that are not offered for its motherboard any more, such as a 3D card with a 486. Once you change such a part, it is not in the list again
 - **420ZX (486)** has the chips that Intel made for a 486 with PCI. The processor moves the data of its disks, as in real ones
 - **486 PCI** has the chips of the 430VX, which no real 486 motherboard had. It is not offered any more, but projects that have it keep it. If you change it to **420ZX (486)**, an installed Windows 95 needs a [repair](../../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)
-- The 440FX was made for the Pentium Pro, which Hemulator does not have, and is there for [SeaBIOS](#use-another-bios)
+- The 440FX was made for the Pentium Pro and the Pentium II. It needs [SeaBIOS](#use-another-bios)
 - **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and their parts stay the same. One thing was added since: EGA and later adapters have their BIOS in a ROM of their own, which the desktop of some Linux systems needs. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
@@ -145,11 +145,12 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 ### Processor
 
-8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium and Pentium MMX. Windows 95 needs at least a 386.
+8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX and Pentium II. Windows 95 needs at least a 386.
 
-- **CPU speed** is the clock, from 4.77 to 233 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium and 166 MHz for the Pentium MMX. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
+- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX and 300 MHz for the Pentium II. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
 - The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
-- The 486 DX and Pentium models have a floating point unit (x87), and the Pentium MMX has MMX
+- The 486 DX and Pentium models have a floating point unit (x87), and the Pentium MMX and Pentium II have MMX
+- **Pentium II** is for the **Generic** motherboard, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
@@ -212,7 +213,7 @@ Whatever number it calls, a provider in Hemulator answers. It needs no extra sof
 | Address | `10.56.0.2`, assigned |
 | DNS server | `10.56.0.1`, assigned |
 
-- **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://hemulator/`
+- **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://www.hemulator/`
 - **Safe mode**, on from the start: only web pages and pictures come through, without scripts, ActiveX, Java and downloads. Other programs are stopped
 - **Other programs**, with safe mode off: TCP and UDP connections go out as they are, for example telnet, IRC and passive FTP. Ports 25, 135, 137 to 139 and 445 are closed
 - **Help for old browsers**: pictures get smaller, in formats that they know, and pages lose what only new browsers understand
@@ -340,7 +341,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | Setting | Default | Values |
 |---------|---------|--------|
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
-| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX` |
+| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233` |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |
@@ -373,7 +374,6 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
-- **Keyboard**: the Pause key does not pause
 - **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
 - **Windows 95 moved to 430TX (Pentium, ACPI)**: Windows 95 is older than the chipset of this motherboard. If it was installed with another one, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the motherboard you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98 and XP** install and run, but few programs have been tested in them, and **Windows 2000** has not been tested at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run

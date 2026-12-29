@@ -103,7 +103,7 @@ impl Held {
         if self.alt || self.shift != shortcut.shift {
             return false;
         }
-        // Host key + F11 switches between the fullscreen modes.
+        // That is [`next_fullscreen_mode`].
         if self.host && shortcut.key == Key::F11 {
             return false;
         }
@@ -129,6 +129,26 @@ pub fn pressed(
         .map(|s| (s.key, s.command.clone()))
 }
 
+/// Ctrl+F11 goes to the next fullscreen mode, on systems with a keyboard too: it is
+/// the way out when nothing but the picture is there. The host key does the same.
+pub fn next_fullscreen_mode(
+    is_down: impl Fn(Key) -> bool,
+    is_pressed: impl Fn(Key) -> bool,
+    host: Option<Key>,
+) -> bool {
+    let held = Held::read(is_down, host);
+    is_pressed(Key::F11) && (held.ctrl || held.host) && !held.alt
+}
+
+/// The keys that leave a fullscreen with nothing but the picture
+pub fn leaves_fullscreen(escape: bool) -> &'static str {
+    if escape {
+        "Press Esc or Ctrl+F11 to leave fullscreen"
+    } else {
+        "Press Ctrl+F11 to leave fullscreen"
+    }
+}
+
 /// The system runs faster as long as this key is held
 pub const FAST_FORWARD: Key = Key::Tab;
 
@@ -151,6 +171,8 @@ pub fn fast_forward(
 pub fn label(command: &Command, host: Option<&str>) -> String {
     let command = match command {
         Command::Pause | Command::Resume => &Command::PauseResume,
+        // The first mode of [`next_fullscreen_mode`]
+        Command::FullscreenWithGui => return "Ctrl+F11".into(),
         command => command,
     };
     let Some(shortcut) = SHORTCUTS.iter().find(|s| s.command == *command) else {
@@ -231,6 +253,21 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_has_a_key_on_every_keyboard() {
+        let press = |keys: &[Key], host| {
+            next_fullscreen_mode(|k| keys.contains(&k), |k| keys.last() == Some(&k), host)
+        };
+        for host in [Some(Key::RightCtrl), Some(Key::RightAlt), None] {
+            // Many laptops have only the left one
+            assert!(press(&[Key::LeftCtrl, Key::F11], host));
+            assert!(press(&[Key::RightCtrl, Key::F11], host));
+            assert!(!press(&[Key::F11], host));
+            assert!(!press(&[Key::LeftCtrl, Key::LeftAlt, Key::F11], host));
+        }
+        assert!(press(&[Key::RightAlt, Key::F11], Some(Key::RightAlt)));
+    }
+
+    #[test]
     fn a_guest_with_a_keyboard_keeps_its_keys() {
         for host in [Key::RightCtrl, Key::RightAlt, Key::RightShift] {
             for (keys, command) in [
@@ -261,5 +298,6 @@ mod tests {
         assert_eq!(label(&Command::SaveState(1), host), "RightCtrl+1");
         assert_eq!(label(&Command::ShowHelp, host), "RightCtrl+F1");
         assert_eq!(label(&Command::NextFilter, host), "");
+        assert_eq!(label(&Command::FullscreenWithGui, host), "Ctrl+F11");
     }
 }

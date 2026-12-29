@@ -6,7 +6,7 @@ use crate::mappers::board::{ffe, Low};
 use crate::mappers::Mapper;
 use crate::ppu::Ppu;
 use crate::vs::Cabinet;
-use emu_core::apu::DmaRequest;
+use emu_core::apu::{DmaRequest, TimingMode};
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::types::Frame;
 use std::borrow::Cow;
@@ -90,6 +90,13 @@ pub struct NesBus {
     apu_cycles_done: Cell<u32>,
     /// PPU dots already run during the current instruction (catch-up).
     ppu_dots_done: Cell<u32>,
+    /// CPU cycles of the current instruction for which the PPU has run
+    #[serde(skip)]
+    ppu_cycles_done: Cell<u32>,
+    /// What the PPU was behind the CPU when the current instruction began, in fifths of a
+    /// dot. Always 0 on NTSC. Not in states of version 0.0.50 and older
+    #[serde(default)]
+    dot_fifths: Cell<u32>,
     /// NMI line level at the previous CPU-cycle sample (edge detector state).
     nmi_prev_line: Cell<bool>,
     /// NMI edge detected and not yet serviced by the CPU.
@@ -146,6 +153,12 @@ impl Dma {
 /// sampled. Tuned against blargg's ppu_vbl_nmi tests.
 const ACCESS_PHASE_DOTS: u32 = 2;
 
+/// Fifths of a PPU dot in a CPU cycle. Both chips divide the same clock: by 12 and 4 on
+/// NTSC, which gives 3 dots, and by 16 and 5 on PAL, which gives 3.2
+/// (<https://www.nesdev.org/wiki/Cycle_reference_chart>).
+const NTSC_DOT_FIFTHS: u32 = 15;
+const PAL_DOT_FIFTHS: u32 = 16;
+
 // SAFETY: What is shared in here is the mapper, between the bus and the callbacks of its
 // PPU. `connect_mapper` makes all of these references, no other code can set the
 // callbacks, and none of the references is given out. So they always go to another
@@ -173,6 +186,8 @@ impl NesBus {
             last_stop: Cell::new(0),
             access_index: Cell::new(0),
             ppu_dots_done: Cell::new(0),
+            ppu_cycles_done: Cell::new(0),
+            dot_fifths: Cell::new(0),
             nmi_prev_line: Cell::new(false),
             nmi_latched: Cell::new(false),
             nmi_edge_cycle: Cell::new(None),
@@ -471,6 +486,7 @@ impl NesBus {
         self.access_index.set(0);
         self.stopped_cycles.set(0);
         self.ppu_dots_done.set(0);
+        self.ppu_cycles_done.set(0);
         self.apu_cycles_done.set(0);
         self.nmi_edge_cycle.set(None);
         self.irq_assert_cycle.set(None);
@@ -485,12 +501,14 @@ impl NesBus {
         let done = self.ppu_dots_done.get() + 1;
         self.ppu_dots_done.set(done);
         // The CPU's NMI edge detector samples the PPU's /NMI output once per
-        // CPU cycle (every 3 dots, aligned to the instruction start).
-        if done.is_multiple_of(3) {
+        // CPU cycle, at its end.
+        let cycle = self.ppu_cycles_done.get() + 1;
+        if done == self.fifths_after(cycle) / 5 {
+            self.ppu_cycles_done.set(cycle);
             let line = self.ppu.nmi_line();
             if line && !self.nmi_prev_line.get() && !self.nmi_latched.get() {
                 self.nmi_latched.set(true);
-                self.nmi_edge_cycle.set(Some(done / 3));
+                self.nmi_edge_cycle.set(Some(cycle));
             }
             self.nmi_prev_line.set(line);
         }
@@ -513,7 +531,7 @@ impl NesBus {
                 let had_irq = mapper.take_irq_pending();
                 mapper.notify_line(scanline < 240 && self.ppu.mask() & 0x18 != 0);
                 if !had_irq && mapper.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
-                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                    self.irq_assert_cycle.set(Some(cycle));
                 }
             }
         }
@@ -524,7 +542,7 @@ impl NesBus {
                 let has_read = dot.is_multiple_of(2) && self.ppu.is_drawing();
                 mapper.dot(has_read, self.ppu.is_a12_high());
                 if !had_irq && mapper.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
-                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                    self.irq_assert_cycle.set(Some(cycle));
                 }
             }
         }
@@ -534,16 +552,43 @@ impl NesBus {
                 m.notify_a12(false);
                 m.notify_a12(true);
                 if m.take_irq_pending() && self.irq_assert_cycle.get().is_none() {
-                    self.irq_assert_cycle.set(Some(done.div_ceil(3)));
+                    self.irq_assert_cycle.set(Some(cycle));
                 }
             }
             self.a12_edges.set(self.a12_edges.get() + 1);
         }
     }
 
+    /// Where the PPU is after `cycles` CPU cycles of the current instruction, in fifths
+    /// of a dot
+    #[inline]
+    fn fifths_after(&self, cycles: u32) -> u32 {
+        let in_cycle = match self.ppu.timing() {
+            TimingMode::Pal => PAL_DOT_FIFTHS,
+            _ => NTSC_DOT_FIFTHS,
+        };
+        cycles * in_cycle + self.dot_fifths.get()
+    }
+
+    /// Run the PPU to the end of an instruction, or of the start of an interrupt, that
+    /// took `cycles` CPU cycles. What is left of a dot goes on to the next one.
+    #[inline]
+    pub fn finish_ppu(&self, cycles: u32) {
+        let fifths = self.fifths_after(cycles);
+        self.run_ppu_to(fifths / 5);
+        self.dot_fifths.set(fifths % 5);
+    }
+
+    /// Run the PPU to where it is when the current access reaches it.
+    #[inline]
+    fn run_ppu_to_access(&self) {
+        let cycles = self.access_index.get() - 1;
+        self.run_ppu_to(self.fifths_after(cycles) / 5 + ACCESS_PHASE_DOTS);
+    }
+
     /// Run the PPU until `dots` dots have elapsed in the current instruction.
     #[inline]
-    pub fn run_ppu_to(&self, dots: u32) {
+    fn run_ppu_to(&self, dots: u32) {
         while self.ppu_dots_done.get() < dots {
             self.ppu_dot();
         }
@@ -589,7 +634,7 @@ impl NesBus {
         let idx = self.access_index.get() + 1;
         self.access_index.set(idx);
         if (0x2000..=0x3FFF).contains(&addr) {
-            self.run_ppu_to((idx - 1) * 3 + ACCESS_PHASE_DOTS);
+            self.run_ppu_to_access();
         } else if (0x4000..=0x4017).contains(&addr) {
             self.run_apu_to(idx - 1);
         }
@@ -770,7 +815,7 @@ impl Bus for NesBus {
         self.on_access(addr);
         if addr >= 0x4020 || addr == 0x4016 {
             // The mapper can change what the PPU sees in the middle of a line.
-            self.run_ppu_to((self.access_index.get() - 1) * 3 + ACCESS_PHASE_DOTS);
+            self.run_ppu_to_access();
         }
         match addr {
             0x0000..=0x1FFF => {

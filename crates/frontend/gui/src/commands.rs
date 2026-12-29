@@ -278,7 +278,7 @@ pub static COMMANDS: [Entry; 39] = [
         Command::Fullscreen,
         Needs::Nothing,
         "Fullscreen",
-        "Only the picture. Move the mouse to the top of the screen for the menus.",
+        "Only the picture. Ctrl+F11 leaves it, and the menus come at the top of the screen.",
     ),
     entry(
         Command::FullscreenWithGui,
