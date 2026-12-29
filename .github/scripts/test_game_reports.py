@@ -113,6 +113,26 @@ class Reports(unittest.TestCase):
                                     "speed": "Small slowdowns", "version": "0.0.45",
                                     "reports": [5, 7, 9, 11]}])
 
+    def test_newer_problem_hides_a_game(self):
+        def report(number, **answers):
+            return number, g.read_report(issue(**answers))
+
+        entries = []
+        g.add(entries, *report(5))
+        broken = {"result": "Works, but with problems"}
+        self.assertEqual(g.sync(entries, [report(4, **broken), report(6)]), [])
+        self.assertEqual(g.sync(entries, [report(7, game="example quest", **broken),
+                                          report(8, system="SNES", **broken)]),
+                         ["Example Quest (NES): hidden, see #7"])
+        self.assertEqual({p.stem for p in g.pages(entries)}, {"index"})
+        self.assertEqual(g.sync(entries, []), ["Example Quest (NES): shown again"])
+        self.assertNotIn("problem", entries[0])
+
+        g.sync(entries, [report(7, **broken)])
+        g.add(entries, *report(9))
+        self.assertEqual({p.stem for p in g.pages(entries)}, {"index", "nes"})
+        self.assertEqual(g.sync(entries, [report(7, **broken)]), [])
+
     def test_overview(self):
         entries = []
         g.add(entries, 5, g.read_report(issue(system="Game Boy Color")))

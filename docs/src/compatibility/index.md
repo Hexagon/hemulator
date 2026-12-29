@@ -14,7 +14,7 @@ These games and programs work in Hemulator according to the people who played th
 **[🎮 Report a game](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**. It takes a minute, and reports of games that run well are as useful as those of problems. You need a GitHub account.
 
 - **It works**: the game is added here, usually within a day.
-- **It has problems**: the report stays open as an issue until they are solved. See the [open reports](https://github.com/Hexagon/hemulator/issues?q=is%3Aissue+is%3Aopen+label%3A%22game+report%22).
+- **It has problems**: the report stays open as an issue until they are solved, and the game is not in the list meanwhile. See the [open reports](https://github.com/Hexagon/hemulator/issues?q=is%3Aissue+is%3Aopen+label%3A%22game+report%22).
 
 The performance is that of the player's computer. How well each system works in general is in [Supported Systems](../user/systems.md).
 

@@ -4,6 +4,7 @@
   game_reports.py list                      Show the open reports and what each needs
   game_reports.py add ISSUE [--title NAME]  Add a report of a working game to the list
                   [--rename OLD=NEW ...]    The same for the games of a batch report
+  game_reports.py sync                      Hide games with a newer open report of problems
   game_reports.py render                    Write the pages of the list from the data
   game_reports.py check                     Fail if data, pages and issue forms disagree
 
@@ -230,9 +231,34 @@ def add(entries, number, report):
         if entry is None:
             entries.append(new)
             continue
+        if number > entry.get("problem", number):
+            del entry["problem"]
         if replaces(number, report["version"], entry):
             entry.update(speed=report["speed"], version=report["version"])
         entry["reports"] = sorted(entry["reports"] + [number])
+
+
+def sync(entries, reports):
+    """Mark the games that have a newer open report of problems, which hides them.
+
+    `reports` has the number and the checked fields of the open reports. A game is shown
+    again when its report is closed. Returns what changed.
+    """
+    newest = {}
+    for number, report in reports:
+        if not report["good"]:
+            for title in report["titles"]:
+                name = report["system"], title_key(title)
+                newest[name] = max(number, newest.get(name, 0))
+    changes = []
+    for entry in entries:
+        old, new = entry.pop("problem", None), newest.get(key(entry), 0)
+        if new > max(entry["reports"]):
+            entry["problem"] = new
+        if entry.get("problem") != old:
+            what = f"hidden, see #{new}" if "problem" in entry else "shown again"
+            changes.append(f"{entry['title']} ({entry['system']}): {what}")
+    return changes
 
 
 def rename(report, renames):
@@ -300,6 +326,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 
 def pages(entries):
     """What the files of the list should contain, by path."""
+    entries = [e for e in entries if "problem" not in e]
     head, rest = (LIST / "index.md").read_text(encoding="utf-8").split(BEGIN)
     _, tail = rest.split(END)
     result = {LIST / "index.md": f"{head}{BEGIN}\n\n{overview(entries)}\n\n{END}{tail}"}
@@ -314,7 +341,7 @@ def check():
     seen = set()
     systems = {}
     for e in entries:
-        if set(e) != {"system", "title", "speed", "version", "reports"}:
+        if set(e) - {"problem"} != {"system", "title", "speed", "version", "reports"}:
             raise Invalid(f"wrong fields: {e}")
         choice(e["system"], SYSTEMS, "the system")
         choice(e["speed"], GOOD_SPEEDS, "the performance")
@@ -327,6 +354,9 @@ def check():
             raise Invalid(f"no valid issue numbers: {e['title']}")
         if e["reports"] != sorted(set(e["reports"])):
             raise Invalid(f"issue numbers are repeated or not in order: {e['title']}")
+        problem = e.get("problem")
+        if problem is not None and not (type(problem) is int and problem > max(e["reports"])):
+            raise Invalid(f"the report of problems is not the newest: {e['title']}")
         for n in e["reports"]:  # A batch report has many games, but of one system
             if systems.setdefault(n, e["system"]) != e["system"]:
                 raise Invalid(f"#{n} is used for more than one system")
@@ -349,29 +379,41 @@ def check():
     print(f"{len(entries)} games, all in order")
 
 
-def list_issues(label, read, listed):
-    """Print the open issues with the label, one JSON object on each line."""
+def open_issues(label):
     page = 1
     while True:
         issues = gh(f"repos/{REPO}/issues?labels={label.replace(' ', '%20')}"
                     f"&state=open&per_page=100&page={page}")
-        for issue in (i for i in issues if is_report(i, label)):
-            row = {"issue": issue["number"], "by": issue["user"]["login"],
-                   "created": issue["created_at"], "listed": issue["number"] in listed}
-            try:
-                row |= read(issue)
-            except Invalid as e:
-                row |= {"good": False, "unusable": str(e)}
-            print(json.dumps(row, ensure_ascii=False))
+        yield from (i for i in issues if is_report(i, label))
         if len(issues) < 100:
             return
         page += 1
 
 
+def list_issues(label, read, listed):
+    """Print the open issues with the label, one JSON object on each line."""
+    for issue in open_issues(label):
+        row = {"issue": issue["number"], "by": issue["user"]["login"],
+               "created": issue["created_at"], "listed": issue["number"] in listed}
+        try:
+            row |= read(issue)
+        except Invalid as e:
+            row |= {"good": False, "unusable": str(e)}
+        print(json.dumps(row, ensure_ascii=False))
+
+
+def usable_reports():
+    for issue in open_issues(LABEL):
+        try:
+            yield issue["number"], read_report(issue)
+        except Invalid:
+            pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="Game reports for the compatibility list")
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("list", "render", "check"):
+    for name in ("list", "sync", "render", "check"):
         sub.add_parser(name)
     adder = sub.add_parser("add")
     adder.add_argument("issue", type=int)
@@ -382,6 +424,11 @@ def main():
     try:
         if args.command == "list":
             list_issues(LABEL, read_report, {n for e in load() for n in e["reports"]})
+        elif args.command == "sync":
+            entries = load()
+            changes = sync(entries, usable_reports())
+            save(entries)
+            print("\n".join(changes) or "No changes")
         elif args.command == "render":
             save(load())
         elif args.command == "check":
