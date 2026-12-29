@@ -125,3 +125,46 @@ fn state_belongs_to_a_cartridge() {
     assert_eq!(bank(&other, 0x4000), 5);
     assert!(!cartridge(0x03, 8, 3).set_state(state));
 }
+
+#[test]
+fn rocket_has_two_games_of_256_kb() {
+    let mut cart = cartridge(0x99, 32, 2);
+    assert_eq!((bank(&cart, 0), bank(&cart, 0x4000)), (0, 1));
+    cart.write_rom(0x2000, 7);
+    assert_eq!(bank(&cart, 0x4000), 1, "only one address is connected");
+    cart.write_rom(0x3F00, 7);
+    assert_eq!((bank(&cart, 0), bank(&cart, 0x4000)), (0, 7));
+    cart.write_rom(0x3FC0, 1);
+    assert_eq!((bank(&cart, 0), bank(&cart, 0x4000)), (16, 23));
+    cart.write_ram(0xA000, 5);
+    assert_eq!(cart.read_ram(0xA000), 5);
+}
+
+#[test]
+fn sachen_scrambles_the_header_and_chooses_a_game() {
+    let mut rom = vec![0; 64 * ROM_BANK];
+    for (n, bank) in rom.chunks_mut(ROM_BANK).enumerate() {
+        bank[0] = n as u8;
+    }
+    let logo = [0xCE, 0xED, 0x66, 0x66, 0xCC, 0x0D, 0x00, 0x0B];
+    for (n, val) in (0x184..).zip(logo) {
+        rom[unlicensed::swap_lines(n)] = val;
+    }
+    // Line 1 is on line 4; lines 0 and 6 are both set.
+    rom[0x151] = 0xC0;
+    let mut cart = Cartridge::new(&rom).unwrap();
+    assert_eq!(cart.read_rom(0x143), 0xC0);
+    assert_eq!(cart.color_flag(), 0xC0);
+
+    let mut write = |address, val| {
+        cart.write_rom(address, val);
+        (cart.read_rom(0), cart.read_rom(0x4000))
+    };
+    assert_eq!(write(0x0000, 0x20), (0, 1), "locked");
+    assert_eq!(write(0x2000, 0x31), (0, 0x31));
+    assert_eq!(write(0x0000, 0x20), (0, 0x31));
+    assert_eq!(write(0x4000, 0x38), (0x20, 0x21));
+    assert_eq!(write(0x2000, 0x03), (0x20, 0x23));
+    assert_eq!(write(0x0000, 0x00), (0x20, 0x23), "locked");
+    assert_eq!(write(0x2000, 0x00), (0x20, 0x21));
+}

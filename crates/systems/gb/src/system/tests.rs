@@ -116,6 +116,27 @@ fn test_rom_for_the_color_model_runs() {
     assert_eq!(pixel(&frame, 8, 0), 0xFF00_0000);
 }
 
+/// As the boot ROM leaves it; the values for old games are from the test
+/// boot_hwio-C of Mooneye.
+#[test]
+fn palette_address_counts_up_from_the_start() {
+    for (is_color, background, objects) in [(true, 0xC0, 0x40), (false, 0xC8, 0xD0)] {
+        let mut system = GbSystem::new();
+        system.set_model(Some(Model::Cgb));
+        let rom = Program::new(is_color, 0, 0).finish();
+        system.mount(CARTRIDGE, &rom).unwrap();
+        let read = |address| system.cpu.memory.ppu.read_register(address);
+        assert_eq!((read(0x68), read(0x6A)), (background, objects));
+    }
+
+    let mut program = Program::new(true, 0, 0);
+    program.turn_display_off();
+    program.color(0x69, 0x001F);
+    program.set(0x40, 0x91);
+    let (_, frame) = run(&program.finish(), 10);
+    assert_eq!(pixel(&frame, 0, 0), RED);
+}
+
 /// Double speed, DMA to VRAM, colours and an interrupt in the middle of the
 /// picture
 fn split_screen() -> Vec<u8> {
