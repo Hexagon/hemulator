@@ -16,7 +16,7 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 
 ## Files
 
-Images with a header (.a78). The header names the cartridge type and the television standard. Raw images work with the .a78 extension or `--system atari7800`; their cartridge type is guessed from the size.
+Images with a header (.a78). The header names the cartridge type and the television standard. Raw images (.bin) are found by the signature at their end, which the console itself checks; without one, they work with the .a78 extension or `--system atari7800`. Their cartridge type is guessed from the size.
 
 ## BIOS
 

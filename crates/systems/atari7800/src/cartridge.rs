@@ -91,6 +91,29 @@ pub fn has_header(image: &[u8]) -> bool {
     image.len() > HEADER_SIZE && image[1..].starts_with(b"ATARI7800")
 }
 
+/// Whether an image without a header ends as the ROM of a cartridge must, or the console
+/// takes it for one of the Atari 2600: with $FF at $FFF8, and at $FFF9 the page where the
+/// signed part of the ROM begins (4 to 15) and 3 or 7. The vectors follow.
+///
+/// Reference: "7800 Software Guide", cartridge signature
+pub fn has_signature(rom: &[u8]) -> bool {
+    if rom.len() < 16 * KB || !rom.len().is_multiple_of(4 * KB) {
+        return false;
+    }
+    let [.., 0xFF, start, nmi_low, nmi, reset_low, reset, irq_low, irq] = *rom else {
+        return false;
+    };
+    let is_in_rom = |low: u8, high: u8| {
+        let address = usize::from(u16::from_le_bytes([low, high]));
+        address >= 0x4000 && address + rom.len() >= 0x1_0000
+    };
+    matches!(start & 0x0F, 3 | 7)
+        && start >= 0x40
+        && is_in_rom(nmi_low, nmi)
+        && is_in_rom(reset_low, reset)
+        && is_in_rom(irq_low, irq)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Cartridge {
     #[serde(skip)]
@@ -559,6 +582,29 @@ mod tests {
         let mut wrong = a78(32, 0);
         wrong[49..53].copy_from_slice(&[0, 1, 0, 0]);
         assert_eq!(Cartridge::new(&wrong).unwrap().size(), 32 * KB);
+    }
+
+    #[test]
+    fn raw_images_have_a_signature() {
+        // Donkey Kong, Fatal Run, Scrapyard Dog and Winter Games
+        for (kb, end) in [
+            (48, [0xFF, 0xF7, 0x93, 0xF9, 0x0C, 0xF2, 0xA9, 0xFA]),
+            (128, [0xFF, 0xD7, 0x1F, 0xFD, 0x00, 0xD0, 0x00, 0xD0]),
+            (128, [0xFF, 0xF7, 0x29, 0xF0, 0xA5, 0xF7, 0xDC, 0xF0]),
+            (128, [0xFF, 0xC7, 0x03, 0x80, 0xC5, 0xFE, 0x1B, 0xFF]),
+        ] {
+            let mut rom = rom(kb);
+            let start = rom.len() - end.len();
+            rom[start..].copy_from_slice(&end);
+            assert!(has_signature(&rom));
+            assert!(!has_signature(&rom[1..]));
+            // An address outside of the ROM
+            *rom.last_mut().unwrap() = 0x3F;
+            assert!(!has_signature(&rom));
+        }
+        assert!(!has_signature(&[0xFF; 32 * KB]));
+        assert!(!has_signature(&[0; 32 * KB]));
+        assert!(!has_signature(&[]));
     }
 
     #[test]

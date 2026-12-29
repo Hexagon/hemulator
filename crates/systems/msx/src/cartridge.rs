@@ -154,6 +154,13 @@ impl Mapper {
             };
         }
 
+        // Only Cross Blaim has its register at 4045h, among the ROM that programs run
+        // from. It is the size that others leave plain.
+        let is_register = |bytes: &[u8]| *bytes == [0x32, 0x45, 0x40];
+        if rom.len() == 0x1_0000 && rom.windows(3).filter(|b| is_register(b)).count() >= 2 {
+            return Self::CrossBlaim;
+        }
+
         // A program selects its banks with LD (nn),A, where nn is an address that
         // the mapper listens to. Count those that each mapper has.
         let (mut ascii8, mut ascii16, mut konami, mut scc) = (0, 0, 0, 0);
@@ -988,6 +995,19 @@ mod tests {
         assert_eq!(Mapper::detect(&rom), Mapper::PlainBasic);
         let cartridge = Cartridge::new(rom, Mapper::PlainBasic);
         assert_eq!(seen(&cartridge), [255, 255, 255, 255, 0, 1, 255, 255]);
+    }
+
+    #[test]
+    fn detection_knows_the_register_of_cross_blaim() {
+        let mut rom = vec![0; 0x1_0000];
+        rom[..4].copy_from_slice(&[b'A', b'B', 0x84, 0x40]);
+        for at in [0x3A, 0x45] {
+            assert_ne!(Mapper::detect(&rom), Mapper::CrossBlaim);
+            rom[at..at + 3].copy_from_slice(&[0x32, 0x45, 0x40]);
+        }
+        assert_eq!(Mapper::detect(&rom), Mapper::CrossBlaim);
+        rom.extend([0; 0x1_0000]);
+        assert_ne!(Mapper::detect(&rom), Mapper::CrossBlaim);
     }
 
     #[test]

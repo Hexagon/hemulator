@@ -24,12 +24,12 @@ nav_order: 1
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
    - `.xex`, `.atr`, `.cas` and `.car` for Atari 400/800, XL and XE
-   - `.a78` for Atari 7800
+   - `.a78` or `.bin` for Atari 7800
    - `.gb`/`.gbc` for Game Boy, `.gba` for Game Boy Advance and `.nds` for Nintendo DS
    - `.cue`/`.chd`/`.iso` for PlayStation (needs a BIOS)
    - `.cue`/`.chd`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
-   - `.col` for ColecoVision
+   - `.col` or `.bin` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
    - `.rom`/`.mx1`/`.mx2`, `.cas` and `.dsk` for MSX and MSX2
    - `.zip` (MAME ROM set) or `.gw` for Game & Watch
