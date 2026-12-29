@@ -171,8 +171,10 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - 8-bit × 8-bit → 16-bit unsigned multiplication (WRMPYA/WRMPYB → RDMPYL/RDMPYH)
   - 16-bit ÷ 8-bit → 16-bit quotient + 16-bit remainder (WRDIVL/WRDIVH/WRDIVB → RDDIVL/RDDIVH + RDMPYL/RDMPYH)
   - Divide-by-zero returns 0xFFFF quotient and dividend as remainder
+  - Results are ready after 8 (less for a small multiplicand) or 16 clock cycles of the CPU, and those from before are read until then
+  - A multiplication leaves the multiplier in the quotient
   - Used by games for fast calculations without CPU overhead
-  - Reference: [Math Registers](https://snes.nesdev.org/wiki/Registers#Math_Registers)
+  - Reference: [Math Registers](https://snes.nesdev.org/wiki/Registers#Math_Registers), [fullsnes](https://problemkaputt.de/fullsnes.htm#snesmathsmultiplydivide)
 
 #### APU (Audio Processing Unit)
 - ✅ **SPC700 CPU** - Complete audio processor implementation

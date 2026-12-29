@@ -61,6 +61,10 @@ fn main() {
         std::fs::write(format!("{path}.cgram"), data.cgram).expect("write cgram");
         std::fs::write(path, data.vram).expect("write vram");
     }
+    // SNES_STATE=<path>: the whole machine as JSON.
+    if let Ok(path) = std::env::var("SNES_STATE") {
+        std::fs::write(path, sys.save_state().to_string()).expect("write state");
+    }
     if let Some(f) = frame {
         write_ppm(&out, &f);
     }
