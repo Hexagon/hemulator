@@ -36,7 +36,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Raposa do Sol | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Shinobi | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Sonic Chaos | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
-| Sonic the Hedgehog | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
+| Sonic the Hedgehog | Full speed | 0.0.50 | [#1008](https://github.com/Hexagon/hemulator/issues/1008), [#1308](https://github.com/Hexagon/hemulator/issues/1308) |
 | Sonic the Hedgehog 2 | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Sub Rescue | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Wonder Boy | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |

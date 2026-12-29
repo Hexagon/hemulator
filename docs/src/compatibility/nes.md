@@ -23,9 +23,11 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Aladdin (unlicensed) | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Annalog | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Battletoads | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
-| Bee 52 | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
+| Bee 52 | Full speed | 0.0.49 | [#1001](https://github.com/Hexagon/hemulator/issues/1001), [#1289](https://github.com/Hexagon/hemulator/issues/1289) |
 | Cheril Perils Classic | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
+| Cobra Triangle | Full speed | 0.0.50 | [#1314](https://github.com/Hexagon/hemulator/issues/1314) |
 | Cybercoaster | Full speed | 1e4dcf4 | [#1145](https://github.com/Hexagon/hemulator/issues/1145) |
+| Ice Climber | Full speed | 0.0.50 | [#1313](https://github.com/Hexagon/hemulator/issues/1313) |
 | James Bond Jr. | Full speed | 0.0.44 | [#1110](https://github.com/Hexagon/hemulator/issues/1110) |
 | Micro Machines | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |
 | Mike Tyson's Punch-Out!! | Full speed | 0.0.43 | [#1001](https://github.com/Hexagon/hemulator/issues/1001) |

@@ -22,6 +22,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Donkey Kong Country | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Doom | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Glider Shmup | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
+| Mega Man X | Full speed | 0.0.50 | [#1309](https://github.com/Hexagon/hemulator/issues/1309) |
 | Mode 7 Racing | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Pink Wall | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Rooftop Run | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |

@@ -25,6 +25,6 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Super Mario Bros. Deluxe | Full speed | 0.0.43 | [#1005](https://github.com/Hexagon/hemulator/issues/1005) |
 | Tomb Raider | Full speed | 0.0.44 | [#1005](https://github.com/Hexagon/hemulator/issues/1005), [#1115](https://github.com/Hexagon/hemulator/issues/1115) |
 | uCity | Full speed | 0.0.43 | [#1005](https://github.com/Hexagon/hemulator/issues/1005) |
-| Worms Armageddon | Full speed | 0.0.43 | [#1005](https://github.com/Hexagon/hemulator/issues/1005) |
+| Worms Armageddon | Full speed | 0.0.50 | [#1005](https://github.com/Hexagon/hemulator/issues/1005), [#1306](https://github.com/Hexagon/hemulator/issues/1306) |
 
 </div>
