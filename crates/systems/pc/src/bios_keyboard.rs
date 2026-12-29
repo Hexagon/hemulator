@@ -60,7 +60,7 @@ pub mod flags2 {
     pub const LCTRL: u8 = 0x01;
     pub const LALT: u8 = 0x02;
     pub const SYSREQ: u8 = 0x04;
-    #[allow(dead_code)] // TODO: set while Pause holds the CPU in INT 09h
+    /// INT 09h waits for another key
     pub const PAUSE: u8 = 0x08;
     pub const SCROLL_HELD: u8 = 0x10;
     pub const NUM_HELD: u8 = 0x20;
@@ -108,8 +108,11 @@ pub enum KbAction {
     PrintScreen,
     /// Ctrl+Alt+Del
     Reboot,
-    /// Pause key (enhanced keyboard E1 sequence, or Ctrl+Num Lock)
+    /// Pause key (enhanced keyboard E1 sequence, or Ctrl+Num Lock): wait until
+    /// the flag [`flags2::PAUSE`] is clear
     Pause,
+    /// SysReq pressed or released: INT 15h AH=85h
+    SysReq(bool),
 }
 
 /// Table entry for keys that produce nothing in a shift state
@@ -331,6 +334,15 @@ impl KbState {
         }
     }
 
+    /// Pause, unless it is held already
+    fn pause(&mut self) -> KbAction {
+        if self.flags2 & flags2::PAUSE != 0 {
+            return KbAction::None;
+        }
+        self.flags2 |= flags2::PAUSE;
+        KbAction::Pause
+    }
+
     /// Process one byte read from port 60h, as INT 09h does
     pub fn process(&mut self, byte: u8) -> KbAction {
         match byte {
@@ -358,7 +370,7 @@ impl KbState {
             }
             self.flags3 &= !flags3::LAST_E1;
             return if byte == 0x45 {
-                KbAction::Pause
+                self.pause()
             } else {
                 KbAction::None
             };
@@ -401,11 +413,7 @@ impl KbState {
             }
             0x45 if !extended => {
                 if self.ctrl() {
-                    return if make {
-                        KbAction::Pause
-                    } else {
-                        KbAction::None
-                    };
+                    return if make { self.pause() } else { KbAction::None };
                 }
                 self.lock_key(make, flags1::NUM, flags2::NUM_HELD);
                 return KbAction::None;
@@ -415,6 +423,7 @@ impl KbState {
                 // Lock is Ctrl+Break on the XT/AT keyboard
                 if extended || self.ctrl() {
                     return if make {
+                        self.flags2 &= !flags2::PAUSE;
                         KbAction::CtrlBreak
                     } else {
                         KbAction::None
@@ -428,13 +437,18 @@ impl KbState {
                 return KbAction::None;
             }
             0x54 => {
-                // TODO: SysReq (Alt+Print Screen) should call INT 15h AH=85h
+                // Once for each press
+                let held = self.flags2 & flags2::SYSREQ != 0;
                 if make {
                     self.flags2 |= flags2::SYSREQ;
                 } else {
                     self.flags2 &= !flags2::SYSREQ;
                 }
-                return KbAction::None;
+                return if make == held {
+                    KbAction::None
+                } else {
+                    KbAction::SysReq(make)
+                };
             }
             _ => {}
         }
@@ -445,6 +459,12 @@ impl KbState {
 
         if code == 0x53 && self.ctrl() && self.alt() {
             return KbAction::Reboot;
+        }
+
+        // The key that ends a pause does nothing else
+        if self.flags2 & flags2::PAUSE != 0 {
+            self.flags2 &= !flags2::PAUSE;
+            return KbAction::None;
         }
 
         if extended {
@@ -723,6 +743,21 @@ mod tests {
             [KbAction::Pause]
         );
         assert_eq!(st.flags1 & flags1::NUM, 0, "Pause must not toggle Num Lock");
+        // Shift and the release of a key do not end the pause, and Pause again
+        // does not start a second one
+        assert_eq!(st.flags2 & flags2::PAUSE, flags2::PAUSE);
+        let keys = [0x2A, 0xAA, 0x9E, 0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5];
+        assert!(feed(&mut st, &keys).is_empty());
+        assert_eq!(st.flags2 & flags2::PAUSE, flags2::PAUSE);
+        assert_eq!(
+            feed(&mut st, &[0x1E, 0x9E, 0x1E]),
+            [KbAction::Store(0x1E61)]
+        );
+        assert_eq!(st.flags2 & flags2::PAUSE, 0);
+        assert_eq!(
+            feed(&mut st, &[0x54, 0x54, 0xD4]),
+            [KbAction::SysReq(true), KbAction::SysReq(false)]
+        );
         assert_eq!(
             feed(&mut st, &[0xE0, 0x2A, 0xE0, 0x37]),
             [KbAction::PrintScreen]
