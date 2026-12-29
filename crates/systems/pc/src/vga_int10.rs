@@ -125,7 +125,7 @@ impl PcCpu {
         self.cpu.memory.vga.set_dac_entry(index, r, g, b);
         self.vga_log(IoOp::Out8(0x3C8, index));
         for c in [r, g, b] {
-            self.vga_log(IoOp::Out8(0x3C9, c & 0x3F));
+            self.vga_log(IoOp::Out8(0x3C9, c));
         }
     }
 
@@ -184,6 +184,12 @@ impl PcCpu {
     /// Whether the adapter is the GD5446
     pub(crate) fn is_svga(&self) -> bool {
         self.cpu.memory.vga.model() == Model::Gd5446 && self.cpu.memory.vga_active()
+    }
+
+    /// Whether the BIOS has the VESA functions
+    fn has_vbe(&self) -> bool {
+        let model = self.cpu.memory.vga.model();
+        matches!(model, Model::Gd5446 | Model::Nv20) && self.cpu.memory.vga_active()
     }
 
     /// Information about the current BIOS mode
@@ -326,7 +332,7 @@ impl PcCpu {
                 self.set_al(v);
             }
             0x0E => self.vga_teletype(self.al(), self.bl()),
-            0x4F if self.is_svga() => self.vbe_function(),
+            0x4F if self.has_vbe() => self.vbe_function(),
             0x0F => {
                 let mode = self.mem_read(BDA_MODE);
                 let cols = self.text_cols() as u8;
@@ -439,6 +445,9 @@ impl PcCpu {
                 .chain(vga_bios::mode_memory_ops(mode, clear))
             {
                 self.vga_log(op);
+            }
+            if clear {
+                vga_bios::clear_geforce(&mut self.cpu.memory.vga, mode);
             }
             info
         } else {

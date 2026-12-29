@@ -600,6 +600,7 @@ option pc ultrasound on
 option pc video_mode CGA
 option pc video_mode EGA
 option pc video_mode EXEGA-II
+option pc video_mode GeForce 3
 option pc video_mode Hercules
 option pc video_mode MDA
 option pc video_mode SVGA

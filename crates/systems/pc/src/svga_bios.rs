@@ -12,8 +12,9 @@
 //!   Timing
 
 use crate::bios_io::IoOp;
+use crate::geforce_bios;
 use crate::vga_bios::ModeInfo;
-use emu_core::vga::gd5446::MEMORY_SIZE;
+use emu_core::vga::{gd5446, nv20, Model};
 
 /// Text in the ROM that names the adapter
 pub const OEM_STRING: u16 = 0xE100;
@@ -88,25 +89,49 @@ pub const MODES: [SvgaMode; 17] = [
 ];
 
 /// Timing of a screen in pixels and lines
-struct Timing {
+pub struct Timing {
     /// Hz
-    clock: u32,
+    pub clock: u32,
     /// Total, start and end of the sync pulse
-    horizontal: [u16; 3],
-    vertical: [u16; 3],
+    pub horizontal: [u16; 3],
+    pub vertical: [u16; 3],
     /// Bits 6 and 7 of the miscellaneous output register
-    polarity: u8,
+    pub polarity: u8,
+}
+
+/// The extended modes of the BIOS of an adapter
+pub fn modes(model: Model) -> &'static [SvgaMode] {
+    match model {
+        Model::Gd5446 => &MODES,
+        Model::Nv20 => &geforce_bios::MODES,
+        _ => &[],
+    }
+}
+
+/// Bytes of memory of an adapter with extended modes
+pub fn memory_size(model: Model) -> u32 {
+    match model {
+        Model::Nv20 => nv20::MEMORY_SIZE as u32,
+        _ => gd5446::MEMORY_SIZE as u32,
+    }
 }
 
 impl SvgaMode {
     pub fn from_number(number: u8) -> Option<&'static Self> {
         // The chip's BIOS has two numbers for 800x600 with 16 colors
         let number = if number == 0x6A { 0x58 } else { number };
-        MODES.iter().find(|m| m.number == number)
+        // No number is a mode of both adapters
+        let mut all = MODES.iter().chain(&geforce_bios::MODES);
+        all.find(|m| m.number == number)
     }
 
-    pub fn from_vesa(vesa: u16) -> Option<&'static Self> {
-        MODES.iter().find(|m| m.vesa == vesa)
+    pub fn from_vesa(model: Model, vesa: u16) -> Option<&'static Self> {
+        modes(model).iter().find(|m| m.vesa == vesa)
+    }
+
+    /// Whether it is a mode of the GeForce 3
+    pub fn is_of_geforce(&self) -> bool {
+        geforce_bios::MODES.contains(self)
     }
 
     /// Whether the pixels are in bit planes instead of whole bytes
@@ -128,10 +153,10 @@ impl SvgaMode {
         self.bpp.div_ceil(8) as u32
     }
 
-    /// Pictures that fit in the memory
-    pub fn pages(&self) -> u32 {
+    /// Pictures that fit in `memory` bytes
+    pub fn pages(&self, memory: u32) -> u32 {
         let planes = if self.is_planar() { 4 } else { 1 };
-        MEMORY_SIZE as u32 / (self.pitch() * planes * self.height as u32)
+        memory / (self.pitch() * planes * self.height as u32)
     }
 
     pub fn info(&self) -> ModeInfo {
@@ -162,7 +187,8 @@ impl SvgaMode {
             480 => timing(25_175_000, [800, 656, 752], [525, 490, 492], 0xC0),
             600 => timing(40_000_000, [1056, 840, 968], [628, 601, 605], 0x00),
             768 => timing(65_000_000, [1344, 1048, 1184], [806, 771, 777], 0xC0),
-            _ => timing(108_000_000, [1688, 1328, 1440], [1066, 1025, 1028], 0x00),
+            1024 => timing(108_000_000, [1688, 1328, 1440], [1066, 1025, 1028], 0x00),
+            _ => timing(162_000_000, [2160, 1664, 1856], [1250, 1201, 1204], 0x00),
         }
     }
 
@@ -178,6 +204,9 @@ impl SvgaMode {
     /// The writes that turn [`base_mode`](Self::base_mode) into this mode
     pub fn port_ops(&self) -> Vec<IoOp> {
         let timing = self.timing();
+        if self.is_of_geforce() {
+            return geforce_bios::port_ops(self, &timing);
+        }
         // The palette can show two pixels at a time, with half the clock
         let doubled = self.bpp == 8 && timing.clock > 85_000_000;
         let scale = if doubled { 16 } else { 8 };
@@ -217,12 +246,12 @@ impl SvgaMode {
 }
 
 /// OUT of an index and its register
-fn index(port: u16, index: u8, value: u8) -> IoOp {
+pub fn index(port: u16, index: u8, value: u8) -> IoOp {
     IoOp::Out16(port, u16::from_le_bytes([index, value]))
 }
 
 /// The registers of the CRT controller. A character is `scale` pixels.
-fn crtc(mode: &SvgaMode, timing: &Timing, scale: u16, offset: u16) -> [u8; 25] {
+pub fn crtc(mode: &SvgaMode, timing: &Timing, scale: u16, offset: u16) -> [u8; 25] {
     let [h_total, h_start, h_end] = timing.horizontal.map(|v| v / scale);
     let h_display = mode.width / scale;
     let h_blank_end = h_total - 1;

@@ -473,6 +473,7 @@ pub fn write_video_data(bios: &mut [u8]) {
     write_rom_fonts(bios);
     crate::vga_bios::write_rom_tables(bios);
     crate::svga_bios::write_rom(bios);
+    crate::geforce_bios::write_rom(bios);
 }
 
 /// Characters 00h-7Fh of the graphics modes, where every PC BIOS has them. Programs

@@ -18,10 +18,10 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **Another BIOS** - A file in the slot `BIOS` replaces the built-in one, see [External BIOS](#external-bios)
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA and SVGA (Cirrus Logic GD5446) with their registers and memory
+- ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA, SVGA (Cirrus Logic GD5446) and NVIDIA GeForce 3 with their registers and memory
 - ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
-- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA
-- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function (the 420ZX has the 82378ZB, without one), the SVGA adapter and the 3D card
+- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA and the GeForce 3
+- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function (the 420ZX has the 82378ZB, without one), the SVGA adapter or the GeForce 3, and the 3D card
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
@@ -47,6 +47,7 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 - **EXEGA-II**: the EGA card of Eizo from 1987 (board MB-B04), with the CS8240 chips of Chips and Technologies (`Model::Cs8240`). They are compatible with IBM's EGA, and the 82C434A adds CRTC register F9h, which doubles the lines for monitors with 400. Made from the data sheet of the chips: no manual or BIOS of the card was found, so its own BIOS, switches and clocks are not emulated, nor the monochrome and Hercules modes that the chips allow. The sale listing that names the chips says 82C434, and only the 82C434A is documented to have the register
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
+- **GeForce 3**: the NV20 of NVIDIA with 64 MB, as a PCI card (`Model::Nv20`): the VGA, modes up to 1600x1200 with 32 bits, cursor, command FIFO and the 2D objects. The 3D objects draw nothing yet. It gets commands and pictures from the RAM as bus master (`CardRam` in `bus.rs`), and raises the interrupt that the BIOS gives it in its slot. `nouveau` of Linux 3.2 (Ubuntu 12.04, i386) runs its text console on it, on the 440FX with a Pentium II: with 8, 16 and 32 bits for each pixel, the picture is the same with acceleration and without (`nofbaccel=1`). Not tried: NVIDIA's drivers, Windows and X11
 - **3dfx Voodoo Graphics or Voodoo2** beside the video adapter: full-screen 3D for Glide and Direct3D programs. 3dfx's drivers for DOS and Windows 95 work. While the card has the monitor (`fbiInit0` bit 0), `PcBus::render` takes the picture from it
 - Light pens are not emulated, nor two video adapters at once
 
@@ -119,7 +120,7 @@ Display memory and the ports 3B0h-3BBh and 3BFh-3DFh belong to the adapter:
 `emu_core::vga::Vga`, which is the VGA and, with `Model::Ega`, the EGA (four
 64KB planes, sequencer, graphics controller, CRTC, attribute controller, and
 the DAC of the VGA). `emu_core::vga::gd5446::Gd5446` puts the extensions of the
-Cirrus Logic GD5446 on it. The picture comes from the chip alone, so programs that
+Cirrus Logic GD5446 on it, and `emu_core::vga::nv20::Nv20` those of the GeForce 3. The picture comes from the chip alone, so programs that
 set the registers directly (mode X, split screen, Windows drivers) display
 correctly. `VideoAdapterType` selects the adapter.
 
@@ -135,9 +136,12 @@ correctly. `VideoAdapterType` selects the adapter.
   including AL=30h pointers to ROM fonts at F000:A000/B000/C000), AH=12h,
   AH=13h and AH=1Ah.
 - `svga_bios.rs`: the extended modes of the SVGA adapter and their registers.
+- `geforce_bios.rs`: the same for the GeForce 3, and the tables in its ROM that
+  drivers look for. The registers are set through the ports of the card, so that
+  the calls also work from virtual-8086 mode.
 - `vbe.rs`: INT 10h AH=4Fh (VESA) and the AH=12h functions of Cirrus Logic. The
-  functions 4F04h (save state), 4F0Ah (protected mode interface) and 4F15h (DDC)
-  are not supported.
+  functions 4F04h (save state), 4F0Ah (protected mode interface) and, with the
+  SVGA adapter, 4F15h (DDC) are not supported.
 - `pci.rs`: the PCI devices of the machine and the PCI BIOS.
 - `bios_tables.rs`: what the BIOS of the machine types with PCI has for later
   systems: the PCI interrupt routing table, the BIOS32 service directory, SMBIOS 2.1 (not for the 486)
@@ -205,7 +209,7 @@ PcSystem
           ├── 128KB Video Memory
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
-          ├── Video adapter: MDA, Hercules, CGA, EGA, VGA or SVGA
+          ├── Video adapter: MDA, Hercules, CGA, EGA, VGA, SVGA or GeForce 3
           ├── 3D card: none, Voodoo Graphics or Voodoo2
           ├── Disk Controller
           │   ├── Floppy A: / B:
@@ -264,7 +268,7 @@ The PC crate includes comprehensive tests:
 
 - Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
-  - Video adapter tests (MDA, Hercules, CGA, EGA, VGA, SVGA modes)
+  - Video adapter tests (MDA, Hercules, CGA, EGA, VGA, SVGA and GeForce 3 modes)
   - Bus tests (memory access)
   - Disk controller tests
   - Keyboard tests (including peek functionality)
@@ -335,7 +339,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
 - Memory size (64 KB - 256 MB)
-- Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA)
+- Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA, GeForce 3)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
@@ -458,7 +462,7 @@ does everything through the hardware, so with one (`PcBus::external_bios`):
 - The file (up to 256 KB) ends at 1 MB, and is also at the end of the 4 GB.
 - The shadow memory registers of the host bridge work (`shadow.rs`). With the
   built-in BIOS they are only stored, as before.
-- EGA, VGA and SVGA have an option ROM at C0000h whose stubs lead to the services
+- EGA, VGA, SVGA and GeForce 3 have an option ROM at C0000h whose stubs lead to the services
   of `vga_int10.rs`. On the PCI bus it is also in the expansion ROM register of the
   adapter, for a BIOS that copies it to shadow memory. A file that has an option ROM
   of its own at C0000h keeps it.
@@ -476,7 +480,7 @@ only its own controller allows.
 
 When adding PC features:
 
-1. **Video Adapters**: The chips are in `emu_core` (`mda`, `cga`, `vga`, `vga::gd5446`, `voodoo`), their BIOS in `src/mda_bios.rs`, `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
+1. **Video Adapters**: The chips are in `emu_core` (`mda`, `cga`, `vga`, `vga::gd5446`, `vga::nv20`, `voodoo`), their BIOS in `src/mda_bios.rs`, `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/geforce_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
 2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
@@ -519,6 +523,8 @@ When adding PC features:
 - **IBM Personal Computer Technical Reference, Options and Adapters** (Monochrome Display and Printer Adapter), [John Elliott's notes](https://www.seasip.info/VintagePC/mda.html) on the MDA and the Hercules Plus, and `HERCULES.TXT` in VGADOC: attributes, status bits, port 3BFh (`emu_core::mda`)
 - **IBM VGA Technical Reference** (PS/2 Hardware Interface Technical Reference, Video Subsystem): registers, memory organization, BIOS mode parameter tables
 - **Cirrus Logic CL-GD5446 Technical Reference Manual**: extension registers, blitter, hardware cursor
+- **envytools** (https://github.com/envytools/envytools, MIT license) and the driver **nouveau** in Linux (`drivers/gpu/drm/nouveau`, MIT license): registers, FIFO, objects and ROM tables of the GeForce 3 (`emu_core::vga::nv20`, `geforce_bios.rs`)
+- **VESA Display Data Channel** and **E-EDID**: what the monitor of the GeForce 3 says about itself (`emu_core::ddc`)
 - **3dfx SST-1 High Performance Graphics Engine for 3D Game Acceleration** (revision 1.61) and **Voodoo2 Graphics High Performance Graphics Engine for 3D Game Acceleration** (revision 1.16): registers, pixel pipeline, command FIFO; **ICS5342 GENDAC** data sheet (`emu_core::voodoo`)
 - **VESA BIOS Extension (VBE) Core Functions 2.0**
 - **PCI BIOS Specification 2.1** and **PCI Local Bus Specification 2.1**: configuration space

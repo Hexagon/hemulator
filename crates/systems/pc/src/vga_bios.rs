@@ -318,10 +318,9 @@ fn ega_table(mode: u8) -> Option<ModeTable> {
 
 /// Information about BIOS mode `mode` on the adapter, if its BIOS supports it
 pub fn mode_info_for(model: Model, mode: u8) -> Option<ModeInfo> {
-    if model == Model::Gd5446 {
-        if let Some(mode) = SvgaMode::from_number(mode) {
-            return Some(mode.info());
-        }
+    let is_own = |m: &&SvgaMode| svga_bios::modes(model).contains(m);
+    if let Some(mode) = SvgaMode::from_number(mode).filter(is_own) {
+        return Some(mode.info());
     }
     let info = mode_info(mode)?;
     if !model.is_ega() {
@@ -466,7 +465,7 @@ pub fn load_font(vga: &mut Vga, height: u8, map: u8) {
 pub fn set_mode(vga: &mut Vga, mode: u8, clear: bool) -> Option<ModeInfo> {
     let info = set_mode_registers(vga, mode)?;
     if clear {
-        vga.clear_memory();
+        self::clear(vga, mode);
         if info.text {
             for i in (0..0x8000).step_by(2) {
                 *vga.plane_byte_mut(0, i) = 0x20;
@@ -501,10 +500,38 @@ pub fn set_mode_registers(vga: &mut Vga, mode: u8) -> Option<ModeInfo> {
     }
     // DAC pixel mask
     vga.io_write(0x3C6, 0xFF);
-    if vga.model() == Model::Gd5446 {
-        apply(vga, &svga_bios::vga_mode_ops(crtc_port(mode)));
-    }
+    apply(vga, &vga_extension_ops(vga.model(), crtc_port(mode)));
     Some(info)
+}
+
+/// The writes that make an adapter with more than a VGA a plain VGA
+fn vga_extension_ops(model: Model, crtc_port: u16) -> Vec<IoOp> {
+    match model {
+        Model::Gd5446 => svga_bios::vga_mode_ops(crtc_port),
+        Model::Nv20 => crate::geforce_bios::vga_mode_ops(crtc_port),
+        _ => Vec::new(),
+    }
+}
+
+/// Clear the memory that `mode` shows, or all of a smaller adapter. A driver may have
+/// something in the rest.
+fn clear(vga: &mut Vga, mode: u8) {
+    let own = SvgaMode::from_number(mode);
+    let size = own.map_or(0x4_0000, |own| own.pitch() * own.height as u32);
+    match vga.nv_memory() {
+        Some(memory) => memory[..size as usize].fill(0),
+        None => vga.clear_memory(),
+    }
+}
+
+/// Clear the memory for a mode of the GeForce 3, which the ports of
+/// [`mode_memory_ops`] cannot do
+// TODO: In V86 mode write through the CPU, so that a monitor that virtualizes video
+// memory sees it
+pub fn clear_geforce(vga: &mut Vga, mode: u8) {
+    if SvgaMode::from_number(mode).is_some_and(|m| m.is_of_geforce()) {
+        clear(vga, mode);
+    }
 }
 
 /// Port of the CRT controller in a mode of the BIOS
@@ -539,8 +566,8 @@ fn apply(vga: &mut Vga, ops: &[IoOp]) {
 /// (spaces with attribute 07h in text modes) and, for text modes, loading
 /// the ROM font into plane 2
 pub fn mode_memory_ops(mode: u8, clear: bool) -> Vec<IoOp> {
-    if SvgaMode::from_number(mode).is_some() {
-        return if clear {
+    if let Some(mode) = SvgaMode::from_number(mode) {
+        return if clear && !mode.is_of_geforce() {
             svga_bios::clear_ops()
         } else {
             Vec::new()
@@ -736,17 +763,24 @@ pub fn write_rom_tables(rom: &mut [u8]) {
 /// from the ROM tables of [`write_rom_tables`]. Display memory and font
 /// loading are not port I/O and not included.
 pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
-    if model == Model::Gd5446 {
+    if matches!(model, Model::Gd5446 | Model::Nv20) {
         // From a plain VGA mode, as the chip only adds registers
         let svga = SvgaMode::from_number(mode);
         let base = svga.map_or(mode, |svga| svga.base_mode());
-        // Without the extended writes first, so that the mask of the VGA for
-        // four planes leaves the upper bits. A driver may have them on.
-        let mut ops = vec![IoOp::Out16(0x3CE, 0x000B)];
+        let mut ops = Vec::new();
+        if model == Model::Gd5446 {
+            // Without the extended writes first, so that the mask of the VGA for
+            // four planes leaves the upper bits. A driver may have them on.
+            ops.push(IoOp::Out16(0x3CE, 0x000B));
+        } else {
+            // The DAC takes 6 bits.
+            let port = crate::geforce_bios::GENERAL_CONTROL;
+            ops.extend(crate::geforce_bios::register_ops(crtc_port(mode), port, 0));
+        }
         ops.extend(mode_port_ops(Model::Vga, base)?);
         ops.extend(match svga {
             Some(svga) => svga.port_ops(),
-            None => svga_bios::vga_mode_ops(crtc_port(mode)),
+            None => vga_extension_ops(model, crtc_port(mode)),
         });
         return Some(ops);
     }
@@ -836,9 +870,7 @@ mod tests {
 
     fn modes(model: Model) -> Vec<u8> {
         let mut modes = VGA_MODES.to_vec();
-        if model == Model::Gd5446 {
-            modes.extend(svga_bios::MODES.map(|m| m.number));
-        }
+        modes.extend(svga_bios::modes(model).iter().map(|m| m.number));
         modes
     }
 
@@ -846,7 +878,7 @@ mod tests {
     fn mode_port_ops_program_the_same_registers_as_set_mode() {
         let mut rom = vec![0u8; 0x10000];
         write_rom_tables(&mut rom);
-        for model in [Model::Vga, Model::Gd5446] {
+        for model in [Model::Vga, Model::Gd5446, Model::Nv20] {
             for mode in modes(model) {
                 let mut direct = Vga::with_model(model);
                 set_mode(&mut direct, 0x12, false);
@@ -855,6 +887,18 @@ mod tests {
                     // As the driver of Windows XP leaves it
                     direct.io_write(0x3CE, 0x0B);
                     direct.io_write(0x3CF, 0x24);
+                }
+                if model == Model::Nv20 {
+                    set_mode(&mut direct, 0x44, false);
+                    // As a driver leaves it
+                    for (i, v) in [(0x31, 1), (0x39, 0), (0x1D, 4), (0x2F, 0)] {
+                        direct.io_write(0x3D4, i);
+                        direct.io_write(0x3D5, v);
+                    }
+                    let control = crate::geforce_bios::GENERAL_CONTROL;
+                    for (at, v) in (control..).zip(0x0010_1130u32.to_le_bytes()) {
+                        direct.nv_register_write(at, v);
+                    }
                 }
                 let mut replayed = direct.clone();
                 set_mode(&mut direct, mode, false);
@@ -883,7 +927,7 @@ mod tests {
 
     #[test]
     fn all_modes_have_expected_resolution() {
-        for model in [Model::Vga, Model::Gd5446] {
+        for model in [Model::Vga, Model::Gd5446, Model::Nv20] {
             for mode in modes(model) {
                 let mut vga = Vga::with_model(model);
                 let info = set_mode(&mut vga, mode, true).unwrap();

@@ -51,7 +51,7 @@ use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::ultrasound::{Ultrasound, UltrasoundHost};
-use emu_core::vga::{gd5446, Model, Vga};
+use emu_core::vga::{gd5446, nv20, Model, Vga};
 use emu_core::voodoo::{self, Voodoo};
 use emu_dialup::{Provider, Settings, SharedSettings};
 use std::collections::BTreeSet;
@@ -152,6 +152,67 @@ fn mark_changed(changes: &mut MediaChanges, image: &DiskImage, written: Range<u6
     }
 }
 
+/// The lines of a set of bits
+fn lines(set: u16) -> impl Iterator<Item = u8> {
+    (0..16).filter(move |line| set & 1 << line != 0)
+}
+
+/// The RAM as a card on the PCI bus sees it
+struct CardRam<'a> {
+    ram: &'a mut [u8],
+    /// Bytes below 640 KB
+    conventional: usize,
+    code_watch: &'a mut CodeWatch,
+}
+
+impl CardRam<'_> {
+    /// The RAM from an address for at most `len` bytes, or how many bytes there are
+    /// without any
+    fn place(&self, address: u32, len: usize) -> Result<Range<usize>, usize> {
+        let (start, end) = match address as usize {
+            address @ 0..0x10_0000 if address < self.conventional => (address, self.conventional),
+            address @ 0..0x10_0000 => return Err(len.min(0x10_0000 - address)),
+            address => (address - 0x10_0000 + EXTENDED_RAM, self.ram.len()),
+        };
+        if start >= end {
+            return Err(len);
+        }
+        Ok(start..end.min(start + len))
+    }
+}
+
+impl nv20::SystemMemory for CardRam<'_> {
+    fn read(&mut self, mut address: u32, mut data: &mut [u8]) {
+        while !data.is_empty() {
+            let place = self.place(address, data.len());
+            let len = place.as_ref().map_or_else(|len| *len, |place| place.len());
+            let (part, rest) = data.split_at_mut(len);
+            match place {
+                Ok(place) => part.copy_from_slice(&self.ram[place]),
+                Err(_) => part.fill(0xFF),
+            }
+            data = rest;
+            address = address.wrapping_add(len as u32);
+        }
+    }
+
+    fn write(&mut self, mut address: u32, mut data: &[u8]) {
+        while !data.is_empty() {
+            let place = self.place(address, data.len());
+            let len = place.as_ref().map_or_else(|len| *len, |place| place.len());
+            let (part, rest) = data.split_at(len);
+            if let Ok(place) = place {
+                for offset in place.clone().step_by(PAGE_SIZE).chain([place.end - 1]) {
+                    self.code_watch.written(offset);
+                }
+                self.ram[place].copy_from_slice(part);
+            }
+            data = rest;
+            address = address.wrapping_add(len as u32);
+        }
+    }
+}
+
 /// The video adapter of the machine
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum VideoAdapterType {
@@ -172,6 +233,8 @@ pub enum VideoAdapterType {
     Vga,
     /// Cirrus Logic GD5446: more colors and pixels, and a blitter
     Svga,
+    /// NVIDIA GeForce 3 with 64 MB
+    GeForce3,
 }
 
 impl emu_core::options::OptionValue for VideoAdapterType {
@@ -195,7 +258,7 @@ impl VideoAdapterType {
         !matches!(self, Self::Mda | Self::Hercules | Self::Cga)
     }
 
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Mda,
         Self::Hercules,
         Self::Cga,
@@ -203,6 +266,7 @@ impl VideoAdapterType {
         Self::ExegaII,
         Self::Vga,
         Self::Svga,
+        Self::GeForce3,
     ];
 
     pub fn name(self) -> &'static str {
@@ -214,6 +278,7 @@ impl VideoAdapterType {
             Self::ExegaII => "EXEGA-II",
             Self::Vga => "VGA",
             Self::Svga => "SVGA",
+            Self::GeForce3 => "GeForce 3",
         }
     }
 
@@ -504,8 +569,10 @@ pub struct PcBus {
     pub(crate) network_card: Option<Box<Ne2000>>,
     /// The first of its 32 ports, if it answers at any
     pub(crate) network_port: Option<u16>,
-    /// The interrupt line that a PCI device holds up, to let it go again
-    pci_irq_raised: Option<u8>,
+    /// The interrupt lines that PCI devices hold up, to let them go again, as a set
+    /// of bits
+    #[serde(default)]
+    pci_irqs_raised: u16,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -539,6 +606,12 @@ pub struct PcBus {
     voodoo: Option<Box<Voodoo>>,
     /// Where its memory is, while it answers
     voodoo_address: Option<u32>,
+    /// Where the memory of the display adapter on the PCI bus is, while it answers
+    #[serde(default)]
+    pub(crate) display_address: Option<u32>,
+    /// Where the registers of the GeForce are, while it answers
+    #[serde(default)]
+    geforce_address: Option<u32>,
     /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
     /// which only PCI devices would use
     level_triggered: [u8; 2],
@@ -711,7 +784,7 @@ impl PcBus {
             network: NetworkSettings::default(),
             network_card: None,
             network_port: None,
-            pci_irq_raised: None,
+            pci_irqs_raised: 0,
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
@@ -725,6 +798,8 @@ impl PcBus {
             pci: None,
             voodoo: None,
             voodoo_address: None,
+            display_address: None,
+            geforce_address: None,
             level_triggered: [0; 2],
             power: PowerManagement::default(),
             port92: 0,
@@ -851,11 +926,19 @@ impl PcBus {
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
         let network = self.network_function();
-        let has_network = network.is_some();
+        let has_irq = network.is_some() || self.has_geforce();
+        // With a GeForce, the BIOS takes the last interrupt that no other card has.
+        let irq = if self.has_geforce() {
+            15 - self.pci_irqs().leading_zeros() as u8
+        } else {
+            crate::pci::NETWORK_IRQ
+        };
         let rom = self.external_bios.as_ref();
         let rom = rom.map(|_| crate::external_bios::VIDEO_ROM_SIZE as u32);
-        let devices =
-            || crate::pci::devices(self.video_adapter_type, card, network, &self.hardware, rom);
+        let devices = || {
+            let video = self.video_adapter_type;
+            crate::pci::devices(video, card, network, &self.hardware, rom, irq)
+        };
         self.pci = present.then(devices);
         for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
             channel.set_dma(self.hardware.ide_dma);
@@ -863,10 +946,10 @@ impl PcBus {
         }
         self.pci_configured();
         self.level_triggered = [0; 2];
-        if present && has_network {
-            // The BIOS marks the interrupt that it gave the card as one that
+        if present && has_irq {
+            // The BIOS marks the interrupt that it gave the cards as one that
             // PCI devices share.
-            let [low, high] = (1u16 << crate::pci::NETWORK_IRQ).to_le_bytes();
+            let [low, high] = (1u16 << irq).to_le_bytes();
             self.level_triggered = [low, high];
         }
     }
@@ -887,7 +970,30 @@ impl PcBus {
         if let (Some(card), Some(function)) = (&mut self.voodoo, function) {
             card.configured(function.read_dword(voodoo::INIT_ENABLE as u8));
         }
+        self.place_display();
         self.place_network_card();
+    }
+
+    /// Find out where the display adapter on the PCI bus answers
+    fn place_display(&mut self) {
+        let pci = self.pci.as_ref();
+        let display = pci.and_then(|pci| pci.function(self.places().display));
+        self.display_address = display.and_then(|display| display.bar(self.display_bar()));
+        self.geforce_address = None;
+        if let Some(display) = display.filter(|_| self.has_geforce()) {
+            self.geforce_address = display.bar(0);
+            let config: Vec<u32> = (0..64).map(|i| display.read_dword(i * 4)).collect();
+            self.vga.set_nv_config(&config);
+        }
+    }
+
+    pub(crate) fn has_geforce(&self) -> bool {
+        self.video_adapter_type == VideoAdapterType::GeForce3
+    }
+
+    /// Which address register of the display adapter is that of its memory
+    fn display_bar(&self) -> usize {
+        self.has_geforce() as usize
     }
 
     /// Bring registers of the configuration space that devices change up to
@@ -936,13 +1042,55 @@ impl PcBus {
 
     /// Where the memory of the SVGA adapter is without banks, if it is anywhere
     pub fn linear_display(&self) -> Option<u32> {
-        self.pci.as_ref()?.function(self.places().display)?.bar(0)
+        self.display_address
+    }
+
+    /// Offset in the registers of the GeForce
+    #[inline]
+    fn geforce_offset(&self, address: u32) -> Option<u32> {
+        let offset = address.checked_sub(self.geforce_address?)?;
+        (offset < nv20::REGISTERS_SIZE).then_some(offset)
+    }
+
+    /// Let the GeForce carry out the commands that a program has given it. It gets
+    /// them from the RAM by itself, if it may use the bus.
+    #[cold]
+    fn run_geforce(&mut self) {
+        const BUS_MASTER: u8 = 4;
+        let display = self.pci.as_ref();
+        let display = display.and_then(|pci| pci.function(self.places().display));
+        if display.is_some_and(|display| display.read(0x04) & BUS_MASTER != 0) {
+            self.vga.run_nv_commands(&mut CardRam {
+                ram: &mut self.ram,
+                conventional: self.conventional_size,
+                code_watch: &mut self.code_watch,
+            });
+        } else {
+            self.vga.run_nv_commands(&mut nv20::NoMemory);
+        }
     }
 
     /// Offset in the display memory of an address where there is no RAM
     fn linear_offset(&self, address: u32) -> Option<u32> {
         let offset = address.checked_sub(self.linear_display()?)?;
-        (offset < gd5446::LINEAR_SIZE).then_some(offset)
+        let size = if self.has_geforce() {
+            nv20::MEMORY_SIZE as u32
+        } else {
+            gd5446::LINEAR_SIZE
+        };
+        (offset < size).then_some(offset)
+    }
+
+    /// Read a card where there is neither RAM nor ROM
+    fn read_card(&self, address: u32) -> u8 {
+        if let Some(offset) = self.geforce_offset(address) {
+            return self.vga.nv_register_read(offset);
+        }
+        match self.linear_offset(address) {
+            Some(offset) if self.has_geforce() => self.vga.nv_memory_read(offset),
+            Some(offset) => self.vga.linear_read(offset),
+            None => 0xFF,
+        }
     }
 
     /// EGA or VGA in the BIOS default text mode (80x25, mode 03h)
@@ -951,9 +1099,13 @@ impl PcBus {
             VideoAdapterType::Ega => Model::Ega,
             VideoAdapterType::ExegaII => Model::Cs8240,
             VideoAdapterType::Svga => Model::Gd5446,
+            VideoAdapterType::GeForce3 => Model::Nv20,
             _ => Model::Vga,
         });
         crate::vga_bios::set_mode(&mut vga, 0x03, true);
+        if adapter == VideoAdapterType::GeForce3 {
+            vga.set_nv_rom(&crate::external_bios::video_rom(adapter));
+        }
         vga
     }
 
@@ -1053,34 +1205,36 @@ impl PcBus {
         // The interrupt of a PCI device goes where the ISA bridge sends it,
         // and the system can change that. The line it held before is let go
         // here; what else is on that line sets it again below.
-        let pci_irq = self.pci_irq();
-        if let Some(line) = self.pci_irq_raised.take_if(|line| Some(*line) != pci_irq) {
+        let pci = self.held_pci_irqs();
+        for line in lines(self.pci_irqs_raised & !pci) {
             self.pic.set_irq(line, false);
         }
-        self.update_isa_irq_lines(pci_irq);
-        if let Some(line) = pci_irq {
-            // Only this line follows the register for level triggered lines:
-            // the others worked without it before a device used the register.
-            let level = u16::from_le_bytes(self.level_triggered) & 1 << line;
-            self.pic.set_level_lines(level);
+        self.update_isa_irq_lines(pci);
+        // Only these lines follow the register for level triggered lines: the
+        // others worked without it before a device used the register.
+        let level = u16::from_le_bytes(self.level_triggered) & pci;
+        self.pic.set_level_lines(level);
+        for line in lines(pci) {
             self.pic.set_irq(line, true);
-            self.pci_irq_raised = Some(line);
-        } else if self.pci_irq_raised.is_none() {
-            self.pic.set_level_lines(0);
         }
+        self.pci_irqs_raised = pci;
     }
 
-    /// The line that a PCI device holds up now
-    fn pci_irq(&self) -> Option<u8> {
-        if self.network.card != crate::network::NetworkCardType::Rtl8029 {
-            return None;
+    /// The lines that PCI devices hold up now, as a set of bits
+    fn held_pci_irqs(&self) -> u16 {
+        let mut held = 0;
+        let has_network = self.network.card == crate::network::NetworkCardType::Rtl8029;
+        if has_network && self.network_card.as_ref().is_some_and(|card| card.irq()) {
+            held |= self.network_irq().map_or(0, |line| 1 << line);
         }
-        let card = self.network_card.as_ref()?;
+        if self.vga.nv_interrupt() {
+            let places = self.places();
+            let pci = self.pci.as_ref();
+            let line = pci.and_then(|pci| crate::pci::irq_of(pci, places, places.display));
+            held |= line.map_or(0, |line| 1 << line);
+        }
         // IRQ 0, 1, 2, 8 and 13 belong to the motherboard
-        let line = self
-            .network_irq()
-            .filter(|line| !matches!(line, 0..=2 | 8 | 13));
-        line.filter(|_| card.irq())
+        held & !0x2107
     }
 
     /// The lines that the sound cards hold up now, as a set of bits
@@ -1090,17 +1244,17 @@ impl PcBus {
         sound.map_or(0, |line| 1 << line) | ultrasound
     }
 
-    fn update_isa_irq_lines(&mut self, pci: Option<u8>) {
+    /// `pci` are the lines that PCI devices hold up. What shares one leaves it up.
+    fn update_isa_irq_lines(&mut self, pci: u16) {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(6, self.fdc.irq());
         let sound_irqs = self.sound_irqs();
-        let sound = |line: u8| sound_irqs & 1 << line != 0;
+        let sound = |line: u8| (sound_irqs | pci) & 1 << line != 0;
         for port in &self.serial {
             self.pic
                 .set_irq(port.irq, port.irq_line() || sound(port.irq));
         }
-        self.pic
-            .set_irq(7, self.parallel.interrupt() || sound(7) || pci == Some(7));
+        self.pic.set_irq(7, self.parallel.interrupt() || sound(7));
         if !self.hardware.at_chips {
             // The other lines are not in the slots, and nothing else is there.
             self.pic.set_irq(2, self.vga_active() && self.vga.irq());
@@ -1242,6 +1396,10 @@ impl PcBus {
         }
         if let Some(card) = &mut self.voodoo {
             card.advance(ns);
+        }
+        // Commands that have waited for the picture to end
+        if self.vga.has_nv_commands() {
+            self.run_geforce();
         }
         if let Some(card) = &mut self.network_card {
             card.advance(ns);
@@ -1732,7 +1890,7 @@ impl PcBus {
     /// on, and finds the ROM of the video adapter.
     pub fn load_external_bios(&mut self, image: &[u8]) {
         self.load_bios(image);
-        let bios = ExternalBios::new(image);
+        let bios = ExternalBios::new(image, self.video_adapter_type);
         let has_rom = self.video_adapter_type.has_rom();
         // An image can have a ROM for the video adapter in front.
         let has_own = self.has_video_rom();
@@ -1813,6 +1971,7 @@ impl PcBus {
             && self.ultrasound.iter().all(|card| card.is_valid())
             && self.voodoo.as_ref().map(|card| card.model())
                 == running.voodoo.as_ref().map(|card| card.model())
+            && self.vga.model() == running.vga.model()
             && self.network_card.is_some() == running.network_card.is_some()
             && self.pci.is_some() == running.pci.is_some()
             && self.external_bios.is_some() == running.external_bios.is_some()
@@ -1845,6 +2004,12 @@ impl PcBus {
         now: &crate::state::Media,
     ) {
         self.rom = std::mem::take(&mut running.rom);
+        // States of earlier versions do not say where the adapter is.
+        self.place_display();
+        if self.has_geforce() {
+            let rom = crate::external_bios::video_rom(self.video_adapter_type);
+            self.vga.set_nv_rom(&rom);
+        }
         if let (Some(bios), Some(running)) = (&mut self.external_bios, &mut running.external_bios) {
             bios.take_image(running);
         }
@@ -2977,9 +3142,7 @@ impl Memory8086 for PcBus {
                     None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
                         (Some(card), Some(offset)) => card.read(offset),
                         _ if self.external_bios.is_some() => self.read_with_roms(effective_addr),
-                        _ => self
-                            .linear_offset(effective_addr)
-                            .map_or(0xFF, |offset| self.vga.linear_read(offset)),
+                        _ => self.read_card(effective_addr),
                     },
                 }
             }
@@ -3068,7 +3231,16 @@ impl Memory8086 for PcBus {
                         card.write(offset, val);
                     }
                 } else if let Some(offset) = self.linear_offset(effective_addr) {
-                    self.vga.linear_write(offset, val);
+                    if self.has_geforce() {
+                        self.vga.nv_memory_write(offset, val);
+                    } else {
+                        self.vga.linear_write(offset, val);
+                    }
+                } else if let Some(offset) = self.geforce_offset(effective_addr) {
+                    self.vga.nv_register_write(offset, val);
+                    if self.vga.has_nv_commands() {
+                        self.run_geforce();
+                    }
                 }
             }
         }
@@ -3109,10 +3281,7 @@ impl PcBus {
     fn read_with_roms(&self, address: u32) -> u8 {
         let bios = self.external_bios.as_ref();
         let byte = bios.and_then(|bios| bios.read_high(address));
-        byte.unwrap_or_else(|| {
-            self.linear_offset(address)
-                .map_or(0xFF, |offset| self.vga.linear_read(offset))
-        })
+        byte.unwrap_or_else(|| self.read_card(address))
     }
 
     fn floppy_image(&mut self, drive: u8) -> Option<&mut Vec<u8>> {

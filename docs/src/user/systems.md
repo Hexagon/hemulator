@@ -11,7 +11,7 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](../compatibility/index.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
-*Status last reviewed: December 27, 2026.*
+*Status last reviewed: December 29, 2026.*
 
 ✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software.
 

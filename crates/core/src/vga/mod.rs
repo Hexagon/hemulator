@@ -41,7 +41,8 @@
 //! doubles the lines of the modes with 200 lines for monitors with 400.
 //!
 //! # Super VGA
-//! [`Model::Gd5446`] is the VGA of a Cirrus Logic chip, see [`gd5446`].
+//! [`Model::Gd5446`] is the VGA of a Cirrus Logic chip, see [`gd5446`], and
+//! [`Model::Nv20`] that of an NVIDIA GeForce 3, see [`nv20`].
 //!
 //! # Not implemented
 //! - Underline location (only used by monochrome attributes)
@@ -58,8 +59,10 @@
 //! - FreeVGA project, <http://www.osdever.net/FreeVGA/vga/vga.htm>
 
 pub mod gd5446;
+pub mod nv20;
 
 use gd5446::Gd5446;
+use nv20::Nv20;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
 
@@ -92,6 +95,8 @@ pub enum Model {
     Cs8240,
     /// Cirrus Logic CL-GD5446, a Super VGA with 4 MB: see [`gd5446`]
     Gd5446,
+    /// NVIDIA GeForce 3 with 64 MB: see [`nv20`]
+    Nv20,
 }
 
 impl Model {
@@ -156,6 +161,9 @@ pub struct Vga {
     /// What a GD5446 has in addition
     #[serde(default)]
     gd: Option<Box<Gd5446>>,
+    /// What a GeForce 3 has in addition
+    #[serde(default)]
+    nv: Option<Box<Nv20>>,
     /// The picture being drawn, and the last complete one
     drawing: Picture,
     shown: Picture,
@@ -207,6 +215,7 @@ pub struct VgaRegisters {
     dac_reading: bool,
     dac_pending: [u8; 3],
     extended: Option<gd5446::Registers>,
+    nv: Option<nv20::Registers>,
 }
 
 impl Default for Vga {
@@ -231,13 +240,15 @@ impl Vga {
 
     /// Create an adapter with cleared memory and registers
     pub fn with_model(model: Model) -> Self {
-        let (gd, size) = match model {
-            Model::Gd5446 => (Some(Box::default()), gd5446::MEMORY_SIZE),
-            _ => (None, 4 * PLANE_SIZE),
+        let size = match model {
+            Model::Gd5446 => gd5446::MEMORY_SIZE,
+            Model::Nv20 => nv20::MEMORY_SIZE,
+            _ => 4 * PLANE_SIZE,
         };
         Self {
             model,
-            gd,
+            gd: (model == Model::Gd5446).then(Box::default),
+            nv: (model == Model::Nv20).then(Box::default),
             memory: vec![0; size],
             latch: Cell::new([0; 4]),
             misc: 0x67,
@@ -321,6 +332,7 @@ impl Vga {
             dac_reading: self.dac_reading,
             dac_pending: self.dac_pending,
             extended: self.gd.as_ref().map(|gd| gd.regs.clone()),
+            nv: self.nv.as_ref().map(|nv| nv.regs.clone()),
         }
     }
 
@@ -349,6 +361,9 @@ impl Vga {
         self.dac_pending = r.dac_pending;
         if let (Some(gd), Some(regs)) = (&mut self.gd, &r.extended) {
             gd.regs.clone_from(regs);
+        }
+        if let (Some(nv), Some(regs)) = (&mut self.nv, &r.nv) {
+            nv.regs.clone_from(regs);
         }
     }
 
@@ -394,6 +409,9 @@ impl Vga {
             // Only programs that use the extended writes change these bits
             self.seq[2] |= 0xF0;
         }
+        if let Some(nv) = &mut self.nv {
+            nv.regs.leave_packed();
+        }
         self.crtc = *crtc;
         self.attr = *attr;
         self.gc = *gc;
@@ -426,24 +444,25 @@ impl Vga {
         }
     }
 
-    /// DAC entry as 6-bit (r, g, b)
+    /// DAC entry as (r, g, b) of 6 bits, or 8 where a chip has been set to that
     pub fn dac_entry(&self, index: u8) -> (u8, u8, u8) {
         let i = index as usize * 3;
         (self.dac[i], self.dac[i + 1], self.dac[i + 2])
     }
 
-    /// Set DAC entry from 6-bit components
+    /// Set DAC entry from components of 6 bits, or 8 as in [`Self::dac_entry`]
     pub fn set_dac_entry(&mut self, index: u8, r: u8, g: u8, b: u8) {
         let i = index as usize * 3;
-        self.dac[i] = r & 0x3F;
-        self.dac[i + 1] = g & 0x3F;
-        self.dac[i + 2] = b & 0x3F;
+        let mask = self.dac_component_mask();
+        self.dac[i] = r & mask;
+        self.dac[i + 1] = g & mask;
+        self.dac[i + 2] = b & mask;
     }
 
     /// Units from a line to the next (CR13): eight bytes with packed pixels,
     /// otherwise two addresses
     pub fn line_offset(&self) -> u32 {
-        self.crtc[0x13] as u32 | self.extended_offset()
+        self.crtc[0x13] as u32 | self.extended_offset() | self.nv_offset()
     }
 
     /// The start address in the registers. With packed pixels it counts dwords.
@@ -502,7 +521,7 @@ impl Vga {
         if self.is_ega() {
             return (vt & 0x1FF).max(1) * self.lines_per_count();
         }
-        (vt + 2).max(2)
+        self.nv_vertical(vt, 0) + 2
     }
 
     /// Vertical display end (number of displayed scan lines)
@@ -510,7 +529,7 @@ impl Vga {
         let ovf = self.crtc[7] as u32;
         let mut vde = self.crtc[0x12] as u32 | (ovf & 0x02) << 7;
         if !self.is_ega() {
-            vde |= (ovf & 0x40) << 3;
+            vde = self.nv_vertical(vde | (ovf & 0x40) << 3, 1);
         }
         (vde + 1) * self.lines_per_count()
     }
@@ -522,7 +541,7 @@ impl Vga {
         if self.is_ega() {
             start * self.lines_per_count()
         } else {
-            start | (ovf & 0x80) << 2
+            self.nv_vertical(start | (ovf & 0x80) << 2, 2)
         }
     }
 
@@ -552,7 +571,7 @@ impl Vga {
     /// Duration of a scan line and of the shown part of it in ns
     // TODO: the VGA with its 28.322 MHz clock and other line lengths
     fn line_ns(&self) -> (u64, u64) {
-        if let Some(ns) = self.packed_line_ns() {
+        if let Some(ns) = self.packed_line_ns().or_else(|| self.nv_line_ns()) {
             return ns;
         }
         if !self.is_ega() {
@@ -577,6 +596,7 @@ impl Vga {
     pub fn advance(&mut self, ns: u64) {
         let line_ns = self.line_ns().0;
         self.frame_ns += ns;
+        self.nv_advance(ns);
         let mut line = ((self.frame_ns - ns) / line_ns) as u32;
         while line as u64 * line_ns + line_ns <= self.frame_ns {
             self.end_line(line);
@@ -590,6 +610,9 @@ impl Vga {
     }
 
     fn start_registers(&self) -> (u32, u8) {
+        if let Some(start) = self.nv_start() {
+            return (start, 0);
+        }
         (
             u16::from_be_bytes([self.crtc[0x0C], self.crtc[0x0D]]) as u32 | self.extended_start(),
             self.crtc[8] & 0x1F,
@@ -601,9 +624,10 @@ impl Vga {
         if line == self.vretrace_start() {
             self.latched = self.start_registers();
         }
-        // The latch is set when the picture ends, unless it is held clear
-        if line + 1 == self.vertical_display() && self.crtc[0x11] & RETRACE_IRQ_CLEAR != 0 {
-            self.retrace_irq = true;
+        if line + 1 == self.vertical_display() {
+            // The latch is set when the picture ends, unless it is held clear
+            self.retrace_irq |= self.crtc[0x11] & RETRACE_IRQ_CLEAR != 0;
+            self.nv_picture_ended();
         }
         let (width, height) = self.resolution();
         let repeat = self.lines_per_row();
@@ -687,7 +711,7 @@ impl Vga {
 
     /// Read an I/O port. Returns 0xFF for ports the VGA does not decode.
     pub fn io_read(&self, port: u16) -> u8 {
-        if let Some(v) = self.extended_read(port) {
+        if let Some(v) = self.extended_read(port).or_else(|| self.nv_read(port)) {
             return v;
         }
         let base = self.io_base();
@@ -757,7 +781,7 @@ impl Vga {
 
     /// Write an I/O port
     pub fn io_write(&mut self, port: u16, value: u8) {
-        if self.extended_write(port, value) {
+        if self.extended_write(port, value) || self.nv_write(port, value) {
             return;
         }
         let base = self.io_base();
@@ -801,7 +825,7 @@ impl Vga {
                 self.dac_reading = false;
             }
             0x3C9 => {
-                self.dac_pending[self.dac_write_step as usize] = value & 0x3F;
+                self.dac_pending[self.dac_write_step as usize] = value;
                 self.dac_write_step += 1;
                 if self.dac_write_step == 3 {
                     let [r, g, b] = self.dac_pending;
@@ -880,7 +904,7 @@ impl Vga {
     /// CPU read of physical address `addr` (A0000-BFFFF). Returns `None`
     /// when the address is outside the current window.
     pub fn mem_read(&self, addr: u32) -> Option<u8> {
-        if let Some(v) = self.packed_read(addr) {
+        if let Some(v) = self.packed_read(addr).or_else(|| self.nv_window_read(addr)) {
             return Some(v);
         }
         let off = self.window_offset(addr)?;
@@ -921,7 +945,7 @@ impl Vga {
     /// CPU write of physical address `addr`. Returns false when the address
     /// is outside the current window.
     pub fn mem_write(&mut self, addr: u32, value: u8) -> bool {
-        if self.packed_write(addr, value) {
+        if self.packed_write(addr, value) || self.nv_window_write(addr, value) {
             return true;
         }
         let Some(off) = self.window_offset(addr) else {
@@ -981,6 +1005,7 @@ impl Vga {
             return false;
         };
         if self.packed_takes(addr, last)
+            || self.nv_consecutive()
             || !matches!(self.addressing(), Addressing::Chain4)
             || self.seq[2] & 0x0F != 0x0F
             || !self.writes_bytes_unchanged()
@@ -1112,7 +1137,7 @@ impl Vga {
 
     /// Output size of the current mode in pixels (width, height)
     pub fn resolution(&self) -> (usize, usize) {
-        if let Some(size) = self.packed_resolution() {
+        if let Some(size) = self.packed_resolution().or_else(|| self.nv_resolution()) {
             return size;
         }
         let chars = self.crtc[1] as usize + 1;
@@ -1159,7 +1184,9 @@ impl Vga {
 
     /// A graphics mode where the lines of a row are the same (no CGA interleave)
     fn repeats_rows(&self) -> bool {
-        self.is_packed() || self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03
+        self.is_packed()
+            || self.nv_packed().is_some()
+            || self.is_graphics() && self.crtc[0x17] & 0x03 == 0x03
     }
 
     /// What output row `y` shows, with the start address and preset row scan in
@@ -1261,6 +1288,9 @@ impl Vga {
         }
         if self.draw_packed(y, start, out) {
             return self.draw_cursor(y, out);
+        }
+        if self.draw_nv(y, start.0, out) {
+            return self.draw_nv_cursor(y, out);
         }
         let row = self.row(y, start);
         let mut out = PannedRow { out, pan: row.pan };

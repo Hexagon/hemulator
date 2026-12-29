@@ -553,13 +553,17 @@ fn the_time_stamp_counter_runs_during_hlt() {
 #[test]
 fn the_video_adapter_has_its_rom() {
     const VIDEO_ROM: u32 = 0xC_0000;
-    let adapters = [VideoAdapterType::Cga, VideoAdapterType::Svga];
+    let adapters = [
+        VideoAdapterType::Cga,
+        VideoAdapterType::Svga,
+        VideoAdapterType::GeForce3,
+    ];
     let all = MACHINES.iter().flat_map(|m| adapters.map(|a| (*m, a)));
     for setup in all {
         let ((kind, cpu, memory_kb), adapter) = setup;
         let mut sys = PcSystem::with_machine(kind, cpu, memory_kb, adapter);
         sys.cpu.bios_post();
-        let has_rom = adapter == VideoAdapterType::Svga || kind.hardware(cpu).modern_bios;
+        let has_rom = adapter != VideoAdapterType::Cga || kind.hardware(cpu).modern_bios;
         let bus = sys.cpu.bus();
         let segment = u16::from_le_bytes([bus.read(0x42), bus.read(0x43)]);
         assert_eq!(segment, if has_rom { 0xC000 } else { 0xF000 }, "{setup:?}");

@@ -453,7 +453,7 @@ System (state management) → Renderer trait → implementations
 
 - **N64**: no renderer trait; the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
   
-- **PC**: no renderer trait; the adapters in `emu_core` (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, and the 3D cards in `voodoo`) draw line by line as the beam moves
+- **PC**: no renderer trait; the adapters in `emu_core` (`mda`, `cga`, `vga` with the SVGA chip `gd5446` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`) draw line by line as the beam moves
   
 ## Data Flow
 
