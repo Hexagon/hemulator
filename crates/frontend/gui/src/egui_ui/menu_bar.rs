@@ -418,6 +418,9 @@ impl MenuBar {
                 // Display filters submenu
                 ui.menu_button(format!("Filters ({})", self.current_filter.name()), |ui| {
                     for filter in DisplayFilter::ALL {
+                        if filter.starts_group() {
+                            ui.separator();
+                        }
                         if choice(ui, self.current_filter == filter, filter.name())
                             .on_hover_text(filter.description())
                             .clicked()
