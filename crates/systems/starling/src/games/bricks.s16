@@ -1,0 +1,214 @@
+-- title: Brick Bounce
+-- Left and right: move the paddle   A: serve the ball
+-- Break every brick. Where the ball hits the paddle sets where it goes.
+
+local pad, ball, bricks, bits
+local score, lives, level, best = 0, 3, 1, 0
+local state = "title"
+local wait = 0
+local colors = {8, 9, 10, 11, 12, 13}
+
+function init()
+  music(0, "C3 . G3 . C3 . G3 . A2 . E3 . A2 . E3 . F2 . C3 . F2 . C3 . G2 . D3 . G2 . D3 .", 7, "triangle", 0.3)
+  new_game()
+  state = "title"
+end
+
+function new_game()
+  score, lives, level = 0, 3, 1
+  build()
+end
+
+function build()
+  bricks, bits = {}, {}
+  for row = 1, 6 do
+    for col = 1, 12 do
+      if level == 1 or (row * 3 + col + level) % 5 ~= 0 then
+        local hp = 1
+        if level >= 2 and row == 1 then hp = 2 end
+        if level >= 3 and row == 2 then hp = 2 end
+        add(bricks, {x = 9 + (col - 1) * 20, y = 28 + (row - 1) * 11, c = colors[row], hp = hp})
+      end
+    end
+  end
+  pad = {x = 108, w = 40}
+  ball = {x = 128, y = 196, dx = 0, dy = 0, r = 3}
+  state = "serve"
+end
+
+function serve()
+  local a = -pi / 2 + (rnd(1) - 0.5) * 0.9
+  local s = 2.6 + level * 0.35
+  ball.dx = cos(a) * s
+  ball.dy = sin(a) * s
+  state = "play"
+  sfx("bounce", 2)
+end
+
+function burst(x, y, c)
+  for i = 1, 10 do
+    add(bits, {x = x, y = y, dx = rnd(3) - 1.5, dy = rnd(3) - 2.5, life = 25, c = c})
+  end
+end
+
+function update()
+  for i = #bits, 1, -1 do
+    local b = bits[i]
+    b.x += b.dx
+    b.y += b.dy
+    b.dy += 0.15
+    b.life -= 1
+    if b.life <= 0 then remove(bits, i) end
+  end
+
+  if state == "title" or state == "over" then
+    if btnp("start") or btnp("a") then
+      new_game()
+      sfx("powerup")
+    end
+    return
+  end
+  if state == "clear" then
+    wait -= 1
+    if wait <= 0 then
+      level += 1
+      build()
+    end
+    return
+  end
+
+  if btn("left") then pad.x -= 4 end
+  if btn("right") then pad.x += 4 end
+  pad.x = mid(0, pad.x, 256 - pad.w)
+
+  if state == "serve" then
+    ball.x = pad.x + pad.w / 2
+    ball.y = 203 - ball.r
+    if btnp("a") or btnp("start") or btnp("up") then serve() end
+    return
+  end
+
+  -- Move in small steps so the ball never jumps over a brick
+  local steps = 3
+  for step = 1, steps do
+    ball.x += ball.dx / steps
+    ball.y += ball.dy / steps
+    if ball.x < ball.r then
+      ball.x = ball.r
+      ball.dx = abs(ball.dx)
+      sfx("blip", 2)
+    elseif ball.x > 256 - ball.r then
+      ball.x = 256 - ball.r
+      ball.dx = -abs(ball.dx)
+      sfx("blip", 2)
+    end
+    if ball.y < 14 + ball.r then
+      ball.y = 14 + ball.r
+      ball.dy = abs(ball.dy)
+      sfx("blip", 2)
+    end
+
+    if ball.dy > 0 and ball.y + ball.r >= 204 and ball.y + ball.r <= 212
+      and ball.x >= pad.x - 3 and ball.x <= pad.x + pad.w + 3 then
+      local h = (ball.x - (pad.x + pad.w / 2)) / (pad.w / 2)
+      local speed = sqrt(ball.dx * ball.dx + ball.dy * ball.dy)
+      local a = -pi / 2 + mid(-1, h, 1) * 1.05
+      ball.dx = cos(a) * speed
+      ball.dy = sin(a) * speed
+      ball.y = 203 - ball.r
+      sfx("bounce", 2)
+    end
+
+    for i = #bricks, 1, -1 do
+      local b = bricks[i]
+      if ball.x + ball.r > b.x and ball.x - ball.r < b.x + 18
+        and ball.y + ball.r > b.y and ball.y - ball.r < b.y + 9 then
+        local ox = min(ball.x + ball.r - b.x, b.x + 18 - (ball.x - ball.r))
+        local oy = min(ball.y + ball.r - b.y, b.y + 9 - (ball.y - ball.r))
+        if ox < oy then
+          ball.dx = -ball.dx
+        else
+          ball.dy = -ball.dy
+        end
+        b.hp -= 1
+        if b.hp <= 0 then
+          burst(b.x + 9, b.y + 4, b.c)
+          remove(bricks, i)
+          score += 10 * level
+          tone(1, 300 + (200 - b.y) * 4, 5, "square", 0.3)
+        else
+          sfx("hit", 3)
+        end
+        break
+      end
+    end
+  end
+
+  if #bricks == 0 then
+    state = "clear"
+    wait = 120
+    sfx("powerup", 3)
+  end
+
+  if ball.y > 232 then
+    lives -= 1
+    sfx("die", 3)
+    if lives <= 0 then
+      state = "over"
+      best = max(best, score)
+    else
+      state = "serve"
+    end
+  end
+end
+
+function center(text, y, color, size)
+  size = size or 1
+  print(text, 128 - textwidth(text, size) / 2, y, color, size)
+end
+
+function draw()
+  cls(1)
+  for y = 16, 224, 16 do
+    line(0, y, 256, y, 0)
+  end
+
+  if state == "title" then
+    center("BRICK", 50, 9, 4)
+    center("BOUNCE", 88, 12, 4)
+    center("LEFT/RIGHT: MOVE   A: SERVE", 150, 7)
+    if frame() % 60 < 40 then center("PRESS START", 172, 11) end
+    if best > 0 then center("BEST " .. best, 196, 6) end
+    return
+  end
+
+  for _, b in ipairs(bricks) do
+    rectfill(b.x, b.y, 18, 9, b.c)
+    line(b.x, b.y, b.x + 17, b.y, 7)
+    if b.hp > 1 then rect(b.x + 2, b.y + 2, 14, 5, 0) end
+  end
+  for _, b in ipairs(bits) do
+    pset(b.x, b.y, b.c)
+  end
+
+  rectfill(pad.x, 204, pad.w, 6, 12)
+  line(pad.x, 204, pad.x + pad.w - 1, 204, 7)
+  circfill(ball.x, ball.y, ball.r, 7)
+
+  rectfill(0, 0, 256, 12, 0)
+  print("SCORE " .. score, 4, 2, 7)
+  print("LEVEL " .. level, 110, 2, 13)
+  for i = 1, lives do
+    circfill(256 - i * 10, 5, 3, 12)
+  end
+
+  if state == "serve" and frame() % 60 < 40 then
+    center("PRESS A", 150, 7)
+  elseif state == "clear" then
+    center("LEVEL CLEAR!", 110, 10, 2)
+  elseif state == "over" then
+    center("GAME OVER", 100, 8, 3)
+    center("SCORE " .. score, 140, 7)
+    if frame() % 60 < 40 then center("PRESS START", 160, 11) end
+  end
+end

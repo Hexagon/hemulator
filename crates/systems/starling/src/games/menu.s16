@@ -1,0 +1,96 @@
+-- title: Starling-16
+-- The menu of the games built into the console
+
+local stars = {}
+local list = {}
+local choice = 1
+
+function init()
+  list = games()
+  for i = 1, 70 do
+    add(stars, {x = rnd(256), y = rnd(224), v = rnd(1.2) + 0.2})
+  end
+  music(0, "C4 E4 G4 C5 - - G4 . E4 G4 C5 E5 - - - .", 6, "triangle", 0.3, false)
+  music(1, "C3 - - - G2 - - - C3 - - - C3 - - .", 6, "square", 0.12, false)
+end
+
+function update()
+  for _, s in ipairs(stars) do
+    s.x -= s.v
+    if s.x < 0 then
+      s.x = 256
+      s.y = rnd(224)
+    end
+  end
+  if btnp("up") then
+    choice -= 1
+    sfx("blip")
+  end
+  if btnp("down") then
+    choice += 1
+    sfx("blip")
+  end
+  if choice < 1 then choice = #list end
+  if choice > #list then choice = 1 end
+  if btnp("a") or btnp("start") then
+    sfx("select")
+    play(choice)
+  end
+end
+
+function center(text, y, color, size)
+  size = size or 1
+  print(text, 128 - textwidth(text, size) / 2, y, color, size)
+end
+
+function draw()
+  cls(1)
+  for _, s in ipairs(stars) do
+    local c = 5
+    if s.v > 1 then c = 7 elseif s.v > 0.6 then c = 6 end
+    pset(s.x, s.y, c)
+  end
+
+  -- The starling, bobbing
+  local bob = flr(sin(time() * 3) * 3)
+  spr(1, 104, 14 + bob, false, false, 0, 3)
+
+  center("STARLING-16", 69, 2, 3)
+  center("STARLING-16", 67, 10, 3)
+  center("the 16-bit console that never was", 97, 13)
+
+  local top = 118
+  rectfill(40, top - 8, 176, #list * 16 + 12, 0)
+  rect(40, top - 8, 176, #list * 16 + 12, 12)
+  for i, name in ipairs(list) do
+    local y = top + (i - 1) * 16
+    if i == choice then
+      rectfill(46, y - 4, 164, 15, 12)
+      print(">", 54, y, 10)
+      print(name, 68, y, 7)
+    else
+      print(name, 68, y, 6)
+    end
+  end
+
+  center("A or START: play", 196, 6)
+  center("START + SELECT in a game: back here", 208, 5)
+end
+
+@sprite 1
+................
+..........111...
+.........12221..
+........1227221.
+........12222aa.
+...1111.1222211.
+..12d2211222221.
+.12222d22222d21.
+1222d2222d22221.
+.1122222222221..
+...11d222d2211..
+.....11111111...
+......9...9.....
+......9...9.....
+.....99..99.....
+................

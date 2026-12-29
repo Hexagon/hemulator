@@ -26,6 +26,7 @@ members = [
   "crates/systems/megadrive",
   "crates/systems/c64",
   "crates/systems/nds",
+  "crates/systems/starling",
   "crates/frontend/common",
   "crates/frontend/gui",
 ]

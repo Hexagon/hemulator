@@ -3,7 +3,7 @@ title: "Emulation Methods"
 seo_title: "How Hemulator Emulates Each System: LLE, HLE, JIT"
 description: "Which parts of each system Hemulator emulates at low level (LLE), high level (HLE) or not yet, and where it uses a JIT recompiler."
 parent: "Supported Systems"
-nav_order: 20
+nav_order: 21
 ---
 
 # Emulation Methods
@@ -17,6 +17,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, sound, IPC, timers, DMA, cartridge bus, save chip, touch screen | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **Starling-16** | Interpreter | Its own language (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489, YM2413 (Master System) | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |

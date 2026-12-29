@@ -64,6 +64,12 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Windows 98 and later little tested, connections to the PC from outside, recording sound |
 | <a id="chip-8"></a>**[CHIP-8](systems/chip-8.md)** | ✅ Fully Working | No | Mega-CHIP |
 
+## Made Up for Hemulator
+
+| System | Status | Needs BIOS | Main gaps |
+|--------|--------|------|-----------|
+| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | ✅ Functional | No | Save states |
+
 ## See Also
 
 - <a id="emulation-methods"></a>[Emulation Methods](systems/emulation-methods.md): which parts of each system are emulated at low or high level

@@ -689,6 +689,10 @@ mod tests {
                 data = vec![0x12, 0x00];
                 "a.ch8"
             }
+            SystemType::Starling => {
+                data = b"function draw() cls(1) end".to_vec();
+                "a.s16"
+            }
             SystemType::GameAndWatch => unreachable!("needs a ROM set"),
         };
         (name, data)
