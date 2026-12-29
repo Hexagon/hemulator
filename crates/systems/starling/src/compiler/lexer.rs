@@ -1,13 +1,15 @@
-//! Turns script text into tokens.
+//! Turns the text of a program into tokens.
 
-use super::ScriptError;
-use std::sync::Arc;
+use super::CompileError;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
-    Num(f64),
-    Str(Arc<str>),
-    Name(Arc<str>),
+    Int(i32),
+    /// 16.16 bits
+    Fixed(i32),
+    Str(Rc<str>),
+    Name(Rc<str>),
     // Keywords
     And,
     Break,
@@ -50,6 +52,7 @@ pub enum Tok {
     MinusAssign,
     StarAssign,
     SlashAssign,
+    PercentAssign,
     Concat,
     ConcatAssign,
     LParen,
@@ -98,12 +101,12 @@ fn keyword(name: &str) -> Option<Tok> {
     })
 }
 
-pub fn lex(src: &str) -> Result<Vec<Token>, ScriptError> {
+pub fn lex(src: &str) -> Result<Vec<Token>, CompileError> {
     let chars: Vec<char> = src.chars().collect();
     let mut out = Vec::new();
     let mut i = 0;
     let mut line = 1;
-    let err = |line: u32, msg: String| ScriptError { line, message: msg };
+    let err = |line: u32, msg: String| CompileError { line, message: msg };
     while i < chars.len() {
         let c = chars[i];
         if c == '\n' {
@@ -142,43 +145,26 @@ pub fn lex(src: &str) -> Result<Vec<Token>, ScriptError> {
         };
         if c.is_ascii_digit() || (c == '.' && chars.get(i + 1).is_some_and(char::is_ascii_digit)) {
             let start = i;
-            let value = if c == '0' && matches!(chars.get(i + 1), Some('x' | 'X')) {
+            let is_hex = c == '0' && matches!(chars.get(i + 1), Some('x' | 'X'));
+            if is_hex {
                 i += 2;
-                let digits_start = i;
-                while i < chars.len() && chars[i].is_ascii_hexdigit() {
-                    i += 1;
+            }
+            while let Some(&c) = chars.get(i) {
+                // `..` after a number is the join operator.
+                let is_point = c == '.' && !is_hex && chars.get(i + 1) != Some(&'.');
+                if !(c.is_ascii_alphanumeric() || is_point) {
+                    break;
                 }
-                let digits: String = chars[digits_start..i].iter().collect();
-                u64::from_str_radix(&digits, 16)
-                    .map_err(|_| err(line, "a hex number has no digits".into()))?
-                    as f64
-            } else {
-                while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
-                    // `..` after a number is the join operator
-                    if chars[i] == '.' && chars.get(i + 1) == Some(&'.') {
-                        break;
-                    }
-                    i += 1;
-                }
-                if i < chars.len() && matches!(chars[i], 'e' | 'E') {
-                    i += 1;
-                    if i < chars.len() && matches!(chars[i], '+' | '-') {
-                        i += 1;
-                    }
-                    while i < chars.len() && chars[i].is_ascii_digit() {
-                        i += 1;
-                    }
-                }
-                let text: String = chars[start..i].iter().collect();
-                text.parse()
-                    .map_err(|_| err(line, format!("`{text}` is not a number")))?
-            };
-            push(&mut out, Tok::Num(value));
+                i += 1;
+            }
+            let text: String = chars[start..i].iter().collect();
+            let tok = number(&text).map_err(|message| err(line, message))?;
+            push(&mut out, tok);
             continue;
         }
-        if c.is_alphabetic() || c == '_' {
+        if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
-            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
                 i += 1;
             }
             let name: String = chars[start..i].iter().collect();
@@ -222,6 +208,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, ScriptError> {
             ('-', Some('=')) => (Tok::MinusAssign, 2),
             ('*', Some('=')) => (Tok::StarAssign, 2),
             ('/', Some('=')) => (Tok::SlashAssign, 2),
+            ('%', Some('=')) => (Tok::PercentAssign, 2),
             ('/', Some('/')) => (Tok::SlashSlash, 2),
             ('.', Some('.')) => {
                 if chars.get(i + 2) == Some(&'=') {
@@ -260,4 +247,28 @@ pub fn lex(src: &str) -> Result<Vec<Token>, ScriptError> {
         line,
     });
     Ok(out)
+}
+
+/// Whole numbers have 32 bits. Hex numbers can use the top one of them.
+fn number(text: &str) -> Result<Tok, String> {
+    if let Some(digits) = text.strip_prefix("0x").or(text.strip_prefix("0X")) {
+        let val = u32::from_str_radix(digits, 16);
+        return match val {
+            Ok(val) => Ok(Tok::Int(val as i32)),
+            Err(_) => Err(format!("`{text}` is not a hex number")),
+        };
+    }
+    if let Ok(val) = text.parse::<i64>() {
+        return match i32::try_from(val) {
+            Ok(val) => Ok(Tok::Int(val)),
+            Err(_) => Err(format!("`{text}` is too big: the largest is 2147483647")),
+        };
+    }
+    match text.parse::<f64>() {
+        Ok(val) if val < 32768.0 => Ok(Tok::Fixed((val * 65536.0).round() as i32)),
+        Ok(_) => Err(format!(
+            "`{text}` is too big: a number with a decimal point ends at 32767.9999"
+        )),
+        Err(_) => Err(format!("`{text}` is not a number")),
+    }
 }

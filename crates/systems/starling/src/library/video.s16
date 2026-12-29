@@ -1,0 +1,364 @@
+-- The picture. The first video chip has the drawing layer in the background and the last
+-- 64 sprites, and the second one has the map and the sprites before those.
+
+local camera_x, camera_y = 0, 0
+local sprite_count = 0
+
+-- Colors -----------------------------------------------------------------
+
+local backdrop = 0
+
+function __set_color(entry, value)
+  poke8(VCE + 4, band(entry, 0xFF))
+  poke8(VCE + 6, shr(entry, 8))
+  poke8(VCE + 8, band(value, 0xFF))
+  poke8(VCE + 10, shr(value, 8))
+end
+
+function __start_colors()
+  __copy(PALETTE, MY_COLORS, 256)
+  -- The game can have colors of its own: number and value, up to a -1
+  local at = peek32(COLORS)
+  while at ~= 0 and peek16(at) ~= 0xFFFF do
+    poke16(MY_COLORS + peek16(at) * 2, peek16(at + 2))
+    at += 4
+  end
+  for n = 0, 255 do
+    __set_color(n, peek16(MY_COLORS + n * 2))
+    __set_color(n + 256, peek16(MY_COLORS + n * 2))
+  end
+  __set_backdrop(0)
+end
+
+function __set_backdrop(color)
+  backdrop = band(color, 0xFF)
+  __set_color(0, peek16(MY_COLORS + backdrop * 2))
+  __set_color(256, peek16(MY_COLORS + backdrop * 2))
+end
+
+function pal(color, rgb)
+  color = band(color, 0xFF)
+  local red = shr(band(shr(rgb, 16), 0xFF) * 7 + 128, 8)
+  local green = shr(band(shr(rgb, 8), 0xFF) * 7 + 128, 8)
+  local blue = shr(band(rgb, 0xFF) * 7 + 128, 8)
+  local value = green * 64 + red * 8 + blue
+  poke16(MY_COLORS + color * 2, value)
+  if color ~= 0 then
+    __set_color(color, value)
+    __set_color(color + 256, value)
+  end
+  if color == backdrop then __set_backdrop(color) end
+end
+
+function cls(color)
+  __clear()
+  __set_backdrop(color)
+end
+
+-- Drawing ----------------------------------------------------------------
+
+function rectfill(x, y, width, height, color)
+  local x2, y2 = x + width - 1, y + height - 1
+  if x < 0 then x = 0 end
+  if y < 0 then y = 0 end
+  if x2 > 255 then x2 = 255 end
+  if y2 > 223 then y2 = 223 end
+  if x > x2 then return end
+  while y <= y2 do
+    if band(y, 7) == 0 and y + 7 <= y2 and x2 - x > 14 then
+      -- Whole cells in the middle, and a few dots on both sides
+      local first, last = shr(x + 7, 3), shr(x2 + 1, 3) - 1
+      if first <= last then __fill(y * 4 + first, last - first + 1, color) end
+      if band(x, 7) ~= 0 then
+        for row = y, y + 7 do __span(x, bor(x, 7), row, color) end
+      end
+      if band(x2, 7) ~= 7 then
+        for row = y, y + 7 do __span(band(x2, 0xF8), x2, row, color) end
+      end
+      y += 8
+    else
+      __span(x, x2, y, color)
+      y += 1
+    end
+  end
+end
+
+function pset(x, y, color)
+  if x < 0 or x > 255 or y < 0 or y > 223 then return end
+  __span(x, x, y, color)
+end
+
+function pget(x, y)
+  if x < 0 or x > 255 or y < 0 or y > 223 then return 0 end
+  local cell = band(y, 0xF8) * 4 + shr(x, 3)
+  local at = TILES + cell * 32 + band(y, 7) * 2
+  local bit = 7 - band(x, 7)
+  local color = band(shr(peek8(at + 1), bit), 1) + band(shr(peek8(at), bit), 1) * 2
+  color += band(shr(peek8(at + 17), bit), 1) * 4 + band(shr(peek8(at + 16), bit), 1) * 8
+  if color == 0 then return 0 end
+  return color + band(peek8(CELLS + cell), 15) * 16
+end
+
+function rect(x, y, width, height, color)
+  if width < 1 or height < 1 then return end
+  rectfill(x, y, width, 1, color)
+  rectfill(x, y + height - 1, width, 1, color)
+  rectfill(x, y, 1, height, color)
+  rectfill(x + width - 1, y, 1, height, color)
+end
+
+function __size(number)
+  if number < 0 then return 0 - number end
+  return number
+end
+
+function line(x1, y1, x2, y2, color)
+  if y1 == y2 or x1 == x2 then
+    local left, top = x1, y1
+    if x2 < x1 then left = x2 end
+    if y2 < y1 then top = y2 end
+    rectfill(left, top, __size(x2 - x1) + 1, __size(y2 - y1) + 1, color)
+    return
+  end
+  local wide, high = __size(x2 - x1), 0 - __size(y2 - y1)
+  local right, down = 1, 1
+  if x2 < x1 then right = -1 end
+  if y2 < y1 then down = -1 end
+  local off = wide + high
+  while true do
+    pset(x1, y1, color)
+    if x1 == x2 and y1 == y2 then return end
+    local twice = off * 2
+    if twice >= high then
+      off += high
+      x1 += right
+    end
+    if twice <= wide then
+      off += wide
+      y1 += down
+    end
+  end
+end
+
+function circ(x, y, radius, color)
+  if radius < 0 then return end
+  local dx, dy, off = radius, 0, 1 - radius
+  while dx >= dy do
+    pset(x + dx, y + dy, color)
+    pset(x - dx, y + dy, color)
+    pset(x + dx, y - dy, color)
+    pset(x - dx, y - dy, color)
+    pset(x + dy, y + dx, color)
+    pset(x - dy, y + dx, color)
+    pset(x + dy, y - dx, color)
+    pset(x - dy, y - dx, color)
+    dy += 1
+    if off < 0 then
+      off += dy * 2 + 1
+    else
+      dx -= 1
+      off += (dy - dx) * 2 + 1
+    end
+  end
+end
+
+function circfill(x, y, radius, color)
+  if radius < 0 then return end
+  local dx, dy, off = radius, 0, 1 - radius
+  while dx >= dy do
+    rectfill(x - dx, y + dy, dx * 2 + 1, 1, color)
+    rectfill(x - dx, y - dy, dx * 2 + 1, 1, color)
+    rectfill(x - dy, y + dx, dy * 2 + 1, 1, color)
+    rectfill(x - dy, y - dx, dy * 2 + 1, 1, color)
+    dy += 1
+    if off < 0 then
+      off += dy * 2 + 1
+    else
+      dx -= 1
+      off += (dy - dx) * 2 + 1
+    end
+  end
+end
+
+-- Text: a letter has a cell of its own, 32 in a line ------------------------
+
+function __letter(x, y, letter, color)
+  if letter < 32 or letter > 126 then letter = 63 end
+  if x < 0 or x > 255 or y < 0 or y > 223 then return end
+  __glyph(shr(y, 3) * 32 + shr(x, 3), FONT + (letter - 32) * 8, color)
+end
+
+function print(text, x, y, color, size, back)
+  if size < 1 then size = 1 end
+  if back ~= NONE then
+    rectfill(band(x, 0xFFFFFFF8), band(y, 0xFFFFFFF8), textwidth(text, size), size * 8, back)
+  end
+  x = band(x, 0xFFFFFFF8)
+  y = band(y, 0xFFFFFFF8)
+  local at = text
+  while peek8(at) ~= 0 do
+    local letter = peek8(at)
+    if size == 1 then
+      __letter(x, y, letter, color)
+    elseif letter > 32 and letter < 127 then
+      for row = 0, 7 do
+        local bits = peek8(FONT + (letter - 32) * 8 + row)
+        local dot = 0
+        while bits ~= 0 do
+          -- Dots beside each other are one box.
+          local from = dot
+          while band(bits, 0x80) ~= 0 do
+            dot += 1
+            bits = band(bits * 2, 0xFF)
+          end
+          if dot > from then
+            rectfill(x + from * size, y + row * size, (dot - from) * size, size, color)
+          else
+            dot += 1
+            bits = band(bits * 2, 0xFF)
+          end
+        end
+      end
+    end
+    x += size * 8
+    at += 1
+  end
+end
+
+function textwidth(text, size)
+  return __length(text) * size * 8
+end
+
+-- Sprites ----------------------------------------------------------------
+
+function camera(x, y)
+  camera_x, camera_y = x, y
+end
+
+function spr(picture, x, y, flip_x, flip_y, row, width, height)
+  x -= camera_x
+  y -= camera_y
+  if x < -31 or x > 255 or y < -63 or y > 223 then return end
+  if picture < 1 or picture > MOST_PICTURES or sprite_count == 128 then return end
+  -- The palette, and in front of the background of its own chip
+  local look = band(row, 15)
+  if flip_x ~= 0 then look += 0x800 end
+  if flip_y ~= 0 then look += 0x8000 end
+  if width == 2 then look += 0x100 end
+  if height == 2 then look += 0x1000 end
+  if height == 4 then look += 0x3000 end
+  local at = SPRITES + sprite_count * 8
+  poke16(at, y + 64)
+  poke16(at + 2, x + 32)
+  poke16(at + 4, picture * 2 + 512)
+  poke16(at + 6, look)
+  sprite_count += 1
+end
+
+function __end_sprites()
+  __sprites(sprite_count)
+  -- Those of the second chip are over the map.
+  for at = SPRITES_B + 6, SPRITES_B + 510, 8 do
+    if peek16(at - 6) == 0 then break end
+    poke16(at, bor(peek16(at), 0x80))
+  end
+  sprite_count = 0
+end
+
+-- The map: 128x64 pictures. The chip has room for 32x16 of them, so what comes into
+-- view is put there when the picture moves.
+
+local map_x, map_y, is_map = 0, 0, 0
+-- The first picture that is in view, and whether to look at all of them
+local first_x, first_y, look = 0, 0, 1
+
+function __load_pictures()
+  local pictures = peek32(PICTURES)
+  __vdc(VDC_B, 0, 0)
+  poke16(VDC_B, 2)
+  for n = 0, 2047 do poke16(VDC_B + 2, MAP_TILE) end
+  if pictures == 0 then return end
+  -- How many there are, and then 128 bytes as a sprite and 128 as tiles for each
+  local count = peek16(pictures)
+  pictures += 2
+  for n = 1, count do
+    __vdc(VDC_A, 0, 0x4000 + n * 64)
+    poke16(VDC_A, 2)
+    __video(pictures, VDC_A + 2, 64)
+    __vdc(VDC_B, 0, 0x4000 + n * 64)
+    poke16(VDC_B, 2)
+    __video(pictures, VDC_B + 2, 64)
+    __vdc(VDC_B, 0, MAP_TILE * 16 + n * 64)
+    poke16(VDC_B, 2)
+    __video(pictures + 128, VDC_B + 2, 64)
+    pictures += 256
+  end
+end
+
+function map(x, y)
+  map_x, map_y = x + camera_x, y + camera_y
+  is_map = 1
+end
+
+function mget(x, y)
+  if x < 0 or x > 127 or y < 0 or y > 63 then return 0 end
+  return peek8(MAP + y * 128 + x)
+end
+
+function __show_picture(x, y)
+  local picture = mget(x, y)
+  local slot_x, slot_y = band(x, 31), band(y, 15)
+  local shown = SHOWN + slot_y * 32 + slot_x
+  if peek8(shown) == picture then return end
+  poke8(shown, picture)
+  local at = slot_y * 128 + slot_x * 2
+  local tile = MAP_TILE + picture * 4
+  __vdc(VDC_B, 0, at)
+  poke16(VDC_B, 2)
+  poke16(VDC_B + 2, tile)
+  poke16(VDC_B + 2, tile + 1)
+  __vdc(VDC_B, 0, at + 64)
+  poke16(VDC_B, 2)
+  poke16(VDC_B + 2, tile + 2)
+  poke16(VDC_B + 2, tile + 3)
+end
+
+function mset(x, y, picture)
+  if x < 0 or x > 127 or y < 0 or y > 63 then return end
+  if picture < 0 or picture > MOST_PICTURES then picture = 0 end
+  poke8(MAP + y * 128 + x, picture)
+  if is_map ~= 0 and x >= first_x and x <= first_x + 16 then
+    if y >= first_y and y <= first_y + 14 then __show_picture(x, y) end
+  end
+end
+
+function loadmap(from)
+  for at = MAP, MAP + 0x1FFC, 4 do poke32(at, 0) end
+  local width, height = peek16(from), peek16(from + 2)
+  from += 4
+  for y = 0, height - 1 do
+    for x = 0, width - 1 do
+      poke8(MAP + y * 128 + x, peek8(from))
+      from += 1
+    end
+  end
+  look = 1
+end
+
+function __show_map()
+  if is_map == 0 then return end
+  local x, y = map_x // 16, map_y // 16
+  -- Only what is new, if it did not move far
+  local from_x, to_x, from_y, to_y = x, x + 16, y, y + 14
+  if look == 0 and y == first_y and __size(x - first_x) < 16 then
+    if x > first_x then from_x = first_x + 17 else to_x = first_x - 1 end
+  elseif look == 0 and x == first_x and __size(y - first_y) < 14 then
+    if y > first_y then from_y = first_y + 15 else to_y = first_y - 1 end
+  end
+  first_x, first_y, look = x, y, 0
+  for row = from_y, to_y do
+    for column = from_x, to_x do __show_picture(column, row) end
+  end
+  poke16(SCROLL_B, band(map_x, 511))
+  poke16(SCROLL_B + 2, band(map_y, 255))
+end

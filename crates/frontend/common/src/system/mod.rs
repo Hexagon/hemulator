@@ -493,9 +493,7 @@ mod tests {
         for system in SystemType::ALL {
             let mut sys = create_system(system, &Settings::default());
             assert_eq!(sys.system_type(), system);
-            // The Starling-16 has no processor to look into
-            let has_processor = system != SystemType::Starling;
-            assert_eq!(sys.debugger().is_some(), has_processor, "{}", system.name());
+            assert!(sys.debugger().is_some(), "{}", system.name());
             assert!(sys.controller_ports() > 0);
             for port in 0..sys.controller_ports() {
                 sys.set_pad(port, &PadState::default(), true);

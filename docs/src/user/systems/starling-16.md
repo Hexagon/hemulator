@@ -1,7 +1,7 @@
 ---
 title: "Starling-16"
 seo_title: "Starling-16: a Made-Up 16-bit Console | Hemulator"
-description: "Starling-16 is a made-up 16-bit console in Hemulator, with three built-in games. Write your own games for it in a text file."
+description: "Starling-16 is a made-up 16-bit console in Hemulator, built from real chips, with three built-in games. Write your own games for it in Lua or C."
 parent: "Supported Systems"
 nav_order: 20
 ---
@@ -10,11 +10,11 @@ nav_order: 20
 
 **Status**: ✅ Functional
 
-A 16-bit console that never existed, made up for Hemulator. It comes with three games, and you can write your own in a text file.
+A 16-bit console that never existed, made up for Hemulator from real chips of its time. It comes with three games, and you can make your own.
 
 ## Files
 
-`.s16`, plain text
+`.s16`, either a game in Lua as plain text, or a ROM
 
 ## Built-in Games
 
@@ -22,16 +22,21 @@ Choose **File** > **New Machine** > **Other** > **Starling-16** and start it wit
 
 ## The Console
 
-- 256x224 pixels, 256 colors, 60 frames per second
-- 255 sprites of 16x16 pixels, and a map of 128x64 sprites
-- Four voices for sound effects and tunes
-- A pad with the same buttons as that of the SNES
+- 68000 processor at 10.74 MHz with 256 KB of RAM
+- 256x224 pixels, 512 colors, 60 frames per second
+- Two video chips of the PC Engine family, with 64 sprites each
+- Six voices
+- Two pads with the same buttons as that of the SNES
+- Saves on the cartridge
 
 ## Your Own Games
 
-A game is a program in a small language in the style of Lua, with its sprites below it in the same file. Mistakes are shown on the screen with their line. The [Starling-16 README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/starling/README.md) has a first game to copy, and describes the whole language.
+- **[Make a Starling-16 game](../../guides/starling-16-first-game.md)**, step by step
+- **[Starling-16 Lua](../../guides/starling-16-lua.md)**, everything in the language
+- **[Starling-16 hardware and C](../../guides/starling-16-machine.md)**
 
 ## Known Limitations
 
-- No save states, and a game cannot save anything
-- One player
+- Nobody has built the console yet, so games have only run in Hemulator
+- The project for games in C has not been tried with a compiler yet
+- Games for the Starling-16 of version 0.0.51 and earlier may need changes, since the language is stricter now

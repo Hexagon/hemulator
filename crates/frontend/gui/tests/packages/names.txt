@@ -208,6 +208,7 @@ mount sms cartridge
 mount snes Cartridge
 mount snes SaveRam
 mount starling16 Cartridge
+mount starling16 Saves
 option atari2600 black_and_white off
 option atari2600 black_and_white on
 option atari2600 controllers1 AmigaMouse

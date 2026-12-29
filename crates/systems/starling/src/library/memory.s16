@@ -1,0 +1,341 @@
+-- Memory for tables and text. An object has eight bytes before it: its size, with these,
+-- and which of its longs are pointers, a bit for each (-1 for all of them). The lowest
+-- bit of the size is set while a used object is marked, and the next one in free parts.
+-- Nothing is collected while the program runs, only between two frames, when every
+-- pointer that counts is in a global variable or in a table that hangs on one.
+
+local heap, heap_end = 0, 0
+-- The part that gets the next objects, and the free one after it
+local free, free_end, next_free = 0, 0, 0
+-- Bytes since the last time, and how many are enough for the next
+local used, enough = 0, 0
+local pending, is_too_deep = 0, 0
+
+function __start_memory()
+  heap = band(peek32(HEAP) + 3, 0xFFFFFFFC)
+  heap_end = HEAP_END
+  free, free_end = heap, heap_end
+  enough = shr(heap_end - heap, 1)
+end
+
+function __new(size, pointers)
+  size = band(size + 11, 0xFFFFFFFC)
+  while free + size > free_end do
+    -- An object cannot be smaller than its head, so a rest of four bytes gets a size.
+    if free < free_end then
+      poke32(free, free_end - free + 2)
+      if free_end - free >= 8 then poke32(free + 4, 0) end
+    end
+    if next_free == 0 then fail("The memory is full: too much is kept in tables") end
+    free = next_free
+    free_end = free + band(peek32(free), 0xFFFFFFFC)
+    next_free = peek32(free + 4)
+  end
+  local object = free
+  free += size
+  used += size
+  poke32(object, size)
+  poke32(object + 4, pointers)
+  return object + 8
+end
+
+function __push_object(object)
+  if object < heap or object >= heap_end or band(object, 1) ~= 0 then return end
+  local size = peek32(object - 8)
+  if band(size, 1) ~= 0 then return end
+  poke32(object - 8, size + 1)
+  if peek32(object - 4) == 0 then return end
+  if pending < 256 then
+    poke32(MARKS + pending * 4, object)
+    pending += 1
+  else
+    is_too_deep = 1
+  end
+end
+
+function __mark_parts(object)
+  local pointers = peek32(object - 4)
+  local at = object
+  if pointers == -1 then
+    local last = object + band(peek32(object - 8), 0xFFFFFFFC) - 8
+    while at < last do
+      __push_object(peek32(at))
+      at += 4
+    end
+    return
+  end
+  while pointers ~= 0 do
+    if band(pointers, 1) ~= 0 then __push_object(peek32(at)) end
+    pointers = shr(pointers, 1)
+    at += 4
+  end
+end
+
+function __mark_pending()
+  while pending > 0 do
+    pending -= 1
+    __mark_parts(peek32(MARKS + pending * 4))
+  end
+end
+
+function __collect()
+  -- What is behind the last object is one free part.
+  if free < free_end then
+    poke32(free, free_end - free + 2)
+    if free_end - free >= 8 then poke32(free + 4, next_free) end
+  end
+  local root = peek32(ROOTS)
+  while root ~= 0 and peek32(root) ~= 0 do
+    __push_object(peek32(peek32(root)))
+    __mark_pending()
+    root += 4
+  end
+  while is_too_deep ~= 0 do
+    is_too_deep = 0
+    local at = heap
+    while at < heap_end do
+      local size = peek32(at)
+      if band(size, 3) == 1 then
+        __mark_parts(at + 8)
+        __mark_pending()
+      end
+      at += band(size, 0xFFFFFFFC)
+    end
+  end
+  -- Join all that is not marked.
+  local at, last, total = heap, 0, 0
+  next_free = 0
+  while at < heap_end do
+    local size = peek32(at)
+    if band(size, 3) == 1 then
+      poke32(at, size - 1)
+      at += size - 1
+    else
+      local start = at
+      while at < heap_end and band(peek32(at), 3) ~= 1 do
+        at += band(peek32(at), 0xFFFFFFFC)
+      end
+      poke32(start, at - start + 2)
+      -- A part of four bytes is lost until its neighbors are free as well.
+      if at - start >= 16 then
+        poke32(start + 4, 0)
+        if last == 0 then next_free = start else poke32(last + 4, start) end
+        last = start
+        total += at - start
+      end
+    end
+  end
+  free, free_end = 0, 0
+  used = 0
+  enough = shr(total, 1)
+end
+
+function __collect_if_needed()
+  if used > enough then __collect() end
+end
+
+-- Lists: how many there are, room for how many, and where they are ----------
+
+function __new_list(count, has_pointers, empty)
+  local room = count
+  if room < 4 then room = 4 end
+  local pointers = 0
+  if has_pointers ~= 0 then pointers = -1 end
+  local list = __new(12, 4)
+  poke32(list, count)
+  poke32(list + 4, room)
+  local values = __new(room * 4, pointers)
+  poke32(list + 8, values)
+  for at = values, values + room * 4 - 4, 4 do poke32(at, empty) end
+  return list
+end
+
+function __add(list, value, place)
+  local count = peek32(list)
+  local values = peek32(list + 8)
+  if count == peek32(list + 4) then
+    local bigger = __new(count * 8, peek32(values - 4))
+    __copy(values, bigger, count * 2)
+    poke32(list + 4, count * 2)
+    poke32(list + 8, bigger)
+    -- The new places have to be something that is no pointer.
+    for at = bigger + count * 4, bigger + count * 8 - 4, 4 do poke32(at, 1) end
+    values = bigger
+  end
+  count += 1
+  poke32(list, count)
+  if place == NONE then place = count end
+  if place < 1 then place = 1 end
+  if place > count then __past_end() end
+  for at = values + count * 4 - 4, values + place * 4, -4 do
+    poke32(at, peek32(at - 4))
+  end
+  poke32(values + place * 4 - 4, value)
+end
+
+function __remove(list, place, empty)
+  local count = peek32(list)
+  if place == NONE then place = count end
+  if place < 1 or place > count then return empty end
+  local at = peek32(list + 8) + place * 4 - 4
+  local last = peek32(list + 8) + count * 4 - 4
+  local value = peek32(at)
+  while at < last do
+    poke32(at, peek32(at + 4))
+    at += 4
+  end
+  poke32(last, empty)
+  poke32(list, count - 1)
+  return value
+end
+
+-- Small lists: every value moves down to its place.
+function __sort(list)
+  local first = peek32(list + 8)
+  local last = first + peek32(list) * 4 - 4
+  for at = first + 4, last, 4 do
+    local value = peek32(at)
+    local to = at
+    while to > first and peek32(to - 4) > value do
+      poke32(to, peek32(to - 4))
+      to -= 4
+    end
+    poke32(to, value)
+  end
+end
+
+-- Text: bytes that end with a 0 -------------------------------------------
+
+function __length(text)
+  local at = text
+  while peek8(at) ~= 0 do at += 1 end
+  return at - text
+end
+
+function __join(a, b)
+  if a == 1 then a = "nil" end
+  if b == 1 then b = "nil" end
+  local long = __length(a)
+  local text = __new(long + __length(b) + 1, 0)
+  local to = text
+  local from = a
+  while peek8(from) ~= 0 do
+    poke8(to, peek8(from))
+    to += 1
+    from += 1
+  end
+  from = b
+  while peek8(from) ~= 0 do
+    poke8(to, peek8(from))
+    to += 1
+    from += 1
+  end
+  poke8(to, 0)
+  return text
+end
+
+function __same(a, b)
+  if a == b then return 1 end
+  if a == 1 or b == 1 then return 0 end
+  while peek8(a) == peek8(b) do
+    if peek8(a) == 0 then return 1 end
+    a += 1
+    b += 1
+  end
+  return 0
+end
+
+function __text_of_bool(value)
+  if value ~= 0 then return "true" end
+  return "false"
+end
+
+-- Write a number that ends before an address. Gives where it begins.
+function __digits(at, number)
+  repeat
+    local rest = __udiv(number, 10)
+    at -= 1
+    poke8(at, 48 + number - rest * 10)
+    number = rest
+  until number == 0
+  return at
+end
+
+-- Move text to the beginning of its object, where a pointer has to point.
+function __move_text(text, from)
+  local to = text
+  while peek8(from) ~= 0 do
+    poke8(to, peek8(from))
+    to += 1
+    from += 1
+  end
+  poke8(to, 0)
+  return text
+end
+
+function __text_of_int(number)
+  if number == NONE then return "nil" end
+  local text = __new(12, 0)
+  poke8(text + 11, 0)
+  if number >= 0 then return __move_text(text, __digits(text + 11, number)) end
+  local at = __digits(text + 11, 0 - number) - 1
+  poke8(at, 45)
+  return __move_text(text, at)
+end
+
+function __text_of_fixed(number)
+  if number == NONE then return "nil" end
+  local text = __new(20, 0)
+  local is_negative = 0
+  if number < 0 then
+    is_negative = 1
+    number = 0 - number
+  end
+  -- Four digits behind the point, without zeros at the end
+  local digits = shr(band(number, 0xFFFF) * 10000 + 0x8000, 16)
+  local whole = shr(number, 16)
+  if digits == 10000 then
+    digits = 0
+    whole += 1
+  end
+  local at = text + 11
+  if digits ~= 0 then
+    poke8(at, 46)
+    local divisor = 1000
+    local to = at + 1
+    while digits ~= 0 do
+      local digit = __udiv(digits, divisor)
+      poke8(to, 48 + digit)
+      digits -= digit * divisor
+      divisor = __udiv(divisor, 10)
+      to += 1
+    end
+    poke8(to, 0)
+  else
+    poke8(at, 0)
+    if whole == 0 then is_negative = 0 end
+  end
+  at = __digits(at, whole)
+  if is_negative ~= 0 then
+    at -= 1
+    poke8(at, 45)
+  end
+  return __move_text(text, at)
+end
+
+function sub(text, first, last)
+  local long = __length(text)
+  if first < 0 then first = long + first + 1 end
+  if last < 0 then last = long + last + 1 end
+  if first < 1 then first = 1 end
+  if last > long then last = long end
+  if first > last then return "" end
+  local part = __new(last - first + 2, 0)
+  local to = part
+  for at = text + first - 1, text + last - 1 do
+    poke8(to, peek8(at))
+    to += 1
+  end
+  poke8(to, 0)
+  return part
+end

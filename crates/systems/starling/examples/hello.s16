@@ -1,0 +1,36 @@
+-- title: My game
+x, y = 120, 100
+
+function init()
+  cls(1)
+  print("HELLO!", 8, 8, 7)
+end
+
+function update()
+  if btn("left") then x -= 2 end
+  if btn("right") then x += 2 end
+  if btn("up") then y -= 2 end
+  if btn("down") then y += 2 end
+end
+
+function draw()
+  spr(1, x, y)
+end
+
+@sprite 1
+................
+..........111...
+.........12221..
+........1227221.
+........12222aa.
+...1111.1222211.
+..12d2211222221.
+.12222d22222d21.
+1222d2222d22221.
+.1122222222221..
+...11d222d2211..
+.....11111111...
+......9...9.....
+......9...9.....
+.....99..99.....
+................
