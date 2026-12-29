@@ -68,7 +68,7 @@ Each system has its own page, with the files you can open, settings and known li
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
-| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | ✅ Functional | No | Save states |
+| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | ✅ Functional | No | – |
 
 ## See Also
 

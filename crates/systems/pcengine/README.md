@@ -68,9 +68,9 @@ Differences to Mednafen that were left, since our sources say otherwise or nothi
 | Processor, timer, interrupts | `emu_core::cpu_huc6280` | Every cycle is a call to the bus |
 | Sound | `emu_core::apu::huc6280_psg` | Six channels; the SuperGrafx has the revision HuC6280A |
 | Bus | `bus.rs` | Memory map, and the clock: every cycle advances all chips |
-| HuC6270, video controller (VDC) | `vdc.rs` | One dot at a time |
-| HuC6260, color encoder (VCE) | `vce.rs` | Colors, dot clock, lines and fields, and the picture that is shown |
-| HuC6202, priority controller (VPC) | `vpc.rs` | SuperGrafx: mixes the dots of two VDCs |
+| HuC6270, video controller (VDC) | `emu_core::huc6270` | One dot at a time |
+| HuC6260, color encoder (VCE) | `emu_core::huc6260` | Colors, dot clock, lines and fields, and the picture that is shown |
+| HuC6202, priority controller (VPC) | `emu_core::huc6202` | SuperGrafx: mixes the dots of two VDCs |
 | Cards | `card.rs` | ROM layouts, the banks of Street Fighter II', and the RAM of Populous |
 | Backup memory | `backup.rs` | 2 KB, as in the CD-ROM units and the Tennokoe 2 |
 | CD-ROM unit | `cd/mod.rs` | Registers, interrupts, fader, mixing and RAM |

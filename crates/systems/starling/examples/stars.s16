@@ -1,0 +1,86 @@
+-- title: Catch the stars
+x, y = 120, 100
+star = {x = 40, y = 60}
+score = 0
+left = 1800
+
+function init()
+  cls(1)
+  show_score()
+  music(0, tune, 8, "triangle", 0.5)
+end
+
+-- Text stays on the screen, so it is only drawn when it changes.
+function show_score()
+  rectfill(0, 0, 256, 16, 0)
+  print("STARS " .. score, 8, 8, 10)
+end
+
+function update()
+  if left == 0 then
+    if btnp("start") then
+      score = 0
+      left = 1800
+      init()
+    end
+    return
+  end
+  left -= 1
+  if left == 0 then
+    print("TIME IS UP", 48, 96, 7, 2)
+    print("Press Start", 80, 128, 6)
+    stop()
+    sfx("die")
+    return
+  end
+
+  if btn("left") then x -= 2 end
+  if btn("right") then x += 2 end
+  if btn("up") then y -= 2 end
+  if btn("down") then y += 2 end
+  x = mid(0, x, 240)
+  y = mid(16, y, 208)
+
+  if hit(x, y, 16, 16, star.x, star.y, 12, 8) then
+    score += 1
+    show_score()
+    sfx("coin")
+    star.x = rnd(240)
+    star.y = 24 + rnd(180)
+  end
+end
+
+function draw()
+  spr(1, x, y)
+  spr(2, star.x, star.y)
+end
+
+@tune tune
+C4 E4 G4 E4 F4 A4 C5 A4 G4 B4 D5 B4 C5 - G4 -
+
+@sprite 1
+................
+..........111...
+.........12221..
+........1227221.
+........12222aa.
+...1111.1222211.
+..12d2211222221.
+.12222d22222d21.
+1222d2222d22221.
+.1122222222221..
+...11d222d2211..
+.....11111111...
+......9...9.....
+......9...9.....
+.....99..99.....
+................
+
+@sprite 2
+.....aa.....
+....aaaa....
+aaaaaaaaaaaa
+.aaaaaaaaaa.
+..aaaaaaaa..
+..aaa..aaa..
+.aa......aa.

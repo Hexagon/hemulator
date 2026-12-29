@@ -29,7 +29,7 @@ nav_order: 1
    - `.cue`/`.chd`/`.iso` for PlayStation (needs a BIOS)
    - `.cue`/`.chd`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
-   - `.s16` for Starling-16
+   - `.s16` for Starling-16 (a game in Lua, or a ROM)
    - `.col` or `.bin` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
    - `.rom`/`.mx1`/`.mx2`, `.cas` and `.dsk` for MSX and MSX2

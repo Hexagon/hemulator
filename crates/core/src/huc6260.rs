@@ -3,9 +3,9 @@
 //! It has the 512 colours, and gives the clock for the dots and the start of every
 //! line and field to the video controller. [`Picture`] collects the dots of a field.
 
-use crate::vdc::Vdc;
-use emu_core::options::OptionValue;
-use emu_core::types::Frame;
+use crate::huc6270::Vdc;
+use crate::options::OptionValue;
+use crate::types::Frame;
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -29,7 +29,7 @@ pub struct Vce {
     /// Colour that the program accesses
     address: u16,
     /// 9 bits each: green, red, blue
-    #[serde(with = "emu_core::serde_state::blob")]
+    #[serde(with = "crate::serde_state::blob")]
     colors: Vec<u16>,
     /// Current line, clocks since its start, and until its next dot
     line: u16,

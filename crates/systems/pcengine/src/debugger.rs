@@ -1,11 +1,11 @@
 //! PC Engine debugger: disassembly, memory and chip state.
 
 use crate::bus::{Model, Region};
-use crate::vdc::Phase;
 use crate::{CdMemory, PcEngineSystem};
 use emu_core::cpu_huc6280::{flag, BusHuc6280};
 use emu_core::debug::{CpuRegister, CpuState, Debugger, DisassembledInstruction, MemoryRegion};
 use emu_core::disasm_huc6280::disassemble_huc6280;
+use emu_core::huc6270::Phase;
 
 /// Chip state for the debug panel
 #[derive(Debug, Clone)]

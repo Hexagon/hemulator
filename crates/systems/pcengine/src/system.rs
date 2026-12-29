@@ -6,10 +6,10 @@ use crate::cd::CdMemory;
 use crate::memory_base::{self, MemoryBase};
 use crate::mouse::MousePort;
 use crate::pad::{PadKind, PADS};
-use crate::vce::{Colors, LINE_CLOCKS, MASTER_HZ};
 use emu_core::apu::TimingMode;
 use emu_core::cpu_huc6280::{CpuHuc6280, Registers};
 use emu_core::debug::Debugger;
+use emu_core::huc6260::{Colors, LINE_CLOCKS, MASTER_HZ};
 use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::optical::{Disc, DiscError};
 use emu_core::options::{parse, MachineOption, OptionError};
@@ -286,7 +286,7 @@ impl PcEngineSystem {
     /// The 512 colours as 0xAARRGGBB
     pub fn colors(&self) -> Vec<u32> {
         let hardware = self.hardware();
-        crate::vce::palette(hardware.vce.colors(), hardware.picture.colors)
+        emu_core::huc6260::palette(hardware.vce.colors(), hardware.picture.colors)
     }
 
     emu_core::impl_instruction_tracer_methods!();
@@ -312,7 +312,7 @@ impl System for PcEngineSystem {
     }
 
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
-        let dot_hz = MASTER_HZ / crate::vce::divider_of(frame.width as usize) as f64;
+        let dot_hz = MASTER_HZ / emu_core::huc6260::divider_of(frame.width as usize) as f64;
         emu_core::pixel_aspect::television(dot_hz, TimingMode::Ntsc)
     }
 

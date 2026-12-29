@@ -4,7 +4,7 @@
 //! four areas of the picture with rules of their own, and tells which of the two chips
 //! the instructions `ST0`, `ST1` and `ST2` write to.
 
-use crate::vdc::{BORDER, SPRITE};
+use crate::huc6270::{BORDER, SPRITE};
 use serde::{Deserialize, Serialize};
 
 /// HuC6202 state

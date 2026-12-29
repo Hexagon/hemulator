@@ -10,13 +10,13 @@ local state = "title"
 
 function init()
   stars = {}
-  for i = 1, 80 do
+  for i = 1, 24 do
     add(stars, {x = rnd(256), y = rnd(224), v = rnd(2.5) + 0.4})
   end
-  music(0, "C3 C3 . C3 G2 G2 . G2 A2 A2 . A2 F2 F2 G2 G2", 8, "triangle", 0.35)
-  music(1, "E4 - G4 - C5 - B4 G4 A4 - - E4 F4 - D4 -", 8, "pulse", 0.08)
+  music(0, "C3 C3 . C3 G2 G2 . G2 A2 A2 . A2 F2 F2 G2 G2", 8, "triangle", 0.6)
+  music(1, "E4 - G4 - C5 - B4 G4 A4 - - E4 F4 - D4 -", 8, "pulse", 0.2)
   new_game()
-  state = "title"
+  show("title")
 end
 
 function new_game()
@@ -25,16 +25,50 @@ function new_game()
   score, lives, wave, timer, hurt = 0, 3, 1, 0, 0
 end
 
-function boom(x, y, c)
-  for i = 1, 16 do
-    local a = rnd(pi * 2)
-    local s = rnd(2.5) + 0.5
-    add(bits, {x = x, y = y, dx = cos(a) * s, dy = sin(a) * s, life = 18 + rnd(16), c = c})
+function center(text, y, color, size)
+  size = size or 1
+  print(text, 128 - textwidth(text, size) // 2, y, color, size)
+end
+
+-- Text stays on the screen, so it is only drawn when something changes.
+function show(new_state)
+  state = new_state
+  cls(0)
+  if state == "title" then
+    center("STAR", 40, 12, 4)
+    center("BLASTER", 80, 10, 4)
+    center("ARROWS: MOVE   A: SHOOT", 160, 7)
+    center("PRESS START", 184, 11)
+    if best > 0 then center("BEST " .. best, 208, 6) end
+    return
+  end
+  show_score()
+  if state == "over" then
+    center("GAME OVER", 80, 8, 3)
+    center("SCORE " .. score, 120, 7)
+    center("PRESS START", 152, 11)
+  end
+end
+
+function show_score()
+  rectfill(0, 0, 256, 8, 1)
+  print("SCORE " .. score, 0, 0, 7)
+  print("WAVE " .. wave, 112, 0, 13)
+  print("SHIPS " .. lives, 200, 0, 8)
+end
+
+function boom(x, y)
+  for i = 1, 8 do
+    if #bits < 40 then
+      local a = rnd(2 * pi)
+      local s = rnd(2.5) + 0.5
+      add(bits, {x = x, y = y, dx = cos(a) * s, dy = sin(a) * s, life = 18 + flr(rnd(16))})
+    end
   end
 end
 
 function spawn()
-  local f = {x = rnd(224) + 8, y = -16, t = rnd(10)}
+  local f = {x = rnd(224) + 8, y = -16, t = rnd(6)}
   if rnd(1) < 0.6 then
     f.kind, f.vy, f.hp, f.points = 2, 0.7 + wave * 0.15, 1, 10
   else
@@ -43,19 +77,7 @@ function spawn()
   add(foes, f)
 end
 
-function update_bits()
-  for i = #bits, 1, -1 do
-    local b = bits[i]
-    b.x += b.dx
-    b.y += b.dy
-    b.dx *= 0.96
-    b.dy *= 0.96
-    b.life -= 1
-    if b.life <= 0 then remove(bits, i) end
-  end
-end
-
-function update()
+function update_sky()
   for _, s in ipairs(stars) do
     s.y += s.v
     if s.y > 224 then
@@ -63,12 +85,47 @@ function update()
       s.x = rnd(256)
     end
   end
-  update_bits()
+  for i = #bits, 1, -1 do
+    local b = bits[i]
+    b.x += b.dx
+    b.y += b.dy
+    b.life -= 1
+    if b.life <= 0 then remove(bits, i) end
+  end
+end
+
+-- A shot hits the saucer or diver f. Gives true if it is gone.
+function is_shot(f)
+  for i = #shots, 1, -1 do
+    local s = shots[i]
+    if hit(s.x, s.y, 2, 6, f.x, f.y + 1, 16, 14) then
+      remove(shots, i)
+      f.hp -= 1
+      if f.hp > 0 then
+        sfx("hit", 4)
+        return false
+      end
+      boom(f.x + 8, f.y + 8)
+      sfx("boom", 5)
+      score += f.points
+      if score >= wave * 200 then
+        wave += 1
+        sfx("powerup", 2)
+      end
+      show_score()
+      return true
+    end
+  end
+  return false
+end
+
+function update()
+  update_sky()
   if state ~= "play" then
     if btnp("start") or btnp("a") then
       new_game()
-      state = "play"
-      sfx("powerup")
+      show("play")
+      sfx("powerup", 2)
     end
     return
   end
@@ -83,12 +140,12 @@ function update()
 
   if btnp("a") or btnp("b") or (btn("a") and frame() % 8 == 0) then
     add(shots, {x = ship.x + 7, y = ship.y})
-    sfx("shoot", 2)
+    sfx("shoot", 3)
   end
   for i = #shots, 1, -1 do
     local s = shots[i]
     s.y -= 6
-    if s.y < -8 then remove(shots, i) end
+    if s.y < 0 then remove(shots, i) end
   end
 
   timer += 1
@@ -104,96 +161,49 @@ function update()
     if f.kind == 2 then
       f.x += sin(f.t * 2) * 1.5
     else
-      f.x += (ship.x - f.x) * 0.012
+      f.x += (ship.x - f.x) / 80
     end
-    local gone = false
-    for j = #shots, 1, -1 do
-      local s = shots[j]
-      if abs(s.x - (f.x + 8)) < 9 and abs(s.y - (f.y + 8)) < 10 then
-        remove(shots, j)
-        f.hp -= 1
-        if f.hp <= 0 then
-          boom(f.x + 8, f.y + 8, f.kind == 2 and 11 or 9)
-          sfx("boom", 3)
-          score += f.points
-          if score >= wave * 200 then
-            wave += 1
-            sfx("powerup", 1)
-          end
-          gone = true
-        else
-          sfx("hit", 3)
-        end
-        break
-      end
-    end
-    if not gone and hurt == 0 and abs(f.x - ship.x) < 12 and abs(f.y - ship.y) < 12 then
-      boom(ship.x + 8, ship.y + 8, 8)
-      boom(f.x + 8, f.y + 8, 9)
-      sfx("die", 3)
+    if is_shot(f) or f.y > 230 then
+      remove(foes, i)
+    elseif hurt == 0 and hit(f.x, f.y, 12, 12, ship.x, ship.y, 12, 12) then
+      remove(foes, i)
+      boom(ship.x + 8, ship.y + 8)
+      boom(f.x + 8, f.y + 8)
+      sfx("die", 2)
       lives -= 1
       hurt = 90
-      gone = true
-      if lives <= 0 then
-        state = "over"
+      if lives == 0 then
         best = max(best, score)
+        show("over")
+        return
       end
+      show_score()
     end
-    if gone or f.y > 230 then remove(foes, i) end
   end
   if hurt > 0 then hurt -= 1 end
 end
 
-function center(text, y, color, size)
-  size = size or 1
-  print(text, 128 - textwidth(text, size) / 2, y, color, size)
-end
-
 function draw()
-  cls(0)
-  for _, s in ipairs(stars) do
-    local c = 5
-    if s.v > 2 then c = 7 elseif s.v > 1.2 then c = 6 end
-    pset(s.x, s.y, c)
+  if state == "title" then
+    spr(1, 120, 128)
+  else
+    if state == "play" and (hurt == 0 or frame() % 6 < 3) then
+      spr(1, ship.x, ship.y)
+    end
+    for _, s in ipairs(shots) do spr(4, s.x, s.y) end
+    for _, f in ipairs(foes) do spr(f.kind, f.x, f.y) end
   end
   for _, b in ipairs(bits) do
-    local c = b.c
-    if b.life < 10 then c = 9 end
-    if b.life < 5 then c = 8 end
-    circfill(b.x, b.y, b.life > 22 and 2 or 1, c)
+    if b.life > 20 then
+      spr(5, b.x, b.y)
+    elseif b.life > 8 then
+      spr(6, b.x, b.y)
+    else
+      spr(7, b.x, b.y)
+    end
   end
-
-  if state == "title" then
-    center("STAR", 46, 12, 4)
-    center("BLASTER", 84, 10, 4)
-    spr(1, 120, 128)
-    center("ARROWS: MOVE    A: SHOOT", 160, 7)
-    if frame() % 60 < 40 then center("PRESS START", 180, 11) end
-    if best > 0 then center("BEST " .. best, 200, 6) end
-    return
-  end
-
-  for _, s in ipairs(shots) do
-    rectfill(s.x, s.y, 2, 6, 10)
-  end
-  for _, f in ipairs(foes) do
-    spr(f.kind, f.x, f.y)
-  end
-  if state == "play" and (hurt == 0 or frame() % 6 < 3) then
-    spr(1, ship.x, ship.y)
-  end
-
-  rectfill(0, 0, 256, 12, 1)
-  print("SCORE " .. score, 4, 2, 7)
-  print("WAVE " .. wave, 112, 2, 13)
-  for i = 1, lives do
-    circfill(256 - i * 10, 5, 3, 8)
-  end
-
-  if state == "over" then
-    center("GAME OVER", 80, 8, 3)
-    center("SCORE " .. score, 120, 7)
-    if frame() % 60 < 40 then center("PRESS START", 150, 11) end
+  for _, s in ipairs(stars) do
+    if s.v > 2 then spr(10, s.x, s.y) elseif s.v > 1.2 then spr(9, s.x, s.y) else spr(8, s.x, s.y) end
   end
 end
 
@@ -250,3 +260,35 @@ dddddddddddddddd
 ................
 ................
 ................
+
+@sprite 4
+aa
+aa
+aa
+aa
+99
+99
+
+@sprite 5
+.77.
+7777
+7777
+.77.
+
+@sprite 6
+.a.
+aaa
+.a.
+
+@sprite 7
+99
+88
+
+@sprite 8
+5
+
+@sprite 9
+6
+
+@sprite 10
+7

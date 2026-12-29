@@ -28,11 +28,11 @@ pub mod drive;
 #[cfg(test)]
 pub(crate) mod tests;
 
-use crate::vce::MASTER_HZ;
 use adpcm::Adpcm;
 use arcade::ArcadeCard;
 use drive::{Drive, Phase};
 use emu_core::apu::SAMPLE_HZ;
+use emu_core::huc6260::MASTER_HZ;
 use emu_core::optical::Disc;
 use emu_core::options::OptionValue;
 use serde::{Deserialize, Serialize};

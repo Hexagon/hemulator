@@ -43,7 +43,7 @@ The error `No available video device` means that Hemulator found no desktop to o
   - Game & Watch: MAME ROM set (.zip) with program and artwork, or .gw - .mgw scripts from gw-libretro do not work
   - PC/DOS: COM/EXE format (.com, .exe files)
   - CHIP-8: CH8/C8 format (.ch8, .c8 files)
-  - Starling-16: .s16 files (plain text)
+  - Starling-16: .s16 files (a game in Lua, or a ROM)
 - All of these can also be in a [zip archive](getting-started.md#games-in-zip-archives). Unpack `.7z` and `.rar` files first
 - Check that the file isn't corrupted
 - Try a different ROM to verify the emulator works

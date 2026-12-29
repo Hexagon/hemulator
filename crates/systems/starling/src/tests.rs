@@ -1,325 +1,461 @@
 use super::*;
-use crate::machine::Machine;
-use crate::script::value::Value;
+use crate::compiler::compile;
+use emu_core::types::Frame;
+use emu_core::System;
 
-/// Run a program and give back the global `out`
-fn run(src: &str) -> Result<Value, script::ScriptError> {
-    let mut vm = Vm::new(Machine::new(7));
-    api::register(&mut vm);
-    vm.step_limit = 1_000_000;
-    vm.run_main(script::compile(src)?)?;
-    Ok(vm.global("out"))
-}
-
-fn num(src: &str) -> f64 {
-    match run(src) {
-        Ok(Value::Num(n)) => n,
-        other => panic!("{src}: {other:?}"),
-    }
-}
-
-fn text(src: &str) -> String {
-    match run(src) {
-        Ok(Value::Str(s)) => s.to_string(),
-        other => panic!("{src}: {other:?}"),
-    }
-}
-
-#[test]
-fn arithmetic_and_precedence() {
-    assert_eq!(num("out = 1 + 2 * 3"), 7.0);
-    assert_eq!(num("out = (1 + 2) * 3"), 9.0);
-    assert_eq!(num("out = -2 ^ 2"), -4.0);
-    assert_eq!(num("out = 2 ^ 3 ^ 2"), 512.0);
-    assert_eq!(num("out = 7 % 3 + -7 % 3"), 3.0);
-    assert_eq!(num("out = 7 // 2"), 3.0);
-    assert_eq!(num("out = 0x10 + 1.5"), 17.5);
-    assert_eq!(num("x = 5 x += 3 x *= 2 out = x"), 16.0);
-}
-
-#[test]
-fn text_and_comparisons() {
-    assert_eq!(text("out = \"score \" .. 10"), "score 10");
-    assert_eq!(text("out = \"a\" + 1.25"), "a1.25");
-    assert_eq!(text("out = 1 < 2 and \"yes\" or \"no\""), "yes");
-    assert_eq!(text("s = \"ab\" s ..= \"c\" out = sub(s, 2) .. #s"), "bc3");
-    assert_eq!(text("out = str(1/3)"), "0.3333");
-}
-
-#[test]
-fn control_flow_functions_and_closures() {
-    assert_eq!(
-        num("local t = 0 for i = 1, 10 do if i % 2 == 0 then t = t + i end end out = t"),
-        30.0
-    );
-    assert_eq!(
-        num("local i = 0 while true do i = i + 1 if i > 4 then break end end out = i"),
-        5.0
-    );
-    assert_eq!(
-        num("local i = 0 repeat i = i + 2 until i >= 7 out = i"),
-        8.0
-    );
-    assert_eq!(
-        num("function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end out = fib(15)"),
-        610.0
-    );
-    // Each counter keeps its own variable
-    assert_eq!(
-        num(
-            "local function counter() local n = 0 return function() n = n + 1 return n end end
-             local a, b = counter(), counter()
-             a() a() b()
-             out = a() * 10 + b()"
-        ),
-        32.0
-    );
-    // A function in a loop sees that turn's variable
-    assert_eq!(
-        num("local fs = {} for i = 1, 3 do add(fs, function() return i end) end out = fs[1]() + fs[3]()"),
-        4.0
-    );
-}
-
-#[test]
-fn tables_and_methods() {
-    assert_eq!(
-        num("local t = {10, 20, x = 5} add(t, 30) out = #t + t[3] + t.x"),
-        38.0
-    );
-    assert_eq!(
-        text("local t = {} for k, v in pairs({b = 2, a = 1, 9}) do add(t, str(k) .. v) end out = t[1] .. t[2] .. t[3]"),
-        "19a1b2"
-    );
-    assert_eq!(
-        num("local t = {5, 3, 8, 1} sort(t) local s = 0 for i, v in ipairs(t) do s = s * 10 + v end out = s"),
-        1358.0
-    );
-    assert_eq!(
-        num("local t = {3, 1, 2} sort(t, function(a, b) return a > b end) out = t[1]"),
-        3.0
-    );
-    assert_eq!(
-        num("local p = {x = 1} function p:move(d) self.x = self.x + d end p:move(4) out = p.x"),
-        5.0
-    );
-    assert_eq!(
-        num("local t = {1, 2, 3} del(t, 2) remove(t, 1) out = t[1] + #t"),
-        4.0
-    );
-}
-
-#[test]
-fn mistakes_say_where_they_are() {
-    let e = run("x = 1\ny = nil + 2").unwrap_err();
-    assert_eq!(e.line, 2);
-    assert!(e.message.contains("math"), "{}", e.message);
-    let e = run("x = 1\n\nfoo()").unwrap_err();
-    assert_eq!(e.line, 3);
-    assert!(e.message.contains("foo"), "{}", e.message);
-    let e = run("if x then\n  y = 1\n").unwrap_err();
-    assert!(e.message.contains("end"), "{}", e.message);
-    let e = run("while true do end").unwrap_err();
-    assert!(e.message.contains("loop"), "{}", e.message);
-    let e = run("function f() return f() end f()").unwrap_err();
-    assert!(e.message.contains("deeply"), "{}", e.message);
-    let e = run("spr()").unwrap_err();
-    assert!(e.message.contains("spr"), "{}", e.message);
-}
-
-/// Hold some buttons now and then, as a player would
-fn play(sys: &mut StarlingSystem, frames: usize) {
-    for f in 0..frames {
-        let mut b = 0;
-        if f % 90 < 40 {
-            b |= button_bit("right").unwrap();
-        } else if f % 90 < 70 {
-            b |= button_bit("left").unwrap();
-        }
-        if f % 23 < 3 {
-            b |= button_bit("a").unwrap();
-        }
-        if f % 200 == 5 {
-            b |= button_bit("start").unwrap();
-        }
-        sys.set_buttons(b);
-        sys.step_frame().unwrap();
-        assert_eq!(sys.error(), None, "frame {f}");
-    }
-}
-
-#[test]
-fn the_menu_and_every_built_in_game_run() {
-    let mut sys = StarlingSystem::new();
-    play(&mut sys, 120);
-    for i in 0..GAMES.len() {
-        sys.start(Program::BuiltIn(i));
-        assert_eq!(sys.error(), None, "{}", GAMES[i].0);
-        play(&mut sys, 1500);
-        let samples = sys.generate_audio_samples(735);
-        assert_eq!(samples.len(), 735);
-    }
-}
-
-#[test]
-fn the_menu_starts_a_game_and_start_select_comes_back() {
-    let mut sys = StarlingSystem::new();
-    sys.step_frame().unwrap();
-    sys.set_buttons(button_bit("down").unwrap());
-    sys.step_frame().unwrap();
-    sys.set_buttons(0);
-    sys.step_frame().unwrap();
-    sys.set_buttons(button_bit("a").unwrap());
-    sys.step_frame().unwrap();
-    assert_eq!(sys.program, Program::BuiltIn(1));
-    sys.set_buttons(0);
-    sys.step_frame().unwrap();
-    sys.set_buttons(button_bit("start").unwrap() | button_bit("select").unwrap());
-    sys.step_frame().unwrap();
-    assert_eq!(sys.program, Program::Menu);
-}
-
-#[test]
-fn a_cartridge_runs_and_its_mistakes_are_shown() {
-    let mut sys = StarlingSystem::new();
-    let game = "x = 0\nfunction update() x = x + 1 end\nfunction draw() cls(8) spr(1, 0, 0) end\n@sprite 1\n7\n";
-    sys.mount(CARTRIDGE, game.as_bytes()).unwrap();
-    let frame = sys.step_frame().unwrap();
-    assert_eq!(frame.pixels[0], 0xFF00_0000 | video::default_palette()[7]);
-    assert_eq!(frame.pixels[1], 0xFF00_0000 | video::default_palette()[8]);
-
-    sys.mount(CARTRIDGE, b"function update()\n  boom()\nend")
-        .unwrap();
-    sys.step_frame().unwrap();
-    let error = sys.error().unwrap().to_string();
-    assert!(error.starts_with("line 2"), "{error}");
-    assert!(sys.mount(CARTRIDGE, &[0xFF, 0xFE, 0x00]).is_err());
-    sys.unmount(CARTRIDGE).unwrap();
-    assert_eq!(sys.error(), None);
-}
-
-#[test]
-fn the_readme_example_runs() {
-    let mut sys = StarlingSystem::new();
-    sys.mount(CARTRIDGE, include_bytes!("../carts/hello.s16"))
-        .unwrap();
-    play(&mut sys, 120);
-}
-
-/// None of these may take the emulator down with them. The stack is the one of a
-/// machine in the frontend.
-#[test]
-fn hostile_games_only_get_an_error() {
-    let nested =
-        |open: &str, close: &str| format!("out = {}1{}", open.repeat(50_000), close.repeat(50_000));
-    let programs = [
-        nested("(", ")"),
-        nested("-", ""),
-        nested("2^", ""),
-        nested("{", "}"),
-        nested("1 + ", ""),
-        nested("1 .. ", ""),
-        format!("out = x{}", "[1]".repeat(50_000)),
-        "do ".repeat(50_000),
-        "s = \"ab\" while true do s ..= s end".to_string(),
-        "t = {} while true do add(t, 1) end".to_string(),
-        "function f(n) return f(n + 1) + 1 end f(1)".to_string(),
-        "t = {} for i = 1, 5000 do add(t, -i) end sort(t)".to_string(),
-        "while true do cls() end".to_string(),
-        "note = 1 tone(0, \"C99999999\")".to_string(),
-    ];
-    let test = move || {
-        for program in programs {
-            let start: String = program.chars().take(40).collect();
-            assert!(run(&program).is_err(), "{start}");
-        }
-        // Long chains go away without an error
-        assert_eq!(
-            num("t = {} for i = 1, 200000 do t = {t} end t = nil out = 1"),
-            1.0
-        );
-        let functions = "f = nil for i = 1, 100000 do local g = f f = function() return g end end";
-        assert_eq!(num(&format!("{functions} f = nil out = 1")), 1.0);
-        // Far off the screen
-        let edges = "camera(-1e300, 1e300) rect(1e300, 1e300, 1e300, 1e300) circ(1e9, 1, 1e9) \
-                     line(-1e9, 0, 1e9, 5) spr(1, 1e300, 0) print(\"a\", 1e300, 1e300) out = 1";
-        assert_eq!(num(edges), 1.0);
-    };
-    let thread = std::thread::Builder::new().stack_size(8 << 20);
-    thread.spawn(test).unwrap().join().unwrap();
-}
-
-/// Mount a small game, the test ROM of the smoke tests
-fn game(text: &str) -> StarlingSystem {
+/// A console with the text of a game in it
+fn console(text: &str) -> StarlingSystem {
     let mut sys = StarlingSystem::new();
     sys.mount(CARTRIDGE, text.as_bytes()).unwrap();
-    assert_eq!(sys.error(), None);
     sys
+}
+
+fn step(sys: &mut StarlingSystem, frames: usize) -> Frame {
+    (1..frames).for_each(|_| drop(sys.step_frame().unwrap()));
+    sys.step_frame().unwrap()
+}
+
+/// A console that has run a game for some frames
+fn run(text: &str, frames: usize) -> StarlingSystem {
+    let mut sys = console(text);
+    assert_eq!(sys.error(), None, "{text}");
+    step(&mut sys, frames);
+    sys
+}
+
+/// The letters on the screen, a line for each row of cells
+fn letters(frame: &Frame) -> String {
+    let dot = |x: usize, y: usize| frame.pixels[y * frame.width as usize + x];
+    let letter = |column: usize, row: usize| {
+        let mut found = 0u64;
+        for n in 0..64 {
+            // The left column of a letter is always empty.
+            let y = row * 8 + n / 8;
+            let is_set = dot(column * 8 + n % 8, y) != dot(column * 8, y);
+            found = found << 1 | is_set as u64;
+        }
+        let n = video::FONT.iter().position(|font| font << 2 == found);
+        n.map_or(' ', |n| (n as u8 + 32) as char)
+    };
+    let rows = (0..28).map(|row| (0..32).map(|n| letter(n, row)).collect::<String>());
+    rows.map(|row| row.trim_end().to_string() + "\n").collect()
+}
+
+/// Run a program and give the numbers that it passed to `out`
+fn values(text: &str) -> Vec<i32> {
+    let sys = run(text, 150);
+    let data = sys.cpu.bus.eeprom.data();
+    let slots = data
+        .chunks(8)
+        .take_while(|slot| slot.iter().any(|byte| *byte != 0xFF));
+    slots
+        .map(|slot| i32::from_be_bytes(slot[..4].try_into().unwrap()))
+        .collect()
+}
+
+/// `out` puts a number in the list of results.
+fn check(program: &str, expected: &[i32]) {
+    let text =
+        format!("local slot = 0\nfunction out(n)\n  save(slot, n)\n  slot += 1\nend\n{program}");
+    assert_eq!(values(&text), expected, "{program}");
+}
+
+#[test]
+fn arithmetic() {
+    check(
+        "out(1 + 2 * 3) out((1 + 2) * 3) out(-2 ^ 2) out(7 % 3 + -7 % 3) out(7 // 2) out(-7 // 2)
+         out(0x10 + 5) x = 5 x += 3 x *= 2 out(x) out(100000 * 300) out(-100000 // 7)
+         out(-100000 % 7) y = 100000 z = -7 out(y // z) out(y % z) out(y * z) out(5 - 8)",
+        &[
+            7, 9, -4, 3, 3, -4, 21, 16, 30_000_000, -14286, 2, -14286, -2, -700_000, -3,
+        ],
+    );
+}
+
+#[test]
+fn numbers_with_a_point() {
+    check(
+        "local a, b = 2.5, -1.25 out(a * 100) out(a * b * 1000) out(a / b * 100) out(1 / 3 * 1000)
+         out(sqrt(2) * 1000) out(flr(-1.5)) out(ceil(1.2)) out(abs(b) * 100) out(min(a, 1) * 10)
+         out(max(3, 1, 7)) out(mid(0, 50, 9)) out(sgn(-3)) out(7 / 2 * 10) c = 10 c /= 4 out(c * 100)
+         out(sin(pi / 2) * 100 + 0.5) out(cos(pi) * 100) out(atan2(1, 1) * 100) out(a // 1) out(a % 1 * 100)",
+        &[250, -3125, -200, 333, 1414, -2, 2, 125, 10, 7, 9, -1, 35, 250, 100, -100, 79, 2, 50],
+    );
+}
+
+#[test]
+fn control_flow() {
+    check(
+        "local t = 0 for i = 1, 10 do if i % 2 == 0 then t = t + i end end out(t)
+         local i = 0 while true do i = i + 1 if i > 4 then break end end out(i)
+         i = 0 repeat i = i + 2 until i >= 7 out(i)
+         for n = 5, 1, -2 do out(n) end
+         function fib(n) if n < 2 then return n end return fib(n - 1) + fib(n - 2) end out(fib(12))
+         function nothing() end
+         if not (1 > 2 or 3 < 2) and true then out(1) else out(0) end
+         local big = t > 20 and 1 or 2 out(big)",
+        &[30, 5, 8, 5, 3, 1, 144, 1, 1],
+    );
+}
+
+#[test]
+fn tables() {
+    check(
+        "local t = {10, 20} add(t, 30) out(#t + t[3])
+         local p = {x = 1, y = 2.5} p.x += 4 out(p.x) out(p.y * 2)
+         local l = {} for i = 1, 5 do add(l, {n = i, name = \"a\"}) end remove(l, 2) out(#l) out(l[2].n)
+         local sum = 0 for i, e in ipairs(l) do sum += e.n * i end out(sum)
+         local s = {5, 3, 8, 1} sort(s) for _, v in ipairs(s) do out(v) end
+         if t[9] == nil then out(77) end
+         p.next = nil if p.next == nil then out(78) end
+         local r = {} for i = 1, 3 do r[i] = i * i end out(r[3])
+         local g = {{1, 2}, {3, 4}} out(g[2][1])",
+        &[33, 5, 5, 4, 3, 39, 1, 3, 5, 8, 77, 78, 9, 3],
+    );
+}
+
+#[test]
+fn texts() {
+    check(
+        "local s = \"score \" .. 10 out(#s) if s == \"score 10\" then out(1) end
+         if \"a\" .. 1.25 == \"a1.25\" then out(2) end
+         if sub(\"abcdef\", 2, 3) == \"bc\" then out(3) end
+         if str(-5) .. str(true) == \"-5true\" then out(4) end
+         if sub(\"abc\", 3) == \"c\" and \"x\" ~= \"y\" then out(5) end",
+        &[8, 1, 2, 3, 4, 5],
+    );
+}
+
+/// More objects than there is memory for
+#[test]
+fn memory_is_used_again() {
+    check(
+        "local keep = {} for i = 1, 50 do add(keep, {n = i, text = \"n\" .. i}) end
+         local count = 0
+         function update()
+           if count < 20 then
+             for i = 1, 60 do local junk = {n = i, text = \"junk\" .. i} count += junk.n - i end
+             count += 1
+             if count == 20 then
+               local sum = 0 for _, e in ipairs(keep) do sum += e.n end
+               out(sum) out(#keep[50].text)
+             end
+           end
+         end",
+        &[1275, 3],
+    );
+}
+
+// --- Mistakes ---
+
+#[test]
+fn mistakes_in_a_game_have_their_line() {
+    for (text, line, part) in [
+        ("x = 1\n\nfoo()", 3, "foo"),
+        ("if x then\n  y = 1\n", 2, "end"),
+        ("x = 1\ny = x + \"a\"", 2, ".."),
+        ("function draw()\n  rectfil(1, 2, 3, 4)\nend", 2, "rectfill"),
+        ("t = {1}\nt = 5", 2, "number"),
+        ("sfx(\"boing\")", 1, "jump"),
+        ("music(0, 5)", 1, "text"),
+        ("spr(1)", 1, "x"),
+        (
+            "local p\nfunction update()\n  p.x = 1\nend",
+            3,
+            "never gets a table",
+        ),
+        ("t = nil\nx = t[1]", 2, "never gets a table"),
+        ("tone(0, \"H4\")", 1, "note"),
+    ] {
+        let error = compile(text).unwrap_err();
+        assert_eq!(error.line, line, "{text}: {error}");
+        assert!(error.message.contains(part), "{text}: {error}");
+        let mut sys = console(text);
+        assert_eq!(sys.error(), Some(&error));
+        let screen = letters(&step(&mut sys, 60));
+        assert!(
+            screen.contains("Oops! The game stopped"),
+            "{error}\n{screen}"
+        );
+        let line = format!("Line {line:>5}");
+        assert!(screen.contains(&line), "{text}\n{screen}");
+    }
+}
+
+#[test]
+fn mistakes_while_a_game_runs_are_shown() {
+    for (text, line, part) in [
+        (
+            "x = 0\nfunction update()\n  y = 5 // x\nend",
+            3,
+            "divided by 0",
+        ),
+        (
+            "local p\nfunction update()\n  p.x = 1\n  if btn(\"a\") then p = {x = 1} end\nend",
+            3,
+            "nil",
+        ),
+        (
+            "function f(n)\n  return f(n + 1) + 1\nend\nf(1)",
+            1,
+            "itself",
+        ),
+        ("local t = {}\nt[5] = 1", 2, "list"),
+        ("x = 1\nfail(\"My own text\")", 2, "My own text"),
+        ("x = 1\nsqrt(-x)", 2, "root"),
+        (
+            "function draw()\n  btn(\"a\")\n  music(9, \"C4\")\nend",
+            3,
+            "voice",
+        ),
+    ] {
+        let mut sys = run(text, 60);
+        let screen = letters(&step(&mut sys, 1));
+        assert!(screen.contains("Oops!"), "{text}\n{screen}");
+        let line = format!("Line {line:>5}");
+        let message = screen.replace('\n', " ");
+        assert!(
+            message.contains(&line) && message.contains(part),
+            "{text}\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn a_loop_without_an_end_is_found() {
+    let mut sys = run(
+        "x = 1\nfunction update()\n  while x > 0 do\n    x = 1\n  end\nend",
+        330,
+    );
+    let screen = letters(&step(&mut sys, 30));
+    assert!(screen.contains("never ends"), "{screen}");
+    // Start begins again.
+    sys.set_buttons(0, buttons::START);
+    step(&mut sys, 5);
+    sys.set_buttons(0, 0);
+    let screen = letters(&step(&mut sys, 60));
+    assert!(!screen.contains("Oops"), "{screen}");
+}
+
+// --- The console ---
+
+const WALK: &str = "x, y = 100, 100
+function init()
+  cls(1)
+  print(\"HELLO\", 8, 8)
+end
+function update()
+  if btn(\"right\") then x += 1 end
+  if btn(\"up\", 2) then y -= 1 end
+  if btnp(\"a\") then sfx(\"coin\") end
+end
+function draw() spr(1, x, y) end
+@sprite 1
+888
+888
+888
+";
+
+/// Where the red sprite of [`WALK`] is
+fn red_dot(frame: &Frame) -> Option<(usize, usize)> {
+    let is_red = |dot: &u32| dot >> 16 & 0xFF > 180 && dot >> 8 & 0xFF < 100;
+    let n = frame.pixels.iter().position(is_red)?;
+    Some((n % frame.width as usize, n / frame.width as usize))
 }
 
 #[test]
 fn smoke_graphics() {
-    // Dark blue, a red box, a pixel in a color of its own and a sprite
-    let mut sys = game(
-        "pal(200, 0x123456)
-function draw()
-  cls(1)
-  rectfill(16, 32, 64, 8, 8)
-  pset(200, 100, 200)
-  spr(1, 128, 160)
-end
-@sprite 1
-a...............
-",
-    );
-    let frame = sys.step_frame().unwrap();
-    assert_eq!((frame.width, frame.height), (256, 224));
-    let pixel = |x: usize, y: usize| frame.pixels[y * 256 + x] & 0xFF_FFFF;
-    assert_eq!(pixel(0, 0), 0x1b1f3b);
-    assert_eq!(pixel(255, 223), 0x1b1f3b);
-    assert_eq!(pixel(16, 32), 0xe8344c);
-    assert_eq!(pixel(79, 39), 0xe8344c);
-    assert_eq!(pixel(15, 32), 0x1b1f3b);
-    assert_eq!(pixel(80, 39), 0x1b1f3b);
-    assert_eq!(pixel(200, 100), 0x123456);
-    assert_eq!(pixel(128, 160), 0xfde74c);
-    assert_eq!(pixel(129, 160), 0x1b1f3b);
-}
-
-#[test]
-fn smoke_sound() {
-    // One long A4 (440 Hz) on the first voice
-    let mut sys = game("function init() tone(0, \"A4\", 600, \"square\") end");
-    let mut sound = Vec::new();
-    for _ in 0..30 {
-        sys.step_frame().unwrap();
-        sound.extend(sys.generate_audio_samples(735));
-    }
-    emu_core::sound_check::assert_tone(&sound, 1, 44_100, 440.0);
+    let mut sys = run(WALK, 30);
+    let frame = step(&mut sys, 1);
+    assert_eq!((frame.width, frame.height), (WIDTH, HEIGHT));
+    assert!(letters(&frame).contains("HELLO"));
+    assert_eq!(red_dot(&frame), Some((100, 100)));
 }
 
 #[test]
 fn smoke_controls() {
-    // Every button lights its own square
-    let mut sys = game(
-        "names = {\"up\", \"down\", \"left\", \"right\", \"a\", \"b\", \"x\", \"y\", \"l\", \"r\", \"start\", \"select\"}
-function draw()
-  cls(0)
-  for i = 1, #names do
-    if btn(names[i]) then pset(i, 0, 7) end
-  end
-end",
-    );
-    let mut lit = |buttons: u16| -> Vec<usize> {
-        sys.set_buttons(buttons);
-        let frame = sys.step_frame().unwrap();
-        (0..256)
-            .filter(|&x| frame.pixels[x] & 0xFF_FFFF != 0)
-            .collect()
+    let mut sys = run(WALK, 30);
+    sys.set_buttons(0, buttons::RIGHT);
+    sys.set_buttons(1, buttons::UP);
+    step(&mut sys, 20);
+    sys.set_buttons(0, 0);
+    sys.set_buttons(1, 0);
+    let frame = step(&mut sys, 5);
+    assert_eq!(red_dot(&frame), Some((120, 80)));
+}
+
+#[test]
+fn smoke_sound() {
+    let mut sys = run(WALK, 30);
+    let loudest = |sys: &mut StarlingSystem, frames| {
+        step(sys, frames);
+        let samples = sys.get_audio_samples(735 * frames);
+        samples.iter().map(|val| val.unsigned_abs()).max().unwrap()
     };
-    assert!(lit(0).is_empty());
-    for (i, name) in machine::BUTTONS.iter().enumerate() {
-        assert_eq!(lit(button_bit(name).unwrap()), [i + 1], "{name}");
+    loudest(&mut sys, 20);
+    let quiet = loudest(&mut sys, 10);
+    sys.set_buttons(0, buttons::A);
+    let most = loudest(&mut sys, 10);
+    assert!(most > quiet + 1000, "{quiet} and {most}");
+}
+
+#[test]
+fn a_state_goes_on_at_the_same_place() {
+    let mut sys = run(WALK, 30);
+    sys.set_buttons(0, buttons::RIGHT);
+    step(&mut sys, 7);
+    let state = sys.save_state();
+    let expected = step(&mut sys, 30).pixels;
+    let mut other = console(WALK);
+    other.set_buttons(0, buttons::RIGHT);
+    other.load_state(&state).unwrap();
+    assert!(step(&mut other, 30).pixels == expected);
+    // Not in another game
+    let mut other = console("-- title: Other\nx = 1");
+    assert!(other.load_state(&state).is_err());
+}
+
+#[test]
+fn saves_are_kept() {
+    let game = "n = load(3) or 0\nsave(3, n + 1)\nprint(\"N\" .. n, 8, 8)";
+    let mut sys = run(game, 60);
+    assert!(letters(&step(&mut sys, 1)).contains("N0"));
+    let saves = sys.modified_media(SAVES).unwrap().to_vec();
+    sys.mark_media_saved(SAVES);
+    assert!(sys.modified_media(SAVES).is_none());
+    let mut sys = console(game);
+    sys.mount(SAVES, &saves).unwrap();
+    assert!(letters(&step(&mut sys, 60)).contains("N1"));
+    // They stay after a reset.
+    sys.reset();
+    assert!(letters(&step(&mut sys, 60)).contains("N2"));
+}
+
+#[test]
+fn drawing_can_be_read() {
+    check(
+        "cls(2) out(pget(3, 3)) rectfill(3, 3, 100, 50, 9) out(pget(3, 3)) out(pget(102, 52))
+         out(pget(103, 52)) pset(255, 223, 0x35) out(pget(255, 223)) rectfill(5, 5, 9, 9, 0)
+         out(pget(6, 6)) out(pget(14, 6)) mset(5, 6, 7) out(mget(5, 6)) out(mget(-1, 0))",
+        &[0, 9, 9, 0, 0x35, 0, 9, 7, 0],
+    );
+}
+
+// --- The games ---
+
+/// Stars can be over a letter for a moment.
+fn wait_for(sys: &mut StarlingSystem, text: &str) {
+    let mut screen = String::new();
+    for _ in 0..30 {
+        screen = letters(&step(sys, 5));
+        if screen.contains(text) {
+            return;
+        }
     }
-    assert!(lit(0).is_empty());
+    panic!("{text} is not in\n{screen}");
+}
+
+#[test]
+fn built_in_games_start_from_the_menu() {
+    for (title, text) in GAMES {
+        compile(text).unwrap_or_else(|error| panic!("{title}: {error}"));
+    }
+    for n in 0..GAMES.len() {
+        let mut sys = StarlingSystem::new();
+        wait_for(&mut sys, "Star Blaster");
+        for _ in 0..n {
+            sys.set_buttons(0, buttons::DOWN);
+            step(&mut sys, 3);
+            sys.set_buttons(0, 0);
+            step(&mut sys, 3);
+        }
+        sys.set_buttons(0, buttons::A);
+        step(&mut sys, 5);
+        sys.set_buttons(0, 0);
+        wait_for(&mut sys, "PRESS START");
+        // And back
+        sys.set_buttons(0, buttons::START | buttons::SELECT);
+        step(&mut sys, 5);
+        sys.set_buttons(0, 0);
+        wait_for(&mut sys, "Star Blaster");
+    }
+}
+
+/// Somebody presses all kinds of buttons for a while.
+#[test]
+fn built_in_games_do_not_stop() {
+    for (title, text) in GAMES {
+        let mut sys = run(text, 60);
+        let mut seed = 77u32;
+        for n in 0..900 {
+            if n % 12 == 0 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let all = buttons::RIGHT | buttons::LEFT | buttons::A | buttons::START;
+                sys.set_buttons(0, (seed >> 8) as u16 & all);
+            }
+            sys.step_frame().unwrap();
+        }
+        let screen = letters(&step(&mut sys, 1));
+        assert!(!screen.contains("Oops"), "{title}\n{screen}");
+    }
+}
+
+/// Scratch: run a file and save pictures. TEMPORARY
+/// The programs in a page of the documentation
+fn programs_of(page: &str) -> Vec<&str> {
+    let blocks = page.split("```lua\n").skip(1);
+    blocks
+        .map(|block| block.split("```").next().unwrap())
+        .collect()
+}
+
+/// Everything that the guides and the examples show really works.
+#[test]
+fn programs_of_the_guides_run() {
+    let first = include_str!("../../../../docs/src/guides/starling-16-first-game.md");
+    let lua = include_str!("../../../../docs/src/guides/starling-16-lua.md");
+    // Windows may have checked out the pages with other line ends.
+    let (first, lua) = (first.replace("\r\n", "\n"), lua.replace("\r\n", "\n"));
+    let mut programs = programs_of(&first);
+    assert_eq!(
+        programs,
+        [
+            include_str!("../examples/hello.s16"),
+            include_str!("../examples/stars.s16")
+        ]
+    );
+    programs.extend(programs_of(&lua));
+    assert!(programs.len() > 6);
+    for program in programs {
+        let mut sys = console(program);
+        for frame in 0..300 {
+            sys.set_buttons(
+                0,
+                if frame % 40 < 20 {
+                    buttons::RIGHT
+                } else {
+                    buttons::UP
+                },
+            );
+            sys.step_frame().unwrap();
+            assert_eq!(sys.error(), None, "{program}");
+        }
+    }
+}
+
+/// The reference has every function of the language.
+#[test]
+fn the_reference_is_complete() {
+    let lua = include_str!("../../../../docs/src/guides/starling-16-lua.md");
+    // `play` is only for the menu.
+    for builtin in compiler::builtins::BUILTINS
+        .iter()
+        .filter(|b| b.name != "play")
+    {
+        assert!(
+            lua.contains(&format!("{}(", builtin.name)),
+            "{} is missing",
+            builtin.name
+        );
+    }
 }

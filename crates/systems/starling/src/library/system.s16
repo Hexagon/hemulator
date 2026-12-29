@@ -1,0 +1,338 @@
+-- The start of a game, its frames, pads, saves, and what happens after a mistake.
+-- The library is written in the language of the games, with a few functions more that
+-- read and write memory. A name that begins with __ is not for games.
+
+local VDC_A, VDC_B = 0x800000, 0x800010
+local VPC, VCE, PSG = 0x800021, 0x800041, 0x800061
+local PADS, EEPROM, PAGE = 0x800080, 0x800091, 0x8000C0
+
+-- The head of the game
+local INIT, UPDATE, DRAW = GAME + 4, GAME + 8, GAME + 12
+local PICTURES, COLORS, FIRST_MAP = GAME + 16, GAME + 20, GAME + 24
+local LINES, MAIN, HEAP = GAME + 28, GAME + 32, GAME + 36
+local ROOTS, OWN_WAVES, CODE_END = GAME + 40, GAME + 44, GAME + 48
+
+local frames = 0
+local running = 0
+local last_field = 0
+local stopped = 0
+
+function __vdc(chip, register, value)
+  poke16(chip, register)
+  poke16(chip + 2, value)
+end
+
+-- Both chips show 256x224 dots. The first one interrupts in every field.
+function __start_video()
+  for n = 0, 1 do
+    local chip = VDC_A + n * 16
+    __vdc(chip, 5, 0)
+    __vdc(chip, 6, 0)
+    __vdc(chip, 7, 0)
+    __vdc(chip, 8, 0)
+    __vdc(chip, 9, n * 16)
+    __vdc(chip, 10, 0x0202)
+    __vdc(chip, 11, 0x041F)
+    __vdc(chip, 12, 0x1702)
+    __vdc(chip, 13, 223)
+    __vdc(chip, 14, 12)
+    -- Copy the sprites in every field
+    __vdc(chip, 15, 0x10)
+    __vdc(chip, 0, 0)
+    poke16(chip, 2)
+    -- A long is two words for the chip.
+    local data = VDC_A + 0x100 + n * 0x100
+    for i = 1, 0x1000 do
+      poke32(data, 0)
+      poke32(data, 0)
+      poke32(data, 0)
+      poke32(data, 0)
+    end
+  end
+  -- The cells of the drawing layer are tiles in a row.
+  __vdc(VDC_A, 0, 0)
+  poke16(VDC_A, 2)
+  for cell = 0, 1023 do poke16(VDC_A + 2, FIRST_TILE + cell) end
+  __vdc(VDC_A, 0x13, SATB_A)
+  __vdc(VDC_B, 0x13, SATB_B)
+  poke8(VPC, 0x33)
+  poke8(VPC + 2, 0x33)
+  poke8(VCE, 0)
+  __start_colors()
+  __vdc(VDC_A, 5, 0xC8)
+  __vdc(VDC_B, 5, 0xC0)
+end
+
+function __run()
+  __start_video()
+  __start_sound()
+  -- A game with a mistake is only its message.
+  if peek32(GAME) == 0x4F4F5053 then __stop(peek32(GAME + 4), peek32(GAME + 8)) end
+  if peek32(GAME) ~= 0x47414D45 then
+    fail("There is no game")
+  end
+  __start_memory()
+  __load_pictures()
+  if peek32(FIRST_MAP) ~= 0 then loadmap(peek32(FIRST_MAP)) end
+  __interrupts()
+  if peek32(MAIN) ~= 0 then call(peek32(MAIN)) end
+  if peek32(INIT) ~= 0 then call(peek32(INIT)) end
+  __end_frame()
+  -- A button that is still held from the menu is not a new one.
+  held1, held2 = peek16(PADS), peek16(PADS + 2)
+  while true do
+    __read_pads()
+    frames += 1
+    if peek32(UPDATE) ~= 0 then call(peek32(UPDATE)) end
+    if peek32(DRAW) ~= 0 then call(peek32(DRAW)) end
+    __end_frame()
+  end
+end
+
+function __end_frame()
+  __end_sprites()
+  __show_map()
+  __collect_if_needed()
+  poke16(READY, 1)
+  __wait()
+  local field = peek32(FIELDS)
+  __play_tunes(field - last_field)
+  last_field = field
+end
+
+function frame()
+  return frames
+end
+
+-- With 16 bits behind the point: frames * 65536 / 60
+function time()
+  return frames * 1092 + frames * 4 // 15
+end
+
+-- Pads -------------------------------------------------------------------
+
+local held1, held2, old1, old2 = 0, 0, 0, 0
+
+function __read_pads()
+  old1, old2 = held1, held2
+  held1, held2 = peek16(PADS), peek16(PADS + 2)
+  __stir(held1 * 7 + held2)
+  -- Start and Select go back to the menu, if there is one.
+  if band(held1, 0x3000) == 0x3000 and band(old1, 0x3000) ~= 0x3000 then
+    if peek16(PAGE) ~= 0 then play(0) end
+  end
+end
+
+function btn(button, player)
+  local held = held1
+  if player == 2 then held = held2 end
+  return band(shr(held, button), 1)
+end
+
+function btnp(button, player)
+  local new = band(held1, bxor(old1, 0xFFFF))
+  if player == 2 then new = band(held2, bxor(old2, 0xFFFF)) end
+  return band(shr(new, button), 1)
+end
+
+-- Start the game on another page of the ROM.
+function play(page)
+  poke16(PAGE, page)
+  __restart()
+end
+
+function hit(x1, y1, w1, h1, x2, y2, w2, h2)
+  if x1 >= x2 + w2 or x2 >= x1 + w1 then return 0 end
+  if y1 >= y2 + h2 or y2 >= y1 + h1 then return 0 end
+  return 1
+end
+
+-- Saves ------------------------------------------------------------------
+-- A slot has eight bytes: a number, and the same number with all bits turned.
+
+function __lines(clock, data)
+  poke8(EEPROM, clock * 2 + data)
+end
+
+function __save_start()
+  __lines(1, 1)
+  __lines(1, 0)
+  __lines(0, 0)
+end
+
+function __save_stop()
+  __lines(0, 0)
+  __lines(1, 0)
+  __lines(1, 1)
+end
+
+-- Gives 0 if the chip has got the byte.
+function __save_send(byte)
+  for i = 1, 8 do
+    local bit = band(shr(byte, 7), 1)
+    __lines(0, bit)
+    __lines(1, bit)
+    __lines(0, bit)
+    byte = shl(byte, 1)
+  end
+  __lines(0, 1)
+  __lines(1, 1)
+  local answer = band(peek8(EEPROM), 1)
+  __lines(0, 1)
+  return answer
+end
+
+function __save_get(more)
+  local byte = 0
+  for i = 1, 8 do
+    __lines(0, 1)
+    __lines(1, 1)
+    byte = byte * 2 + band(peek8(EEPROM), 1)
+  end
+  __lines(0, 1)
+  __lines(0, 1 - more)
+  __lines(1, 1 - more)
+  __lines(0, 1 - more)
+  return byte
+end
+
+function __save_address(slot)
+  -- The chip does not answer while it writes.
+  for i = 1, 2000 do
+    __save_start()
+    if __save_send(0xA0) == 0 then break end
+    __save_stop()
+  end
+  __save_send(shr(slot, 5))
+  __save_send(band(slot * 8, 0xFF))
+end
+
+function __check_slot(slot)
+  if slot < 0 or slot > 1023 then fail("A slot is a number from 0 to 1023") end
+end
+
+function save(slot, number)
+  __check_slot(slot)
+  __save_address(slot)
+  for i = 0, 7 do
+    local part = number
+    if i > 3 then part = bxor(number, -1) end
+    __save_send(band(shr(part, 24 - band(i, 3) * 8), 0xFF))
+  end
+  __save_stop()
+end
+
+function load(slot)
+  __check_slot(slot)
+  __save_address(slot)
+  __save_start()
+  __save_send(0xA1)
+  local number, check = 0, 0
+  for i = 1, 4 do number = bor(shl(number, 8), __save_get(1)) end
+  for i = 1, 4 do
+    local more = 1
+    if i == 4 then more = 0 end
+    check = bor(shl(check, 8), __save_get(more))
+  end
+  __save_stop()
+  if check ~= bxor(number, -1) then return 0x80000000 end
+  return number
+end
+
+-- Mistakes ---------------------------------------------------------------
+
+function __line_of(address)
+  local at = peek32(LINES)
+  local line = 0
+  if at == 0 then return 0 end
+  while peek32(at) ~= 0 and peek32(at) <= address do
+    line = peek32(at + 4)
+    at += 8
+  end
+  return line
+end
+
+-- The line that called the library: the first address of the game on the stack
+function __find_line(from)
+  local last = peek32(CODE_END)
+  for at = from, 0xFFFFFC, 2 do
+    local address = peek32(at)
+    if address > GAME and address < last then
+      local line = __line_of(address - 2)
+      if line > 0 then return line end
+    end
+  end
+  return 0
+end
+
+function fail(text)
+  __stop(text, __find_line(__stack()))
+end
+
+function __fault(kind, address)
+  local line = 0
+  if address > GAME and address < peek32(CODE_END) then
+    line = __line_of(address - 2)
+  else
+    line = __find_line(__stack())
+  end
+  local text = "The program did something impossible"
+  if kind == FAULT_NIL then text = "This is nil: it has no value yet" end
+  if kind == FAULT_ZERO then text = "Nothing can be divided by 0" end
+  if kind == FAULT_LOOP then text = "This never ends: is a loop stuck?" end
+  if kind == FAULT_STACK then text = "A function calls itself too often" end
+  if kind == FAULT_LIST then text = "This is too far behind the end of the list" end
+  __stop(text, line)
+end
+
+function __number_at(x, y, number, color)
+  local cell = (y // 8) * 32 + x // 8
+  if number >= 10 then
+    __number_at(x - 8, y, number // 10, color)
+  end
+  __glyph(cell, FONT + (number % 10 + 16) * 8, color)
+end
+
+function __stop(text, line)
+  if stopped ~= 0 then __halt() end
+  stopped = 1
+  __silence()
+  __vdc(VDC_A, 5, 0x88)
+  __vdc(VDC_B, 5, 0)
+  __vdc(VDC_A, 7, 0)
+  __vdc(VDC_A, 8, 0)
+  cls(1)
+  rectfill(0, 0, 256, 24, 8)
+  print("Oops! The game stopped", 40, 8, 7, 1, NONE)
+  if line > 0 then
+    print("Line", 8, 48, 10, 1, NONE)
+    __number_at(80, 48, line, 10)
+  end
+  -- Words that do not fit go to the next line.
+  local x, y = 8, 72
+  local at = text
+  while peek8(at) ~= 0 do
+    local long = 0
+    while peek8(at + long) > 32 do long += 1 end
+    if x + long * 8 > 248 then
+      x = 8
+      y += 12
+      y = band(y + 7, 0xFF8)
+    end
+    for i = 0, long - 1 do
+      __letter(x, y, peek8(at + i), 7)
+      x += 8
+    end
+    at += long
+    while peek8(at) == 32 do
+      at += 1
+      x += 8
+    end
+  end
+  print("Press Start to try again", 8, 200, 6, 1, NONE)
+  -- The interrupts can be off here, so look at the pad all the time.
+  while band(peek16(PADS), 0x1000) ~= 0 do end
+  while band(peek16(PADS), 0x1000) == 0 do end
+  poke16(PAGE, peek16(PAGE))
+  __restart()
+end

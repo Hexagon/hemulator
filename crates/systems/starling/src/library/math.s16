@@ -1,0 +1,53 @@
+-- Numbers with 16 bits behind the point
+
+local seed = 0x2545F491
+
+function __stir(number)
+  if number ~= 0 then seed = bxor(seed, number * 40503) end
+  if seed == 0 then seed = 1 end
+end
+
+function rnd(limit)
+  seed = bxor(seed, shl(seed, 13))
+  seed = bxor(seed, shr(seed, 17))
+  seed = bxor(seed, shl(seed, 5))
+  return __mulf_c(limit, band(seed, 0xFFFF))
+end
+
+local TURN = 411775
+
+-- The table has 256 steps for a turn, and one more.
+function sin(angle)
+  local place = __mulf_c(angle % TURN, 2670177)
+  local at = SINES + band(shr(place, 16), 0xFF) * 4
+  local low, high = peek32(at), peek32(at + 4)
+  return low + __mulf_c(high - low, band(place, 0xFFFF))
+end
+
+function cos(angle)
+  return sin(angle % TURN + TURN // 4)
+end
+
+function sqrt(number)
+  if number < 0 then fail("There is no root of a number below 0") end
+  return __sqrt(number)
+end
+
+-- The angle whose tangent is a number from -1 to 1, off by less than 0.005
+function __atan(number)
+  local square = __mulf_c(number, number)
+  return __mulf_c(number, 63727 - __mulf_c(12576, square))
+end
+
+function atan2(y, x)
+  if x == 0 and y == 0 then return 0 end
+  if __size(x) > __size(y) then
+    local angle = __atan(__divf_c(y, x))
+    if x > 0 then return angle end
+    if y < 0 then return angle - 205887 end
+    return angle + 205887
+  end
+  local angle = __atan(__divf_c(x, y))
+  if y > 0 then return 102944 - angle end
+  return -102944 - angle
+end

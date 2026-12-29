@@ -53,6 +53,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 |------|---------|---------------------|
 | [3dfx Voodoo and Voodoo2](voodoo.md) | PC | Complete, except the video filter and two cards together. Drawing takes no time |
 | [ANTIC and GTIA](antic-gtia.md) | Atari 5200 and 400/800 | Complete, except the light pen and PAL colors |
+| [HuC6270, HuC6260 and HuC6202](huc6270.md) | PC Engine, SuperGrafx | Complete, drawn dot by dot |
 | [MDA, Hercules, CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No light pen |
 | [NVIDIA GeForce 3](geforce3.md) | PC | Display, 2D and 3D. Some texture shader operations are missing |
 | [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
