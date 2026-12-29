@@ -195,7 +195,10 @@ impl<M: Memory8086> Cpu8086<M> {
         let op32 = self.op32();
         let addr32 = self.addr32();
         if opcode == 0x0F {
-            return self.exec_386_0f().or_else(|| self.exec_486_0f());
+            return self
+                .exec_386_0f()
+                .or_else(|| self.exec_486_0f())
+                .or_else(|| self.exec_p6_0f());
         }
         if opcode == 0x8C {
             // MOV r/m, Sreg including FS/GS; a 32-bit register destination

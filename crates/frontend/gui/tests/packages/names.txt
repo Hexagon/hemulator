@@ -513,6 +513,7 @@ option pc cpu_model Intel80486SX2
 option pc cpu_model Intel8086
 option pc cpu_model Intel8088
 option pc cpu_model IntelPentium
+option pc cpu_model IntelPentiumII
 option pc cpu_model IntelPentiumMMX
 option pc cpu_speed 10
 option pc cpu_speed 100
@@ -526,9 +527,15 @@ option pc cpu_speed 20
 option pc cpu_speed 200
 option pc cpu_speed 233
 option pc cpu_speed 25
+option pc cpu_speed 266
+option pc cpu_speed 300
 option pc cpu_speed 33
+option pc cpu_speed 333
+option pc cpu_speed 350
 option pc cpu_speed 4.77
 option pc cpu_speed 40
+option pc cpu_speed 400
+option pc cpu_speed 450
 option pc cpu_speed 50
 option pc cpu_speed 6
 option pc cpu_speed 60

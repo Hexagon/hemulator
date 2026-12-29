@@ -150,6 +150,7 @@ fn programs_find_the_fm_chip() {
         CpuModel::Intel80386,
         CpuModel::Intel80486DX2,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mut system = boot(&[
             0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX

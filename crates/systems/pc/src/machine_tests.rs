@@ -6,7 +6,7 @@ use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
 
 /// Each type with a processor that belongs in it
-const MACHINES: [(MachineType, CpuModel, u32); 10] = [
+const MACHINES: [(MachineType, CpuModel, u32); 11] = [
     (MachineType::Xt, CpuModel::Intel8088, 640),
     (MachineType::At, CpuModel::Intel80286, 1024),
     // Not offered any more, but kept
@@ -17,6 +17,7 @@ const MACHINES: [(MachineType, CpuModel, u32); 10] = [
     (MachineType::PciPentium, CpuModel::IntelPentiumMMX, 16384),
     (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX, 32768),
     (MachineType::Pentium440Fx, CpuModel::IntelPentiumMMX, 32768),
+    (MachineType::Pentium440Fx, CpuModel::IntelPentiumII, 32768),
     (MachineType::Unrestricted, CpuModel::Intel8088, 640),
 ];
 

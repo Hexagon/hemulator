@@ -1,4 +1,4 @@
-//! 80386 paging: two-level page tables, TLB and page faults
+//! Paging: two-level page tables, TLB and page faults
 //!
 //! With CR0.PG set every linear address goes through the page directory at
 //! CR3 and a page table to a physical 4 KB frame. Translations are cached in
@@ -12,6 +12,10 @@
 //! Accessed bits are set in both levels on a walk, the dirty bit in the
 //! page table entry on the first write through it. Supervisor writes ignore
 //! read-only pages unless CR0.WP is set (486+).
+//!
+//! With CR4.PSE an entry of the page directory can map 4 MB itself. The TLB
+//! has them in pieces of 4 KB. With CR4.PGE (Pentium II) global pages stay in
+//! the TLB when CR3 is written.
 
 use super::{Cpu8086, Memory8086};
 
@@ -23,9 +27,16 @@ const PTE_W: u32 = 0x002;
 const PTE_U: u32 = 0x004;
 const PTE_A: u32 = 0x020;
 const PTE_D: u32 = 0x040;
+/// In the page directory: a page of 4 MB
+const PDE_PS: u32 = 0x080;
+const PTE_G: u32 = 0x100;
 
 /// CR0.PG
 pub(crate) const CR0_PG: u32 = 0x8000_0000;
+/// CR4.PSE: pages of 4 MB
+pub(crate) const CR4_PSE: u32 = 1 << 4;
+/// CR4.PGE: global pages
+pub(crate) const CR4_PGE: u32 = 1 << 7;
 /// CR0.WP (486+): supervisor writes honour read-only pages
 const CR0_WP: u32 = 0x0001_0000;
 
@@ -43,6 +54,12 @@ struct TlbEntry {
     writable: bool,
     /// The dirty bit is already set in the page table entry
     dirty: bool,
+    /// Part of a 4 MB page
+    #[serde(default)]
+    large: bool,
+    /// Stays when CR3 is written
+    #[serde(default)]
+    global: bool,
 }
 
 /// Direct-mapped translation lookaside buffer
@@ -84,6 +101,22 @@ impl Tlb {
         self.entries.fill(TlbEntry::default());
     }
 
+    /// Drop every cached translation but those of global pages
+    fn flush_local(&mut self) {
+        for entry in self.entries.iter_mut().filter(|entry| !entry.global) {
+            *entry = TlbEntry::default();
+        }
+    }
+
+    /// Drop all pieces of the 4 MB page holding `lin`
+    fn flush_large_page(&mut self, lin: u32) {
+        for entry in self.entries.iter_mut() {
+            if entry.large && entry.tag.wrapping_sub(1) >> 10 == lin >> 22 {
+                *entry = TlbEntry::default();
+            }
+        }
+    }
+
     /// Drop the translation of the page holding `lin`
     pub fn flush_page(&mut self, lin: u32) {
         let page = lin >> 12;
@@ -117,10 +150,26 @@ impl<M: Memory8086> Cpu8086<M> {
         self.fast.flush_pages();
     }
 
+    /// CR3 was written: drop every cached translation but the global ones
+    pub(crate) fn flush_local_tlb(&mut self) {
+        self.tlb.flush_local();
+        self.fast.flush_pages();
+    }
+
     /// Drop the translation of the page holding `lin`
     pub(crate) fn flush_tlb_page(&mut self, lin: u32) {
         self.tlb.flush_page(lin);
-        self.fast.flush_page(lin);
+        if self.cr4 & CR4_PSE == 0 {
+            self.fast.flush_page(lin);
+        } else {
+            self.tlb.flush_large_page(lin);
+            self.fast.flush_pages();
+        }
+    }
+
+    /// The entry of the page directory maps 4 MB
+    fn is_large(&self, pde: u32) -> bool {
+        pde & PDE_PS != 0 && self.cr4 & CR4_PSE != 0
     }
 
     /// Paging is enabled (CR0.PG with CR0.PE)
@@ -162,8 +211,14 @@ impl<M: Memory8086> Cpu8086<M> {
         if pde & PTE_P == 0 {
             return self.page_fault(lin, false, write, user);
         }
-        let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
-        let pte = self.phys_read32(pte_addr);
+        // For a 4 MB page the entry of the directory is the last one
+        let large = self.is_large(pde);
+        let (pte_addr, pte) = if large {
+            (pde_addr, pde)
+        } else {
+            let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
+            (pte_addr, self.phys_read32(pte_addr))
+        };
         if pte & PTE_P == 0 {
             return self.page_fault(lin, false, write, user);
         }
@@ -172,14 +227,14 @@ impl<M: Memory8086> Cpu8086<M> {
         if (user && !u) || (write && !self.write_allowed(w, user)) {
             return self.page_fault(lin, true, write, user);
         }
-        if pde & PTE_A == 0 {
+        if pde & PTE_A == 0 && !large {
             self.phys_write32(pde_addr, pde | PTE_A);
         }
         let new_pte = pte | PTE_A | if write { PTE_D } else { 0 };
         if new_pte != pte {
             self.phys_write32(pte_addr, new_pte);
         }
-        let frame = pte & 0xFFFF_F000;
+        let frame = Self::frame(pte, lin, large);
         let page = lin >> 12;
         self.tlb.entries[page as usize % TLB_SIZE] = TlbEntry {
             tag: page + 1,
@@ -187,8 +242,19 @@ impl<M: Memory8086> Cpu8086<M> {
             user: u,
             writable: w,
             dirty: new_pte & PTE_D != 0,
+            large,
+            global: pte & PTE_G != 0 && self.cr4 & CR4_PGE != 0,
         };
         Some(frame | (lin & 0xFFF))
+    }
+
+    /// The 4 KB at `lin` in the page of an entry
+    fn frame(entry: u32, lin: u32, large: bool) -> u32 {
+        if large {
+            entry & 0xFFC0_0000 | lin & 0x003F_F000
+        } else {
+            entry & 0xFFFF_F000
+        }
     }
 
     fn page_fault(&mut self, lin: u32, present: bool, write: bool, user: bool) -> Option<u32> {
@@ -247,18 +313,23 @@ impl<M: Memory8086> Cpu8086<M> {
         if pde & PTE_P == 0 {
             return None;
         }
-        let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
-        let pte = self.phys_read32(pte_addr);
+        let large = self.is_large(pde);
+        let (pte_addr, pte) = if large {
+            (pde_addr, pde)
+        } else {
+            let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
+            (pte_addr, self.phys_read32(pte_addr))
+        };
         if pte & PTE_P == 0 {
             return None;
         }
-        if pde & PTE_A == 0 {
+        if pde & PTE_A == 0 && !large {
             self.phys_write32(pde_addr, pde | PTE_A);
         }
         if pte & (PTE_A | PTE_D) != PTE_A | PTE_D {
             self.phys_write32(pte_addr, pte | PTE_A | PTE_D);
         }
-        Some((pte & 0xFFFF_F000) | (lin & 0xFFF))
+        Some(Self::frame(pte, lin, large) | (lin & 0xFFF))
     }
 
     /// An emulated firmware routine is about to run in place of the
@@ -299,6 +370,9 @@ impl<M: Memory8086> Cpu8086<M> {
         let pde = self.phys_read32((self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC));
         if pde & PTE_P == 0 {
             return None;
+        }
+        if self.is_large(pde) {
+            return Some(Self::frame(pde, lin, true) | (lin & 0xFFF));
         }
         let pte = self.phys_read32((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC));
         if pte & PTE_P == 0 {

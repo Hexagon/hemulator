@@ -180,7 +180,7 @@ fn undefined(code: &[u8]) -> u32 {
 
 /// Machine code of a random instruction. Memory operands stay in the data
 /// area through the registers that `compare` sets.
-fn instruction(random: &mut Random, code32: bool) -> Vec<u8> {
+fn instruction(random: &mut Random, code32: bool, p6: bool) -> Vec<u8> {
     let mut code = Vec::new();
     let mut w = if code32 { 4 } else { 2 };
     if random.next().is_multiple_of(4) {
@@ -257,7 +257,12 @@ fn instruction(random: &mut Random, code32: bool) -> Vec<u8> {
         }
         4 => {
             code.push(0x0F);
-            opcode = pick(random, &TWO_BYTES);
+            // CMOVcc
+            opcode = if p6 && random.next() & 1 == 0 {
+                0x40 + random.next() as u8 % 16
+            } else {
+                pick(random, &TWO_BYTES)
+            };
             code.push(opcode);
             if matches!(opcode, 0xBA | 0xA4 | 0xAC) {
                 immediate = 1;
@@ -435,7 +440,7 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
         let mut code = if floats {
             float_instruction(&mut random, code32)
         } else {
-            instruction(&mut random, code32)
+            instruction(&mut random, code32, model.supports_p6_instructions())
         };
         let ignored = undefined(&code);
         let shown = code.clone();
@@ -556,6 +561,7 @@ fn fpu_state(fpu: &X87) -> [u8; MAX_OPERAND] {
 fn run_is_step_floating_point_and_mmx() {
     compare_with(4, CpuModel::IntelPentiumMMX, 1, 40_000, true);
     compare_with(5, CpuModel::IntelPentiumMMX, 2, 100_000, true);
+    compare_with(7, CpuModel::IntelPentiumII, 2, 60_000, true);
 }
 
 #[test]
@@ -576,6 +582,8 @@ fn run_is_step_16_bit_segments() {
 #[test]
 fn run_is_step_32_bit_segments() {
     compare(3, CpuModel::IntelPentiumMMX, 2, 60_000);
+    compare(8, CpuModel::IntelPentiumII, 2, 60_000);
+    compare(9, CpuModel::IntelPentiumII, 0, 20_000);
 }
 
 /// Put `code` at `at` and execute from there until HLT

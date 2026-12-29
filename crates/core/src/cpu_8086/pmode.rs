@@ -70,7 +70,7 @@ pub(crate) const EXC_GP: u8 = 13;
 const FLAG_NT: u32 = 0x4000;
 const FLAG_IOPL: u32 = 0x3000;
 const FLAG_RF: u32 = 0x0001_0000;
-const FLAG_VM: u32 = 0x0002_0000;
+pub(super) const FLAG_VM: u32 = 0x0002_0000;
 
 /// Hidden part of a segment register
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]

@@ -72,7 +72,7 @@ pub struct ClockSpeed(u32);
 
 impl ClockSpeed {
     /// Speeds that processors were sold with
-    const ALL: [Self; 22] = [
+    const ALL: [Self; 28] = [
         Self(477),
         Self(600),
         Self(800),
@@ -95,6 +95,12 @@ impl ClockSpeed {
         Self(16_600),
         Self(20_000),
         Self(23_300),
+        Self(26_600),
+        Self(30_000),
+        Self(33_300),
+        Self(35_000),
+        Self(40_000),
+        Self(45_000),
     ];
 
     pub fn mhz(self) -> f64 {
@@ -279,8 +285,10 @@ impl MachineType {
             Self::At => cpu == CpuModel::Intel80286,
             Self::Isa386 => cpu == CpuModel::Intel80386,
             Self::Intel420 | Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
-            // The 440FX was made for the Pentium Pro, which there is none of here.
-            Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => is_pentium,
+            Self::PciPentium | Self::AcpiPentium => is_pentium && !cpu.supports_p6_instructions(),
+            // Made for the Pentium Pro and the Pentium II. The Pentium has no place in
+            // it, but was the only choice here at first.
+            Self::Pentium440Fx => is_pentium,
         }
     }
 
@@ -305,7 +313,8 @@ impl MachineType {
             Self::At => (6.0..=20.0).contains(&clock.mhz()),
             Self::Isa386 => (16.0..=40.0).contains(&clock.mhz()),
             Self::Intel420 | Self::Pci486 => (16.0..=133.0).contains(&clock.mhz()),
-            Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx => clock.mhz() >= 60.0,
+            Self::PciPentium | Self::AcpiPentium => (60.0..=233.0).contains(&clock.mhz()),
+            Self::Pentium440Fx => (60.0..=333.0).contains(&clock.mhz()),
         }
     }
 
@@ -438,6 +447,7 @@ mod tests {
             let types = offered.filter(|m| m.fits_cpu(cpu));
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
+                CpuModel::IntelPentiumII => 1,
                 _ if cpu.supports_pentium_instructions() => 3,
                 _ => 1,
             };
@@ -451,7 +461,9 @@ mod tests {
     fn released_machines_keep_their_parts() {
         use MachineType::*;
         for cpu in CpuModel::ALL {
-            let is_pentium = cpu.supports_pentium_instructions();
+            // The Pentium II came later.
+            let is_pentium = matches!(cpu, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX);
+            let is_486 = fits_pci_board(cpu) && !cpu.supports_pentium_instructions();
             for (machine, offered) in [
                 (Unrestricted, true),
                 (Xt, is_8086_class(cpu)),
@@ -459,7 +471,7 @@ mod tests {
                     At,
                     matches!(cpu, CpuModel::Intel80286 | CpuModel::Intel80386),
                 ),
-                (Pci486, fits_pci_board(cpu) && !is_pentium),
+                (Pci486, is_486),
                 (PciPentium, is_pentium),
                 (AcpiPentium, is_pentium),
             ] {

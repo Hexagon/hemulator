@@ -24,6 +24,7 @@ fn test_blackbox_arithmetic_chain() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -97,6 +98,7 @@ fn test_blackbox_loop_counter() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -151,6 +153,7 @@ fn test_blackbox_string_operations() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -240,6 +243,7 @@ fn test_blackbox_loop_string_scan() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -308,6 +312,7 @@ fn test_blackbox_stack_operations() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -367,6 +372,7 @@ fn test_blackbox_multiple_divisions() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -432,6 +438,7 @@ fn test_blackbox_loop_decrement() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -482,6 +489,7 @@ fn test_blackbox_comprehensive_alu() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -536,6 +544,7 @@ fn test_blackbox_string_compare() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -611,6 +620,7 @@ fn test_blackbox_nested_loops() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -913,6 +923,7 @@ fn test_blackbox_string_special_characters() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1046,6 +1057,7 @@ fn test_blackbox_complex_value_transformations() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1114,6 +1126,7 @@ fn test_blackbox_loop_conditional_modified_value() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1175,6 +1188,7 @@ fn test_blackbox_loopz_modified_condition() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1226,6 +1240,7 @@ fn test_blackbox_loopnz_sign_change() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1277,6 +1292,7 @@ fn test_blackbox_nested_loops_multiple_conditions() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1348,6 +1364,7 @@ fn test_blackbox_loop_overflow_detection() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1420,6 +1437,7 @@ fn test_bug_mul_overflow_flag() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1533,6 +1551,7 @@ fn test_bug_cmp_ax_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1587,6 +1606,7 @@ fn test_bug_sub_ax_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1654,6 +1674,7 @@ fn test_bug_loop_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1718,6 +1739,7 @@ fn test_bug_jcxz_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1784,6 +1806,7 @@ fn test_bug_scasw_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);
@@ -1859,6 +1882,7 @@ fn test_bug_sbb_ax_16bit_masking() {
         CpuModel::Intel8086,
         CpuModel::Intel80386,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ] {
         let mem = ArrayMemory::new();
         let mut cpu = Cpu8086::with_model(mem, model);

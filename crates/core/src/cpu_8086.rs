@@ -42,6 +42,8 @@ pub enum CpuModel {
     IntelPentium,
     /// Intel Pentium MMX (1997) - Pentium with MMX SIMD extensions
     IntelPentiumMMX,
+    /// Intel Pentium II (1997) - P6 family: conditional moves, SYSENTER, FXSAVE
+    IntelPentiumII,
 }
 
 impl crate::options::OptionValue for CpuModel {
@@ -56,7 +58,7 @@ impl crate::options::OptionValue for CpuModel {
 
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
-    pub const ALL: [CpuModel; 13] = [
+    pub const ALL: [CpuModel; 14] = [
         CpuModel::Intel8086,
         CpuModel::Intel8088,
         CpuModel::Intel80186,
@@ -70,6 +72,7 @@ impl CpuModel {
         CpuModel::Intel80486DX4,
         CpuModel::IntelPentium,
         CpuModel::IntelPentiumMMX,
+        CpuModel::IntelPentiumII,
     ];
 
     /// Stable identifier used in project files, e.g. "Intel80486SX"
@@ -88,6 +91,7 @@ impl CpuModel {
             CpuModel::Intel80486DX4 => "Intel80486DX4",
             CpuModel::IntelPentium => "IntelPentium",
             CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
+            CpuModel::IntelPentiumII => "IntelPentiumII",
         }
     }
 
@@ -130,6 +134,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -146,6 +151,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -161,6 +167,7 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
@@ -175,12 +182,21 @@ impl CpuModel {
                 | CpuModel::Intel80486DX4
                 | CpuModel::IntelPentium
                 | CpuModel::IntelPentiumMMX
+                | CpuModel::IntelPentiumII
         )
     }
 
     /// Returns true if this CPU model supports Pentium+ instructions
     pub fn supports_pentium_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX)
+        matches!(
+            self,
+            CpuModel::IntelPentium | CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII
+        )
+    }
+
+    /// Returns true if this CPU model has the instructions of the P6 family
+    pub fn supports_p6_instructions(&self) -> bool {
+        matches!(self, CpuModel::IntelPentiumII)
     }
 
     /// Bits 12-15 and 1 of the flags as they are after a reset. The 8086 to
@@ -202,7 +218,7 @@ impl CpuModel {
 
     /// Returns true if this CPU model supports MMX instructions
     pub fn supports_mmx_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentiumMMX)
+        matches!(self, CpuModel::IntelPentiumMMX | CpuModel::IntelPentiumII)
     }
 
     /// Returns the name of the CPU model as a string
@@ -221,6 +237,7 @@ impl CpuModel {
             CpuModel::Intel80486DX4 => "Intel 80486 DX4",
             CpuModel::IntelPentium => "Intel Pentium",
             CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
+            CpuModel::IntelPentiumII => "Intel Pentium II",
         }
     }
 }
@@ -333,6 +350,7 @@ mod fast;
 mod fpu;
 mod mmx;
 mod op386;
+mod p6;
 mod paging;
 mod pmode;
 mod segmentation;
@@ -498,8 +516,8 @@ pub struct Cpu8086<M: Memory8086> {
     cr2: u32,
     cr3: u32,
 
-    /// CR4 (Pentium). Only TSD has an effect; the features of the other bits are
-    /// not reported by CPUID
+    /// CR4 (Pentium). TSD, PSE, PGE and PCE have an effect; the features of the
+    /// other bits are not reported by CPUID
     cr4: u32,
 
     /// Paging translation cache
@@ -4260,14 +4278,23 @@ impl<M: Memory8086> Cpu8086<M> {
                             2 => self.cr2 = value,
                             3 => {
                                 self.cr3 = value;
-                                self.flush_tlb();
+                                self.flush_local_tlb();
                             }
                             4 if self.model.supports_pentium_instructions() => {
-                                if value & !CR4_PENTIUM != 0 {
+                                let bits = if self.model.supports_p6_instructions() {
+                                    p6::CR4_P6
+                                } else {
+                                    CR4_PENTIUM
+                                };
+                                if value & !bits != 0 {
                                     self.raise_gp(0);
                                     return 10;
                                 }
+                                let changed = self.cr4 ^ value;
                                 self.cr4 = value;
+                                if changed & (paging::CR4_PSE | paging::CR4_PGE) != 0 {
+                                    self.flush_tlb();
+                                }
                             }
                             _ => self.raise_ud(),
                         }
@@ -4350,11 +4377,12 @@ impl<M: Memory8086> Cpu8086<M> {
                         // Input: EAX = function number
                         // Output: EAX, EBX, ECX, EDX contain CPU information (full 32-bit)
                         let function = self.ax;
+                        let p6 = self.model.supports_p6_instructions();
                         match function {
                             0 => {
                                 // Maximum supported function and vendor ID
-                                self.ax = 1; // Supports function 0 and 1
-                                             // "GenuineIntel" in EBX, EDX, ECX
+                                self.ax = 1 + p6 as u32;
+                                // "GenuineIntel" in EBX, EDX, ECX
                                 self.bx = 0x756E6547; // "Genu"
                                 self.dx = 0x49656E69; // "ineI"
                                 self.cx = 0x6C65746E; // "ntel"
@@ -4370,6 +4398,15 @@ impl<M: Memory8086> Cpu8086<M> {
                                              // FPU, TSC, MSR, CMPXCHG8B and MMX
                                 self.dx = 0x0000_0131 | (mmx as u32) << 23;
                                 self.cx = 0; // Extended features
+                                if p6 {
+                                    (self.ax, self.dx) = (p6::SIGNATURE, p6::FEATURES);
+                                }
+                            }
+                            2 if p6 => {
+                                // Caches and TLBs
+                                (self.ax, self.dx) = p6::CACHES;
+                                self.bx = 0;
+                                self.cx = 0;
                             }
                             _ => {
                                 // Unsupported function - return zeros
@@ -7886,6 +7923,7 @@ mod tests {
     mod tests_jumps;
     mod tests_misc;
     mod tests_models; // differences between the models, debug exceptions
+    mod tests_p6; // Pentium II
     mod tests_pr192_fixes;
     mod tests_protected; // 286/386 protected mode // Tests for PR #192 bug fixes
     mod tests_segment_override; // Segment override scoping, HLT wake-up (issue #169)
