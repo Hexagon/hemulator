@@ -34,6 +34,7 @@ Sega Mega Drive / Genesis (1988) — one of the defining 16-bit home consoles.
 - Four players with the cartridges that have two more sockets for pads (J-Cart), such as Micro Machines 2
 - Save RAM and serial EEPROM (NBA Jam, Micro Machines 2, Wonder Boy in Monster World), kept in `saves/<rom_hash>/saveram.srm`. Another file (`.srm`, `.sav`) can be mounted
 - Bank switching (SSF2 mapper) for ROMs above 4 MB
+- The SVP, the extra processor in the cartridge of Virtua Racing
 - NTSC and PAL; the ROM header decides, or **View → Machine**, which also has the kind of pads
 - Save states, debugger, tile and palette viewer
 
