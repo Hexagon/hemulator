@@ -12,7 +12,7 @@ impl Machine for NesSystem {
     }
 
     fn resolution(&self) -> (usize, usize) {
-        (256, 240)
+        self.resolution()
     }
 
     fn cpu_mhz(&self) -> f64 {

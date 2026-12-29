@@ -8,4 +8,5 @@ mount SaveRam game.sav
 option audio_filter Off
 option cheats
 option controllers Automatic
+option hide_edges off
 system nes

@@ -30,6 +30,10 @@ Most NES games run, with 156 mappers. 176 of 181 test ROMs that report as text p
 
 What the game does not get by itself is under **View → Machine → Controllers**. A game is known by the name of its file, or by its header if that is NES 2.0.
 
+## Picture Edges
+
+A TV hid the outermost part of the picture, and some games leave things there that were not meant to be seen, such as lines that blink at the bottom or wrong colors at the sides. Turn on **View → Machine → Hide picture edges** to leave out 8 pixels at the top and at each side, and 16 at the bottom. It is off from the start, and arcade games always show the whole picture. A few games write text that low, and then a part of it is hidden too.
+
 ## Cheat Codes
 
 Write codes under **View → Machine → Cheat codes**, with a comma between them, and press **Enter**. They work at once; delete the text to turn them off. A project keeps them, and otherwise the next game starts without codes.
