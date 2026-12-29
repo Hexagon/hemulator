@@ -48,7 +48,7 @@ An existing hard disk image is never replaced: the new one gets a number in its 
 | Floppy A:, Floppy B: | `.img`, `.ima`: 160 KB to 2.88 MB, with or without DOS on them |
 | Hard Drive C: | `.img`, `.vhd` |
 | Hard Drive D: | `.img`, `.vhd`, or a [folder on your computer](#use-a-folder-as-drive-d) |
-| CD-ROM | `.iso`, `.bin`, `.img`, or `.cue` for discs with audio tracks |
+| CD-ROM | `.iso`, `.bin`, `.img`, or `.cue` or `.chd` for discs with audio tracks |
 | BIOS | `.bin`, `.rom`. Optional, one is built in. See [Use Another BIOS](#use-another-bios) |
 
 Mount files under **View → Mount Points**, or from the [command line](../getting-started.md#pc-xt-slot-based-loading):

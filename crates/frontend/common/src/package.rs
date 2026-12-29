@@ -51,13 +51,15 @@ const FORMAT: u32 = 1;
 /// [`Manifest::requires`]. A name is added for something that an older version
 /// would misread or lose, and it is never removed. Only packages that use it
 /// name it, so that older versions can open all the others.
-const FEATURES: [&str; 3] = [MACHINE_TYPE, PC_ENGINE_DISC, PC_MONOCHROME];
+const FEATURES: [&str; 4] = [MACHINE_TYPE, PC_ENGINE_DISC, PC_MONOCHROME, CHD];
 /// The machine is of a type that older versions would replace by another one.
 const MACHINE_TYPE: &str = "machine-type";
 /// A PC Engine with a disc or a system card. Older versions have no place for them.
 const PC_ENGINE_DISC: &str = "pc-engine-disc";
 /// A PC with an MDA or a Hercules. Older versions would put in a CGA.
 const PC_MONOCHROME: &str = "pc-monochrome-video";
+/// A disc in a CHD file. Older versions would take the file for an ISO.
+const CHD: &str = "chd";
 const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
@@ -182,6 +184,7 @@ pub struct Package {
     project: HemuProject,
     left_out: Vec<String>,
     files: Vec<(String, Source)>,
+    has_chd: bool,
 }
 
 enum Source {
@@ -214,6 +217,7 @@ pub fn prepare(
     let mut files = Vec::new();
     let mut left_out = Vec::new();
     let mut packed: HashMap<PathBuf, String> = HashMap::new();
+    let mut has_chd = false;
     project.mounts.clear();
     for item in items {
         let file_name = item.path.file_name().unwrap_or_default().to_string_lossy();
@@ -227,6 +231,7 @@ pub fn prepare(
             continue;
         }
         let path = absolute(&item.path);
+        has_chd |= item.kind == MountKind::Disc && archive::is_chd(&path);
         let name = match packed.get(&path) {
             Some(name) => name.clone(),
             None => {
@@ -248,6 +253,7 @@ pub fn prepare(
         project,
         left_out,
         files,
+        has_chd,
     })
 }
 
@@ -343,7 +349,7 @@ fn rename_track(sheet: &[u8], from: &str, to: &str) -> Vec<u8> {
 }
 
 /// What older versions would get wrong, see [`FEATURES`]
-fn requirements(project: &HemuProject) -> Vec<String> {
+fn requirements(project: &HemuProject, has_chd: bool) -> Vec<String> {
     let system = SystemType::from_name(&project.system);
     let sys = system.map(|system| create_system(system, &Settings::default()));
     let model = sys.map(|sys| machine::model_of_project(project, &sys));
@@ -361,6 +367,7 @@ fn requirements(project: &HemuProject) -> Vec<String> {
         (matches!(model, Some(Ok(Some(_)))), MACHINE_TYPE),
         (has_disc, PC_ENGINE_DISC),
         (is_monochrome, PC_MONOCHROME),
+        (has_chd, CHD),
     ];
     let needed = needs.into_iter().filter(|(is_needed, _)| *is_needed);
     needed.map(|(_, name)| name.to_string()).collect()
@@ -374,7 +381,7 @@ impl Package {
             let mut zip = ZipWriter::new(BufWriter::new(file));
             let manifest = Manifest {
                 format: FORMAT,
-                requires: requirements(&self.project),
+                requires: requirements(&self.project, self.has_chd),
                 made_by: made_by.to_string(),
                 project: self.project_name.clone(),
                 left_out: self.left_out,
@@ -1085,6 +1092,35 @@ mod tests {
             let options = opened.sys.machine_options();
             let memory = options.iter().find(|option| option.id == "cd_memory");
             assert_eq!(memory.unwrap().value, "SuperCdRom");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_versions_are_told_of_a_chd() {
+        let dir = test_dir("package-chd");
+        let chd = include_bytes!("../../../../test_roms/chd/saturn.chd");
+        let iso = include_bytes!("../../../../test_roms/saturn/test.iso");
+        write_zip(&dir.join("a.zip"), &[("a.chd", chd), ("a.iso", iso)]);
+        // The name does not tell.
+        fs::write(dir.join("a.bin"), chd).unwrap();
+        for (file, requires) in [
+            ("a.zip/a.chd", vec![CHD]),
+            ("a.bin", vec![CHD]),
+            ("a.zip/a.iso", vec![]),
+        ] {
+            let sys = create_system(SystemType::Saturn, &Settings::default());
+            let mut state = RuntimeState::new();
+            mount(&mut state, "disc", &dir.join(file));
+            let package = export(&sys, &state, &contents(&sys, &state), &dir, "a").unwrap();
+            let mut zip = ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let manifest: Manifest =
+                serde_json::from_reader(zip.by_name(MANIFEST).unwrap()).unwrap();
+            assert_eq!(manifest.requires, requires, "{file}");
+            let project = unpack(&package, &dir).unwrap();
+            let opened = project::open(&project, &Settings::default()).unwrap();
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            assert!(opened.sys.is_mounted("disc"));
         }
         fs::remove_dir_all(dir).unwrap();
     }

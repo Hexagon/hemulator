@@ -710,12 +710,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.chd/.bin/.iso), Saturn (.cue/.chd/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.chd/.bin/.iso), Saturn (.cue/.chd/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -812,7 +812,7 @@ pub fn is_ps1_bios_file(data: &[u8]) -> bool {
 /// Returns the appropriate mount-point ID and message:
 /// - `"FloppyA"` for standard floppy image sizes (`.img`/`.ima`)
 /// - `"HardDrive"` for images ≥ 1 MB that are not floppy-sized (`.img`/`.ima`/`.vhd`)
-/// - `"CDROM"` for CD-ROM images (`.iso`/`.cue`)
+/// - `"CDROM"` for CD-ROM images (`.iso`/`.cue`/`.chd`)
 /// - `("", "<descriptive message>")` when no automatic mount is appropriate
 ///   (unrecognised size, or a non-disk-image file like `.com`/`.exe`)
 ///
@@ -835,7 +835,7 @@ pub fn pc_disk_mount_target(extension: &str, size: usize) -> (&'static str, &'st
                 ("", "PC disk image size not recognised")
             }
         }
-        "iso" | "cue" => ("CDROM", "PC CD-ROM loaded"),
+        "iso" | "cue" | "chd" => ("CDROM", "PC CD-ROM loaded"),
         _ => ("", "PC system started – use mount points to add disks"),
     }
 }

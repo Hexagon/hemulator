@@ -181,8 +181,8 @@ impl Ps1System {
         self.bus_mut().cdrom.insert_disc(disc);
     }
 
-    /// Open a disc image from a path (.cue with its BIN files, .bin, .img
-    /// or .iso) and put it in the drive.
+    /// Open a disc image from a path (.cue with its BIN files, .chd, .bin,
+    /// .img or .iso) and put it in the drive.
     pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), Ps1Error> {
         let disc = emu_core::optical::Disc::open(path).map_err(|e| Ps1Error::Io(e.to_string()))?;
         self.insert_disc(disc);
@@ -590,6 +590,7 @@ impl System for Ps1System {
                 name: "Disc Image".to_string(),
                 extensions: vec![
                     "cue".to_string(),
+                    "chd".to_string(),
                     "bin".to_string(),
                     "img".to_string(),
                     "iso".to_string(),

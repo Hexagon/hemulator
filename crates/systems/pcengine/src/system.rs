@@ -457,7 +457,7 @@ impl System for PcEngineSystem {
             MountPointInfo {
                 id: DISC.to_string(),
                 name: "CD-ROM".to_string(),
-                extensions: extensions(&["cue", "iso", "bin", "img"]),
+                extensions: extensions(&["cue", "chd", "iso", "bin", "img"]),
                 required: has_disc && !has_cartridge,
                 kind: MountKind::Disc,
             },

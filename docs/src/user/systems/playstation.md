@@ -17,7 +17,7 @@ The SCPH-1001 BIOS boots discs. Some games stop after their first screens.
 | What | Files |
 |------|-------|
 | BIOS (required for discs) | 512 KB, `.bin` or `.rom` |
-| Disc | `.cue` with one or more `.bin` files, `.bin` or `.img` with 2352-byte sectors, `.iso` with 2048-byte sectors |
+| Disc | `.cue` with one or more `.bin` files, `.chd`, `.bin` or `.img` with 2352-byte sectors, `.iso` with 2048-byte sectors |
 | Program (PS-X EXE) | `.exe`, `.psexe` |
 | Memory card | 128 KB images: `.mcr`, `.mcd`, `.mc` |
 

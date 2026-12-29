@@ -384,6 +384,10 @@ mod tests {
         let mut nes = b"NES\x1A\x01\x01".to_vec();
         nes.resize(16 + 0x6000, 0);
         write("b/Game.nes", &nes);
+        let chd = include_bytes!("../../../../test_roms/chd/pcengine.chd");
+        write("chd/Disc.chd", chd);
+        let hard_disk = include_bytes!("../../../../test_roms/chd/hard_disk.chd");
+        write("chd/Disk.chd", hard_disk);
         write("a.gg", &[0; 0x8000]);
         write("README.md", b"# Not a game");
         write("notes.txt", b"text");
@@ -401,6 +405,7 @@ mod tests {
             ("a", SystemType::GameGear),
             ("My game", SystemType::SNES),
             ("Game", SystemType::NES),
+            ("Disc", SystemType::PcEngine),
             ("x", SystemType::PS1),
         ];
         let expected = expected.map(|(name, system)| (name.to_string(), Some(system)));

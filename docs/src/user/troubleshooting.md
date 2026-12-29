@@ -31,13 +31,13 @@ The error `No available video device` means that Hemulator found no desktop to o
   - SMS: SMS format (.sms files)
   - Game Gear: .gg files
   - Mega Drive: .md, .gen or .smd files
-  - PC Engine: HuCard images (.pce, .sgx), and discs (.cue, .iso) with a [system card](systems/pc-engine.md#bios)
+  - PC Engine: HuCard images (.pce, .sgx), and discs (.cue, .chd, .iso) with a [system card](systems/pc-engine.md#bios)
   - C64: disks (.d64, .g64), tapes (.t64, .tap), programs (.prg, .p00) and cartridges (.crt) - needs the KERNAL, BASIC and character ROMs
   - ColecoVision: Cartridge format (.col files)
   - GBA: .gba files
   - Nintendo DS: .nds files - no BIOS or firmware needed
-  - PS1: .cue with its .bin files, or .iso - needs a PlayStation BIOS
-  - Saturn: .cue with its .bin files, or .iso - no BIOS needed
+  - PS1: .cue with its .bin files, .chd or .iso - needs a PlayStation BIOS
+  - Saturn: .cue with its .bin files, .chd or .iso - no BIOS needed
   - SG-1000: Cartridge format (.sg, .sc files)
   - MSX: Cartridge format (.rom, .mx1, .mx2 files) tape (.cas) or disk (.dsk)
   - Game & Watch: MAME ROM set (.zip) with program and artwork, or .gw - .mgw scripts from gw-libretro do not work

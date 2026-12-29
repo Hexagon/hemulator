@@ -12,6 +12,8 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = "0.4"
 base64 = "0.23"
 flate2 = "1"
+# Compressed disc images (optical/chd.rs). Their subcode is not used
+chd = { version = "0.4", default-features = false, features = ["std", "want_raw_data_sector", "fast_lzma"] }
 
 # The recompilers: VR4300 (cpu_vr4300/jit.rs), enabled by the N64 crate, and
 # x86 (cpu_8086/fast/jit.rs), enabled by the PC crate. Other hosts, or builds

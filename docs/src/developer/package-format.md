@@ -59,7 +59,9 @@ Names in `requires`:
 
 | Name | Meaning |
 | --- | --- |
+| `chd` | A disc is a CHD file. A reader that does not know them would take it for an ISO |
 | `machine-type` | The machine is of a type that decides its hardware, such as `machine_type` of the PC. A reader that does not know the setting would build another machine |
+| `pc-engine-disc` | A PC Engine with a disc or a system card. A reader that does not know them has no place for the files |
 | `pc-monochrome-video` | A PC whose `video_mode` is `MDA` or `Hercules`. A reader that does not know them would put in a CGA |
 
 ## Rules for Names
