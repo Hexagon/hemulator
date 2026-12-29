@@ -256,7 +256,7 @@ mod tests {
         let mut ntsc = machine(&rom, 5);
         let ntsc_state = ntsc.save_state();
         for (nes, state, cycles) in [
-            (&mut pal, ntsc_state, 312 * 341 / 3),
+            (&mut pal, ntsc_state, 312 * 341 * 5 / 16),
             (&mut ntsc, pal_state, 262 * 341 / 3),
         ] {
             nes.load_state(&state).unwrap();
