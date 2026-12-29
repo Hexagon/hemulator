@@ -1,7 +1,7 @@
 ---
 title: "NVIDIA GeForce 3"
 seo_title: "NVIDIA GeForce 3 (NV20) Emulation: Status and Registers"
-description: "How Hemulator emulates the NVIDIA GeForce 3 (NV20): display, command FIFO, 2D engine, what is checked, what is missing and how to use it from Rust."
+description: "How Hemulator emulates the NVIDIA GeForce 3 (NV20): display, command FIFO, 2D and 3D engine, what is checked, what is missing and how to use it from Rust."
 parent: "CPU & Hardware References"
 ---
 
@@ -25,12 +25,21 @@ The card is `Vga::with_model(Model::Nv20)` in [`crates/core/src/vga/nv20/`](http
 | 2D objects: rectangles, lines, triangles, text as bitmaps, blits, pictures with scaling, patterns, raster operations, blending, color key, clipping, swizzled surfaces | ✅ |
 | Copies between memories, notifiers | ✅ |
 | Fonts in memory for text (methods FF0h-1FFCh of the GDI object) | ❌ |
-| 3D objects (classes 96h and 97h) | ❌ Their commands are accepted, and nothing is drawn |
+| 3D: vertices one by one, from arrays, by number and in the push buffer, all primitives | ✅ |
+| 3D: transformation, eight lights, fog, generated texture coordinates, clipping | ✅ Without weighted vertices and point parameters |
+| 3D: vertex programs with 136 instructions and 192 constants | ✅ |
+| 3D: texture formats, cube maps, volumes, mipmaps, S3TC, shadow maps | ✅ Without borders in memory and anisotropic filters |
+| 3D: texture shaders | 🚧 Textures, coordinates as colors, culling, offsets, dot products for 2D textures and depth, lookups by alpha and red or green and blue. Offsets with a scale and dot products for cube maps, volumes and reflections are missing |
+| 3D: register combiners with eight stages and the final one | ✅ |
+| 3D: depth, stencil, alpha test, blending, logic operations, dither, clears | ✅ |
+| Smooth edges, several samples for a pixel | ❌ |
 | Video overlay, TV output, second head | ❌ |
 | AGP | ❌ It is a PCI card, and says so to drivers |
 | Time to draw | ❌ Drawing takes no time |
 
-**Checked with**: unit tests that set the card up as a driver does, and `nouveau` of Linux 3.2 on the emulated Pentium II. That driver finds the card, its memory, ROM and monitor, sets modes, and uses the FIFO, the interrupt and the 2D objects for its text console. With 8, 16 and 32 bits for each pixel, the picture is the same in every pixel as when the driver draws with the processor. No driver by NVIDIA has been tried, nor Windows, and nothing has been compared with a real card.
+**Checked with**: unit tests that set the card up as a driver does, and `nouveau` of Linux 3.2 on the emulated Pentium II. That driver finds the card, its memory, ROM and monitor, sets modes, and uses the FIFO, the interrupt and the 2D objects for its text console. With 8, 16 and 32 bits for each pixel, the picture is the same in every pixel as when the driver draws with the processor.
+
+The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game or driver by NVIDIA has been tried, nor Windows, and nothing has been compared with a real card.
 
 ## Address Ranges
 
@@ -64,6 +73,23 @@ A method for an object that belongs to the driver stops the channel and raises a
 
 The hardware turns the fetching on when it changes to a channel. This is found nowhere in the documentation, but drivers rely on it.
 
+## 3D
+
+The object of class 97h ("Kelvin") takes vertices between two writes of method 17FCh, which gives the primitive. Each vertex has 16 attributes with four numbers. They go through the fixed transformation and lighting, or through a vertex program. The triangles are cut off behind the viewer and drawn row by row:
+
+1. Up to four texture units read textures, or work with what an earlier one has read
+2. Up to eight combiners compute A×B and C×D, or dot products, and their sum, from registers with colors and constants
+3. The final combiner mixes the color with the fog
+4. Alpha, stencil and depth decide whether the pixel is drawn, and it is blended with the old one
+
+The picture is divided into bands that several threads draw. It is the same for any number of threads.
+
+These are not in the documentation, and are taken from how drivers use the chip or from other generations:
+
+- When both units of a vertex program work in one instruction, the scalar one writes temporary register R1
+- Highlights and spotlights are not powers. The driver sends three numbers for a quotient that comes close
+- A pixel belongs to a triangle if its center is inside, in steps of 1/16 pixel
+
 ## Using the Card from Rust
 
 ```rust
@@ -95,5 +121,7 @@ fn main() {
 
 - [envytools](https://github.com/envytools/envytools) (MIT license): documentation and register database of the nouveau project
 - [nouveau](https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/nouveau), the driver in Linux (MIT license): the order in which a driver sets things up, contexts, and the tables in the ROM
+- [Mesa](https://www.mesa3d.org/) 8.0.4, the OpenGL driver nouveau for the older cards (MIT license): how a driver uses the 3D object
+- OpenGL extensions NV_vertex_program, NV_vertex_program1_1, NV_register_combiners, NV_register_combiners2, NV_texture_shader and NV_fog_distance, in the [registry of Khronos](https://github.com/KhronosGroup/OpenGL-Registry)
 - VESA, *BIOS Extension Core Functions 2.0* and *Display Data Channel*
 - [README of the PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)

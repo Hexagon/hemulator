@@ -1,6 +1,7 @@
 //! PGRAPH: the drawing engine. It has a context for each channel and an object for
 //! each of its eight subchannels, and gives the methods to the part for their class.
 
+use super::kelvin::Kelvin;
 use super::memory::{instance_read, instance_write, DmaObject, Memory};
 use super::two_d::{Kind, TwoD};
 use serde::{Deserialize, Serialize};
@@ -94,6 +95,9 @@ pub(super) struct Context {
     /// A notifier is written after the next method; 1 also raises an interrupt.
     notify: Option<u32>,
     pub(super) two_d: TwoD,
+    /// The 3D objects, if the channel has used them
+    #[serde(default)]
+    pub(super) kelvin: Option<Box<Kelvin>>,
 }
 
 impl Default for Context {
@@ -103,6 +107,7 @@ impl Default for Context {
             parameters: vec![0; 8 * PARAMETERS],
             notify: None,
             two_d: TwoD::default(),
+            kelvin: None,
         }
     }
 }
@@ -113,7 +118,7 @@ pub(super) struct Graph {
     registers: Vec<u32>,
     inner: BTreeMap<u32, u32>,
     channel: Option<u32>,
-    context: Context,
+    pub(super) context: Context,
     /// Those of the other channels
     saved: BTreeMap<u32, Context>,
     /// What the timer of the card shows
@@ -305,7 +310,10 @@ impl Graph {
                 Some(kind) => context
                     .two_d
                     .method(kind, method, v, parameters, object, memory),
-                // TODO: the 3D objects, classes 96h and 97h
+                None if matches!(object.class(), 0x96 | 0x97) => {
+                    let kelvin = context.kelvin.get_or_insert_default();
+                    kelvin.method(method, v, &mut context.two_d.flip, memory)
+                }
                 None => Ok(Outcome::Done),
             },
         };

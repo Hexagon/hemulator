@@ -108,6 +108,23 @@ impl Memory<'_> {
         true
     }
 
+    /// Where a range of an object is in the memory of the card, if it is in one piece
+    /// there
+    pub(super) fn card_range(
+        &self,
+        object: &DmaObject,
+        offset: u32,
+        length: usize,
+    ) -> Option<std::ops::Range<usize>> {
+        let last = offset as u64 + (length as u64).checked_sub(1)?;
+        if object.is_empty() || object.is_system || !object.is_linear {
+            return None;
+        }
+        let start = object.start.wrapping_add(offset) as usize & (self.card.len() - 1);
+        let range = start..start + length;
+        (last <= object.limit as u64 && range.end <= self.card.len()).then_some(range)
+    }
+
     /// Read a range of an object; false if it is not in the object
     pub(super) fn read(&mut self, object: &DmaObject, offset: u32, data: &mut [u8]) -> bool {
         let is_system = object.is_system;

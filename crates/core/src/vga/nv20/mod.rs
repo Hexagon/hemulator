@@ -31,8 +31,8 @@
 //! - The registers of the VGA extensions are open even when register 1Fh says
 //!   that they are locked.
 //!
-//! TODO: the 3D objects (classes 96h and 97h), video overlay (PVIDEO), the fonts of
-//! the GDI object (methods FF0h to 1FFCh), and more than one head.
+//! TODO: video overlay (PVIDEO), the fonts of the GDI object (methods FF0h to 1FFCh),
+//! and more than one head. `kelvin` says what the 3D objects lack.
 //!
 //! # References
 //! - envytools (MIT license): documentation and register database of the nouveau
@@ -45,6 +45,7 @@
 
 mod fifo;
 mod graph;
+mod kelvin;
 mod memory;
 mod mmio;
 #[cfg(test)]

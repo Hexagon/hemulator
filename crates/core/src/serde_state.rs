@@ -247,9 +247,9 @@ macro_rules! blob_elem {
         }
     )*};
 }
-blob_elem!(i8, u16, i16, u32, i32, u64, i64);
+blob_elem!(i8, u16, i16, u32, i32, u64, i64, f32);
 
-/// `Vec<T>` of integers as `"z:"` + base64 of the deflate-compressed
+/// `Vec<T>` of numbers as `"z:"` + base64 of the deflate-compressed
 /// little-endian bytes. Plain base64 (no prefix) is accepted when loading.
 pub mod blob {
     use super::*;

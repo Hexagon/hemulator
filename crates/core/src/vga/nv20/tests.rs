@@ -13,7 +13,7 @@ const CARD: u32 = 0x2010;
 const SYSTEM: u32 = 0x2020;
 const FIRST: u32 = 0x2100;
 
-struct Ram(Vec<u8>);
+pub(super) struct Ram(pub(super) Vec<u8>);
 
 impl SystemMemory for Ram {
     fn read(&mut self, address: u32, data: &mut [u8]) {
@@ -25,16 +25,16 @@ impl SystemMemory for Ram {
     }
 }
 
-struct Card {
-    vga: Vga,
-    ram: Ram,
+pub(super) struct Card {
+    pub(super) vga: Vga,
+    pub(super) ram: Ram,
     /// Where the next command goes, for each channel
     put: [u32; 2],
     next: u32,
 }
 
 impl Card {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut card = Self {
             vga: Vga::with_model(Model::Nv20),
             ram: Ram(vec![0; 0x10_0000]),
@@ -69,11 +69,11 @@ impl Card {
         card
     }
 
-    fn read(&self, register: u32) -> u32 {
+    pub(super) fn read(&self, register: u32) -> u32 {
         u32::from_le_bytes([0, 1, 2, 3].map(|i| self.vga.nv_register_read(register + i)))
     }
 
-    fn write(&mut self, register: u32, v: u32) {
+    pub(super) fn write(&mut self, register: u32, v: u32) {
         for (address, byte) in (register..).zip(v.to_le_bytes()) {
             self.vga.nv_register_write(address, byte);
         }
@@ -82,11 +82,11 @@ impl Card {
         }
     }
 
-    fn instance(&mut self, offset: u32, v: u32) {
+    pub(super) fn instance(&mut self, offset: u32, v: u32) {
         self.write(0x70_0000 + offset, v);
     }
 
-    fn dma_object(&mut self, at: u32, target: u32, address: u32, limit: u32) {
+    pub(super) fn dma_object(&mut self, at: u32, target: u32, address: u32, limit: u32) {
         let at = at << 4;
         self.instance(at, 0x3002 | target << 16 | (address & 0xFFF) << 20);
         self.instance(at + 4, limit);
@@ -95,7 +95,7 @@ impl Card {
     }
 
     /// Put an object into the hash table
-    fn name(&mut self, channel: u32, handle: u32, instance: u32, engine: u32) {
+    pub(super) fn name(&mut self, channel: u32, handle: u32, instance: u32, engine: u32) {
         let mut hash = handle & 0xFFF ^ handle >> 12 & 0xFFF ^ handle >> 24 ^ channel << 8;
         while self.read(0x70_0004 + RAMHT + hash * 8) != 0 {
             hash = (hash + 1) & 0xFFF;
@@ -106,7 +106,7 @@ impl Card {
     }
 
     /// Make an object with its class as its handle, and bind it
-    fn object(&mut self, channel: u32, subchannel: u32, class: u32) {
+    pub(super) fn object(&mut self, channel: u32, subchannel: u32, class: u32) {
         let at = self.next;
         self.next += 1;
         for i in 0..4 {
@@ -117,7 +117,7 @@ impl Card {
     }
 
     /// Give methods to a channel without telling the card
-    fn queue(&mut self, channel: u32, subchannel: u32, method: u32, values: &[u32]) {
+    pub(super) fn queue(&mut self, channel: u32, subchannel: u32, method: u32, values: &[u32]) {
         let header = (values.len() as u32) << 18 | subchannel << 13 | method;
         for v in std::iter::once(&header).chain(values) {
             let put = &mut self.put[channel as usize];
@@ -126,34 +126,34 @@ impl Card {
         }
     }
 
-    fn kick(&mut self, channel: u32) {
+    pub(super) fn kick(&mut self, channel: u32) {
         let put = self.put[channel as usize];
         self.write(0x80_0040 + (channel << 16), put);
     }
 
-    fn push(&mut self, channel: u32, subchannel: u32, method: u32, values: &[u32]) {
+    pub(super) fn push(&mut self, channel: u32, subchannel: u32, method: u32, values: &[u32]) {
         self.queue(channel, subchannel, method, values);
         self.kick(channel);
     }
 
     /// A surface with 64 pixels in a line, from the start of the memory
-    fn surface(&mut self, format: u32, pitch: u32) {
+    pub(super) fn surface(&mut self, format: u32, pitch: u32) {
         self.object(0, 0, 0x62);
         self.push(0, 0, 0x184, &[0xBEEF_0001, 0xBEEF_0001]);
         self.push(0, 0, 0x300, &[format, pitch << 16 | pitch, 0, 0]);
     }
 
-    fn pixel(&self, x: u32, y: u32) -> u32 {
+    pub(super) fn pixel(&self, x: u32, y: u32) -> u32 {
         let at = y * 256 + x * 4;
         u32::from_le_bytes([0, 1, 2, 3].map(|i| self.vga.nv_memory_read(at + i)))
     }
 
-    fn pixels(&self, y: u32, xs: std::ops::Range<u32>) -> Vec<u32> {
+    pub(super) fn pixels(&self, y: u32, xs: std::ops::Range<u32>) -> Vec<u32> {
         xs.map(|x| self.pixel(x, y)).collect()
     }
 
     /// No error of any part of the card
-    fn assert_fine(&self) {
+    pub(super) fn assert_fine(&self) {
         assert_eq!((self.read(0x2100), self.read(0x40_0100)), (0, 0));
         assert_eq!(self.read(0x2500) & self.read(0x3250) & 1, 1);
     }
@@ -364,6 +364,23 @@ fn a_pattern_and_a_color_key() {
     card.push(0, 5, 0x2FC, &[3, 0, 20 << 16, 1 << 16 | 3]);
     // Black is left out.
     assert_eq!(card.pixels(20, 0..3), [white, 0, 0]);
+    card.assert_fine();
+}
+
+#[test]
+fn a_pattern_without_a_format_has_32_bits() {
+    // As the driver for OpenGL in Mesa sets it
+    let mut card = Card::new();
+    card.object(0, 1, 0x44);
+    card.push(0, 1, 0x304, &[2, 0, 1]);
+    card.push(0, 1, 0x310, &[0, 0xFF12_3456, !0, !0]);
+    card.surface(0xA, 256);
+    card.object(0, 2, 0x43);
+    card.push(0, 2, 0x300, &[0xF0]);
+    card.object(0, 3, 0x4A);
+    card.push(0, 3, 0x2FC, &[1, 3]);
+    card.push(0, 3, 0x3FC, &[0, 0, 2 << 16 | 1]);
+    assert_eq!(card.pixels(0, 0..3), [0xFF12_3456, 0xFF12_3456, 0]);
     card.assert_fine();
 }
 

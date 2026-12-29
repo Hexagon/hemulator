@@ -761,7 +761,8 @@ impl TwoD {
             0x308 => pattern.shape = v,
             0x30C => pattern.is_color = v == 2,
             0x310 | 0x314 => {
-                let format = kind.color_format(p[0x300 / 4]).ok_or(Refused::Value)?;
+                // Mesa sets the colors without a format.
+                let format = kind.color_format(p[0x300 / 4]).unwrap_or(Format::A8R8G8B8);
                 pattern.bitmap_colors[(method >> 2 & 1) as usize] = (v, format);
             }
             0x318 | 0x31C => {

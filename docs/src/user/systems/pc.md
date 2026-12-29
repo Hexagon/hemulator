@@ -167,7 +167,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
-- **GeForce 3**: the NVIDIA card from 2001 with 64 MB, for the Pentium models. It does everything the VGA does, shows up to 1600x1200 in true color, and draws in 2D. **It has no 3D yet**, so use an SVGA adapter and a 3dfx card for games. Linux finds it with the driver `nouveau`. NVIDIA's own drivers and Windows have not been tried with it
+- **GeForce 3**: the NVIDIA card from 2001 with 64 MB, for the Pentium models. It does everything the VGA does, shows up to 1600x1200 in true color, and draws in 2D and 3D, with vertex and pixel shaders. The 3D has been tried with OpenGL programs in Linux (the driver `nouveau`), but not with games. NVIDIA's own drivers and Windows have not been tried, so an SVGA adapter and a 3dfx card are the safer choice for games. The processor of your computer draws the 3D, on several cores, so large pictures with many layers are slow
 
 With the MDA and the Hercules, **Monitor color** in **View → Machine** makes the picture green, amber or white. It changes at once.
 
@@ -373,7 +373,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
-- **GeForce 3**: no 3D, video overlay, second monitor or AGP
+- **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
 - **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
