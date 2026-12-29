@@ -2,6 +2,24 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.51-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-2) - 2026-12-29
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.51-2 -->
+
+### What's Changed
+#### New features
+* Game Boy: cartridges of Rocket Games and Sachen by @Oliodh in https://github.com/Hexagon/hemulator/pull/1329
+* Mega Drive: Virtua Racing, with the SVP in its cartridge by @Oliodh in https://github.com/Hexagon/hemulator/pull/1331
+* GUI: the library is the start view, and each icon has a panel of its own by @Oliodh in https://github.com/Hexagon/hemulator/pull/1335
+#### Bug fixes
+* Disc games in CHD files can be opened (Saturn, PlayStation, PC Engine, PC) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1336
+* More games are recognized: Atari 7800, ColecoVision and Cross Blaim by @Oliodh in https://github.com/Hexagon/hemulator/pull/1328
+* N64: the races of Excitebike 64 start by @Oliodh in https://github.com/Hexagon/hemulator/pull/1332
+* SNES: EarthBound, Battle Cars, Speed Racer and James Bond Jr get their graphics by @Oliodh in https://github.com/Hexagon/hemulator/pull/1333
+* SNES: VRAM writes in horizontal blanking are ignored by @Oliodh in https://github.com/Hexagon/hemulator/pull/1334
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.51-1...v0.0.51-2
+
 ## [v0.0.51-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-1) - 2026-12-29
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.51-1 -->
