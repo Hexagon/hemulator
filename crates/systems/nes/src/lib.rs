@@ -47,7 +47,7 @@
 //!
 //! - **NTSC**: ~29,780 CPU cycles per frame (~60.1 Hz)
 //! - **PAL**: ~33,247 CPU cycles per frame (~50.0 Hz)
-//! - **PPU Clock**: 3x CPU clock (3 PPU dots per CPU cycle)
+//! - **PPU Clock**: 3x CPU clock (3 PPU dots per CPU cycle), 3.2x on PAL
 //! - **VBlank**: Automatically set at scanline 241, dot 1
 //! - **NMI**: Triggered precisely when VBlank flag set (if NMI enabled)
 //! - **Scanline IRQs**: Synthesized for mappers like MMC3
@@ -763,8 +763,8 @@ impl NesSystem {
         //
         // PPU register accesses already ran the PPU up to the exact cycle of the
         // access (see NesBus::on_access). Finish the remaining dots of this
-        // instruction here (3 PPU dots per CPU cycle).
-        b.run_ppu_to(used * 3);
+        // instruction here (3 PPU dots per CPU cycle, 3.2 on PAL).
+        b.finish_ppu(used);
 
         // The 6502 samples the NMI line at the end of the penultimate cycle of
         // an instruction. An NMI raised during the final cycle is only taken
@@ -844,7 +844,7 @@ impl NesSystem {
                 }
                 if let Some(b) = self.cpu.bus_mut() {
                     let int_cycles = int_cycles + b.stopped_cycles();
-                    b.run_ppu_to(int_cycles * 3);
+                    b.finish_ppu(int_cycles);
                     b.flush_deferred();
                     b.run_apu_to(int_cycles);
                     counts.cycles = counts.cycles.wrapping_add(int_cycles);
@@ -2178,6 +2178,25 @@ mod tests {
         assert_eq!(sys.timing(), TimingMode::Ntsc);
         sys.set_timing(TimingMode::Pal);
         assert_eq!(sys.timing(), TimingMode::Pal);
+    }
+
+    /// 3 dots for each cycle on NTSC and 3.2 on PAL, where what is left of a dot goes on
+    /// to the next instruction
+    #[test]
+    fn picture_chip_keeps_the_ratio_of_its_clock() {
+        for (timing, expected) in [
+            (TimingMode::Ntsc, [3, 6, 9, 12, 15, 30]),
+            (TimingMode::Pal, [3, 6, 9, 12, 16, 32]),
+        ] {
+            let bus = NesBus::new(Ppu::new(vec![], Mirroring::Vertical, timing));
+            let start = bus.ppu.get_dot();
+            let dots = [1, 1, 1, 1, 1, 5].map(|cycles| {
+                bus.begin_instruction();
+                bus.finish_ppu(cycles);
+                bus.ppu.get_dot() - start
+            });
+            assert_eq!(dots, expected, "{timing:?}");
+        }
     }
 
     #[test]

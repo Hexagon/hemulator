@@ -150,7 +150,7 @@ The 2C02 PPU implements:
     - Post-render scanline (240)
     - 20 VBlank scanlines (241-260)
     - Pre-render scanline (261)
-  - **PAL**: 312 scanlines per frame (50.0 Hz refresh rate)
+  - **PAL**: 312 scanlines per frame (50.0 Hz refresh rate), with 3.2 PPU dots per CPU cycle instead of 3
     - 240 visible scanlines (0-239)
     - Post-render scanline (240)
     - 70 VBlank scanlines (241-310) - 3.3x longer than NTSC
