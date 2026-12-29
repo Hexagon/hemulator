@@ -69,6 +69,7 @@ mod saturn;
 mod sg1000;
 mod sms;
 mod snes;
+mod starling;
 
 /// [`System`] with one type of error, so that all systems can be used alike. See
 /// there for the methods.
@@ -373,6 +374,7 @@ systems! {
     MegaDrive(emu_megadrive::MegaDriveSystem),
     PcEngine(emu_pcengine::PcEngineSystem),
     C64(emu_c64::C64System),
+    Starling(emu_starling::StarlingSystem),
 }
 
 /// Create a system without media.
@@ -430,6 +432,7 @@ pub fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem 
             EmulatorSystem::PcEngine(Box::new(emu_pcengine::PcEngineSystem::new()))
         }
         SystemType::C64 => EmulatorSystem::C64(Box::new(emu_c64::C64System::new())),
+        SystemType::Starling => EmulatorSystem::Starling(Box::default()),
     };
     crate::machine::restore(&mut sys, settings);
     sys
@@ -490,7 +493,9 @@ mod tests {
         for system in SystemType::ALL {
             let mut sys = create_system(system, &Settings::default());
             assert_eq!(sys.system_type(), system);
-            assert!(sys.debugger().is_some(), "{}", system.name());
+            // The Starling-16 has no processor to look into
+            let has_processor = system != SystemType::Starling;
+            assert_eq!(sys.debugger().is_some(), has_processor, "{}", system.name());
             assert!(sys.controller_ports() > 0);
             for port in 0..sys.controller_ports() {
                 sys.set_pad(port, &PadState::default(), true);

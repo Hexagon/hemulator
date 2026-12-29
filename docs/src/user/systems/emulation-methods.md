@@ -3,7 +3,7 @@ title: "Emulation Methods"
 seo_title: "How Hemulator Emulates Each System: LLE, HLE, JIT"
 description: "Which parts of each system Hemulator emulates at low level (LLE), high level (HLE) or not yet, and where it uses a JIT recompiler."
 parent: "Supported Systems"
-nav_order: 20
+nav_order: 21
 ---
 
 # Emulation Methods
@@ -17,6 +17,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, sound, IPC, timers, DMA, cartridge bus, save chip, touch screen | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **Starling-16** | Interpreter | Its own language (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489, YM2413 (Master System) | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
@@ -33,4 +34,4 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU), SA-1 | HLE: DSP-1 |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | JIT on the 386 and later (hot blocks of common instructions are recompiled with Cranelift on x86-64/AArch64, the rest is interpreted), interpreter on older processors | 8086 to Pentium II, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446)/GeForce 3, 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, Gravis UltraSound, game port, NE2000 and RTL8029 network cards, parallel port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider, router behind the network cards, printer |
+| **PC/DOS** | JIT on the 386 and later (hot blocks of common instructions are recompiled with Cranelift on x86-64/AArch64, the rest is interpreted), interpreter on older processors | 8086 to Pentium III, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446)/GeForce 3, 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, Gravis UltraSound, game port, NE2000 and RTL8029 network cards, parallel port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider, router behind the network cards, printer |

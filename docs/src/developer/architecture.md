@@ -47,7 +47,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_atari2600`, `emu_atari5200`, `emu_atari7800`, `emu_atari800` | Atari 2600, 5200, 7800, 400/800 with XL and XE |
 | `emu_colecovision`, `emu_c64`, `emu_ps1`, `emu_pcengine` | ColecoVision, Commodore 64, PlayStation, PC Engine |
 | `emu_msx` | MSX and MSX2 |
-| `emu_pc`, `emu_chip8` | PC, CHIP-8 |
+| `emu_pc`, `emu_chip8`, `emu_starling` | PC, CHIP-8, Starling-16 |
 
 Two more crates carry the network of emulated computers: `emu_nat` is a router with address translation, and `emu_dialup` the internet provider that answers the modem.
 
@@ -70,7 +70,7 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 | `cpu_arm7tdmi` | [ARM7TDMI](../references/arm7tdmi.md), and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
 | `cpu_mips_r3000a` | [R3000A](../references/r3000a.md), with the GTE in `gte` | PlayStation |
 | `cpu_vr4300` | [VR4300](../references/mips-r4300i.md) | Nintendo 64 |
-| `cpu_8086` | [8086 to Pentium II](../references/8086.md), with `x87` | PC |
+| `cpu_8086` | [8086 to Pentium III](../references/8086.md), with `x87` | PC |
 | `cpu_8080` | [8080](../references/8080.md) | No system yet |
 
 ### Other Chips and Media

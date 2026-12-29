@@ -85,7 +85,8 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::N64
         | SystemType::PS1
         | SystemType::Saturn
-        | SystemType::NDS => 1.0,
+        | SystemType::NDS
+        | SystemType::Starling => 1.0,
         SystemType::Atari7800 | SystemType::C64 => 1.0,
         // From two games only, so with room for louder ones
         SystemType::PcEngine => 1.4,

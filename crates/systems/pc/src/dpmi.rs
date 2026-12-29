@@ -66,7 +66,7 @@ impl DpmiDriver {
             | CpuModel::Intel80486SX2
             | CpuModel::Intel80486DX4 => 0x04, // 80486
             CpuModel::IntelPentium | CpuModel::IntelPentiumMMX => 0x05, // Pentium
-            CpuModel::IntelPentiumII => 0x06,
+            CpuModel::IntelPentiumII | CpuModel::IntelPentiumIII => 0x06,
         };
 
         DpmiDriver {
@@ -115,7 +115,7 @@ impl DpmiDriver {
             | CpuModel::Intel80486SX2
             | CpuModel::Intel80486DX4 => 0x04, // 80486
             CpuModel::IntelPentium | CpuModel::IntelPentiumMMX => 0x05, // Pentium
-            CpuModel::IntelPentiumII => 0x06,
+            CpuModel::IntelPentiumII | CpuModel::IntelPentiumIII => 0x06,
         };
     }
 

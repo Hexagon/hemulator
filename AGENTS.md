@@ -313,6 +313,7 @@ For system-specific implementation details, see each system's README:
 - **[Atari 7800](crates/systems/atari7800/README.md)** - 6502C CPU, MARIA, TIA sound, RIOT, cartridges
 - **[C64](crates/systems/c64/README.md)** - 6510 CPU, VIC-II, SID, CIA
 - **[CHIP-8](crates/systems/chip8/README.md)** - VM architecture, display modes
+- **[Starling-16](crates/systems/starling/README.md)** - Made-up console: the language of its games, built-in games
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette
@@ -509,7 +510,7 @@ hemu --slot1 custom.bin --slot2 boot.img # Using --slot1 (equivalent)
 
 ### Save States
 
-Save states are stored in `saves/<rom_hash>/state<slot>.json` in the data folder (`storage::data_dir`). All systems have them except the Nintendo DS:
+Save states are stored in `saves/<rom_hash>/state<slot>.json` in the data folder (`storage::data_dir`). All systems have them except the Nintendo DS and Starling-16:
 - **5 slots per game**: Ctrl+1-5 to save, Ctrl+Shift+1-5 to load
 - **ROM hash-based organization**: Each ROM's states are in a separate directory. A PC has `pc-<hash of the project path>`, or of its first disk without a project
 - **One file per slot**: JSON, written with `storage::write_atomic`

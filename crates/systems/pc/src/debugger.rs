@@ -138,6 +138,7 @@ impl Debugger for PcSystem {
                 | emu_core::cpu_8086::CpuModel::IntelPentium
                 | emu_core::cpu_8086::CpuModel::IntelPentiumMMX
                 | emu_core::cpu_8086::CpuModel::IntelPentiumII
+                | emu_core::cpu_8086::CpuModel::IntelPentiumIII
         );
 
         if is_32bit {

@@ -371,6 +371,35 @@ fn float_instruction(random: &mut Random, code32: bool) -> Vec<u8> {
     code
 }
 
+/// Machine code of a random instruction that came with the Pentium III. Most
+/// addresses are multiples of 16.
+fn sse_instruction(random: &mut Random) -> Vec<u8> {
+    let mut code = Vec::new();
+    let mut op;
+    loop {
+        op = random.next() as u8;
+        if Cpu::is_sse_opcode(op) || Cpu::is_new_mmx_opcode(op) {
+            break;
+        }
+    }
+    if Cpu::is_sse_opcode(op) && random.next() & 1 == 0 {
+        code.push(0xF3);
+    }
+    code.extend([0x0F, op]);
+    let reg = random.next() as u8 & 0x38;
+    if random.next() & 1 == 0 {
+        code.push(0xC0 | reg | (random.next() as u8 % 8));
+    } else {
+        let at = random.next() as u8;
+        let aligned = !random.next().is_multiple_of(8);
+        code.extend([0x43 | reg, if aligned { at & 0xF0 } else { at }]);
+    }
+    if matches!(op, 0x70 | 0xC2 | 0xC4..=0xC6) {
+        code.push(random.next() as u8);
+    }
+    code
+}
+
 /// Numbers that programs use
 fn float(random: &mut Random) -> f64 {
     let v = (random.next() as i32 >> (random.next() % 28)) as f64;
@@ -391,6 +420,7 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
     let mut slow = cpu(false, model);
     let mut fast = cpu(true, model);
     let code32 = mode >= 2;
+    let sse = floats && model.supports_sse_instructions();
     for i in 0x20000..0x40000 {
         let v = random.next() as u8;
         slow.memory.data[i] = v;
@@ -437,7 +467,9 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
     for round in 0..rounds {
         // A new block every time, over the old ones
         let start = 0x100 + (round % 64) * 0x40;
-        let mut code = if floats {
+        let mut code = if sse && random.next() & 3 != 0 {
+            sse_instruction(&mut random)
+        } else if floats {
             float_instruction(&mut random, code32)
         } else {
             instruction(&mut random, code32, model.supports_p6_instructions())
@@ -490,10 +522,25 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
             slow.fpu = fpu.clone();
             fast.fpu = fpu;
         }
+        if sse && round % 16 == 0 {
+            // Any rounding, and sometimes an exception that is not masked
+            let mut mxcsr = 0x1F80 | random.next() & 0xE03F;
+            if round % 64 == 0 {
+                mxcsr &= !(0x80 << (random.next() % 6));
+            }
+            for register in 0..8 {
+                let v = std::array::from_fn(|_| (float(&mut random) as f32).to_bits());
+                (slow.xmm[register], fast.xmm[register]) = (v, v);
+            }
+            for cpu in [&mut slow, &mut fast] {
+                (cpu.cr4, cpu.mxcsr) = (0x600, mxcsr);
+            }
+        }
         if floats {
             // Aligned in most cases
             for cpu in [&mut slow, &mut fast] {
-                cpu.bx = cpu.bx & !7 | (round % 8 == 0) as u32;
+                let aligned = if sse { 15 } else { 7 };
+                cpu.bx = cpu.bx & !aligned | (round % 8 == 0) as u32;
             }
         }
         slow.step();
@@ -519,7 +566,8 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
         b[9] &= !ignored;
         // Comparing all memory every time takes too long
         let same = round % 64 != 63 || slow.memory.data == fast.memory.data;
-        let same_fpu = !floats || fpu_state(&slow.fpu) == fpu_state(&fast.fpu);
+        let same_sse = (slow.xmm, slow.mxcsr) == (fast.xmm, fast.mxcsr);
+        let same_fpu = !floats || same_sse && fpu_state(&slow.fpu) == fpu_state(&fast.fpu);
         if a != b || !same || !same_fpu {
             failed.insert(shown[..shown.len().min(2)].to_vec());
             failures.push(format!(
@@ -528,6 +576,7 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
             if floats {
                 failures.push(format!("{:X?}\n{:X?}", slow.fpu, fast.fpu));
                 fast.fpu = slow.fpu.clone();
+                (fast.xmm, fast.mxcsr) = (slow.xmm, slow.mxcsr);
             }
             fast.memory.data.copy_from_slice(&slow.memory.data);
             fast.memory.watch.all_written();
@@ -562,6 +611,11 @@ fn run_is_step_floating_point_and_mmx() {
     compare_with(4, CpuModel::IntelPentiumMMX, 1, 40_000, true);
     compare_with(5, CpuModel::IntelPentiumMMX, 2, 100_000, true);
     compare_with(7, CpuModel::IntelPentiumII, 2, 60_000, true);
+}
+
+#[test]
+fn run_is_step_sse() {
+    compare_with(10, CpuModel::IntelPentiumIII, 2, 150_000, true);
 }
 
 #[test]

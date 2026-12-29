@@ -18,12 +18,12 @@ use zip::ZipArchive;
 
 /// Files that are games or media of a system, for a file that is opened
 /// without a mount point
-pub const GAME_EXTENSIONS: [&str; 57] = [
+pub const GAME_EXTENSIONS: [&str; 58] = [
     "nes", "unf", "unif", "gb", "gbc", "gba", "agb", "nds", "a26", "a52", "a78", "car", "xex",
     "atr", "xfd", "obx", "com", "exe", "smc", "sfc", "z64", "n64", "v64", "sms", "gg", "sg", "sc",
     "col", "mx1", "mx2", "cas", "dsk", "di1", "md", "gen", "smd", "pce", "sgx", "prg", "p00",
     "t64", "d64", "g64", "tap", "crt", "ch8", "c8", "gw", "mgw", "cue", "chd", "iso", "img", "ima",
-    "vhd", "bin", "rom",
+    "vhd", "bin", "rom", "s16",
 ];
 
 /// No image that a system can use is larger; protects against zip bombs.

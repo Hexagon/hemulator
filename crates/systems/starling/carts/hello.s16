@@ -1,0 +1,25 @@
+-- title: Hello
+x, y = 120, 100
+
+function update()
+  if btn("left") then x -= 2 end
+  if btn("right") then x += 2 end
+  if btn("up") then y -= 2 end
+  if btn("down") then y += 2 end
+  if btnp("a") then sfx("jump") end
+end
+
+function draw()
+  cls(1)
+  print("Hello! Move me with the arrows", 40, 20, 7)
+  spr(1, x, y)
+end
+
+@sprite 1
+.....aaaaaa.....
+...aaaaaaaaaa...
+..aaa1aaaa1aaa..
+..aaaaaaaaaaaa..
+..aa8aaaaaa8aa..
+...aa888888aa...
+.....aaaaaa.....

@@ -9,7 +9,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 ## Features
 
 - 🎮 **Multiple Systems**: 23 emulated systems — see [System Status](#system-status) for details
-- 💾 **Save States**: 5 slots per game on every system except the Nintendo DS (Ctrl+1-5 / Ctrl+Shift+1-5)
+- 💾 **Save States**: 5 slots per game on every system except the Nintendo DS and Starling-16 (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
 - 🖥️ **Cross-Platform GUI**: Built with SDL2 for Windows, Linux, and macOS
@@ -28,6 +28,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **Nintendo DS** | 🚧 In Development | Both CPUs, 2D graphics (backgrounds and sprites), sound, cartridge, saves, buttons and touch screen. New Super Mario Bros. reaches its title menu. No 3D yet |
 | **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP and XO-CHIP, found out per program |
+| **Starling-16** | ✅ Functional | Made-up 16-bit console with three built-in games; write your own as a text file (`.s16`). No save states |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | ✅ Functional | 159 handhelds by Nintendo, Tiger, Elektronika, Konami and Tronica from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |
@@ -45,7 +46,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **SNES** | ✅ Functional | All PPU modes 0-7, sprites, DMA/HDMA; clock-accurate SPC700+S-DSP stereo audio; Super FX (GSU), SA-1 and S-DD1. No CX4 or other enhancement chips |
 | **N64** | ✅ Functional | LLE CPU/RSP/pixel-accurate RDP + audio with JIT for CPU and RSP, passes n64-systemtest 3721/3721; save states, cartridge and Controller Pak saves on disk; heavy 3D scenes can run below full speed on slow computers. No Rumble Pak or Transfer Pak |
 | **PS1** | ✅ Functional | CPU, GTE and GPU pass Amidog's and krom's test programs; discs (CUE/BIN/ISO/CHD) with CD audio and XA, FMV, pads incl. DualShock, memory cards, save states. Needs a BIOS. Not every game runs yet; no multitap, mouse, light guns or rumble |
-| **PC/DOS** | ✅ Functional | 8086 to Pentium II CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disks and CD-ROM drive with audio tracks, a folder of the host as a drive, Super VGA with VESA modes, NVIDIA GeForce 3 (2D and 3D), 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider, network cards (NE2000, RTL8029), save states |
+| **PC/DOS** | ✅ Functional | 8086 to Pentium III CPU; MS-DOS 6.22 and FreeDOS boot, Windows 3.1 runs in standard and 386 enhanced mode (DOS prompt included), EMM386 works, Small Linux 0.8.1 boots to a shell, Windows 95 OSR2 installs and boots to the desktop; national keyboard layouts (å/ä/ö) via KEYB, serial mouse, x87 FPU, IDE hard disks and CD-ROM drive with audio tracks, a folder of the host as a drive, Super VGA with VESA modes, NVIDIA GeForce 3 (2D and 3D), 3dfx Voodoo and Voodoo2, PCI bus on the 486 and later, Sound Blaster 16 with OPL3 and General MIDI music, joysticks, modem with a built-in internet provider, network cards (NE2000, RTL8029), save states |
 
 **Legend:**
 - ✅ Fully Working - Production ready
@@ -64,6 +65,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, IPC, timers, DMA, cartridge bus, save chip | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **Starling-16** | Interpreter | Its own language (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
@@ -80,7 +82,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **SNES** | Interpreter | 65C816, PPU, SPC700, S-DSP, Super FX (GSU), SA-1 | HLE: DSP-1 |
 | **N64** | JIT for CPU and RSP (Cranelift, x86-64/AArch64), interpreter on other hosts | VR4300, RSP running game microcode, pixel-accurate RDP, VI, AI | HLE PIF boot (IPL1/IPL2); the cartridge's IPL3 runs |
 | **PS1** | Interpreter | R3000A, GTE, GPU, SPU, MDEC, real BIOS (required for discs) | HLE CD-ROM controller (command-level model of its firmware) |
-| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later; hot blocks of common instructions are recompiled with Cranelift on x86-64/AArch64) | 8086 to Pentium II, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446)/GeForce 3, 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, Gravis UltraSound, game port, NE2000 and RTL8029 network cards, parallel port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider, router behind the network cards, printer |
+| **PC/DOS** | Interpreter (keeps decoded instructions on the 386 and later; hot blocks of common instructions are recompiled with Cranelift on x86-64/AArch64) | 8086 to Pentium III, x87, MDA/Hercules/CGA/EGA/EXEGA-II/VGA/SVGA (Cirrus GD5446)/GeForce 3, 3dfx Voodoo and Voodoo2, chipset (PIC, PIT, DMA, FDC, KBC, RTC, PCI), IDE with an ATAPI CD-ROM drive, Sound Blaster 16 with OPL3 and a General MIDI synthesizer, Gravis UltraSound, game port, NE2000 and RTL8029 network cards, parallel port | HLE BIOS and video BIOS (a real BIOS ROM can be mounted), built-in XMS/DPMI host, modem (its commands and sounds) with a built-in internet provider, router behind the network cards, printer |
 
 ## Documentation
 
@@ -169,6 +171,7 @@ hemulator/
 │   │   ├── gba/           # Game Boy Advance
 │   │   ├── nds/           # Nintendo DS
 │   │   ├── chip8/         # CHIP-8 variants
+│   │   ├── starling/      # Starling-16, a made-up console
 │   │   ├── sms/           # Sega Master System
 │   │   ├── colecovision/  # ColecoVision
 │   │   ├── sg1000/        # Sega SG-1000
@@ -185,7 +188,7 @@ hemulator/
 │   │   ├── snes/          # Super Nintendo
 │   │   ├── n64/           # Nintendo 64
 │   │   ├── ps1/           # Sony PlayStation 1
-│   │   └── pc/            # PC, from the XT to the Pentium II
+│   │   └── pc/            # PC, from the XT to the Pentium III
 │   ├── frontend/common/   # Games, media, projects and saves, without a window
 │   └── frontend/gui/      # GUI frontend (SDL2 + egui) - builds as 'hemu'
 ├── docs/                  # Documentation site source (ombryt)

@@ -19,6 +19,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[Atari 7800](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md)**: Atari 7800 implementation
 - **[C64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/c64/README.md)**: Commodore 64 implementation
 - **[CHIP-8](https://github.com/Hexagon/hemulator/blob/main/crates/systems/chip8/README.md)**: CHIP-8 / Super-CHIP / XO-CHIP implementation
+- **[Starling-16](https://github.com/Hexagon/hemulator/blob/main/crates/systems/starling/README.md)**: A made-up console, with games in a small language of its own
 - **[SMS](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sms/README.md)**: Sega Master System implementation
 - **[ColecoVision](https://github.com/Hexagon/hemulator/blob/main/crates/systems/colecovision/README.md)**: ColecoVision implementation
 - **[SG-1000](https://github.com/Hexagon/hemulator/blob/main/crates/systems/sg1000/README.md)**: Sega SG-1000 and SC-3000 implementation
@@ -236,6 +237,7 @@ impl Debugger for MySystem {
 | **PC Engine** | ✅ Complete | HuC6280 state, memory map |
 | **PS1** | ✅ Complete | R3000A state, memory map |
 | **CHIP-8** | ✅ Complete | Variable memory size, all variants |
+| **Starling-16** | None | No machine code or memory to show; mistakes in a game appear on the screen |
 | **SMS** | ✅ Complete | Z80 shadow registers, interrupt modes |
 | **ColecoVision** | ✅ Complete | BIOS region, Z80 full state |
 | **SG-1000** | ✅ Complete | Z80 full state |
@@ -427,7 +429,7 @@ System → Frame → Screen → texture → persistence → filter → window
 
 - **`Screen`** takes every emulated frame and is what the UI holds. Only the latest frame is uploaded, or all of them if the filter has afterglow
 - **Persistence** mixes a frame with the ones before at the resolution of the system
-- **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `vignette`
+- **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `slotMask`, `gap` (LCD), `vignette`. `tv.glsl` (color signal of a TV) and `four_shades.glsl` (Game Boy) are shared by some filters
 
 `System::pixel_aspect` gives the width of a pixel relative to its height, since few old screens had square pixels. It gets the frame, as many systems change resolution. `emu_core::pixel_aspect` calculates it from the pixel clock (TV) or the resolution (4:3 monitor).
 

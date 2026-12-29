@@ -9,6 +9,7 @@ uniform sampler2D uTexture;
 uniform vec2 uSource; // Size of the emulated picture
 uniform vec2 uOutput; // Size on the screen, in pixels of the window
 uniform float uDot;   // Size of a phosphor dot, in pixels of the window
+uniform float uFrame; // Counts the frames of the system, for noise that moves
 in vec2 uv;
 out vec4 color;
 
@@ -51,6 +52,15 @@ float gauss(float distance, float sigma) {
     return exp(-0.5 * d * d);
 }
 
+// Light of one line of a CRT, at a distance from its middle. See `crt`.
+vec3 beamLight(vec3 line, float distance, float beam) {
+    float area = uSource.y / uOutput.y * 0.5;
+    vec3 thickness = max(vec3(beam), line * max(beam, 0.42));
+    thickness = sqrt(thickness * thickness + area * area);
+    vec3 d = distance / thickness;
+    return line * exp(-0.5 * d * d) / thickness / 2.5066;
+}
+
 // Light of a CRT. An electron beam draws each line. `blur` is how much the
 // picture smears along the line and `beam` how thick the line is, both as
 // standard deviations in emulated pixels. The brightest lines are thicker, as on a
@@ -72,13 +82,9 @@ vec3 crt(vec2 p, float blur, float beam) {
             line += toLight(pixel(vec2(x, y) + 0.5)) * weight;
             total += weight;
         }
-        line /= total;
-        vec3 thickness = max(vec3(beam), line * bright);
-        thickness = sqrt(thickness * thickness + area.y * area.y);
-        vec3 d = (y + 0.5 - p.y) / thickness;
-        light += line * exp(-0.5 * d * d) / thickness;
+        light += beamLight(line / total, y + 0.5 - p.y, beam);
     }
-    return light / 2.5066;
+    return light;
 }
 
 // Light through red, green and blue phosphor beside each other. `column` counts
@@ -89,6 +95,32 @@ vec3 phosphor(vec3 light, float column, float strength) {
     vec3 lit = vec3(index == 0.0, index == 1.0, index == 2.0);
     vec3 room = max(1.0 / max(light, 0.001) - 1.0, 0.0) * 0.5;
     return light * (1.0 + (lit * 3.0 - 1.0) * min(vec3(strength), room));
+}
+
+// Phosphor behind a slot mask: groups of three dots with a gap above and below,
+// every other group moved by half its height. Most color TVs and arcade
+// monitors have one.
+vec3 slotMask(vec3 light, float strength) {
+    vec2 dots = floor(uv * uOutput / uDot);
+    float row = mod(dots.y + 2.0 * mod(floor(dots.x / 3.0), 2.0), 4.0);
+    vec3 room = clamp(1.0 / max(light, 0.001) - 1.0, 0.0, 1.0);
+    // A quarter of the rows is darker and the others make up for it
+    light *= 1.0 + (row < 1.0 ? -3.0 : 1.0) * strength * 0.5 * room;
+    return phosphor(light, dots.x, strength);
+}
+
+// How well details within a pixel of an LCD show: 1 if it is at least three
+// pixels of the window, 0 if it is two or less
+float roomInPixel() {
+    vec2 area = uSource / uOutput;
+    return clamp(1.0 / max(area.x, area.y) - 2.0, 0.0, 1.0);
+}
+
+// The gap between the pixels of an LCD: 0 in a pixel, up to 1 between two
+float gap(vec2 p) {
+    vec2 edge = abs(fract(p) - 0.5);
+    vec2 gaps = smoothstep(0.5 - uSource / uOutput, vec2(0.5), edge);
+    return max(gaps.x, gaps.y) * roomInPixel();
 }
 
 // Darker corners. 0 in the middle, `strength` in the corners.

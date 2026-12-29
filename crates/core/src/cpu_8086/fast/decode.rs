@@ -578,6 +578,13 @@ impl<M: Memory8086> Cpu8086<M> {
             }
         };
         if p.repeat.is_some() && !matches!(opcode, 0xA4..=0xA7 | 0xAA..=0xAF) {
+            // SSE instructions on one number
+            if opcode == 0x0F && self.model.supports_sse_instructions() {
+                let opcode = code.u8()?;
+                if Self::is_sse_opcode(opcode) {
+                    return self.decode_sse_operands(opcode, true, code, op, &p);
+                }
+            }
             return Some(self.leave_to_step());
         }
         let w = p.w;
@@ -1092,7 +1099,28 @@ impl<M: Memory8086> Cpu8086<M> {
             writes: 0,
             ends: false,
         };
+        let sse = self.model.supports_sse_instructions();
         Some(match opcode {
+            _ if sse && Self::is_sse_opcode(opcode) => {
+                return self.decode_sse_operands(opcode, false, code, op, p);
+            }
+            // What the Pentium III adds to MMX
+            _ if sse && Self::is_new_mmx_opcode(opcode) => {
+                let register = self.mod_rm(code, op, p)?;
+                if matches!(opcode, 0x70 | 0xC4 | 0xC5) {
+                    code.u8()?;
+                }
+                if mmx::is_new_operation(opcode) {
+                    alone(Self::mmx_handler(opcode, register), 1)
+                } else {
+                    self.by_step(false)
+                }
+            }
+            // PREFETCH, and instructions that do nothing
+            0x18..=0x1F if self.model.supports_p6_instructions() => {
+                self.mod_rm(code, op, p)?;
+                alone(Self::nop, 1)
+            }
             0x80..=0x8F => {
                 let to = code.get(w)?;
                 self.jump_target(op, code.at, to, p, in_page);
@@ -1108,7 +1136,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 };
                 alone(handler, clocks.simple)
             }
-            // FXSAVE and FXRSTOR
+            // FXSAVE, FXRSTOR, LDMXCSR, STMXCSR and SFENCE
             0xAE if self.model.supports_p6_instructions() => {
                 self.mod_rm(code, op, p)?;
                 self.by_step(false)
@@ -1251,6 +1279,21 @@ impl<M: Memory8086> Cpu8086<M> {
             }
             _ => self.leave_to_step(),
         })
+    }
+
+    fn decode_sse_operands(
+        &self,
+        opcode: u8,
+        scalar: bool,
+        code: &mut Reader,
+        op: &mut Op,
+        p: &Prefixes,
+    ) -> Option<Decoded<M>> {
+        let register = self.mod_rm(code, op, p)?;
+        if matches!(opcode, 0xC2 | 0xC6) {
+            op.imm = code.u8()? as u32;
+        }
+        Some(self.decode_sse(opcode, scalar, register))
     }
 
     /// The caller of `run` has to execute it

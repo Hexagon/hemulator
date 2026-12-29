@@ -46,13 +46,17 @@ fn cpuid_tells_what_there_is() {
         (0, true),   // FPU
         (3, true),   // 4 MB pages
         (4, true),   // RDTSC
-        (6, false),  // addresses over 4 GB
+        (6, true),   // addresses over 4 GB
+        (7, true),   // machine check
         (8, true),   // CMPXCHG8B
         (9, false),  // local APIC
         (11, true),  // SYSENTER
-        (12, false), // MTRR
+        (12, true),  // MTRR
         (13, true),  // global pages
+        (14, true),  // machine check registers
         (15, true),  // CMOV
+        (16, true),  // PAT
+        (17, true),  // PSE-36
         (23, true),  // MMX
         (24, true),  // FXSAVE
         (25, false), // SSE
@@ -335,11 +339,108 @@ fn global_pages_stay_when_cr3_is_written() {
 #[test]
 fn cr4_has_the_bits_of_the_pentium_ii() {
     let write = [0x0F, 0x22, 0xE0];
-    assert_eq!(p6([0x3DF, 0, 0, 0], &write).cr4, 0x3DF);
-    // Addresses over 4 GB, SSE
-    for bit in [0x20, 0x400] {
-        let cpu = p6([bit, 0, 0, 0], &write);
-        assert!(faulted(&cpu));
-        assert_eq!(cpu.cr4, 0);
+    assert_eq!(p6([0x3FF, 0, 0, 0], &write).cr4, 0x3FF);
+    // The exceptions of SSE
+    let cpu = p6([0x400, 0, 0, 0], &write);
+    assert!(faulted(&cpu));
+    assert_eq!(cpu.cr4, 0);
+}
+
+#[test]
+fn hints_do_nothing() {
+    // 0F 18 to 0F 1F with an address that is not there / inc eax
+    for opcode in 0x18..=0x1F {
+        let cpu = p6([0; 4], &[0x0F, opcode, 0x84, 0x05, 0, 0, 0, 0xF0, 0x40]);
+        assert!(!faulted(&cpu));
+        assert_eq!(cpu.ax, 1, "{opcode:X}");
     }
+}
+
+#[test]
+fn model_specific_registers() {
+    let rdmsr = [0x0F, 0x32];
+    let read = |msr: u32| {
+        let cpu = p6([0, msr, 0, 0], &rdmsr);
+        (cpu.dx, cpu.ax)
+    };
+    // The local APIC is off
+    assert_eq!(read(0x1B), (0, 0xFEE0_0100));
+    assert_eq!(read(0xFE), (0, 0x508));
+    assert_eq!(read(0x277), (0x0007_0406, 0x0007_0406));
+    assert_eq!(read(0x179), (0, 0x105));
+    // wrmsr / rdmsr
+    let write = |msr: u32, low: u32| {
+        let cpu = p6([low, msr, 0, 0], &[0x0F, 0x30, 0x31, 0xC0, 0x0F, 0x32]);
+        (!faulted(&cpu)).then_some(cpu.ax)
+    };
+    assert_eq!(write(0x2FF, 0xC06), Some(0xC06), "MTRRs on");
+    assert_eq!(write(0x277, 0x0105_0406), Some(0x0105_0406));
+    assert_eq!(write(0x277, 0x0205_0406), None, "no such memory type");
+    assert_eq!(write(0xFE, 0x508), None, "read only");
+    assert_eq!(write(0x401, 0), Some(0));
+    assert_eq!(write(0x401, 1), None, "only to clear it");
+}
+
+/// Entries of 64 bits: the first 2 MB by a table, the next 2 MB by one entry to
+/// the same memory, and 6 MB as a page at 4 GB
+fn long_entries(memory: &mut Mem) {
+    let table = 0x1C_0000;
+    memory.w32(PD, 0x1C_1000 | 1);
+    for i in 0..0x200 {
+        memory.w32(table + 8 * i, i << 12 | 7);
+    }
+    memory.w32(0x1C_1000, table | 7);
+    memory.w32(0x1C_1008, 0x87);
+    memory.w32(0x1C_1018, 0x87);
+    memory.w32(0x1C_101C, 1);
+}
+
+#[test]
+fn entries_of_64_bits() {
+    let mut code = paging_on();
+    // mov ebx,[220004h] / mov dword [221008h],ecx
+    code.extend([0x8B, 0x1D, 4, 0, 0x22, 0, 0x89, 0x0D, 8, 0x10, 0x22, 0]);
+    let setup = |memory: &mut Mem| {
+        long_entries(memory);
+        memory.w32(0x2_0004, 0x1234_5678);
+    };
+    let cpu = p6_with([0x20, 77, 0, 0], setup, &code);
+    assert!(!faulted(&cpu));
+    assert_eq!((cpu.bx, cpu.memory.r32(0x2_1008)), (0x1234_5678, 77));
+    assert_eq!(cpu.memory.r32(0x1C_1008), 0xE7, "accessed and dirty");
+    assert_eq!(cpu.memory.r32(0x1C_0080), 0x1_0027, "the page of the code");
+    assert_eq!(cpu.debug_translate(0x2A_BCDE), Some(0xA_BCDE));
+    // Not there, and above all memory
+    assert_eq!(cpu.debug_translate(0x40_0000), None);
+    assert_eq!(cpu.debug_translate(0x60_0123), Some(0xFEFF_F123));
+    assert_eq!(cpu.debug_translate(0x4000_0000), None);
+    // The pointers are read when CR3 is written, so this changes nothing yet:
+    // mov dword [PD],0 / invlpg [220000h] / mov edx,[220004h]
+    let mut program = code.clone();
+    program.extend([0xC7, 0x05]);
+    program.extend(PD.to_le_bytes());
+    program.extend([
+        0, 0, 0, 0, 0x0F, 0x01, 0x3D, 0, 0, 0x22, 0, 0x8B, 0x15, 4, 0, 0x22, 0,
+    ]);
+    let cpu = p6_with([0x20, 77, 0, 0], setup, &program);
+    assert!(!faulted(&cpu));
+    assert_eq!(cpu.dx, 0x1234_5678);
+    // A pointer with bits that have to be 0: #GP
+    let broken = |memory: &mut Mem| {
+        long_entries(memory);
+        memory.w32(PD + 8, 3);
+    };
+    assert!(faulted(&p6_with([0x20, 77, 0, 0], broken, &code)));
+}
+
+#[test]
+fn a_large_page_can_be_above_4_gb() {
+    let setup = |memory: &mut Mem| {
+        large_pages(memory);
+        // Bit 32 of the address
+        memory.w32(PD + 8, 0x2087);
+    };
+    let cpu = p6_with([0x10, 0, 0, 0], setup, &paging_on());
+    assert_eq!(cpu.debug_translate(0x80_0123), Some(0xFEFF_F123));
+    assert_eq!(cpu.debug_translate(0x40_0123), Some(0x123));
 }

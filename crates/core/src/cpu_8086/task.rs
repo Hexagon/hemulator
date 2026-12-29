@@ -154,6 +154,7 @@ impl<M: Memory8086> Cpu8086<M> {
         self.protected_mode.msw |= MSW_TS;
         if let Some(cr3) = cr3 {
             if self.paging() {
+                self.load_page_directory_pointers(cr3, self.cr4);
                 self.cr3 = cr3;
                 self.flush_local_tlb();
             }

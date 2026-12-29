@@ -1,8 +1,11 @@
 //! What the ARM9 (ARM946E-S) sees, and its system control coprocessor (CP15).
 
-use crate::gpu::Vram;
+use crate::gpu3d::Gpu3d;
 use crate::io::{self, Io, Shared, ARM9, DMA_ARM9};
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
+
+/// Status of the 3D engine's geometry part, from $04000000
+pub(crate) const GXSTAT: u32 = 0x600;
 
 pub(crate) const ITCM_SIZE: usize = 32 * 1024;
 pub(crate) const DTCM_SIZE: usize = 16 * 1024;
@@ -28,7 +31,7 @@ pub struct Arm9Bus {
     /// borrows them in between
     pub(crate) shared: Shared,
     pub(crate) io: Io,
-    pub(crate) vram: Vram,
+    pub(crate) gpu3d: Gpu3d,
     pub(crate) palette: Vec<u8>,
     pub(crate) oam: Vec<u8>,
     bios: Vec<u8>,
@@ -52,7 +55,7 @@ impl Arm9Bus {
         Self {
             shared,
             io: Io::new(ARM9, IO_SIZE),
-            vram: Vram::default(),
+            gpu3d: Gpu3d::default(),
             palette: vec![0; PALETTE_SIZE],
             oam: vec![0; OAM_SIZE],
             bios: io::bios_stub(true),
@@ -150,6 +153,16 @@ impl Arm9Bus {
     }
 
     fn write_io(&mut self, offset: u32, bytes: &[u8]) {
+        if (0x400..0x700).contains(&offset) {
+            if bytes.len() == 4 {
+                self.gpu3d
+                    .write(offset, u32::from_le_bytes(bytes.try_into().unwrap()));
+            } else if offset & !3 == GXSTAT {
+                let mut word = self.io.reg32(GXSTAT).to_le_bytes();
+                word[(offset & 3) as usize..][..bytes.len()].copy_from_slice(bytes);
+                self.gpu3d.write(GXSTAT, u32::from_le_bytes(word));
+            }
+        }
         self.io.write(offset, bytes, &mut self.shared);
         let len = bytes.len() as u32;
         for (i, at) in (offset..offset + len).enumerate() {
@@ -158,13 +171,16 @@ impl Arm9Bus {
                 0x248 | 0x249 => at - 0x241,
                 _ => continue,
             };
-            self.vram.set_control(bank as usize, bytes[i]);
+            self.shared.vram.set_control(bank as usize, bytes[i]);
         }
         if offset < 0x2C0 && offset + len > 0x280 {
             self.update_math();
         }
-        for ch in Io::dma_channels_written(offset, len) {
+        for ch in self.io.take_dma_started() {
+            // The 3D engine takes commands as fast as they come, so a
+            // transfer to its FIFO goes at once as well
             self.run_dma(ch, io::timing::IMMEDIATE);
+            self.run_dma(ch, io::timing::GXFIFO);
         }
         if (offset..offset + len).contains(&(io::reg::ROMCTRL + 3)) {
             self.card_dma();
@@ -231,8 +247,20 @@ impl Arm9Bus {
         let addr = addr & !(N as u32 - 1);
         if !self.in_itcm(addr) && !self.in_dtcm(addr) {
             match addr >> 24 {
-                0x04 => return self.io.read(addr & 0xFF_FFFF, &self.shared),
-                0x06 => return std::array::from_fn(|i| self.vram.read(addr + i as u32)),
+                0x04 => {
+                    let offset = addr & 0xFF_FFFF;
+                    if let Some(mut word) = self.gpu3d.read(offset & !3) {
+                        if offset & !3 == GXSTAT {
+                            // When the FIFO interrupts, as the program chose it
+                            word |= self.io.reg32(GXSTAT) & 0xC000_0000;
+                        }
+                        let word = word.to_le_bytes();
+                        let at = (offset & 3) as usize;
+                        return std::array::from_fn(|i| word[(at + i) % 4]);
+                    }
+                    return self.io.read(offset, &self.shared);
+                }
+                0x06 => return std::array::from_fn(|i| self.shared.vram.read(addr + i as u32)),
                 _ => {}
             }
         }
@@ -250,7 +278,7 @@ impl Arm9Bus {
                 0x04 => return self.write_io(addr & 0xFF_FFFF, &bytes),
                 0x06 => {
                     for (i, &b) in bytes.iter().enumerate() {
-                        self.vram.write(addr + i as u32, b);
+                        self.shared.vram.write(addr + i as u32, b);
                     }
                     return;
                 }

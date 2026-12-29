@@ -43,13 +43,18 @@ pub enum Region {
     BgExtB,
     ObjExtA,
     ObjExtB,
+    /// 3D textures (512 KB in four slots) and their palettes (96 KB)
+    Tex,
+    TexPal,
+    /// Banks C and D lent to the ARM7, at its $06000000
+    Arm7,
 }
 
-const REGIONS: usize = 9;
+const REGIONS: usize = 12;
 /// Banks are mapped in pages of 16 KB
 const PAGE: u32 = 0x4000;
 /// Pages of each region, in the order of [`Region`]
-const REGION_PAGES: [usize; REGIONS] = [41, 32, 16, 8, 8, 4, 2, 1, 1];
+const REGION_PAGES: [usize; REGIONS] = [41, 32, 16, 8, 8, 4, 2, 1, 1, 32, 6, 16];
 
 /// Region of an ARM9 address from $06000000, and the offset in it
 pub fn region_of(addr: u32) -> (Region, u32) {
@@ -75,6 +80,10 @@ fn mapping(bank: usize, control: u8) -> Option<(Region, u32)> {
         (_, 0) => (Region::Lcdc, LCDC_OFFSETS[bank]),
         (0..=3, 1) => (Region::BgA, 0x2_0000 * ofs),
         (0 | 1, 2) => (Region::ObjA, 0x2_0000 * (ofs & 1)),
+        (0..=3, 3) => (Region::Tex, 0x2_0000 * ofs),
+        (2 | 3, 2) => (Region::Arm7, 0x2_0000 * (ofs & 1)),
+        (4, 3) => (Region::TexPal, 0),
+        (5 | 6, 3) => (Region::TexPal, small),
         (2, 4) => (Region::BgB, 0),
         (3, 4) => (Region::ObjB, 0),
         (4, 1) => (Region::BgA, 0),
@@ -148,17 +157,39 @@ impl Vram {
 
     pub fn write(&mut self, addr: u32, val: u8) {
         let (region, offset) = region_of(addr);
+        self.write_region(region, offset, val);
+    }
+
+    fn write_region(&mut self, region: Region, offset: u32, val: u8) {
         if let Some((bank, at)) = self.find(region, offset) {
             self.banks[bank][at] = val;
         }
     }
 
-    fn read_region(&self, region: Region, offset: u32) -> u8 {
+    /// Byte at an ARM7 address from $06000000
+    pub fn read_arm7(&self, addr: u32) -> u8 {
+        self.read_region(Region::Arm7, addr & 0x3_FFFF)
+    }
+
+    pub fn write_arm7(&mut self, addr: u32, val: u8) {
+        self.write_region(Region::Arm7, addr & 0x3_FFFF, val);
+    }
+
+    /// VRAMSTAT: bank C (bit 0) and D (bit 1) lent to the ARM7
+    pub fn arm7_banks(&self) -> u16 {
+        (0..2)
+            .filter(|&i| {
+                mapping(2 + i, self.control[2 + i]).is_some_and(|(r, _)| r == Region::Arm7)
+            })
+            .fold(0, |bits, i| bits | 1 << i)
+    }
+
+    pub(crate) fn read_region(&self, region: Region, offset: u32) -> u8 {
         self.find(region, offset)
             .map_or(0, |(bank, at)| self.banks[bank][at])
     }
 
-    fn read16(&self, region: Region, offset: u32) -> u16 {
+    pub(crate) fn read16(&self, region: Region, offset: u32) -> u16 {
         u16::from_le_bytes([
             self.read_region(region, offset),
             self.read_region(region, offset + 1),
@@ -192,17 +223,32 @@ impl Engine<'_> {
 }
 
 /// Draw the picture of engine A (`b` false) or B from the ARM9's I/O
-/// registers (from $04000000), the palette RAM, OAM and VRAM
-pub fn render(b: bool, io: &[u8], palette: &[u8], oam: &[u8], vram: &Vram) -> Vec<u32> {
-    let base = if b { 0x1000 } else { 0 };
-    let engine = Engine {
-        regs: &io[base..base + 0x70],
-        b,
-    };
+/// registers (from $04000000), the palette RAM, OAM and VRAM; `three_d` is
+/// the 3D engine's picture (15-bit color, alpha from bit 16) for engine A's BG0
+pub fn render(
+    b: bool,
+    io: &[u8],
+    palette: &[u8],
+    oam: &[u8],
+    vram: &Vram,
+    three_d: &[u32],
+) -> Vec<u32> {
+    finish(b, io, draw(b, io, palette, oam, vram, three_d))
+}
+
+/// The picture of an engine before master brightness, in 15-bit color
+pub fn draw(
+    b: bool,
+    io: &[u8],
+    palette: &[u8],
+    oam: &[u8],
+    vram: &Vram,
+    three_d: &[u32],
+) -> Vec<u16> {
+    let engine = engine(b, io);
     let dispcnt = engine.reg32(0);
-    let mode = (dispcnt >> 16) & if b { 1 } else { 3 };
-    let mut picture: Vec<u16> = match mode {
-        1 => draw_layers(&engine, dispcnt, palette, oam, vram),
+    match display_mode(b, dispcnt) {
+        1 => draw_layers(&engine, dispcnt, palette, oam, vram, three_d),
         2 => {
             // VRAM display: a bitmap straight from bank A to D
             let bank = ((dispcnt >> 18) & 3) as usize;
@@ -212,11 +258,103 @@ pub fn render(b: bool, io: &[u8], palette: &[u8], oam: &[u8], vram: &Vram) -> Ve
         }
         // Display off, or main memory display (not yet): white
         _ => vec![0x7FFF; WIDTH * HEIGHT],
-    };
-    if mode != 0 {
+    }
+}
+
+/// A picture from [`draw`] as it goes to the screen: through master
+/// brightness and to 24-bit color
+pub fn finish(b: bool, io: &[u8], mut picture: Vec<u16>) -> Vec<u32> {
+    let engine = engine(b, io);
+    if display_mode(b, engine.reg32(0)) != 0 {
         master_brightness(engine.reg16(0x6C), &mut picture);
     }
     picture.into_iter().map(bgr555).collect()
+}
+
+fn engine(b: bool, io: &[u8]) -> Engine<'_> {
+    let base = if b { 0x1000 } else { 0 };
+    Engine {
+        regs: &io[base..base + 0x70],
+        b,
+    }
+}
+
+fn display_mode(b: bool, dispcnt: u32) -> u32 {
+    (dispcnt >> 16) & if b { 1 } else { 3 }
+}
+
+/// DISPCAPCNT ($04000064): display capture. While bit 31 is on, a frame of
+/// engine A's picture or the 3D picture (source A), a bitmap from VRAM
+/// (source B) or the two blended is written to a VRAM bank, whatever the
+/// bank is mapped to; then bit 31 goes off. `graphics` is engine A's
+/// picture before master brightness.
+pub fn capture(io: &mut [u8], vram: &mut Vram, graphics: &[u16], three_d: &[u32]) {
+    let control = u32::from_le_bytes(io[0x64..0x68].try_into().unwrap());
+    if control & (1 << 31) == 0 {
+        return;
+    }
+    let eva = (control & 0x1F).min(16);
+    let evb = ((control >> 8) & 0x1F).min(16);
+    let bank = ((control >> 16) & 3) as usize;
+    let write_offset = ((control >> 18) & 3) * 0x8000;
+    let (width, height) = match (control >> 20) & 3 {
+        0 => (128, 128),
+        1 => (256, 64),
+        2 => (256, 128),
+        _ => (256, 192),
+    };
+    let from_3d = control & (1 << 24) != 0;
+    let dispcnt = u32::from_le_bytes(io[0..4].try_into().unwrap());
+    // Source B from VRAM: the bank of VRAM display, at the read offset
+    // (main memory display is not there yet: black)
+    let read_bank = ((dispcnt >> 18) & 3) as usize;
+    let read_offset = if (control >> 25) & 1 == 0 {
+        Some(((control >> 26) & 3) * 0x8000)
+    } else {
+        None
+    };
+    let source = (control >> 29) & 3;
+    let size = BANK_SIZES[bank] as u32;
+    for y in 0..height {
+        for x in 0..width {
+            let i = y * WIDTH + x;
+            let a = if from_3d {
+                let p = three_d.get(i).copied().unwrap_or(0);
+                (p & 0x7FFF) as u16 | if p >> 16 != 0 { 0x8000 } else { 0 }
+            } else {
+                graphics.get(i).copied().unwrap_or(0) | 0x8000
+            };
+            let b = read_offset.map_or(0, |offset| {
+                let at = (offset + 2 * i as u32) % size;
+                vram.read16(Region::Lcdc, LCDC_OFFSETS[read_bank] + at)
+            });
+            let out = match source {
+                0 => a,
+                1 => b,
+                _ => blend_capture(a, b, eva, evb),
+            };
+            let at = (write_offset + 2 * i as u32) % size;
+            let [lo, hi] = out.to_le_bytes();
+            vram.banks[bank][at as usize] = lo;
+            vram.banks[bank][at as usize + 1] = hi;
+        }
+    }
+    io[0x67] &= 0x7F;
+}
+
+/// Source A and B mixed by EVA and EVB; a source with its alpha bit off
+/// counts as nothing
+fn blend_capture(a: u16, b: u16, eva: u32, evb: u32) -> u16 {
+    let eva = if a & 0x8000 != 0 { eva } else { 0 };
+    let evb = if b & 0x8000 != 0 { evb } else { 0 };
+    let mut out = 0;
+    for shift in [0, 5, 10] {
+        let ca = u32::from(a >> shift) & 0x1F;
+        let cb = u32::from(b >> shift) & 0x1F;
+        out |= (((ca * eva + cb * evb + 8) / 16).min(31) as u16) << shift;
+    }
+    let alpha = if eva > 0 || evb > 0 { 0x8000 } else { 0 };
+    out | alpha
 }
 
 /// Fade a picture to white or black by MASTER_BRIGHT
@@ -249,7 +387,14 @@ fn palette_color(palette: &[u8], index: usize) -> u16 {
     u16::from_le_bytes([palette[2 * index], palette[2 * index + 1]])
 }
 
-fn draw_layers(engine: &Engine, dispcnt: u32, palette: &[u8], oam: &[u8], vram: &Vram) -> Vec<u16> {
+fn draw_layers(
+    engine: &Engine,
+    dispcnt: u32,
+    palette: &[u8],
+    oam: &[u8],
+    vram: &Vram,
+    three_d: &[u32],
+) -> Vec<u16> {
     let palettes = &palette[if engine.b { 0x400 } else { 0 }..][..0x400];
     let (bg_palette, obj_palette) = palettes.split_at(0x200);
     let resolve = |p: Pixel| match p {
@@ -262,10 +407,30 @@ fn draw_layers(engine: &Engine, dispcnt: u32, palette: &[u8], oam: &[u8], vram: 
     let bg_mode = dispcnt & 7;
     // Higher numbers first: of equal priority, the lower one is in front
     for bg in (0..4).rev() {
-        if dispcnt & (0x100 << bg) == 0 || (bg == 0 && !engine.b && dispcnt & 8 != 0) {
+        if dispcnt & (0x100 << bg) == 0 {
             continue;
         }
         let bgcnt = engine.reg16(8 + 2 * bg);
+        if bg == 0 && !engine.b && dispcnt & 8 != 0 {
+            // The 3D picture, which BG0HOFS moves sideways
+            let prio = bgcnt & 3;
+            let hofs = i32::from((engine.reg16(0x10) << 7) as i16 >> 7);
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let i = y * WIDTH + x;
+                    let sx = x as i32 + hofs;
+                    if prio > priority[i] || !(0..WIDTH as i32).contains(&sx) {
+                        continue;
+                    }
+                    let pixel = three_d[y * WIDTH + sx as usize];
+                    if pixel >> 16 != 0 {
+                        out[i] = pixel as u16 & 0x7FFF;
+                        priority[i] = prio;
+                    }
+                }
+            }
+            continue;
+        }
         let text = bg < 2 || (bg == 2 && bg_mode <= 1) || (bg == 3 && bg_mode == 0);
         let affine = (bg == 3 && matches!(bg_mode, 1 | 2)) || (bg == 2 && matches!(bg_mode, 2..=4));
         let extended = (bg == 3 && (3..=5).contains(&bg_mode)) || (bg == 2 && bg_mode == 5);
@@ -713,14 +878,43 @@ mod tests {
         let mut vram = Vram::default();
         let mut io = io();
         let palette = vec![0; 0x800];
-        assert!(render(false, &io, &palette, &[0; 0x800], &vram)
+        assert!(render(false, &io, &palette, &[0; 0x800], &vram, &[])
             .iter()
             .all(|&c| c == 0xFFFF_FFFF));
         vram.set_control(0, 0x80);
         vram.write(0x0680_0002, 0x1F); // second pixel red
         io[2] = 2; // DISPCNT: VRAM display, bank A
-        let picture = render(false, &io, &palette, &[0; 0x800], &vram);
+        let picture = render(false, &io, &palette, &[0; 0x800], &vram, &[]);
         assert_eq!((picture[0], picture[1]), (0xFF00_0000, 0xFFFF_0000));
+    }
+
+    #[test]
+    fn a_bank_lent_to_the_arm7_leaves_the_arm9() {
+        let mut vram = Vram::default();
+        vram.set_control(3, 0x82); // Bank D, ARM7 at $06000000
+        assert_eq!(vram.arm7_banks(), 2);
+        vram.write_arm7(0x0600_0004, 0x5A);
+        assert_eq!(vram.read_arm7(0x0600_0004), 0x5A);
+        assert_eq!(vram.read(0x0600_0004), 0);
+        vram.set_control(3, 0x80); // To the ARM9, as it is
+        assert_eq!(vram.arm7_banks(), 0);
+        assert_eq!(vram.read(0x0686_0004), 0x5A);
+    }
+
+    #[test]
+    fn capture_writes_the_picture_to_a_bank_once() {
+        let mut vram = Vram::default();
+        let mut io = io();
+        let graphics = vec![0x001F; WIDTH * HEIGHT];
+        // Capture engine A, 256x192, to bank C
+        io[0x64..0x68].copy_from_slice(&(0x8032_0010u32).to_le_bytes());
+        capture(&mut io, &mut vram, &graphics, &[]);
+        assert_eq!(vram.banks[2][0..2], [0x1F, 0x80]);
+        assert_eq!(vram.banks[2][2 * (WIDTH * HEIGHT - 1)], 0x1F);
+        assert_eq!(io[0x67] & 0x80, 0);
+        // Off now: a second frame is not captured
+        capture(&mut io, &mut vram, &vec![0; WIDTH * HEIGHT], &[]);
+        assert_eq!(vram.banks[2][0], 0x1F);
     }
 
     #[test]
@@ -744,13 +938,13 @@ mod tests {
         io[0x1001] = 1; // BG0 on
         io[0x1008] = 1 << 2; // BG0CNT: tiles at 16 KB
         io[0x1009] = 1; // map at 2 KB
-        let picture = render(true, &io, &palette, &[0; 0x800], &vram);
+        let picture = render(true, &io, &palette, &[0; 0x800], &vram, &[]);
         assert_eq!(picture[0], 0xFFFF_0000);
         assert_eq!(picture[8], 0xFF00_FF00);
         assert_eq!(picture[16], 0xFF00_00FF, "backdrop");
         // Scrolled 4 pixels right
         io[0x1010] = 4;
-        let picture = render(true, &io, &palette, &[0; 0x800], &vram);
+        let picture = render(true, &io, &palette, &[0; 0x800], &vram, &[]);
         assert_eq!(picture[4], 0xFF00_FF00);
     }
 
@@ -777,20 +971,20 @@ mod tests {
         oam[5] = 0x20;
         io[2] = 1; // DISPCNT: graphics
         io[1] = 0x10; // OBJ on
-        let picture = render(false, &io, &palette, &oam, &vram);
+        let picture = render(false, &io, &palette, &oam, &vram, &[]);
         assert_eq!(picture[20 * WIDTH + 10], 0xFFFF_0000);
         assert_eq!(picture[20 * WIDTH + 18], 0xFF00_0000, "backdrop");
         assert_eq!(picture[28 * WIDTH + 10], 0xFF00_0000);
         // Flipped and moved: still 8x8 of red
         oam[3] = 0x10;
         assert_eq!(
-            render(false, &io, &palette, &oam, &vram)[20 * WIDTH + 17],
+            render(false, &io, &palette, &oam, &vram, &[])[20 * WIDTH + 17],
             0xFFFF_0000
         );
         // Fully faded to white
         io[0x6C] = 16;
         io[0x6D] = 0x40;
-        assert!(render(false, &io, &palette, &oam, &vram)
+        assert!(render(false, &io, &palette, &oam, &vram, &[])
             .iter()
             .all(|&c| c == 0xFFFF_FFFF));
     }

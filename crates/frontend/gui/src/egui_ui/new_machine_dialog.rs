@@ -52,7 +52,7 @@ impl NewMachineDialog {
     }
 
     fn systems(&mut self, ui: &mut Ui) {
-        ui.columns_const(|columns: &mut [Ui; 3]| {
+        ui.columns_const(|columns: &mut [Ui; 4]| {
             for (ui, kind) in columns.iter_mut().zip(Kind::ALL) {
                 ui.label(RichText::new(kind.name()).strong());
                 let systems = SystemType::ALL.into_iter();

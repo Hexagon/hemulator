@@ -287,8 +287,9 @@ impl MachineType {
             Self::Intel420 | Self::Pci486 => fits_pci_board(cpu) && !is_pentium,
             Self::PciPentium | Self::AcpiPentium => is_pentium && !cpu.supports_p6_instructions(),
             // Made for the Pentium Pro and the Pentium II. The Pentium has no place in
-            // it, but was the only choice here at first.
-            Self::Pentium440Fx => is_pentium,
+            // it, but was the only choice here at first. The Pentium III is too fast
+            // for its bus.
+            Self::Pentium440Fx => is_pentium && !cpu.supports_sse_instructions(),
         }
     }
 
@@ -448,6 +449,7 @@ mod tests {
             let types = offered.filter(|m| m.fits_cpu(cpu));
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
+                CpuModel::IntelPentiumIII => 0,
                 CpuModel::IntelPentiumII => 1,
                 _ if cpu.supports_pentium_instructions() => 3,
                 _ => 1,

@@ -1,0 +1,452 @@
+-- title: Pip's Big Jump
+-- Left/right: walk   A or B: jump (hold it to jump higher)
+-- Get Pip to the flag. Bump bricks from below to break them, jump on
+-- the blobs, and look out for spikes and holes.
+
+local level = {
+  "....................................................................................................",
+  "....................................................................................................",
+  "....................................................................................................",
+  "....................................................................................................",
+  "....................................................................................................",
+  "..............................oooo..................................................................",
+  "..............................BBBB......................oooo........................................",
+  "............oooo.........................oooo.......................oooo............................",
+  "............BBBB........................BBBBBB.........#....#......BBBBBB....ooooo...oo.............",
+  "....................ooo...BBBB........................##....##......................BBBB............",
+  "......oooo...........................................###....###.....................................",
+  "..P..............e...............e..^^..........e...####....####.e........e...^^^.........e....F....",
+  "####################...##################....#######################....############################",
+  "####################...##################....#######################....############################"
+}
+
+local SOLID = {[3] = true, [4] = true, [5] = true}
+local p, blobs, start_x, start_y
+local coins, lives, score, best = 0, 3, 0, 0
+local state = "title"
+local cam = 0
+local wait = 0
+local clouds = {}
+local level_w = 0
+
+function load_level()
+  blobs = {}
+  level_w = 0
+  for y = 1, #level do
+    local row = level[y]
+    level_w = max(level_w, #row)
+    for x = 1, #row do
+      local c = sub(row, x, x)
+      local tile = 0
+      if c == "#" then
+        -- Grass on top, dirt below
+        local above = "."
+        if y > 1 then above = sub(level[y - 1], x, x) end
+        if above == "#" then tile = 4 else tile = 3 end
+      elseif c == "B" then tile = 5
+      elseif c == "o" then tile = 6
+      elseif c == "F" then tile = 7
+      elseif c == "^" then tile = 8
+      elseif c == "e" then add(blobs, {x = (x - 1) * 16, y = (y - 1) * 16, vx = -0.6})
+      elseif c == "P" then
+        start_x = (x - 1) * 16 + 2
+        start_y = (y - 1) * 16 + 2
+      end
+      mset(x - 1, y - 1, tile)
+    end
+  end
+end
+
+function respawn()
+  load_level()
+  p = {x = start_x, y = start_y, vx = 0, vy = 0, w = 12, h = 14, ground = false, face = false}
+  cam = 0
+end
+
+function new_game()
+  coins, lives, score = 0, 3, 0
+  respawn()
+  state = "play"
+end
+
+function init()
+  for i = 1, 12 do
+    add(clouds, {x = rnd(600), y = rnd(80) + 10, s = rnd(6) + 6})
+  end
+  music(0, "C4 E4 G4 E4 F4 A4 C5 A4 G4 B4 D5 B4 C5 - G4 -", 8, "pulse", 0.12)
+  music(1, "C3 . G2 . F2 . C3 . G2 . D3 . C3 . G2 .", 8, "triangle", 0.35)
+  respawn()
+  state = "title"
+end
+
+function tile_at(px, py)
+  return mget(flr(px / 16), flr(py / 16))
+end
+
+function solid(px, py)
+  if px < 0 then return true end
+  return SOLID[tile_at(px, py)] == true
+end
+
+function die()
+  sfx("die", 3)
+  lives -= 1
+  if lives <= 0 then
+    state = "over"
+    best = max(best, score)
+  else
+    state = "dead"
+    wait = 60
+  end
+end
+
+function update_player()
+  local accel, top = 0.35, 2.6
+  if btn("left") then
+    p.vx = max(p.vx - accel, -top)
+    p.face = true
+  elseif btn("right") then
+    p.vx = min(p.vx + accel, top)
+    p.face = false
+  else
+    p.vx *= 0.75
+    if abs(p.vx) < 0.1 then p.vx = 0 end
+  end
+  if (btnp("a") or btnp("b")) and p.ground then
+    p.vy = -6.6
+    sfx("jump", 2)
+  end
+  -- Letting go of jump early makes a short jump
+  if not btn("a") and not btn("b") and p.vy < -2.5 then p.vy = -2.5 end
+  p.vy = min(p.vy + 0.32, 7)
+
+  -- Sideways
+  p.x += p.vx
+  if p.vx > 0 and (solid(p.x + p.w, p.y) or solid(p.x + p.w, p.y + p.h - 1)) then
+    p.x = flr((p.x + p.w) / 16) * 16 - p.w
+    p.vx = 0
+  elseif p.vx < 0 and (solid(p.x, p.y) or solid(p.x, p.y + p.h - 1)) then
+    p.x = (flr(p.x / 16) + 1) * 16
+    p.vx = 0
+  end
+
+  -- Up and down
+  p.y += p.vy
+  p.ground = false
+  if p.vy > 0 and (solid(p.x + 1, p.y + p.h) or solid(p.x + p.w - 1, p.y + p.h)) then
+    p.y = flr((p.y + p.h) / 16) * 16 - p.h
+    p.vy = 0
+    p.ground = true
+  elseif p.vy < 0 then
+    for _, hx in ipairs({p.x + 1, p.x + p.w - 1}) do
+      if solid(hx, p.y) then
+        local cx, cy = flr(hx / 16), flr(p.y / 16)
+        if mget(cx, cy) == 5 then
+          mset(cx, cy, 0)
+          score += 5
+          sfx("hit", 3)
+        else
+          sfx("blip", 3)
+        end
+        p.y = (cy + 1) * 16
+        p.vy = 0
+        break
+      end
+    end
+  end
+
+  -- What Pip touches
+  local cx, cy = p.x + p.w / 2, p.y + p.h / 2
+  for _, pt in ipairs({{cx, cy}, {p.x + 2, p.y + 2}, {p.x + p.w - 2, p.y + p.h - 2}}) do
+    local t = tile_at(pt[1], pt[2])
+    if t == 6 then
+      mset(flr(pt[1] / 16), flr(pt[2] / 16), 0)
+      coins += 1
+      score += 10
+      sfx("coin", 2)
+    elseif t == 7 then
+      state = "win"
+      best = max(best, score)
+      stop()
+      music(0, "C5 E5 G5 C6 - - - .", 6, "square", 0.25, false)
+    end
+  end
+  if tile_at(cx, p.y + p.h - 3) == 8 then die() return end
+  if p.y > 230 then die() return end
+
+  for i = #blobs, 1, -1 do
+    local b = blobs[i]
+    if abs((p.x + 6) - (b.x + 8)) < 13 and abs((p.y + 7) - (b.y + 11)) < 11 then
+      if p.vy > 0 and p.y + p.h < b.y + 12 then
+        remove(blobs, i)
+        p.vy = -5
+        score += 20
+        sfx("bounce", 3)
+      else
+        die()
+        return
+      end
+    end
+  end
+
+  cam = mid(0, p.x - 120, level_w * 16 - 256)
+end
+
+function update_blobs()
+  for _, b in ipairs(blobs) do
+    local nx = b.x + b.vx
+    local front = nx
+    if b.vx > 0 then front = nx + 15 end
+    -- Turn at walls and at edges
+    if solid(front, b.y + 8) or not solid(front, b.y + 17) then
+      b.vx = -b.vx
+    else
+      b.x = nx
+    end
+  end
+end
+
+function update()
+  for _, c in ipairs(clouds) do
+    c.x -= 0.1
+    if c.x < -40 then c.x = 600 end
+  end
+  if state == "title" or state == "over" or state == "win" then
+    if btnp("start") or btnp("a") then
+      new_game()
+      sfx("powerup")
+      music(0, "C4 E4 G4 E4 F4 A4 C5 A4 G4 B4 D5 B4 C5 - G4 -", 8, "pulse", 0.12)
+      music(1, "C3 . G2 . F2 . C3 . G2 . D3 . C3 . G2 .", 8, "triangle", 0.35)
+    end
+    return
+  end
+  if state == "dead" then
+    wait -= 1
+    if wait <= 0 then
+      respawn()
+      state = "play"
+    end
+    return
+  end
+  update_blobs()
+  update_player()
+end
+
+function center(text, y, color, size)
+  size = size or 1
+  print(text, 128 - textwidth(text, size) / 2, y, color, size)
+end
+
+function draw()
+  cls(12)
+  -- Far hills and clouds move slower than the ground
+  for i = 0, 8 do
+    local hx = i * 90 - (cam * 0.3) % 90
+    circfill(hx, 210, 60, 3)
+  end
+  for _, c in ipairs(clouds) do
+    local x = c.x - cam * 0.15
+    circfill(x, c.y, c.s, 7)
+    circfill(x + c.s, c.y + 2, c.s - 2, 7)
+    circfill(x - c.s, c.y + 3, c.s - 3, 7)
+  end
+
+  camera(cam, 0)
+  map(flr(cam / 16), 0, flr(cam / 16) * 16, 0, 18, 14)
+  for _, b in ipairs(blobs) do
+    spr(9, b.x, b.y, b.vx > 0)
+  end
+  if state ~= "dead" or frame() % 8 < 4 then
+    local f = 1
+    if p.ground and abs(p.vx) > 0.5 and frame() % 16 < 8 then f = 2 end
+    spr(f, p.x - 2, p.y - 2, p.face)
+  end
+  camera()
+
+  rectfill(0, 0, 256, 12, 1)
+  print("COINS " .. coins, 4, 2, 10)
+  print("SCORE " .. score, 90, 2, 7)
+  for i = 1, lives do
+    circfill(256 - i * 10, 5, 3, 10)
+  end
+
+  if state == "title" then
+    rectfill(28, 40, 200, 120, 1)
+    rect(28, 40, 200, 120, 10)
+    center("PIP'S", 52, 10, 3)
+    center("BIG JUMP", 80, 7, 3)
+    spr(1, 112, 108, false, false, 0, 2)
+    if frame() % 60 < 40 then center("PRESS START", 146, 11) end
+  elseif state == "over" then
+    center("GAME OVER", 90, 8, 3)
+    center("SCORE " .. score, 130, 7)
+    if frame() % 60 < 40 then center("PRESS START", 150, 1) end
+  elseif state == "win" then
+    rectfill(40, 70, 176, 80, 1)
+    center("YOU MADE IT!", 82, 10, 2)
+    center("COINS " .. coins .. "   SCORE " .. score, 112, 7)
+    if frame() % 60 < 40 then center("PRESS START TO PLAY AGAIN", 132, 11) end
+  end
+end
+
+@sprite 1
+................
+......aaaa......
+....aaaaaaaa....
+...aaaaaaaaaa...
+...aaaaaa71aa...
+..aaaaaaa11aa99.
+..aaaaaaaaaaa99.
+..aaaaaaaaaaaa..
+..aafffaaaaaaa..
+..aaffffaaaaaa..
+...aafffaaaaa...
+...aaaaaaaaaa...
+....aaaaaaaa....
+.....9....9.....
+....99...99.....
+................
+
+@sprite 2
+................
+......aaaa......
+....aaaaaaaa....
+...aaaaaaaaaa...
+...aaaaaa71aa...
+..aaaaaaa11aa99.
+..aaaaaaaaaaa99.
+..aaaaaaaaaaaa..
+..aafffaaaaaaa..
+..aaffffaaaaaa..
+...aafffaaaaa...
+...aaaaaaaaaa...
+....aaaaaaaa....
+......9..9......
+.....99.99......
+................
+
+@sprite 3
+bbbbbbbbbbbbbbbb
+b3bbbbb3bbbbbb3b
+3b33b3b33b3bb3b3
+4434444434444344
+4444444444444444
+4445444444454444
+4444444444444444
+4444454444444454
+4444444444444444
+4544444445444444
+4444444444444444
+4444444454444444
+4444544444444444
+4444444444445444
+4444444444444444
+4454444444444444
+
+@sprite 4
+4434444434444344
+4444444444444444
+4445444444454444
+4444444444444444
+4444454444444454
+4444444444444444
+4544444445444444
+4444444444444444
+4444444454444444
+4444544444444444
+4444444444445444
+4444444444444444
+4454444444444444
+4444444444444444
+4444444445444444
+4444444444444444
+
+@sprite 5
+8888888f8888888f
+8888888f8888888f
+8888888f8888888f
+ffffffffffffffff
+888f8888888f8888
+888f8888888f8888
+888f8888888f8888
+ffffffffffffffff
+8888888f8888888f
+8888888f8888888f
+8888888f8888888f
+ffffffffffffffff
+888f8888888f8888
+888f8888888f8888
+888f8888888f8888
+ffffffffffffffff
+
+@sprite 6
+................
+................
+.....999999.....
+....9aaaaaa9....
+...9aa7aaaaa9...
+...9a7aaaaaa9...
+...9a7aaa9aa9...
+...9aaaaa9aa9...
+...9aaaaa9aa9...
+...9aaaaaaaa9...
+...9aaaaaaaa9...
+....9aaaaaa9....
+.....999999.....
+................
+................
+................
+
+@sprite 7
+..6.............
+..6bbbbbbbb.....
+..6bbbbbbbbbb...
+..6bbbbbbbbbbbb.
+..6bbbbbbbbbb...
+..6bbbbbbbb.....
+..6.............
+..6.............
+..6.............
+..6.............
+..6.............
+..6.............
+..6.............
+..6.............
+.666............
+66666...........
+
+@sprite 8
+................
+................
+................
+................
+................
+................
+................
+................
+...7.......7....
+...6.......6....
+..666.....666...
+..666.....666...
+.66666...66666..
+.66666...66666..
+6666666.6666666.
+5555555555555555
+
+@sprite 9
+................
+................
+................
+................
+................
+......2222......
+....22222222....
+...2222222222...
+..222722227222..
+..222122221222..
+.22222222222222.
+.22222222222222.
+.2dd22222222dd2.
+2222222222222222
+.22.22.22.22.22.
+................

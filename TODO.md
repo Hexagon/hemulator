@@ -51,10 +51,9 @@
 
 ## Nintendo DS
 
-### High
-- [ ] **3D engine**: geometry commands, polygons, textures. Most games draw part of their picture in 3D (Mario in New Super Mario Bros., all of Mario Kart DS). — `crates/systems/nds/src/gpu.rs`
-
 ### Medium
+- [ ] **3D effects**: toon and highlight shading, fog, edge marking, shadow polygons, wireframes, smooth edges and the clear image. — `crates/systems/nds/src/gpu3d.rs`
+- [ ] **3D speed**: polygons are drawn pixel by pixel in one thread, and each texel looks up its VRAM bank. — `crates/systems/nds/src/gpu3d.rs`
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
 - [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
 - [ ] **Save states**. — `crates/systems/nds/src/lib.rs`

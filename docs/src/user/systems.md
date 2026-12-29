@@ -25,7 +25,7 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
 | <a id="gba-game-boy-advance"></a>**[Game Boy Advance](systems/gba.md)** | ✅ Functional | No | Link cable |
-| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | 3D, save states |
+| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | Some 3D effects, save states |
 | <a id="game-watch"></a><a id="game--watch"></a>**[Game & Watch](systems/game-and-watch.md)** | ✅ Functional | No | Case artwork, colors of panorama and tabletop games |
 
 ## Sega
@@ -63,6 +63,12 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="msx-and-msx2"></a>**[MSX and MSX2](systems/msx.md)** | ✅ Functional | Only for BASIC on the MSX2 | Printer |
 | <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Windows 98 and later little tested, connections to the PC from outside, recording sound |
 | <a id="chip-8"></a>**[CHIP-8](systems/chip-8.md)** | ✅ Fully Working | No | Mega-CHIP |
+
+## Made Up for Hemulator
+
+| System | Status | Needs BIOS | Main gaps |
+|--------|--------|------|-----------|
+| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | ✅ Functional | No | Save states |
 
 ## See Also
 

@@ -2,6 +2,55 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.51](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51) - 2026-12-29
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.51 -->
+
+### What's Changed
+#### New features
+* PC: Gravis UltraSound sound card by @Oliodh in https://github.com/Hexagon/hemulator/pull/1301
+* PC: Pause and SysReq keys, and the alarm of the BIOS by @Oliodh in https://github.com/Hexagon/hemulator/pull/1321
+* PC: Pentium II processor by @Oliodh in https://github.com/Hexagon/hemulator/pull/1318
+* NES: "Hide picture edges" setting, against blinking lines at the bottom as in Micro Machines by @Hexagon in https://github.com/Hexagon/hemulator/pull/1324
+* Game Boy: cartridges of Rocket Games and Sachen by @Oliodh in https://github.com/Hexagon/hemulator/pull/1329
+* Mega Drive: Virtua Racing, with the SVP in its cartridge by @Oliodh in https://github.com/Hexagon/hemulator/pull/1331
+* GUI: the library is the start view, and each icon has a panel of its own by @Oliodh in https://github.com/Hexagon/hemulator/pull/1335
+#### Bug fixes
+* NES: run the PPU 3.2 dots per CPU cycle on PAL, fixes European Battletoads by @Hexagon in https://github.com/Hexagon/hemulator/pull/1323
+* PC: dial-up works in Windows XP by @Oliodh in https://github.com/Hexagon/hemulator/pull/1317
+* x86: system instructions only in ring 0, and INT3 in virtual-8086 mode by @Oliodh in https://github.com/Hexagon/hemulator/pull/1319
+* Fullscreen can be left with either Ctrl key, or with Esc by @Oliodh in https://github.com/Hexagon/hemulator/pull/1316
+* PC: programs that decrypt themselves with single steps start, such as Second Reality by @Oliodh in https://github.com/Hexagon/hemulator/pull/1320
+* PC: the BIOS formats and verifies floppies by @Oliodh in https://github.com/Hexagon/hemulator/pull/1322
+* PC: the BIOS keeps the last disk status after the check for extensions by @Hexagon in https://github.com/Hexagon/hemulator/pull/1327
+* Disc games in CHD files can be opened (Saturn, PlayStation, PC Engine, PC) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1336
+* More games are recognized: Atari 7800, ColecoVision and Cross Blaim by @Oliodh in https://github.com/Hexagon/hemulator/pull/1328
+* N64: the races of Excitebike 64 start by @Oliodh in https://github.com/Hexagon/hemulator/pull/1332
+* SNES: EarthBound, Battle Cars, Speed Racer and James Bond Jr get their graphics by @Oliodh in https://github.com/Hexagon/hemulator/pull/1333
+* SNES: VRAM writes in horizontal blanking are ignored by @Oliodh in https://github.com/Hexagon/hemulator/pull/1334
+#### Documentation
+* Site: download links for v0.0.50 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1299
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.50...v0.0.51
+
+## [v0.0.51-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-2) - 2026-12-29
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.51-2 -->
+
+### What's Changed
+#### New features
+* Game Boy: cartridges of Rocket Games and Sachen by @Oliodh in https://github.com/Hexagon/hemulator/pull/1329
+* Mega Drive: Virtua Racing, with the SVP in its cartridge by @Oliodh in https://github.com/Hexagon/hemulator/pull/1331
+* GUI: the library is the start view, and each icon has a panel of its own by @Oliodh in https://github.com/Hexagon/hemulator/pull/1335
+#### Bug fixes
+* Disc games in CHD files can be opened (Saturn, PlayStation, PC Engine, PC) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1336
+* More games are recognized: Atari 7800, ColecoVision and Cross Blaim by @Oliodh in https://github.com/Hexagon/hemulator/pull/1328
+* N64: the races of Excitebike 64 start by @Oliodh in https://github.com/Hexagon/hemulator/pull/1332
+* SNES: EarthBound, Battle Cars, Speed Racer and James Bond Jr get their graphics by @Oliodh in https://github.com/Hexagon/hemulator/pull/1333
+* SNES: VRAM writes in horizontal blanking are ignored by @Oliodh in https://github.com/Hexagon/hemulator/pull/1334
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.51-1...v0.0.51-2
+
 ## [v0.0.51-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-1) - 2026-12-29
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.51-1 -->

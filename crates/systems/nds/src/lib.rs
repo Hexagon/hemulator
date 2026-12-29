@@ -20,6 +20,7 @@ pub mod backup;
 pub mod card;
 pub mod debugger;
 pub mod gpu;
+pub mod gpu3d;
 pub mod io;
 pub mod sound;
 pub mod spi;
@@ -314,9 +315,26 @@ impl NdsSystem {
 
     /// Draw both engines' pictures onto the screens POWCNT1 gives them
     fn render(&mut self) {
-        let bus = &self.arm9.memory;
-        let a = gpu::render(false, &bus.io.regs, &bus.palette, &bus.oam, &bus.vram);
-        let b = gpu::render(true, &bus.io.regs, &bus.palette, &bus.oam, &bus.vram);
+        let bus = &mut self.arm9.memory;
+        let three_d = &bus.gpu3d.picture;
+        let a = gpu::draw(
+            false,
+            &bus.io.regs,
+            &bus.palette,
+            &bus.oam,
+            &bus.shared.vram,
+            three_d,
+        );
+        let b = gpu::render(
+            true,
+            &bus.io.regs,
+            &bus.palette,
+            &bus.oam,
+            &bus.shared.vram,
+            three_d,
+        );
+        gpu::capture(&mut bus.io.regs, &mut bus.shared.vram, &a, three_d);
+        let a = gpu::finish(false, &bus.io.regs, a);
         let a_on_top = bus.io.reg16(0x304) & 0x8000 != 0;
         self.screens = if a_on_top { [a, b] } else { [b, a] };
     }
@@ -461,12 +479,19 @@ impl NdsSystem {
         self.arm9.memory.shared.vcount = line;
         if line == io::VISIBLE_LINES {
             self.render();
+            // The 3D frame of the last SWAP_BUFFERS, shown from the next
+            let bus = &mut self.arm9.memory;
+            bus.gpu3d.render(&bus.io.regs, &bus.shared.vram);
             self.arm9.memory.dma_event(io::timing::VBLANK);
             self.swap_shared();
             self.arm7.memory.dma_event(io::timing::VBLANK);
             self.swap_shared();
         }
-        self.arm9.memory.io.line_irqs(line);
+        let bus = &mut self.arm9.memory;
+        bus.io.line_irqs(line);
+        if bus.gpu3d.irq(bus.io.reg32(arm9::GXSTAT)) {
+            bus.io.iflags |= io::irq::GXFIFO;
+        }
         self.arm7.memory.io.line_irqs(line);
         // Both CPUs' timers count at the ARM7's clock
         self.arm9.memory.io.run_timers(per_line);

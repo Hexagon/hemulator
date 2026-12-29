@@ -347,6 +347,7 @@ impl PcSystem {
             CpuModel::IntelPentium => 60.0,     // Pentium 60 MHz (first generation)
             CpuModel::IntelPentiumMMX => 166.0, // Pentium MMX 166 MHz (common)
             CpuModel::IntelPentiumII => 300.0,  // Pentium II 300 MHz
+            CpuModel::IntelPentiumIII => 450.0, // Pentium III 450 MHz (first generation)
         }
     }
 

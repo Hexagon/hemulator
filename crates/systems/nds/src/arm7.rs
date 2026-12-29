@@ -124,6 +124,9 @@ impl Arm7Bus {
         if addr >> 24 == 0x04 {
             return self.io.read(addr & 0xFF_FFFF, &self.shared);
         }
+        if addr >> 24 == 0x06 {
+            return std::array::from_fn(|i| self.shared.vram.read_arm7(addr + i as u32));
+        }
         let mut bytes = [0; N];
         if let Some((ram, offset)) = self.memory(addr) {
             bytes.copy_from_slice(&ram[offset..offset + N]);
@@ -142,11 +145,17 @@ impl Arm7Bus {
             {
                 self.halt_request = true;
             }
-            for ch in Io::dma_channels_written(offset, len) {
+            for ch in self.io.take_dma_started() {
                 self.run_dma(ch, io::timing::IMMEDIATE);
             }
             if (offset..offset + len).contains(&(io::reg::ROMCTRL + 3)) {
                 self.card_dma();
+            }
+            return;
+        }
+        if addr >> 24 == 0x06 {
+            for (i, &byte) in bytes.iter().enumerate() {
+                self.shared.vram.write_arm7(addr + i as u32, byte);
             }
             return;
         }
@@ -166,6 +175,7 @@ impl Arm7Bus {
                 .wram_offset(ARM7, addr)
                 .and_then(|at| shared.wram.get(at)),
             0x04 => return self.io.peek(addr & 0xFF_FFFF, shared),
+            0x06 => return shared.vram.read_arm7(addr),
             _ => self.memory(addr).and_then(|(ram, at)| ram.get(at)),
         };
         byte.copied().unwrap_or(0)
