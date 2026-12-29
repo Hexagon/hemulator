@@ -56,6 +56,17 @@ fn the_start_page_offers_a_game() {
 }
 
 #[test]
+fn a_notice_is_on_the_picture_only_without_a_status_bar() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    app.show_notice(&ctx, "the way out");
+    assert!(!draw(&ctx, &mut app).contains("the way out"));
+    app.picture_only = true;
+    let texts = draw(&ctx, &mut app);
+    assert!(texts.contains("the way out") && !texts.contains("File"));
+}
+
+#[test]
 fn every_inspector_tab_of_every_system_is_drawn() {
     let settings = Settings::default();
     for system in SystemType::ALL {

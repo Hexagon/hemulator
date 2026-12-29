@@ -41,7 +41,7 @@ TYPES = {
     "430VX (Pentium)": "Pentium or Pentium MMX and up to 128 MB of memory.",
     "430TX (Pentium, ACPI)": "Pentium or Pentium MMX and up to 256 MB of memory. The choice for "
                              "the newest systems.",
-    "440FX (external BIOS)": "Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The choice "
+    "440FX (external BIOS)": "Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice "
                              "for SeaBIOS instead of the built-in BIOS.",
     "Generic (no limits)": "Any processor with any parts. Projects from before there was a "
                            "choice of motherboard open with it.",

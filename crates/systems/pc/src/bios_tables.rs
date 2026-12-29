@@ -185,11 +185,21 @@ fn smbios_tables(cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
     // Processor
     let mhz = (crate::PcSystem::cpu_speed_for_model(cpu) as u16).to_le_bytes();
     let pentium = cpu.supports_pentium_instructions();
-    let family = if pentium { 0x0B } else { 0x06 };
+    let p6 = cpu.supports_p6_instructions();
+    let family = match pentium {
+        _ if p6 => 0x0D,
+        true => 0x0B,
+        false => 0x06,
+    };
     let mut processor = vec![1, 3, family, 2];
     processor.extend([0; 8]);
     processor.extend([3, 0, 0, 0, mhz[0], mhz[1], mhz[0], mhz[1], 0x41]);
-    processor.push(if pentium { 0x04 } else { 0x03 });
+    // Slot 1, a ZIF socket or another one
+    processor.push(match pentium {
+        _ if p6 => 0x08,
+        true => 0x04,
+        false => 0x03,
+    });
     processor.extend([0xFF; 6]);
     add(4, &processor, &["CPU", "Intel", cpu.name()]);
     // Memory: the board, a module, and the addresses it is at

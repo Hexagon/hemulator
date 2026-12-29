@@ -1098,6 +1098,21 @@ impl<M: Memory8086> Cpu8086<M> {
                 self.jump_target(op, code.at, to, p, in_page);
                 self.conditional(op, opcode, clocks)
             }
+            // CMOVcc
+            0x40..=0x4F if self.model.supports_p6_instructions() => {
+                let handler: Handler<M> = match (self.mod_rm(code, op, p)?, w) {
+                    (true, 2) => conditions!(opcode, move_reg_if, 2),
+                    (true, _) => conditions!(opcode, move_reg_if, 4),
+                    (false, 2) => conditions!(opcode, move_mem_if, 2),
+                    (false, _) => conditions!(opcode, move_mem_if, 4),
+                };
+                alone(handler, clocks.simple)
+            }
+            // FXSAVE and FXRSTOR
+            0xAE if self.model.supports_p6_instructions() => {
+                self.mod_rm(code, op, p)?;
+                self.by_step(false)
+            }
             0x90..=0x9F => {
                 let register = self.mod_rm(code, op, p)?;
                 alone(

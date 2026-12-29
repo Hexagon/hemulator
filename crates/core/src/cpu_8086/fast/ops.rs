@@ -227,6 +227,8 @@ impl<M: Memory8086> Cpu8086<M> {
             || self.shutdown
             || self.irq_inhibit
             || self.flags & FLAG_IF & !interrupts != 0
+            // IRET and POPF may have set the trap flag: `step` single-steps
+            || self.is_debugging()
         {
             // `ip` is the next instruction already
             self.ip = self.ip.wrapping_sub(op.next as u32);
@@ -250,6 +252,10 @@ impl<M: Memory8086> Cpu8086<M> {
         self.tsc = tsc;
         self.fast_enter();
         self.fast.link = 2;
+        if self.is_debugging() {
+            self.ip = self.ip.wrapping_sub(op.next as u32);
+            return STOP;
+        }
         let changed = self.memory.code_watch().is_some_and(|w| w.has_changes());
         if self.ip != expected
             || self.cs != cs
@@ -777,6 +783,24 @@ impl<M: Memory8086> Cpu8086<M> {
     pub(super) fn set_mem_if<const CC: u32>(&mut self, op: &Op) -> Flow {
         let v = self.condition::<CC>();
         self.store::<1>(self.address(op), v as u32)
+    }
+
+    /// CMOVcc
+    pub(super) fn move_reg_if<const W: u32, const CC: u32>(&mut self, op: &Op) -> Flow {
+        if self.condition::<CC>() {
+            let v = self.reg::<W>(op.rm);
+            self.set_reg::<W>(op.reg, v);
+        }
+        NEXT
+    }
+
+    /// CMOVcc from memory, which is read in any case
+    pub(super) fn move_mem_if<const W: u32, const CC: u32>(&mut self, op: &Op) -> Flow {
+        let v = get!(self.load::<W>(self.address(op)));
+        if self.condition::<CC>() {
+            self.set_reg::<W>(op.reg, v);
+        }
+        NEXT
     }
 
     pub(super) fn bswap(&mut self, op: &Op) -> Flow {

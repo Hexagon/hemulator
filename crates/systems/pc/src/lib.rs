@@ -9,6 +9,7 @@ mod acpi; // ACPI tables and registers
 mod apm; // Advanced Power Management (INT 15h AH=53h)
 mod bios;
 mod bios_disk; // INT 13h: verify, format, commands for hard disks
+mod bios_clock; // Alarm (INT 1Ah) and event wait (INT 15h), IRQ 8
 mod bios_io; // BIOS port I/O replayed as CPU IN/OUT for V86 monitors
 mod bios_keyboard; // BIOS INT 09h scan code translation
 mod bios_mouse; // PS/2 mouse BIOS (INT 15h AH=C2h, IRQ 12)
@@ -342,6 +343,7 @@ impl PcSystem {
             CpuModel::Intel80486DX4 => 100.0,   // 486 DX4-100 (33 MHz x3)
             CpuModel::IntelPentium => 60.0,     // Pentium 60 MHz (first generation)
             CpuModel::IntelPentiumMMX => 166.0, // Pentium MMX 166 MHz (common)
+            CpuModel::IntelPentiumII => 300.0,  // Pentium II 300 MHz
         }
     }
 

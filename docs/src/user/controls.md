@@ -371,7 +371,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 **View Menu:**
 - Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless Square Pixels is on
 - Filters - Look of an old screen (F11 for the next one)
-- Fullscreen, with or without the menus. Without them only the picture is shown; move the mouse to the top of the screen to reach the menus
+- Fullscreen, with or without the menus. Without them only the picture is shown; press Ctrl+F11 to leave, or move the mouse to the top of the screen to reach the menus. If the emulated computer has the mouse, press Ctrl+F10 first
 - Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
 - Side Panel (Ctrl+B) - The panel to the left of the picture
 - Inspector (Ctrl+J) - Panel with debugging tools
@@ -411,7 +411,8 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 | F1 | User manual |
 | F4 | Screenshot |
 | F11 | Next filter |
-| Right Ctrl+F11 | Fullscreen with menus, without menus, off |
+| Ctrl+F11 | Fullscreen with menus, without menus, off. Works on every system, with either Ctrl key |
+| Esc | Leave fullscreen without menus. On systems with a keyboard Esc goes to the emulated computer: use Ctrl+F11 |
 
 On the PC, C64, SC-3000, MSX and Atari 800 hold **Right Ctrl** (the host modifier) instead of Ctrl, also for F1 and F4, and together with Tab. There F11 goes to the emulated computer; pick filters in the View menu.
 

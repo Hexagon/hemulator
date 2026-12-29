@@ -293,7 +293,7 @@ DX is the port (0 = COM1).
 
 An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 2 = reserved).
 
-**Hemulator**: 24h, 4Fh, 84h, 86h, 87h, 88h, C0h, E801h and E820h. The motherboards with PCI also have 53h (APM 1.2) and C1h, and C2h with a PS/2 mouse. E820h needs a 386 or later. The IBM XT has none of them, and AT not E801h and E820h: they answer AH = 86h with CF set. Without a PS/2 mouse, C2h answers the same, and the mouse is a serial one on COM1.
+**Hemulator**: 24h, 4Fh, 83h, 84h, 85h, 86h, 87h, 88h, 90h, 91h, C0h, E801h and E820h. The motherboards with PCI also have 53h (APM 1.2) and C1h, and C2h with a PS/2 mouse. E820h needs a 386 or later. The IBM XT has none of them, and AT not E801h and E820h: they answer AH = 86h with CF set. Without a PS/2 mouse, C2h answers the same, and the mouse is a serial one on COM1.
 
 ## INT 16h - Keyboard
 
@@ -348,7 +348,7 @@ An E820h entry is a 64-bit base, a 64-bit length and a 32-bit type (1 = usable, 
 
 A day has 1,573,040 (1800B0h) ticks.
 
-**Hemulator**: 00h-05h, and B1h (01h-03h and 08h-0Dh) on machines with PCI. The motherboards with PCI also have 06h, 0Eh and 0Fh. Others answer that there is no PCI bus. The IBM XT has only 00h and 01h, and returns from the rest with nothing changed.
+**Hemulator**: 00h-07h, and B1h (01h-03h and 08h-0Dh) on machines with PCI. The motherboards with PCI also have 06h, 0Eh and 0Fh. Others answer that there is no PCI bus. The IBM XT has only 00h and 01h, and returns from the rest with nothing changed.
 
 ## INT 20h-2Fh - DOS
 

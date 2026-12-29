@@ -58,6 +58,9 @@ fn to_double<const W: u32>(bits: u64) -> Option<f64> {
 impl<M: Memory8086> Cpu8086<M> {
     /// Handler for an ESC instruction
     pub(super) fn decode_esc(&self, opcode: u8, modrm: u8, op: &mut Op) -> Decoded<M> {
+        if modrm >= 0xC0 && self.model.supports_p6_instructions() && X87::is_p6(opcode, modrm) {
+            return self.by_step(false);
+        }
         op.imm = (opcode as u32 & 7) << 8 | modrm as u32;
         let (reg, i) = (op.reg, op.rm);
         let handler: Handler<M> = if modrm >= 0xC0 {

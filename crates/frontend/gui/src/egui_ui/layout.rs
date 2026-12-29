@@ -17,8 +17,14 @@ use super::tabs::{Tab, TabManager};
 use super::{side_bar, theme};
 use crate::commands::Command;
 use crate::settings::{Panels, ScalingMode, SidePanel};
-use egui::{CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup, Stroke, StrokeKind};
+use egui::{
+    Align2, Area, CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup, RichText,
+    Stroke, StrokeKind,
+};
 use egui_dock::{DockArea, DockState};
+
+/// Seconds that a notice stays on the picture
+const NOTICE_TIME: f64 = 5.0;
 
 fn fill(color: Color32) -> Frame {
     Frame::new().fill(color)
@@ -44,6 +50,8 @@ pub struct EguiApp {
     /// The menus never come (`--no-gui`)
     pub no_gui: bool,
     menu_called: bool,
+    /// Text on the picture when there is no status bar, and the time it ends
+    notice: Option<(String, f64)>,
     side_panel: SidePanel,
     themed: bool,
 
@@ -73,12 +81,18 @@ impl EguiApp {
             picture_only: false,
             no_gui: false,
             menu_called: false,
+            notice: None,
             side_panel: SidePanel::Hidden,
             themed: false,
             machines: vec![MachineView::new(0)],
             closed: Vec::new(),
             add_tab: false,
         }
+    }
+
+    /// Show a text on the picture for some seconds, as long as there is no status bar
+    pub fn show_notice(&mut self, ctx: &Context, text: impl Into<String>) {
+        self.notice = Some((text.into(), ctx.input(|input| input.time) + NOTICE_TIME));
     }
 
     /// The machine that gets the input. There always is one, which can be an empty tab.
@@ -275,6 +289,8 @@ impl EguiApp {
                     .frame(fill(theme::PANEL).inner_margin(Margin::symmetric(8, 4)))
                     .show(ui, |ui| self.menu_bar.ui(ui));
             }
+            let time = ctx.input(|input| input.time);
+            self.notice.take_if(|(_, end)| time >= *end);
             if self.picture_only {
                 CentralPanel::default()
                     .frame(fill(Color32::BLACK))
@@ -285,6 +301,16 @@ impl EguiApp {
                             self.tab_manager.picture(ui, view, scaling_mode);
                         }
                     });
+                if let Some((text, _)) = &self.notice {
+                    Area::new(Id::unique("notice"))
+                        .anchor(Align2::CENTER_TOP, [0.0, 48.0])
+                        .interactable(false)
+                        .show(ctx, |ui| {
+                            fill(theme::PANEL).inner_margin(12).show(ui, |ui| {
+                                ui.label(RichText::new(text).size(18.0).color(theme::STRONG));
+                            });
+                        });
+                }
                 return;
             }
 
