@@ -461,7 +461,7 @@ ROMs are auto-detected based on their format:
 - **Atari 2600**: Raw binary format (`.a26`; `.bin` by size, see `emu_atari2600::cartridge::is_common_size`)
 - **Game Boy**: GB/GBC format (Nintendo logo at offset 0x104)
 - **PC/DOS**: MZ header for EXE files, or small binary files (16-65280 bytes) for COM files
-- **The others**: mostly by file extension, and by content where several systems share one, such as `.bin`, `.rom`, `.cue` and `.iso`. See `rom_detect.rs`
+- **The others**: mostly by file extension, and by content where several systems share one, such as `.bin`, `.rom`, `.cue`, `.chd` and `.iso`. See `rom_detect.rs`
 - Unsupported formats show clear error messages
 
 All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/common/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `system/mod.rs`, with a file for it in the `system` folder; the loader finds the mount point for the game by its id.

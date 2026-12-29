@@ -20,7 +20,7 @@ HuCard images (`.pce`), and `.sgx` for SuperGrafx games. A `.bin` file works wit
 
 If a SuperGrafx game has the extension `.pce`, choose the SuperGrafx in **View → Machine**.
 
-CD-ROM² games: open the CUE sheet (`.cue`) with its `.bin`, `.iso` or `.wav` files next to it, or in a zip archive. An `.iso` of the data track alone also starts, without the music. Discs are recognized by their content.
+CD-ROM² games: open the CUE sheet (`.cue`) with its `.bin`, `.iso` or `.wav` files next to it, or in a zip archive, or a `.chd` file. An `.iso` of the data track alone also starts, without the music. Discs are recognized by their content.
 
 ## BIOS
 

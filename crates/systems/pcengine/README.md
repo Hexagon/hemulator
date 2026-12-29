@@ -158,8 +158,8 @@ from the system card, and can use the unit.
 
 - **System card**: a dump is needed, as the mount point `bios`. All versions work the same
   way, since they only hold a program. Version 3 is needed for Super CD-ROM² games.
-- **Discs**: CUE sheets with BIN, ISO or WAV files (16 bits, stereo, 44.1 kHz), or a single
-  image of the data track. A disc is recognized by the name of the console in the second
+- **Discs**: CUE sheets with BIN, ISO or WAV files (16 bits, stereo, 44.1 kHz), CHD files,
+  or a single image of the data track. A disc is recognized by the name of the console in the second
   sector of its data track, or by a track with sound before the data.
 - **Time**: sectors come 75 times a second, and the drive reads four ahead. A sector close
   ahead of the head comes when it has turned there. Everything else takes 0.2 to 0.8

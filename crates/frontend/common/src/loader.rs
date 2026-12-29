@@ -15,6 +15,7 @@ use crate::rom_detect::{
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
 use crate::{c64, create_system, media, project, EmulatorSystem, RuntimeState};
+use emu_core::optical::Disc;
 use std::fs;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -117,17 +118,28 @@ pub fn system_of(
     current: Option<SystemType>,
 ) -> Result<SystemType, UnsupportedRomError> {
     let extension = path.extension().and_then(|e| e.to_str());
-    if extension.is_some_and(|e| e.eq_ignore_ascii_case("cue")) {
-        if let Some(system) = system_of_cue(data, path) {
+    let is = |name| extension.is_some_and(|e| e.eq_ignore_ascii_case(name));
+    if is("chd") {
+        // The file itself only tells that it is one.
+        let disc = archive::peek_disc(path, data);
+        return match disc {
+            Ok(disc) => Ok(system_of_disc(&disc).unwrap_or_else(|| other_disc(&disc, current))),
+            Err(e) => Err(UnsupportedRomError {
+                reason: e.to_string(),
+            }),
+        };
+    }
+    if is("cue") {
+        let disc = archive::peek_disc(path, data);
+        if let Some(system) = disc.ok().and_then(|disc| system_of_disc(&disc)) {
             return Ok(system);
         }
     }
     detect_rom_type_with_extension(data, extension, current)
 }
 
-/// The system that the disc of a CUE sheet is for, if its sectors tell
-fn system_of_cue(data: &[u8], path: &Path) -> Option<SystemType> {
-    let disc = archive::peek_disc(path, data).ok()?;
+/// The system that a disc is for, if it has the mark of a Saturn or a PC Engine
+fn system_of_disc(disc: &Disc) -> Option<SystemType> {
     if disc.read_data(0).is_ok_and(|data| is_saturn_disc(&data)) {
         return Some(SystemType::Saturn);
     }
@@ -140,6 +152,22 @@ fn system_of_cue(data: &[u8], path: &Path) -> Option<SystemType> {
         sector.is_ok_and(|data| is_pc_engine_sector(&data))
     });
     (has_signature || is_data.starts_with(&[false, true])).then_some(SystemType::PcEngine)
+}
+
+/// The system of a disc without such a mark. The PlayStation has its name in the volume of
+/// the file system. An audio CD is for whatever has a drive.
+fn other_disc(disc: &Disc, current: Option<SystemType>) -> SystemType {
+    let volume = disc.read_data(16).unwrap_or_default();
+    let is_playstation = volume
+        .get(8..)
+        .is_some_and(|d| d.starts_with(b"PLAYSTATION"));
+    let has_data = disc.tracks().iter().any(|track| track.kind.is_data());
+    match current {
+        _ if is_playstation => SystemType::PS1,
+        _ if has_data => SystemType::PC,
+        Some(system @ (SystemType::PC | SystemType::Saturn | SystemType::PcEngine)) => system,
+        _ => SystemType::PS1,
+    }
 }
 
 fn load_game(
@@ -237,17 +265,17 @@ fn load_pc(
     settings: &Settings,
 ) -> Result<Loaded, String> {
     let mut sys = create_system(SystemType::PC, settings);
+    let extension = path.extension().unwrap_or_default().to_string_lossy();
+    let target = pc_disk_mount_target(&extension.to_lowercase(), data.len());
     let (point, message) = match request.system {
         // A disk of any kind, next to the one to start from
-        Some(_) => ("FloppyB", "PC floppy B: loaded"),
-        None => {
-            let extension = path.extension().unwrap_or_default().to_string_lossy();
-            pc_disk_mount_target(&extension.to_lowercase(), data.len())
-        }
+        Some(_) if target.0 != "CDROM" => ("FloppyB", "PC floppy B: loaded"),
+        _ => target,
     };
     let mut mounts = Vec::new();
     if !point.is_empty() {
-        sys.mount(point, data).map_err(|e| e.to_string())?;
+        sys.mount_file(point, data, path)
+            .map_err(|e| e.to_string())?;
         mounts.push((point.to_string(), text(path)));
     }
     sys.update_post_screen();
@@ -944,6 +972,75 @@ mod tests {
             assert_eq!(loaded.sys.system_type(), SystemType::Saturn);
             assert!(loaded.sys.is_mounted("disc"));
         }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn chd_files_start_the_system_of_their_disc() {
+        let dir = test_dir("loader-chd");
+        let discs: [(&str, &[u8], _, _); 5] = [
+            (
+                "saturn.chd",
+                include_bytes!("../../../../test_roms/chd/saturn.chd"),
+                SystemType::Saturn,
+                "disc",
+            ),
+            (
+                "playstation.CHD",
+                include_bytes!("../../../../test_roms/chd/playstation.chd"),
+                SystemType::PS1,
+                "disc",
+            ),
+            (
+                "pcengine.chd",
+                include_bytes!("../../../../test_roms/chd/pcengine.chd"),
+                SystemType::PcEngine,
+                "disc",
+            ),
+            (
+                "pc.chd",
+                include_bytes!("../../../../test_roms/chd/pc.chd"),
+                SystemType::PC,
+                "CDROM",
+            ),
+            // Sound alone does not tell. The PlayStation has a player.
+            (
+                "audio.chd",
+                include_bytes!("../../../../test_roms/chd/audio.chd"),
+                SystemType::PS1,
+                "disc",
+            ),
+        ];
+        let zip = dir.join("a.zip");
+        for (name, data, system, mount) in discs {
+            let path = dir.join(name);
+            fs::write(&path, data).unwrap();
+            archive::write_zip(&zip, &[(name, data)]);
+            for path in [&path, &zip] {
+                let loaded = open(request(path)).unwrap();
+                assert_eq!(loaded.sys.system_type(), system, "{name}");
+                assert!(loaded.sys.is_mounted(mount), "{name}");
+                assert_eq!(loaded.mounts.last().unwrap().0, mount);
+            }
+            // With the system chosen, as from the command line
+            let mut chosen = request(&path);
+            chosen.system = Some(system);
+            assert!(open(chosen).unwrap().sys.is_mounted(mount), "{name}");
+            // The library reads only the start of a large file.
+            let in_archive = zip.join(name);
+            for path in [&path, &in_archive] {
+                assert_eq!(system_of(&data[..100], path, None).unwrap(), system);
+            }
+        }
+        let audio = dir.join("audio.chd");
+        for current in [SystemType::PC, SystemType::PcEngine] {
+            assert_eq!(system_of(&[], &audio, Some(current)).unwrap(), current);
+        }
+
+        let bad = dir.join("bad.chd");
+        fs::write(&bad, b"MComprHD, but no more").unwrap();
+        let error = open(request(&bad)).err().unwrap();
+        assert!(error.contains("CHD"), "{error}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

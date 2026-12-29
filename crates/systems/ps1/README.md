@@ -295,7 +295,7 @@ See the [User Manual](https://hemulator.56k.guru/user/systems/playstation/) for 
   length and `PS1_SHOT_DIR=<dir>` saves the last frame of each program as PPM. Programs
   that print to the TTY are judged by `PASS`/`FAIL` in the output, krom's screens by the
   colour of the result column.
-- Disc boot: `PS1_BIOS=<bios> PS1_DISC=<image.cue|.bin|.iso> cargo test -p emu_ps1 --release
+- Disc boot: `PS1_BIOS=<bios> PS1_DISC=<image.cue|.chd|.bin|.iso> cargo test -p emu_ps1 --release
   --test testexe_harness disc_boot -- --ignored --nocapture` boots the image through the BIOS
   and prints the TTY (and compares a `psx.log` next to the image). A test disc can be made from
   any PS-X EXE: put it in a folder as `PSX.EXE` with a `SYSTEM.CNF` containing

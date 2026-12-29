@@ -94,7 +94,7 @@ Region and television standard come from the disc header.
 | ID | Content |
 |----|---------|
 | `bios` | 512 KB BIOS (optional) |
-| `disc` | CUE/BIN or ISO |
+| `disc` | CUE/BIN, CHD or ISO |
 | `cartridge` | ROM cartridge (optional), takes the slot from the RAM cartridge |
 | `saveram` | Backup memory, 32 KB |
 

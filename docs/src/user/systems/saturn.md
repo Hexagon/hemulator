@@ -16,7 +16,7 @@ The Sega Saturn (1994) has two 32-bit CPUs that share the work, one video chip t
 
 ## Files
 
-`.cue` with its `.bin` files, `.iso`, or a `.bin`/`.img` with the whole disc. A disc is recognized by its header, whatever its extension. Use the `.cue` file for games with CD audio.
+`.cue` with its `.bin` files, `.chd`, `.iso`, or a `.bin`/`.img` with the whole disc. A disc is recognized by its header, whatever its extension. Use a `.cue` or `.chd` file for games with CD audio.
 
 ## BIOS
 

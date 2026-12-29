@@ -31,6 +31,10 @@ These test ROMs are designed to:
 - **Saturn** - ISO image with ten tests of the CPUs, SCU, SMPC, CD block, backup memory and sound, and a picture made by both video chips
 - **PS1** - PS-X EXE with CPU load-delay checks, GPU fill (green box on blue = pass) and `PASS` on the debug TTY (`ps1/build.sh`, needs `binutils-mipsel-linux-gnu`)
 
+## Shared
+
+- **CHD** - Small discs packed by MAME's `chdman`: several kinds of track with each codec, and one for each system with discs (`chd/build.py`)
+
 ## Future Systems
 
 When implementing new systems, follow this pattern:

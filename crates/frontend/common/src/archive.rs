@@ -18,12 +18,12 @@ use zip::ZipArchive;
 
 /// Files that are games or media of a system, for a file that is opened
 /// without a mount point
-pub const GAME_EXTENSIONS: [&str; 56] = [
+pub const GAME_EXTENSIONS: [&str; 57] = [
     "nes", "unf", "unif", "gb", "gbc", "gba", "agb", "nds", "a26", "a52", "a78", "car", "xex",
     "atr", "xfd", "obx", "com", "exe", "smc", "sfc", "z64", "n64", "v64", "sms", "gg", "sg", "sc",
     "col", "mx1", "mx2", "cas", "dsk", "di1", "md", "gen", "smd", "pce", "sgx", "prg", "p00",
-    "t64", "d64", "g64", "tap", "crt", "ch8", "c8", "gw", "mgw", "cue", "iso", "img", "ima", "vhd",
-    "bin", "rom",
+    "t64", "d64", "g64", "tap", "crt", "ch8", "c8", "gw", "mgw", "cue", "chd", "iso", "img", "ima",
+    "vhd", "bin", "rom",
 ];
 
 /// No image that a system can use is larger; protects against zip bombs.
@@ -230,7 +230,7 @@ pub fn open_disc(path: &Path, data: &[u8]) -> Result<Disc, DiscError> {
 }
 
 /// A disc of which only the start of each track can be read. Quick, also for a
-/// disc in an archive.
+/// disc in an archive, unless it is a CHD file. `data` can be the start of one.
 pub fn peek_disc(path: &Path, data: &[u8]) -> Result<Disc, DiscError> {
     disc(path, data, |source, len| {
         let mut head = Vec::new();
@@ -248,6 +248,17 @@ fn disc(
         return Disc::open(path);
     };
     let failed = |e: io::Error| DiscError::Io(e.to_string());
+    if has_extension(path, "chd") {
+        // What is on the disc is only found with the end of the file.
+        let mut file = tempfile::tempfile().map_err(failed)?;
+        let is_complete = size(path).is_ok_and(|size| size == data.len() as u64);
+        let unpacked = match is_complete {
+            true => file.write_all(data),
+            false => copy_to(path, &mut file),
+        };
+        unpacked.map_err(failed)?;
+        return Disc::from_image(Box::new(FileSource::new(file).map_err(failed)?));
+    }
     if !has_extension(path, "cue") {
         return Disc::from_image(source(&mut &*data, data.len() as u64).map_err(failed)?);
     }

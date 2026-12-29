@@ -51,13 +51,15 @@ const FORMAT: u32 = 1;
 /// [`Manifest::requires`]. A name is added for something that an older version
 /// would misread or lose, and it is never removed. Only packages that use it
 /// name it, so that older versions can open all the others.
-const FEATURES: [&str; 3] = [MACHINE_TYPE, PC_ENGINE_DISC, PC_MONOCHROME];
+const FEATURES: [&str; 4] = [MACHINE_TYPE, PC_ENGINE_DISC, PC_MONOCHROME, CHD_DISC];
 /// The machine is of a type that older versions would replace by another one.
 const MACHINE_TYPE: &str = "machine-type";
 /// A PC Engine with a disc or a system card. Older versions have no place for them.
 const PC_ENGINE_DISC: &str = "pc-engine-disc";
 /// A PC with an MDA or a Hercules. Older versions would put in a CGA.
 const PC_MONOCHROME: &str = "pc-monochrome-video";
+/// A disc in a CHD file. Older versions would take its packed data for sectors.
+const CHD_DISC: &str = "chd-disc";
 const MANIFEST: &str = "hemupack.json";
 /// Reserved for save states
 const SAVES: &str = "saves";
@@ -357,10 +359,15 @@ fn requirements(project: &HemuProject) -> Vec<String> {
         .filter(|_| system == Some(SystemType::PC));
     let adapter = adapter.and_then(|name| emu_pc::VideoAdapterType::from_name(name));
     let is_monochrome = adapter.is_some_and(|adapter| adapter.is_monochrome());
+    let is_chd = |file: &String| {
+        let extension = Path::new(file).extension().unwrap_or_default();
+        extension.eq_ignore_ascii_case("chd")
+    };
     let needs = [
         (matches!(model, Some(Ok(Some(_)))), MACHINE_TYPE),
         (has_disc, PC_ENGINE_DISC),
         (is_monochrome, PC_MONOCHROME),
+        (project.mounts.values().any(is_chd), CHD_DISC),
     ];
     let needed = needs.into_iter().filter(|(is_needed, _)| *is_needed);
     needed.map(|(_, name)| name.to_string()).collect()
@@ -1022,6 +1029,31 @@ mod tests {
             let project = unpack(&package, &dir).unwrap();
             let opened = project::open(&project, &Settings::default()).unwrap();
             assert_eq!(opened.sys.machine_options(), before);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn older_versions_are_told_of_a_chd_file() {
+        let dir = test_dir("package-chd");
+        let chd = include_bytes!("../../../../test_roms/chd/saturn.chd");
+        let iso = include_bytes!("../../../../test_roms/saturn/test.iso");
+        fs::write(dir.join("a.CHD"), chd).unwrap();
+        fs::write(dir.join("a.iso"), iso).unwrap();
+        for (file, requires) in [("a.CHD", vec![CHD_DISC]), ("a.iso", vec![])] {
+            let sys = create_system(SystemType::Saturn, &Settings::default());
+            let mut state = RuntimeState::new();
+            mount(&mut state, "disc", &dir.join(file));
+            let items = contents(&sys, &state);
+            let package = export(&sys, &state, &items, &dir, "saturn").unwrap();
+            let mut zip = ZipArchive::new(File::open(&package).unwrap()).unwrap();
+            let manifest: Manifest =
+                serde_json::from_reader(zip.by_name(MANIFEST).unwrap()).unwrap();
+            assert_eq!(manifest.requires, requires);
+            let project = unpack(&package, &dir).unwrap();
+            let opened = project::open(&project, &Settings::default()).unwrap();
+            assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+            assert!(opened.sys.is_mounted("disc"));
         }
         fs::remove_dir_all(dir).unwrap();
     }

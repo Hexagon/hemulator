@@ -31,6 +31,8 @@ const HEAD_SIZE: u64 = 2 << 20;
 const PICTURE_HEIGHT: usize = 180;
 const MAX_PICTURE_WIDTH: usize = 480;
 const CACHE_FILE: &str = "library.json";
+/// Raised when more files are recognized, so that those without a system are read again
+const DETECTION: u32 = 1;
 const PICTURES: &str = "library";
 
 /// A file that can be opened
@@ -60,6 +62,9 @@ struct Known {
     changed: u64,
     /// Id of the system. `None` for a file that is not for any.
     system: Option<String>,
+    /// The [`DETECTION`] that found it
+    #[serde(default)]
+    detection: u32,
 }
 
 /// Look for games in another thread. The recent files come first, then what is in the
@@ -172,10 +177,12 @@ impl Search {
         let key = path.to_string_lossy().into_owned();
         let known = self.known.get(&key);
         let known = known.filter(|known| known.size == info.len() && known.changed == changed);
+        let known = known.filter(|k| k.system.is_some() || k.detection == DETECTION);
         let known = known.cloned().unwrap_or_else(|| Known {
             size: info.len(),
             changed,
             system: detect(path).map(|system| system.id().to_string()),
+            detection: DETECTION,
         });
         let system = known.system.as_deref().and_then(SystemType::from_name);
         self.used.insert(key, known);
@@ -351,6 +358,7 @@ fn small_picture(frame: &Frame, pixel_aspect: f64) -> Option<(usize, usize, Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::storage::test_dir;
 
     fn found_in(folder: &Path) -> Vec<(String, Option<SystemType>)> {
         let (found, receiver) = mpsc::channel();
@@ -405,6 +413,27 @@ mod tests {
         ];
         let expected = expected.map(|(name, system)| (name.to_string(), Some(system)));
         assert_eq!(found_in(folder.path()), expected);
+    }
+
+    /// What an earlier version could not use is looked at again.
+    #[test]
+    fn unknown_files_are_read_again_by_a_new_version() {
+        let dir = test_dir("library-detection");
+        let path = dir.join("a.chd");
+        let disc = include_bytes!("../../../../test_roms/chd/saturn.chd");
+        fs::write(&path, disc).unwrap();
+        let (found, _receiver) = mpsc::channel();
+        let (known, used) = Default::default();
+        let mut search = Search { found, known, used };
+        assert_eq!(search.system_of(&path), Some(SystemType::Saturn));
+        search.known = std::mem::take(&mut search.used);
+        for (detection, expected) in [(0, Some(SystemType::Saturn)), (DETECTION, None)] {
+            for known in search.known.values_mut() {
+                (known.system, known.detection) = (None, detection);
+            }
+            assert_eq!(search.system_of(&path), expected);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
