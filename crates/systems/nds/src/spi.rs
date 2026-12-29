@@ -6,7 +6,11 @@
 //! bytes while SPICNT's hold bit is set.
 //!
 //! There is no firmware program. The flash memory has the values that games
-//! read from it: where the user settings are, and the settings themselves.
+//! read from it: where the user settings are, the settings themselves and those
+//! of the Wi-Fi. Games can write to it until the console is switched off.
+//!
+//! Source: GBATEK, "DS Serial Peripheral Interface Bus" and the chapters on the
+//! firmware, the touch screen and power management.
 
 /// SPICNT bits
 mod control {
@@ -29,6 +33,10 @@ const FIRMWARE_SIZE: u32 = 256 * 1024;
 const SETTINGS_AT: u32 = FIRMWARE_SIZE - 0x200;
 /// Size of the settings, without their counter and checksum
 pub const SETTINGS_SIZE: usize = 0x70;
+/// Where the Wi-Fi settings are, and their size
+const WIFI_AT: u32 = 0x2C;
+const WIFI_SIZE: usize = 0x138;
+const WIFI_END: u32 = WIFI_AT + WIFI_SIZE as u32;
 /// JEDEC ID of the flash memory (an ST M45PE20)
 const FLASH_ID: [u8; 3] = [0x20, 0x40, 0x12];
 
@@ -45,9 +53,12 @@ pub struct Spi {
     /// First byte of the transfer
     command: u8,
     flash_address: u32,
+    flash: Vec<u8>,
+    /// The flash memory takes writes
+    write_enable: bool,
     /// Bits that the touch screen's converter has left to send
     converted: u16,
-    power: [u8; 4],
+    power: [u8; 5],
     /// Pixel under the pen on the lower screen
     pub pen: Option<(u8, u8)>,
 }
@@ -59,9 +70,11 @@ impl Default for Spi {
             selected: None,
             command: 0,
             flash_address: 0,
+            flash: (0..FIRMWARE_SIZE).map(firmware_byte).collect(),
+            write_enable: false,
             converted: 0,
             // Both backlights and the sound amplifier on
-            power: [0x0D, 0, 0, 0],
+            power: [0x0D, 0, 0, 0, 0x03],
             pen: None,
         }
     }
@@ -86,6 +99,10 @@ impl Spi {
             _ => 0,
         };
         let hold = control & control::HOLD != 0;
+        if !hold && device == device::FIRMWARE && matches!(self.command, 0x02 | 0x0A) {
+            // The writing starts when the chip is let go, and ends at once
+            self.write_enable = false;
+        }
         self.selected = hold.then_some((device, count.saturating_add(1)));
         control & control::IRQ != 0
     }
@@ -95,7 +112,7 @@ impl Spi {
             self.command = byte;
             return 0;
         }
-        let register = usize::from(self.command & 3);
+        let register = usize::from(self.command & 7).min(4);
         if self.command & 0x80 != 0 {
             return self.power[register];
         }
@@ -106,26 +123,46 @@ impl Spi {
         0
     }
 
-    /// The commands that read the flash memory. Writes to it are ignored.
+    /// The flash memory
     fn firmware(&mut self, byte: u8, count: u32) -> u8 {
         if count == 0 {
             self.command = byte;
             self.flash_address = 0;
+            match byte {
+                0x06 => self.write_enable = true,
+                0x04 => self.write_enable = false,
+                _ => {}
+            }
             return 0;
         }
         match (self.command, count) {
-            (0x03, 1..=3) => {
+            (0x02 | 0x03 | 0x0A | 0x0B, 1..=3) => {
                 self.flash_address = self.flash_address << 8 | u32::from(byte);
                 0
             }
-            (0x03, _) => {
-                let val = firmware_byte(self.flash_address);
+            // A byte to wait for, in the fast read
+            (0x0B, 4) => 0,
+            (0x03 | 0x0B, _) => {
+                let val = self.flash[(self.flash_address % FIRMWARE_SIZE) as usize];
                 self.flash_address = self.flash_address.wrapping_add(1);
                 val
             }
+            // Page program and page write. Games of Nintendo write the page with
+            // the Wi-Fi connections at the start, and again until it reads the same.
+            (0x02 | 0x0A, _) => {
+                if self.write_enable {
+                    let cell = &mut self.flash[(self.flash_address % FIRMWARE_SIZE) as usize];
+                    // Programming only clears bits
+                    *cell = byte & if self.command == 0x02 { *cell } else { 0xFF };
+                }
+                // A page has 256 bytes, and the address stays in it
+                let next = self.flash_address.wrapping_add(1) & 0xFF;
+                self.flash_address = self.flash_address & !0xFF | next;
+                0
+            }
             (0x9F, 1..=3) => FLASH_ID[count as usize - 1],
-            // Status: not busy, writes off
-            (0x05, _) => 0,
+            // Status: not busy
+            (0x05, _) => u8::from(self.write_enable) << 1,
             _ => 0xFF,
         }
     }
@@ -178,9 +215,20 @@ pub fn user_settings() -> [u8; SETTINGS_SIZE] {
     settings
 }
 
+/// The Wi-Fi settings: their size, a made-up MAC address and the channels.
+fn wifi_settings() -> [u8; WIFI_SIZE] {
+    let mut settings = [0; WIFI_SIZE];
+    settings[..2].copy_from_slice(&(WIFI_SIZE as u16).to_le_bytes());
+    settings[0x0A..0x10].copy_from_slice(&[0x00, 0x09, 0xBF, 0x12, 0x34, 0x56]);
+    settings[0x10..0x12].copy_from_slice(&0x3FFEu16.to_le_bytes());
+    settings
+}
+
+/// A byte of the flash memory as it is in a new console
 fn firmware_byte(address: u32) -> u8 {
-    let address = address % FIRMWARE_SIZE;
     match address {
+        0x2A | 0x2B => crc16(0, &wifi_settings()).to_le_bytes()[address as usize - 0x2A],
+        WIFI_AT..WIFI_END => wifi_settings()[(address - WIFI_AT) as usize],
         // Kind of console: the first DS
         0x1D => 0xFF,
         // Address of the user settings, divided by 8
@@ -191,7 +239,7 @@ fn firmware_byte(address: u32) -> u8 {
                 at @ 0..SETTINGS_SIZE => settings[at],
                 // How many times the settings were written
                 0x70 | 0x71 => 0,
-                at @ (0x72 | 0x73) => crc16(&settings).to_le_bytes()[at - 0x72],
+                at @ (0x72 | 0x73) => crc16(0xFFFF, &settings).to_le_bytes()[at - 0x72],
                 _ => 0xFF,
             }
         }
@@ -199,9 +247,9 @@ fn firmware_byte(address: u32) -> u8 {
     }
 }
 
-/// The checksum of the DS's BIOS, started at $FFFF
-fn crc16(bytes: &[u8]) -> u16 {
-    bytes.iter().fold(0xFFFF, |crc, &byte| {
+/// The checksum of the DS's BIOS
+fn crc16(start: u16, bytes: &[u8]) -> u16 {
+    bytes.iter().fold(start, |crc, &byte| {
         (0..8).fold(crc ^ u16::from(byte), |crc, _| {
             crc >> 1 ^ if crc & 1 != 0 { 0xA001 } else { 0 }
         })
@@ -255,7 +303,10 @@ mod tests {
         let got = send(&mut spi, device::FIRMWARE, &read);
         let (settings, rest) = got[4..].split_at(SETTINGS_SIZE);
         assert_eq!(settings, user_settings());
-        assert_eq!(rest, [&[0, 0], &crc16(settings).to_le_bytes()[..]].concat());
+        assert_eq!(
+            rest,
+            [&[0, 0], &crc16(0xFFFF, settings).to_le_bytes()[..]].concat()
+        );
         assert_eq!(
             send(&mut spi, device::FIRMWARE, &[0x9F, 0, 0, 0])[1..],
             FLASH_ID
@@ -263,8 +314,37 @@ mod tests {
     }
 
     #[test]
+    fn firmware_can_be_written() {
+        let mut spi = Spi::default();
+        let read =
+            |spi: &mut Spi| send(spi, device::FIRMWARE, &[3, 0x03, 0xFA, 0xFF, 0, 0])[4..].to_vec();
+        let write = [0x0A, 0x03, 0xFA, 0xFF, 0x12, 0x34];
+        send(&mut spi, device::FIRMWARE, &write);
+        assert_eq!(read(&mut spi), [0, 0], "writes are off");
+        send(&mut spi, device::FIRMWARE, &[0x06]);
+        assert_eq!(send(&mut spi, device::FIRMWARE, &[5, 0]), [0, 2]);
+        send(&mut spi, device::FIRMWARE, &write);
+        assert_eq!(send(&mut spi, device::FIRMWARE, &[5, 0]), [0, 0]);
+        // The second byte is at the start of the page
+        assert_eq!(read(&mut spi), [0x12, 0]);
+        let start = send(&mut spi, device::FIRMWARE, &[0x0B, 0x03, 0xFA, 0, 0, 0]);
+        assert_eq!(start[5], 0x34);
+    }
+
+    #[test]
+    fn wifi_settings_have_a_checksum() {
+        let mut spi = Spi::default();
+        let mut read = vec![3, 0, 0, 0x2A];
+        read.resize(6 + WIFI_SIZE, 0);
+        let got = send(&mut spi, device::FIRMWARE, &read);
+        let (sum, settings) = got[4..].split_at(2);
+        assert_eq!(settings[..2], [0x38, 0x01]);
+        assert_eq!(sum, crc16(0, settings).to_le_bytes());
+    }
+
+    #[test]
     fn checksum() {
-        assert_eq!(crc16(b"123456789"), 0x4B37);
+        assert_eq!(crc16(0xFFFF, b"123456789"), 0x4B37);
     }
 
     #[test]

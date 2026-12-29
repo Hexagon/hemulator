@@ -4,6 +4,7 @@
 
 use crate::backup::Backup;
 use crate::card::Card;
+use crate::gpu::Vram;
 use crate::sound::{self, Sound};
 use crate::spi::Spi;
 use emu_core::arm7_bios;
@@ -28,6 +29,8 @@ pub mod irq {
     pub const IPC_SEND_EMPTY: u32 = 1 << 17;
     pub const IPC_RECV_NOT_EMPTY: u32 = 1 << 18;
     pub const CARD_DONE: u32 = 1 << 19;
+    /// The 3D engine's command FIFO has room
+    pub const GXFIFO: u32 = 1 << 21;
     /// A byte on the ARM7's SPI bus is through
     pub const SPI: u32 = 1 << 23;
 }
@@ -202,6 +205,8 @@ pub struct Shared {
     /// ARM7's, 3 all the ARM7's
     pub wramcnt: u8,
     pub card: Card,
+    /// The nine VRAM banks: the ARM9's, but banks C and D can be the ARM7's
+    pub vram: Vram,
     /// The save chip, which stays when the console restarts
     pub backup: Backup,
     /// The ARM7's SPI bus, with the touch screen
@@ -263,6 +268,8 @@ pub struct Io {
     /// DMA channels that are copying, one bit each. A copy to the DMA
     /// registers does not start its own channel again.
     dma_running: u8,
+    /// DMA channels whose enable bit has gone on since the last look
+    dma_started: u8,
 }
 
 /// The four timers of a CPU. They count at 33.51 MHz divided by 1, 64, 256
@@ -298,6 +305,7 @@ impl Io {
             sound: Sound::default(),
             rtc: SeikoRtc::new(Model::S35180),
             dma_running: 0,
+            dma_started: 0,
         }
     }
 
@@ -411,8 +419,9 @@ impl Io {
             reg::ROMCTRL => shared.card.control() as u16,
             0x1A2 => u16::from(shared.backup.output),
             0x1A6 => (shared.card.control() >> 16) as u16,
-            // WRAMSTAT on the ARM7 (WRAMCNT is a byte at $247 on the ARM9)
-            0x240 if self.cpu == ARM7 => u16::from(shared.wramcnt) << 8,
+            // VRAMSTAT (banks C and D the ARM7's) and WRAMSTAT on the ARM7
+            // (WRAMCNT is a byte at $247 on the ARM9)
+            0x240 if self.cpu == ARM7 => shared.vram.arm7_banks() | u16::from(shared.wramcnt) << 8,
             0x246 if self.cpu == ARM9 => {
                 u16::from(self.regs[0x246]) | u16::from(shared.wramcnt) << 8
             }
@@ -478,6 +487,15 @@ impl Io {
                     }
                     self.regs[at as usize] = byte;
                 }
+                // A DMA channel starts only when its enable bit goes on:
+                // changing its other bits while it is on starts nothing
+                0xBB | 0xC7 | 0xD3 | 0xDF => {
+                    let ch = (at - 0xBB) / 12;
+                    if self.regs[at as usize] & 0x80 == 0 && byte & 0x80 != 0 {
+                        self.dma_started |= 1 << ch;
+                    }
+                    self.regs[at as usize] = byte;
+                }
                 0x247 if self.cpu == ARM9 => shared.wramcnt = byte & 3,
                 reg::RTC if self.cpu == ARM7 => {
                     self.regs[at as usize] = byte;
@@ -523,13 +541,10 @@ impl Io {
         }
     }
 
-    /// The DMA channels with a write to their control's top byte in
-    /// `offset..offset + len`
-    pub fn dma_channels_written(offset: u32, len: u32) -> impl Iterator<Item = usize> {
-        (0..4).filter(move |ch| {
-            let top = 0xBB + 12 * ch;
-            (offset..offset + len).contains(&(top as u32))
-        })
+    /// The DMA channels switched on since the last call
+    pub fn take_dma_started(&mut self) -> impl Iterator<Item = usize> {
+        let started = std::mem::take(&mut self.dma_started);
+        (0..4).filter(move |ch| started & (1 << ch) != 0)
     }
 }
 
@@ -563,6 +578,8 @@ pub mod timing {
     pub const CARD_ARM9: u32 = 5;
     /// The same on the ARM7
     pub const CARD_ARM7: u32 = 2;
+    /// The 3D engine's command FIFO wants more
+    pub const GXFIFO: u32 = 7;
 }
 
 /// Run DMA channel `ch` of `bus` if it is on and waits for `when`. `io` finds
