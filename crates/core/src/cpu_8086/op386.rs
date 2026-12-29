@@ -592,26 +592,16 @@ impl<M: Memory8086> Cpu8086<M> {
             0x21 | 0x23 => {
                 let modrm = self.fetch_u8();
                 let (_, reg, rm) = Self::decode_modrm(modrm);
-                if !self.check_cpl0() {
+                if !self.check_cpl0() || self.is_debug_register_guarded() {
                     return Some(10);
                 }
-                let idx = reg as usize;
+                // DR4/DR5 alias DR6/DR7 on the 386
+                let idx = if matches!(reg, 4 | 5) { reg + 2 } else { reg };
                 if op2 == 0x21 {
-                    // DR4/DR5 alias DR6/DR7 on the 386
-                    let v = match idx {
-                        4 => self.debug_regs[6],
-                        5 => self.debug_regs[7],
-                        _ => self.debug_regs[idx],
-                    };
+                    let v = self.debug_register(idx);
                     self.set_reg32(rm, v);
                 } else {
-                    let v = self.get_reg32(rm);
-                    let idx = match idx {
-                        4 => 6,
-                        5 => 7,
-                        _ => idx,
-                    };
-                    self.debug_regs[idx] = v;
+                    self.debug_regs[idx as usize] = self.get_reg32(rm);
                 }
                 22
             }

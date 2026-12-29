@@ -6,11 +6,15 @@
 //!   (before the instruction), writes or accesses to data (after it)
 //! - DR6 tells the handler what happened
 //! - The resume flag RF skips breakpoints on execution for one instruction
+//! - With the general detect flag GD, an access to a debug register raises #DB,
+//!   and the handler starts with the flag clear
 //!
-//! Not implemented: the general detect flag (GD), breakpoints on I/O ports of
-//! the Pentium (CR4.DE), and the T bit of a TSS.
+//! Not implemented: breakpoints on I/O ports of the Pentium (CR4.DE), and the T
+//! bit of a TSS.
 //!
-//! Reference: Intel 80386 Programmer's Reference Manual, chapter 12.
+//! References: Intel 80386 Programmer's Reference Manual, chapter 12; Intel 64
+//! and IA-32 Architectures Software Developer's Manual, volume 3, "Debug
+//! Registers".
 
 use super::pmode::{IntSource, SEG_CS};
 use super::{Cpu8086, Memory8086, FLAG_TF};
@@ -19,6 +23,9 @@ use crate::data_watch::DataAccess;
 
 /// DR6: #DB because of TF
 pub(crate) const DR6_SINGLE_STEP: u32 = 1 << 14;
+/// DR6: #DB because of [`DR7_GENERAL_DETECT`]
+const DR6_GENERAL_DETECT: u32 = 1 << 13;
+const DR7_GENERAL_DETECT: u32 = 1 << 13;
 const FLAG_RF: u32 = 1 << 16;
 
 /// What a breakpoint waits for (the R/W field of DR7)
@@ -99,6 +106,28 @@ impl<M: Memory8086> Cpu8086<M> {
             self.deliver_debug_exception();
         }
         cycles
+    }
+
+    /// Raise #DB for an access to a debug register if DR7 asks for it
+    pub(crate) fn is_debug_register_guarded(&mut self) -> bool {
+        let is_guarded = self.debug_regs[7] & DR7_GENERAL_DETECT != 0;
+        if is_guarded {
+            self.debug_regs[7] &= !DR7_GENERAL_DETECT;
+            self.debug_regs[6] |= DR6_GENERAL_DETECT;
+            self.raise(1, None);
+        }
+        is_guarded
+    }
+
+    /// What a program reads from a debug register. The Pentium has fixed values
+    /// for the reserved bits of DR6 and DR7.
+    pub(crate) fn debug_register(&self, idx: u8) -> u32 {
+        let value = self.debug_regs[idx as usize];
+        match idx {
+            6 if self.model.supports_pentium_instructions() => value & 0xE00F | 0xFFFF_0FF0,
+            7 if self.model.supports_pentium_instructions() => value & 0xFFFF_23FF | 0x400,
+            _ => value,
+        }
     }
 
     fn deliver_debug_exception(&mut self) {
