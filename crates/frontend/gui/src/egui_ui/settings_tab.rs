@@ -5,7 +5,7 @@ use super::property_pane::PropertyPane;
 use super::theme;
 use crate::commands::Command;
 use crate::display_filter::DisplayFilter;
-use crate::settings::{ScalingMode, SidePanel};
+use crate::settings::ScalingMode;
 use egui::{ComboBox, Frame, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 #[derive(Clone, Copy)]
@@ -250,9 +250,10 @@ fn control(
             picked
         }
         Setting::SidePanel => {
-            let mut on = menu.side_panel != SidePanel::Hidden;
-            let changed = ui.checkbox(&mut on, "Show the side panel").changed();
-            changed.then_some(Command::ToggleSidePanel)
+            let mut on = menu.has_side_panel;
+            let text = "Show the side panel beside a machine";
+            let changed = ui.checkbox(&mut on, text).changed();
+            changed.then_some(Command::KeepSidePanel(on))
         }
         Setting::Reopen => {
             let mut on = menu.reopen_machines;

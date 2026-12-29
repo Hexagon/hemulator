@@ -31,7 +31,7 @@ Microsoft still owns both products, so use disks and product keys that you have 
 
 ## Set Up the PC
 
-1. **Open the guide**: choose **File → New PC...**, or **New PC...** on the start page.
+1. **Open the guide**: choose **File → New PC...**.
 2. **Choose Windows 3.1 or Windows 95.** The PC gets hardware that suits it, and a hard disk that is partitioned and formatted, so it is ready as C: at once.
 3. **Choose what to install from**: the image of your boot floppy, or of the first MS-DOS floppy, as **Floppy A:**. For Windows 95, also choose the folder that has the `WIN95` folder in it under **Folder as D:**.
 4. **Press Create and Start...** and choose where to save the PC. You get a project file (`.hemu`) and the hard disk (`.img`) beside it.

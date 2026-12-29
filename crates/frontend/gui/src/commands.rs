@@ -1,6 +1,6 @@
 //! What the user can ask the program to do.
 //!
-//! [`Command`] is all of it. The menus, the start page and the keyboard shortcuts give
+//! [`Command`] is all of it. The menus, the library and the keyboard shortcuts give
 //! commands, and the main loop carries them out. [`COMMANDS`] has the name, the
 //! description and the condition of each one that needs no choice, so that every place
 //! that offers it says the same.
@@ -70,6 +70,8 @@ pub enum Command {
     /// Another panel to the left of the picture, or none
     ShowSidePanel(SidePanel),
     ToggleSidePanel,
+    /// Whether there is a panel beside the machines
+    KeepSidePanel(bool),
     /// Search for a command, a system or a recent file
     CommandPalette,
     /// The parts of the machine's panel that are to be open

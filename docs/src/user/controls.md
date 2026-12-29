@@ -46,7 +46,7 @@ Hemulator supports up to 4 players for systems that support multiple controllers
 
 All mappings can be changed in **View → Input Configuration...** (see below) or in `config.json`.
 
-**Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration dialog.
+**Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration.
 
 ### Gamepads (Xbox, PlayStation, Switch, ...)
 
@@ -72,13 +72,13 @@ Gamepads work through SDL's GameController database, so Xbox, PlayStation, Switc
 
 Some systems have their own layout, see their sections below.
 
-### Input Configuration Dialog
+### Input Configuration
 
-Open **View → Input Configuration...** (or "Configure Buttons..." in the Controller Settings panel):
+Click the icon with the gamepad at the left edge, or choose **View → Input Configuration...**. The panel beside the picture opens, so you can try the buttons in the game at once:
 
 - Pick the **player** (1-4) and whether the change applies to **all systems** or **only the current system** (systems with their own layout, like N64, start on "only").
 - Click a **Keyboard** or **Gamepad** cell and press the key, button, stick direction or trigger to bind. Esc cancels. While a binding is captured the press does not reach the game.
-- **Clear** unbinds a button; **Reset to defaults** removes your changes for that player and scope.
+- The **X** unbinds a button; **Reset to defaults** removes your changes for that player and scope.
 - **Use gamepads** turns gamepad input off, and **Dead zone** sets how far a stick must move before it counts (default 0.25).
 
 Changes are saved to `config.json` right away (or to the project when the input source is "Project").
@@ -293,7 +293,7 @@ The controller has an analog stick, two fire buttons, a 12-key keypad and Start,
 | Keypad 0-9 | 0-9 (number row) | - |
 | Keypad `*` / `#` | `-` / `=` | LB / RB |
 
-Up to four controllers are supported. The keypads of players 2-4 have no keyboard keys by default; bind them in the Input Configuration dialog.
+Up to four controllers are supported. The keypads of players 2-4 have no keyboard keys by default; bind them in the Input Configuration.
 
 ### Atari 7800 Controller Input
 
@@ -321,13 +321,13 @@ Two joysticks are supported. Reset, Select and Pause are on the console and belo
 
 Buttons III to VI need the pads with six buttons, under **View → Machine**. With 3 buttons, III is Select or Run.
 
-Up to five pads are supported. Players 3 to 5 have no keys by default; use gamepads, or bind keys in the Input Configuration dialog.
+Up to five pads are supported. Players 3 to 5 have no keys by default; use gamepads, or bind keys in the Input Configuration.
 
 With the **mouse** (**View → Machine → Mouse**), click the picture to move it with yours, and press Ctrl+F10 to release it. The left button is II, the right one I. Run and Select are those of the pad that it replaces.
 
 ### PC Joystick
 
-A gamepad is a joystick on the game port of the PC. The keyboard belongs to the PC, so the joystick has no keys by default; bind some in the Input Configuration dialog if you want to.
+A gamepad is a joystick on the game port of the PC. The keyboard belongs to the PC, so the joystick has no keys by default; bind some in the Input Configuration if you want to.
 
 | PC | Gamepad |
 |----|---------|
@@ -373,7 +373,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Filters - Look of an old screen (F11 for the next one)
 - Fullscreen, with or without the menus. Without them only the picture is shown; press Ctrl+F11 to leave, or move the mouse to the top of the screen to reach the menus. If the emulated computer has the mouse, press Ctrl+F10 first
 - Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
-- Side Panel (Ctrl+B) - The panel to the left of the picture
+- Side Panel (Ctrl+B) - The panel to the left of the picture: the machine, its save states, the debugger or the input configuration
 - Inspector (Ctrl+J) - Panel with debugging tools
 - Inspector Beside the Picture - Put it to the right of the picture instead of below
 - Mount Points, Machine, Controller Settings and Metrics - Parts of the side panel. A mark shows the open ones

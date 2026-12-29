@@ -7,7 +7,7 @@ use crate::screen::Screen;
 /// Stays the same as long as the tab is open
 pub type MachineId = u32;
 
-/// A machine in a tab of its own, or an empty tab with the start page
+/// A machine in a tab of its own, or an empty tab, which shows the library
 #[derive(Default)]
 pub struct MachineView {
     pub id: MachineId,
@@ -55,7 +55,7 @@ impl MachineView {
     /// Title of the tab
     pub fn tab_title(&self) -> String {
         if !self.loaded {
-            return format!("{}  Welcome", icons::HOUSE);
+            return format!("{}  Library", icons::BOOKS);
         }
         let icon = match self.system_name.as_str() {
             "PC" => icons::DESKTOP,

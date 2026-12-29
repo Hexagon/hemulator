@@ -1,5 +1,6 @@
 //! The column of icons at the left edge, and the panel next to it
 
+use super::inspector_tabs::InspectorTab;
 use super::theme::{self, icons};
 use crate::commands::Command;
 use crate::settings::SidePanel;
@@ -30,39 +31,51 @@ fn view_button(ui: &mut Ui, icon: &str, name: &str, open: bool) -> Response {
     response.on_hover_text(name)
 }
 
+/// What the window shows, which the icons mark
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub panel: SidePanel,
+    /// The library, with nothing beside it
+    pub library: bool,
+    /// The same for the settings
+    pub settings: bool,
+}
+
+/// An icon for a panel. A click on that of the open one closes it.
+fn panel_button(ui: &mut Ui, shown: Shown, panel: SidePanel) -> Option<Command> {
+    let (icon, name) = match panel {
+        SidePanel::SaveStates => (icons::CLOCK_COUNTER_CLOCKWISE, "Save States"),
+        SidePanel::Debugger => (icons::BUG, "Debugger"),
+        SidePanel::Input => (icons::GAME_CONTROLLER, "Input Configuration"),
+        SidePanel::Machine | SidePanel::Hidden | SidePanel::Unset => (icons::STACK, "Machine"),
+    };
+    let is_open = shown.panel == panel;
+    let next = if is_open { SidePanel::Hidden } else { panel };
+    let clicked = view_button(ui, icon, name, is_open).clicked();
+    clicked.then_some(Command::ShowSidePanel(next))
+}
+
 /// Returns what the user picked.
-pub fn icon_bar(ui: &mut Ui, open: SidePanel, bottom_panel: bool) -> Option<Command> {
+pub fn icon_bar(ui: &mut Ui, shown: Shown) -> Option<Command> {
     let mut command = None;
     ui.spacing_mut().item_spacing.y = 0.0;
-    if view_button(ui, icons::BOOKS, "Library", false).clicked() {
+    if view_button(ui, icons::BOOKS, "Library", shown.library).clicked() {
         command = Some(Command::Library);
     }
-    for (panel, icon, name) in [
-        (SidePanel::Machine, icons::STACK, "Machine"),
-        (
-            SidePanel::SaveStates,
-            icons::CLOCK_COUNTER_CLOCKWISE,
-            "Save States",
-        ),
+    for panel in [
+        SidePanel::Machine,
+        SidePanel::SaveStates,
+        SidePanel::Debugger,
     ] {
-        let is_open = open == panel;
-        if view_button(ui, icon, name, is_open).clicked() {
-            let next = if is_open { SidePanel::Hidden } else { panel };
-            command = Some(Command::ShowSidePanel(next));
-        }
-    }
-    if view_button(ui, icons::BUG, "Inspector", bottom_panel).clicked() {
-        command = Some(Command::ToggleInspector);
+        command = command.or(panel_button(ui, shown, panel));
     }
     if ui.available_height() > WIDTH * 2.0 {
         ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-            if view_button(ui, icons::GEAR, "Settings", false).clicked() {
+            if view_button(ui, icons::GEAR, "Settings", shown.settings).clicked() {
                 command = Some(Command::Settings);
             }
-            let name = "Input Configuration";
-            if view_button(ui, icons::GAME_CONTROLLER, name, false).clicked() {
-                command = Some(Command::ConfigureInput);
-            }
+            let picked = panel_button(ui, shown, SidePanel::Input);
+            command = picked.or(command.take());
         });
     }
     command
@@ -160,4 +173,68 @@ pub fn save_states(ui: &mut Ui, slots: Option<&[Option<String>]>) -> Option<Comm
             });
         });
     command
+}
+
+/// What the user picked in the panel for the debugger
+pub enum DebuggerAction {
+    Run(Command),
+    ShowTab(InspectorTab),
+}
+
+/// Controls for the debugger. The inspector shows what they do. `open` is its tab in
+/// front, if it is shown. `is_paused` is `None` without a machine.
+pub fn debugger(
+    ui: &mut Ui,
+    tabs: &[InspectorTab],
+    open: Option<&InspectorTab>,
+    is_beside: bool,
+    is_paused: Option<bool>,
+) -> Option<DebuggerAction> {
+    title(ui, "Debugger");
+    let mut action = None;
+    ScrollArea::vertical()
+        .auto_shrink([false; 2])
+        .show(ui, |ui| {
+            let margin = egui::Margin::symmetric(14, 0);
+            egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let pause = (icons::PAUSE, "Pause", Command::Pause);
+                    let resume = (icons::PLAY, "Resume", Command::Resume);
+                    let step = (icons::SKIP_FORWARD, "Step", Command::Step);
+                    for ((icon, name, command), fits) in [
+                        (pause, is_paused == Some(false)),
+                        (resume, is_paused == Some(true)),
+                        (step, is_paused == Some(true)),
+                    ] {
+                        let button = Button::new(format!("{icon}  {name}"));
+                        if ui.add_enabled(fits, button).clicked() {
+                            action = Some(DebuggerAction::Run(command));
+                        }
+                    }
+                });
+                if is_paused.is_none() {
+                    let text = "Open a game or start a system to debug it.";
+                    ui.label(RichText::new(text).weak());
+                }
+                ui.add_space(10.0);
+                let mut is_shown = open.is_some();
+                if ui.checkbox(&mut is_shown, "Show the inspector").changed() {
+                    action = Some(DebuggerAction::Run(Command::ToggleInspector));
+                }
+                let mut is_beside = is_beside;
+                if ui.checkbox(&mut is_beside, "Beside the picture").changed() {
+                    action = Some(DebuggerAction::Run(Command::MoveInspector));
+                }
+                ui.add_space(10.0);
+                ui.strong("Views");
+                for tab in tabs {
+                    let button = Button::selectable(open == Some(tab), tab.title());
+                    let size = vec2(ui.available_width(), 0.0);
+                    if ui.add(button.min_size(size)).clicked() {
+                        action = Some(DebuggerAction::ShowTab(tab.clone()));
+                    }
+                }
+            });
+        });
+    action
 }

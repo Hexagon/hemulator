@@ -1,6 +1,7 @@
-//! Tab with the user's games and projects: those used last, and what is in the folders
-//! of the library
+//! What a tab without a machine shows: the user's games and projects, those used last and
+//! what is in the folders of the library, and ways to open others
 
+use super::start_page;
 use super::theme::{self, icons};
 use crate::commands::Command;
 use egui::text::{LayoutJob, TextFormat};
@@ -127,6 +128,9 @@ impl LibraryTab {
     /// Returns what the user picked.
     pub fn ui(&mut self, ui: &mut Ui) -> Option<Command> {
         self.update(ui);
+        if self.recent.is_empty() && self.folders.is_empty() {
+            return start_page::start_page(ui);
+        }
         let mut command = None;
         Frame::new().inner_margin(20).show(ui, |ui| {
             command = self.tools(ui);
@@ -162,13 +166,36 @@ impl LibraryTab {
                     }
                 });
 
-            let text = format!("{}  Add Folder...", icons::FOLDER_PLUS);
-            if ui.button(text).clicked() {
-                command = Some(Command::AddLibraryFolder);
-            }
-            let text = format!("{}  New Machine...", icons::PLUS);
-            if ui.button(text).clicked() {
-                command = Some(Command::NewMachine);
+            for (icon, name, hint, picked) in [
+                (
+                    icons::GAME_CONTROLLER,
+                    "Open Game...",
+                    "Load a ROM, disk or CD image. The system is detected.",
+                    Command::OpenGame,
+                ),
+                (
+                    icons::FOLDER_OPEN,
+                    "Open Project...",
+                    "Load a saved .hemu project",
+                    Command::OpenProject,
+                ),
+                (
+                    icons::PLUS,
+                    "New Machine...",
+                    "Choose a system, and see what it needs",
+                    Command::NewMachine,
+                ),
+                (
+                    icons::FOLDER_PLUS,
+                    "Add Folder...",
+                    "Show the games in a folder here. They stay where they are.",
+                    Command::AddLibraryFolder,
+                ),
+            ] {
+                let button = ui.button(format!("{icon}  {name}"));
+                if button.on_hover_text(hint).clicked() {
+                    command = Some(picked);
+                }
             }
             if self.search.is_some() {
                 ui.spinner().on_hover_text("Looking for games");

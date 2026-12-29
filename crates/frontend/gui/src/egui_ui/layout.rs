@@ -3,7 +3,7 @@
 use super::archive_dialog::ArchiveDialog;
 use super::command_palette::CommandPalette;
 use super::dock_layout::{DockLayout, InspectorTabViewer, MainTabViewer};
-use super::input_dialog::InputDialog;
+use super::input_panel::{InputPanel, InputView};
 use super::library_tab::LibraryTab;
 use super::machine_view::{MachineId, MachineView};
 use super::menu_bar::MenuBar;
@@ -12,9 +12,10 @@ use super::new_pc_dialog::NewPcDialog;
 use super::package_dialog::PackageDialog;
 use super::property_pane::PropertyPane;
 use super::settings_tab::SettingsTab;
+use super::side_bar::{self, DebuggerAction, Shown};
 use super::status_bar::StatusBarWidget;
 use super::tabs::{Tab, TabManager};
-use super::{side_bar, theme};
+use super::theme;
 use crate::commands::Command;
 use crate::settings::{Panels, ScalingMode, SidePanel};
 use egui::{
@@ -40,7 +41,7 @@ pub struct EguiApp {
     pub dock_layout: DockLayout,
     pub library_tab: LibraryTab,
     settings_tab: SettingsTab,
-    pub input_dialog: InputDialog,
+    pub input_panel: InputPanel,
     pub new_machine_dialog: NewMachineDialog,
     pub new_pc_dialog: NewPcDialog,
     pub archive_dialog: ArchiveDialog,
@@ -52,7 +53,13 @@ pub struct EguiApp {
     menu_called: bool,
     /// Text on the picture when there is no status bar, and the time it ends
     notice: Option<(String, f64)>,
+    /// The panel beside a machine
     side_panel: SidePanel,
+    /// The user has opened it beside the library or another tab without a machine, which
+    /// has the window for itself otherwise.
+    panel_beside: bool,
+    /// The user has opened it while there was only the picture.
+    pub panel_called: bool,
     themed: bool,
 
     machines: Vec<MachineView>,
@@ -73,7 +80,7 @@ impl EguiApp {
             dock_layout: DockLayout::new(),
             library_tab: LibraryTab::default(),
             settings_tab: SettingsTab::default(),
-            input_dialog: InputDialog::default(),
+            input_panel: InputPanel::default(),
             new_machine_dialog: NewMachineDialog::default(),
             new_pc_dialog: NewPcDialog::default(),
             archive_dialog: ArchiveDialog::default(),
@@ -83,6 +90,8 @@ impl EguiApp {
             menu_called: false,
             notice: None,
             side_panel: SidePanel::Hidden,
+            panel_beside: false,
+            panel_called: false,
             themed: false,
             machines: vec![MachineView::new(0)],
             closed: Vec::new(),
@@ -122,7 +131,8 @@ impl EguiApp {
     ) {
         layout.retain_tabs(|tab| match tab {
             Tab::Machine(id) => views.iter().any(|view| view.id == *id),
-            _ => true,
+            Tab::Library => false,
+            Tab::Settings | Tab::About => true,
         });
         self.dock_layout.main_state = layout;
         // Each one has a tab, whatever the file says.
@@ -213,23 +223,79 @@ impl EguiApp {
 
     /// Update recent files list for the menu
     pub fn update_recent_files(&mut self, recent_files: Vec<String>) {
-        self.tab_manager.recent_files.clone_from(&recent_files);
         self.library_tab.set_recent(&recent_files);
         self.menu_bar.set_recent_files(recent_files);
     }
 
-    /// Show this panel to the left of the picture, or none.
-    pub fn show_side_panel(&mut self, panel: SidePanel) {
-        self.side_panel = panel;
-        self.menu_bar.side_panel = panel;
-    }
-
-    pub fn side_panel(&self) -> SidePanel {
+    /// The panel that is beside each machine, for the settings
+    pub fn chosen_side_panel(&self) -> SidePanel {
         self.side_panel
     }
 
-    fn side_panel_open(&self) -> bool {
-        matches!(self.side_panel, SidePanel::Machine | SidePanel::SaveStates)
+    /// Have this panel beside each machine, or none. Beside other tabs nothing changes.
+    pub fn choose_side_panel(&mut self, panel: SidePanel) {
+        self.side_panel = panel;
+    }
+
+    /// Show this panel now, or none. That there is none beside the library says nothing
+    /// about the machines.
+    pub fn show_side_panel(&mut self, panel: SidePanel) {
+        let is_open = panel != SidePanel::Hidden;
+        self.panel_called = is_open && (self.picture_only || self.panel_called) && !self.no_gui;
+        self.panel_beside = is_open && !self.shows_machine();
+        if is_open || self.shows_machine() {
+            self.side_panel = panel;
+        }
+    }
+
+    /// Show a panel, or the one from before, or hide it.
+    pub fn toggle_side_panel(&mut self) {
+        self.show_side_panel(match (self.side_panel(), self.side_panel) {
+            (SidePanel::Hidden, SidePanel::Hidden | SidePanel::Unset) => SidePanel::Machine,
+            (SidePanel::Hidden, last) => last,
+            _ => SidePanel::Hidden,
+        });
+    }
+
+    /// The panel that is shown
+    pub fn side_panel(&self) -> SidePanel {
+        match self.side_panel {
+            SidePanel::Unset => SidePanel::Hidden,
+            panel if self.panel_beside || self.shows_machine() => panel,
+            _ => SidePanel::Hidden,
+        }
+    }
+
+    /// Give the window to the tabs without a machine again.
+    pub fn close_panel_beside(&mut self) {
+        self.panel_beside = false;
+    }
+
+    /// Whether a machine can be seen in one of the tabs
+    fn shows_machine(&self) -> bool {
+        self.dock_layout.open_tabs().any(|tab| match tab {
+            Tab::Machine(id) => self.is_loaded(*id),
+            _ => false,
+        })
+    }
+
+    fn is_loaded(&self, id: MachineId) -> bool {
+        self.machines
+            .iter()
+            .any(|view| view.id == id && view.loaded)
+    }
+
+    /// What the icons at the left edge mark
+    fn shown(&self) -> Shown {
+        let panel = self.side_panel();
+        let is_alone = panel == SidePanel::Hidden;
+        let mut tabs = self.dock_layout.open_tabs();
+        let is_library = |tab: &Tab| matches!(tab, Tab::Machine(id) if !self.is_loaded(*id));
+        Shown {
+            panel,
+            library: is_alone && self.dock_layout.open_tabs().any(is_library),
+            settings: is_alone && tabs.any(|tab| *tab == Tab::Settings),
+        }
     }
 
     /// Open these parts of the panel for the machine, and close the others.
@@ -243,6 +309,7 @@ impl EguiApp {
         self.menu_bar.set_system_loaded(loaded);
         self.tab_manager.system_loaded = loaded;
         self.tab_manager.system_name = system_name.to_string();
+        self.property_pane.has_machine = loaded;
         let view = self.machine();
         view.loaded = loaded;
         if view.system_name != system_name {
@@ -254,10 +321,20 @@ impl EguiApp {
     #[allow(deprecated)] // Panel::show() is deprecated in egui 0.34 in favour of show_inside(),
                          // but show_inside() requires &mut Ui rather than &Context, which
                          // requires a larger refactor of the rendering pipeline.
-    pub fn ui(&mut self, ctx: &Context, scaling_mode: ScalingMode) {
+    pub fn ui(&mut self, ctx: &Context, scaling_mode: ScalingMode, input: &mut InputView) {
         if !self.themed {
             theme::install(ctx);
             self.themed = true;
+        }
+
+        if self.shows_machine() {
+            self.panel_beside = false;
+        }
+        let shown = self.shown();
+        self.menu_bar.side_panel = shown.panel;
+        self.menu_bar.has_side_panel = self.side_panel != SidePanel::Hidden;
+        if shown.panel != SidePanel::Input || self.picture_only {
+            self.input_panel.stop_capture();
         }
 
         self.tab_manager.emulator_pointer = None;
@@ -298,7 +375,9 @@ impl EguiApp {
                         let id = self.tab_manager.active_machine;
                         if let Some(view) = self.machines.iter_mut().find(|v| v.id == id) {
                             view.visible = true;
-                            self.tab_manager.picture(ui, view, scaling_mode);
+                            if view.loaded {
+                                self.tab_manager.picture(ui, view, scaling_mode);
+                            }
                         }
                     });
                 if let Some((text, _)) = &self.notice {
@@ -327,20 +406,32 @@ impl EguiApp {
                 .resizable(false)
                 .frame(fill(theme::PANEL))
                 .show(ui, |ui| {
-                    let inspector = self.dock_layout.inspector_visible;
-                    command = side_bar::icon_bar(ui, self.side_panel, inspector);
+                    command = side_bar::icon_bar(ui, shown);
                 });
-            if self.side_panel_open() {
+            // Its icon opens and closes the debugger with the inspector.
+            if let Some(Command::ShowSidePanel(panel)) = &command {
+                if *panel == SidePanel::Debugger {
+                    self.dock_layout.show_inspector();
+                } else if shown.panel == SidePanel::Debugger && *panel == SidePanel::Hidden {
+                    self.dock_layout.hide_inspector();
+                }
+            }
+            if shown.panel != SidePanel::Hidden {
                 let width = ui.available_width();
                 Panel::left("side_panel")
                     .default_size(280.0_f32.min(width * 0.5))
                     .size_range(180.0_f32.min(width * 0.5)..=(width * 0.6).min(600.0))
                     .resizable(true)
                     .frame(fill(theme::PANEL))
-                    .show(ui, |ui| match self.side_panel {
+                    .show(ui, |ui| match shown.panel {
                         SidePanel::SaveStates => {
                             let slots = self.menu_bar.save_slots.as_deref();
                             command = command.take().or(side_bar::save_states(ui, slots));
+                        }
+                        SidePanel::Input => self.input_panel.ui(ui, input),
+                        SidePanel::Debugger => {
+                            let picked = self.debugger(ui);
+                            command = command.take().or(picked);
                         }
                         _ => {
                             let before = self.property_pane.panels;
@@ -392,7 +483,7 @@ impl EguiApp {
                         settings_tab: &mut self.settings_tab,
                         menu_bar: &self.menu_bar,
                         property_pane: &mut self.property_pane,
-                        only_welcome: self.machines.len() == 1 && !self.machines[0].loaded,
+                        only_library: self.machines.len() == 1 && !self.machines[0].loaded,
                         machines: &mut self.machines,
                         scaling_mode,
                         closed: &mut self.closed,
@@ -413,6 +504,26 @@ impl EguiApp {
             }
         });
         focus_ring(ctx);
+    }
+}
+
+impl EguiApp {
+    /// The panel for the debugger. Returns what the user picked.
+    fn debugger(&mut self, ui: &mut egui::Ui) -> Option<Command> {
+        let dock = &mut self.dock_layout;
+        let tabs = dock.inspector_state.iter_all_tabs();
+        let tabs: Vec<_> = tabs.map(|(_, tab)| tab.clone()).collect();
+        let open = dock.open_inspector_tab().filter(|_| dock.inspector_visible);
+        let is_beside = self.menu_bar.inspector_beside;
+        let is_loaded = self.tab_manager.system_loaded;
+        let is_paused = is_loaded.then_some(self.menu_bar.current_speed == 0);
+        match side_bar::debugger(ui, &tabs, open, is_beside, is_paused)? {
+            DebuggerAction::Run(command) => Some(command),
+            DebuggerAction::ShowTab(tab) => {
+                dock.show_inspector_tab(&tab);
+                None
+            }
+        }
     }
 }
 

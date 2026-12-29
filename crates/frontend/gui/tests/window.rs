@@ -2,24 +2,33 @@
 
 use egui::{Context, RawInput, Rect};
 use emu_frontend::rom_detect::SystemType;
-use emu_frontend::settings::{Panels, ScalingMode, Settings, SidePanel};
+use emu_frontend::settings::{InputConfig, Panels, ScalingMode, Settings, SidePanel};
 use emu_frontend::Session;
 use emu_gui::commands::Command;
+use emu_gui::egui_ui::input_panel::InputView;
 use emu_gui::egui_ui::{EguiApp, MachineView, Tab};
 use emu_gui::snapshot::Snapshot;
+
+const WINDOW: [f32; 2] = [1280.0, 900.0];
 
 /// Draw the window twice, since some parts get their size from the first time.
 /// Returns the texts in it.
 fn draw(ctx: &Context, app: &mut EguiApp) -> String {
     let mut texts = String::new();
+    let mut input = InputView {
+        cfg: &mut InputConfig::default(),
+        system: Some("nes"),
+        pads: &[],
+        changed: false,
+    };
     for _ in 0..2 {
         texts.clear();
-        let size = [1280.0, 900.0].into();
+        let size = WINDOW.into();
         ctx.begin_pass(RawInput {
             screen_rect: Some(Rect::from_min_size(Default::default(), size)),
             ..Default::default()
         });
-        app.ui(ctx, ScalingMode::Fit);
+        app.ui(ctx, ScalingMode::Fit, &mut input);
         let mut output = ctx.end_pass();
         output.textures_delta.clear(); // There is no GPU to put them on
         for shape in &output.shapes {
@@ -48,11 +57,111 @@ fn context() -> Context {
 }
 
 #[test]
-fn the_start_page_offers_a_game() {
+fn an_empty_library_offers_a_game_and_a_folder() {
     let texts = draw(&context(), &mut EguiApp::new());
-    for text in ["File", "Open Game...", "New Machine..."] {
+    for text in [
+        "File",
+        "Library",
+        "Open Game...",
+        "Open Project...",
+        "New Machine...",
+        "Add Folder...",
+    ] {
         assert!(texts.contains(text), "{text} is not in:\n{texts}");
     }
+}
+
+/// What the library covers comes back with the machine.
+#[test]
+fn the_library_has_the_window_for_itself() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    app.choose_side_panel(SidePanel::SaveStates);
+    let texts = draw(&ctx, &mut app);
+    assert!(!texts.contains("SAVE STATES"), "{texts}");
+
+    // The user can still open a panel beside it.
+    app.show_side_panel(SidePanel::Machine);
+    let texts = draw(&ctx, &mut app);
+    assert!(texts.contains("Open a game or start"), "{texts}");
+    assert!(!texts.contains("METRICS"), "{texts}");
+    app.show_side_panel(SidePanel::Hidden);
+    assert_eq!(app.side_panel(), SidePanel::Hidden);
+    assert_eq!(app.chosen_side_panel(), SidePanel::Machine);
+
+    app.set_system_loaded(true, "NES");
+    assert!(draw(&ctx, &mut app).contains("METRICS"));
+    // Hidden beside a machine is hidden beside all.
+    app.toggle_side_panel();
+    assert_eq!(app.chosen_side_panel(), SidePanel::Hidden);
+    app.toggle_side_panel();
+    app.tab_manager.show_tab(Tab::Settings);
+    draw(&ctx, &mut app);
+    assert!(!draw(&ctx, &mut app).contains("METRICS"));
+    assert_eq!(app.chosen_side_panel(), SidePanel::Machine);
+}
+
+/// Press and release the mouse button at this place.
+fn click(ctx: &Context, app: &mut EguiApp, x: f32, y: f32) {
+    let pos = egui::pos2(x, y);
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    for event in [egui::Event::PointerMoved(pos), button(true), button(false)] {
+        ctx.begin_pass(RawInput {
+            screen_rect: Some(Rect::from_min_size(Default::default(), WINDOW.into())),
+            events: vec![event],
+            ..Default::default()
+        });
+        let mut input = InputView {
+            cfg: &mut InputConfig::default(),
+            system: Some("nes"),
+            pads: &[],
+            changed: false,
+        };
+        app.ui(ctx, ScalingMode::Fit, &mut input);
+        ctx.end_pass().textures_delta.clear();
+    }
+}
+
+#[test]
+fn each_icon_opens_its_view() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    app.set_system_loaded(true, "NES");
+    draw(&ctx, &mut app);
+    let bottom = WINDOW[1];
+    for (y, command) in [
+        (53.0, Command::Library),
+        (100.0, Command::ShowSidePanel(SidePanel::Machine)),
+        (145.0, Command::ShowSidePanel(SidePanel::SaveStates)),
+        (192.0, Command::ShowSidePanel(SidePanel::Debugger)),
+        (bottom - 92.0, Command::ShowSidePanel(SidePanel::Input)),
+        (bottom - 45.0, Command::Settings),
+    ] {
+        click(&ctx, &mut app, 22.0, y);
+        assert_eq!(app.menu_bar.take_action(), Some(command), "at {y}");
+    }
+}
+
+/// The library was a tab of its own up to version 0.0.50.
+#[test]
+fn saved_tabs_with_a_library_still_open() {
+    let mut app = EguiApp::new();
+    draw(&context(), &mut app); // The tabs have no size before that
+    let text = serde_json::to_string(&app.dock_layout.main_state).unwrap();
+    let text = text.replace(r#"[{"Machine":0}]"#, r#"["Library",{"Machine":7}]"#);
+    let layout = serde_json::from_str(&text).unwrap();
+    let mut view = MachineView::new(7);
+    view.loaded = true;
+    app.set_machines(vec![view], layout, 7);
+    let tabs = app.dock_layout.main_state.iter_all_tabs();
+    let tabs: Vec<_> = tabs.map(|(_, tab)| *tab).collect();
+    assert_eq!(tabs, [Tab::Machine(7)]);
+    assert_eq!(app.chosen_machine(), Some(7));
 }
 
 #[test]
@@ -109,8 +218,12 @@ fn the_views_of_the_window_are_drawn() {
         let texts = draw(&ctx, app);
         assert!(texts.contains(expected), "{expected} is not in:\n{texts}");
     };
+    app.show_side_panel(SidePanel::Input);
+    check(&mut app, "Reset to defaults");
+    app.show_side_panel(SidePanel::Debugger);
+    check(&mut app, "Show the inspector");
     app.show_side_panel(SidePanel::Machine);
-    check(&mut app, "CONTROLLER SETTINGS");
+    check(&mut app, "Open a game or start");
     app.menu_bar.save_slots = Some(vec![None; 5]);
     app.show_side_panel(SidePanel::SaveStates);
     check(&mut app, "Slot 5");
@@ -166,7 +279,6 @@ fn the_library_shows_the_games_of_its_folders() {
     let missing = folder.path().join("missing");
     let folders = [folder.path(), &missing].map(|path| path.to_string_lossy().into_owned());
     app.library_tab.set_folders(&folders);
-    app.tab_manager.show_tab(Tab::Library);
     let start = std::time::Instant::now();
     loop {
         let texts = draw(&ctx, &mut app);

@@ -11,7 +11,7 @@ nav_order: 1
 ## First Run
 
 1. **Launch the emulator**: Choose Hemulator in the Start menu on Windows (or double-click `hemu.exe` in a portable copy), or run `hemu` on Linux
-2. **The start page appears** with buttons to open a game or a project, and the files you used last
+2. **The library appears** with buttons to open a game or a project, and the games you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
    - `.nes` or `.unf` for NES
@@ -49,7 +49,7 @@ A game in a `.zip` file does not have to be unpacked. Open the archive as you wo
 - The archive is never changed. When a game saves to a disk in it, the changed disk is kept in `saves/zip/` in the [data folder](configuration.md#settings-file-config-json) and used from then on. Delete that copy to get the original disk back
 - Archives with a password, archives in archives, and `.7z` and `.rar` files have to be unpacked first. So do DOS programs, whose folder can then be [drive D: of a PC](systems/pc.md#use-a-folder-as-drive-d)
 
-The emulator remembers the last files. They are on the start page, under **File > Recent Files** and in the [library](configuration.md#library), which can also show all games in your folders.
+The emulator remembers the last files. They are in the [library](configuration.md#library), which can also show all games in your folders, and under **File > Recent Files**.
 
 ## Advanced Command-Line Options
 

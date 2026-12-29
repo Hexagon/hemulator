@@ -23,7 +23,7 @@ pub enum PropertyAction {
     MountFile(String),                 // Mount point ID
     MountFolder(String),               // Mount point ID
     EjectFile(String),                 // Mount point ID
-    ConfigureInput,                    // Open input configuration dialog
+    ConfigureInput,                    // Open the panel with the keys and buttons
     SetInputSource(InputConfigSource), // Switch between global/project input config
     CreateDisk(NewDiskRequest),        // Create a disk image file and mount it
     SetMachineOptions {
@@ -116,6 +116,8 @@ pub struct PropertyPane {
     // Machine metrics
     pub fps: f32,
     pub system_name: String,
+    /// Otherwise there is nothing to show.
+    pub has_machine: bool,
     /// How the running system is emulated.
     pub emulation: emu_core::emulation::EmulationInfo,
     pub paused: bool,
@@ -304,6 +306,7 @@ impl PropertyPane {
         Self {
             fps: 0.0,
             system_name: String::new(),
+            has_machine: false,
             emulation: emu_core::emulation::EmulationInfo::default(),
             paused: false,
             speed: 1.0,
@@ -348,33 +351,26 @@ impl PropertyPane {
 
     /// The panel for the machine. The user opens and closes its parts in `panels`.
     pub fn ui(&mut self, ui: &mut Ui) {
-        let running = !self.mount_points.is_empty() || !self.machine_options.is_empty();
-        side_bar::title(
-            ui,
-            if running {
-                &self.system_name
-            } else {
-                "Machine"
-            },
-        );
+        if !self.has_machine {
+            side_bar::title(ui, "Machine");
+            egui::Frame::new().inner_margin(14).show(ui, |ui| {
+                let text = "Open a game or start a system to see its media and hardware.";
+                ui.label(egui::RichText::new(text).weak());
+            });
+            return;
+        }
+        side_bar::title(ui, &self.system_name);
         ScrollArea::vertical()
             .auto_shrink([false; 2])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 4.0;
                 let mut panels = self.panels;
-                if running {
-                    side_bar::section(ui, &mut panels.mounts, "Mount Points", |ui| {
-                        self.render_mount_points(ui);
-                    });
-                    side_bar::section(ui, &mut panels.machine, "Machine", |ui| {
-                        self.render_machine(ui);
-                    });
-                } else {
-                    egui::Frame::new().inner_margin(14).show(ui, |ui| {
-                        let text = "Open a game or start a system to see its media and hardware.";
-                        ui.label(egui::RichText::new(text).weak());
-                    });
-                }
+                side_bar::section(ui, &mut panels.mounts, "Mount Points", |ui| {
+                    self.render_mount_points(ui);
+                });
+                side_bar::section(ui, &mut panels.machine, "Machine", |ui| {
+                    self.render_machine(ui);
+                });
                 side_bar::section(ui, &mut panels.controller, "Controller Settings", |ui| {
                     self.render_controller_settings(ui);
                 });
@@ -770,7 +766,7 @@ impl PropertyPane {
         ui.add_space(5.0);
         if ui
             .button("Configure Buttons...")
-            .on_hover_text("Open detailed input configuration dialog")
+            .on_hover_text("Choose the keys and gamepad buttons")
             .clicked()
         {
             self.pending_action = Some(PropertyAction::ConfigureInput);
