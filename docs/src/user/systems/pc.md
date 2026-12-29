@@ -145,12 +145,13 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 ### Processor
 
-8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX and Pentium II. Windows 95 needs at least a 386.
+8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX, Pentium II and Pentium III. Windows 95 needs at least a 386.
 
-- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX and 300 MHz for the Pentium II. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
+- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
 - The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
-- The 486 DX and Pentium models have a floating point unit (x87), and the Pentium MMX and Pentium II have MMX
+- The 486 DX and Pentium models have a floating point unit (x87), and those from the Pentium MMX on have MMX
 - **Pentium II** is for the **Generic** motherboard, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
+- **Pentium III** adds SSE, for calculations with several numbers at once in games and video players. It is for the **Generic** motherboard. Windows 98 and later use it. If your computer cannot keep up with 450 MHz, choose a lower **CPU speed**
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
@@ -341,7 +342,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | Setting | Default | Values |
 |---------|---------|--------|
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
-| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII` |
+| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233` |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB) |

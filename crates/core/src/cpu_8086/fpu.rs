@@ -35,7 +35,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Look for a waiting floating point exception and report it. Returns
     /// false when the instruction must not run now.
     #[inline]
-    fn fpu_ready(&mut self) -> bool {
+    pub(super) fn fpu_ready(&mut self) -> bool {
         if self.fpu.exception_pending() {
             return self.fpu_exception();
         }

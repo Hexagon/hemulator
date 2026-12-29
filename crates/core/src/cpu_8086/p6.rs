@@ -1,13 +1,15 @@
 //! The instructions that came with the P6 family, as the Pentium II has them:
 //! CMOVcc, FCMOVcc, FCOMI and its relatives, SYSENTER and SYSEXIT, FXSAVE and
-//! FXRSTOR, RDPMC and UD2.
+//! FXRSTOR, RDPMC and UD2, and its model-specific registers.
 //!
-//! Not there: the performance counters stand still, and the processor says
-//! with CPUID that it has no local APIC, machine check, memory type range
-//! registers or addresses above 4 GB.
+//! There are no caches, so the memory types (MTRR and PAT) only keep what is
+//! written to them, and there is never a machine check to report. The performance
+//! counters stand still. The local APIC is turned off and stays off, as the BIOS
+//! left it on many boards for one processor; CPUID then says that there is none.
 //!
 //! References: Intel 64 and IA-32 SDM volume 2 (instruction set) and volume 3,
-//! sections 4.3 (4 MB pages) and 4.10 (global pages); Intel AP-485 (CPUID). The
+//! chapters 4 (paging), 11 (memory types) and 15 (machine check); Intel AP-485
+//! (CPUID). The
 //! flags of FCOMI and the exceptions of FCMOVcc were measured on a Core
 //! processor.
 
@@ -16,9 +18,8 @@ use crate::x87::P6Outcome;
 
 /// CR4 PCE: RDPMC in every ring
 const CR4_PCE: u32 = 1 << 8;
-/// The bits of CR4 that a Pentium II has here: those of the Pentium, PGE, PCE
-/// and OSFXSR
-pub(super) const CR4_P6: u32 = CR4_PENTIUM | paging::CR4_PGE | CR4_PCE | 1 << 9;
+/// The bits of CR4 that a Pentium II has here
+const CR4_P6: u32 = CR4_PENTIUM | paging::CR4_PAE | paging::CR4_PGE | CR4_PCE | p3::CR4_OSFXSR;
 
 const MSR_SYSENTER_CS: u32 = 0x174;
 const MSR_SYSENTER_ESP: u32 = 0x175;
@@ -26,14 +27,29 @@ const MSR_SYSENTER_EIP: u32 = 0x176;
 /// The first of the two performance counters
 const MSR_PERF_COUNTER: u32 = 0xC1;
 
-/// What FXSAVE writes, without the part that is only for SSE
+const MSR_APIC_BASE: u32 = 0x1B;
+/// Memory type range registers: how many there are, and the first and last ones
+const MSR_MTRR_CAP: u32 = 0xFE;
+/// Page attribute table: the memory types that page table entries choose from
+const MSR_PAT: u32 = 0x277;
+/// Machine check: how many banks of registers there are
+const MSR_MCG_CAP: u32 = 0x179;
+const MSR_MCG_STATUS: u32 = 0x17A;
+/// The control, status, address and miscellaneous registers of five banks
+const MSR_MC_BANKS: std::ops::Range<u32> = 0x400..0x414;
+
+/// What FXSAVE writes for the FPU and MMX, and where the XMM registers follow
 const FXSAVE_SIZE: usize = 160;
+/// Where it has MXCSR. After that comes the mask of its bits, which is 0 on the
+/// Pentium III.
+const FXSAVE_MXCSR: u32 = 24;
 
 /// CPUID function 1: family 6, model 5, stepping 2
 pub(super) const SIGNATURE: u32 = 0x0652;
-/// CPUID function 1, EDX: FPU, PSE, TSC, MSR, CMPXCHG8B, SYSENTER, PGE, CMOV,
+/// CPUID function 1, EDX: FPU, PSE, TSC, MSR, PAE, machine check exception,
+/// CMPXCHG8B, SYSENTER, MTRR, PGE, machine check registers, CMOV, PAT, PSE-36,
 /// MMX and FXSAVE
-pub(super) const FEATURES: u32 = 0x0180_A939;
+pub(super) const FEATURES: u32 = 0x0183_F9F9;
 /// CPUID function 2, EAX and EDX: two caches of 16 KB, 512 KB of second level
 /// cache, and the TLBs
 pub(super) const CACHES: (u32, u32) = (0x0302_0101, 0x0C04_0843);
@@ -45,7 +61,7 @@ impl<M: Memory8086> Cpu8086<M> {
             return None;
         }
         let op2 = self.read(SEG_CS, self.ip);
-        if !matches!(op2, 0x0B | 0x33..=0x35 | 0x40..=0x4F | 0xAE) {
+        if !matches!(op2, 0x0B | 0x18..=0x1F | 0x33..=0x35 | 0x40..=0x4F | 0xAE) {
             return None;
         }
         self.fetch_u8();
@@ -54,6 +70,15 @@ impl<M: Memory8086> Cpu8086<M> {
             0x0B => {
                 self.raise_ud();
                 2
+            }
+            // Set aside for hints, which do nothing. The Pentium III made the first of
+            // them PREFETCH.
+            0x18..=0x1F => {
+                let (modbits, _, rm) = Self::decode_modrm(self.fetch_u8());
+                if modbits != 0b11 {
+                    self.operand_address(modbits, rm);
+                }
+                1
             }
             0x33 => self.rdpmc(),
             0x34 => self.sysenter(),
@@ -99,8 +124,55 @@ impl<M: Memory8086> Cpu8086<M> {
         10
     }
 
-    fn msr(&self, index: u32) -> u64 {
-        self.msrs.get(&index).copied().unwrap_or(0)
+    /// The bits of CR4 that can be set
+    pub(super) fn cr4_bits(&self) -> u32 {
+        if self.model.supports_sse_instructions() {
+            CR4_P6 | p3::CR4_OSXMMEXCPT
+        } else if self.model.supports_p6_instructions() {
+            CR4_P6
+        } else {
+            CR4_PENTIUM
+        }
+    }
+
+    /// A model-specific register
+    pub(super) fn msr(&self, index: u32) -> u64 {
+        if let Some(v) = self.msrs.get(&index) {
+            return *v;
+        }
+        if !self.model.supports_p6_instructions() {
+            return 0;
+        }
+        match index {
+            // Its address; the processor that starts first, turned off
+            MSR_APIC_BASE => 0xFEE0_0100,
+            // Eight ranges, those with a fixed address, and write combining
+            MSR_MTRR_CAP => 0x508,
+            MSR_PAT => 0x0007_0406_0007_0406,
+            // Five banks and a register that turns them on
+            MSR_MCG_CAP => 0x105,
+            _ => 0,
+        }
+    }
+
+    /// Whether WRMSR can put a value there; #GP if not
+    pub(super) fn may_write_msr(&self, index: u32, value: u64) -> bool {
+        if !self.model.supports_p6_instructions() {
+            return true;
+        }
+        match index {
+            MSR_MTRR_CAP | MSR_MCG_CAP => false,
+            MSR_APIC_BASE => value == self.msr(MSR_APIC_BASE),
+            // Eight memory types
+            MSR_PAT => value
+                .to_le_bytes()
+                .iter()
+                .all(|t| matches!(t, 0 | 1 | 4..=7)),
+            MSR_MCG_STATUS => value < 8,
+            // The status of a bank can only be cleared
+            _ if MSR_MC_BANKS.contains(&index) && index % 4 == 1 => value == 0,
+            _ => true,
+        }
     }
 
     /// SYSENTER: to ring 0, at the address in the model-specific registers
@@ -148,10 +220,22 @@ impl<M: Memory8086> Cpu8086<M> {
         self.cache_dirty = true;
     }
 
-    /// FXSAVE and FXRSTOR
+    /// FXSAVE and FXRSTOR, and LDMXCSR, STMXCSR and SFENCE of the Pentium III
     fn fx_state(&mut self) -> u32 {
         let modrm = self.fetch_u8();
         let (modbits, reg, rm) = Self::decode_modrm(modrm);
+        if self.model.supports_sse_instructions() {
+            match (modbits, reg) {
+                // SFENCE: writes are never out of order here
+                (0b11, 7) => return 1,
+                (0..=2, 2 | 3) => {
+                    let address = self.operand_address(modbits, rm);
+                    self.exec_mxcsr(reg == 2, address);
+                    return 4;
+                }
+                _ => {}
+            }
+        }
         if modbits == 0b11 || reg > 1 {
             self.raise_ud();
             return 2;
@@ -166,17 +250,43 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_gp(0);
             return 2;
         }
+        // The registers of SSE are saved for the systems that know about them
+        let sse = self.sse_available();
+        let mxcsr = self.offset_add(offset, FXSAVE_MXCSR);
+        let xmm = self.offset_add(offset, FXSAVE_SIZE as u32);
         let mut image = [0; FXSAVE_SIZE];
+        let mut registers = [0; 128];
         if reg == 0 {
             self.fpu.fxsave(&mut image);
-            // The gap is MXCSR, which came with SSE
             self.write_block(segment, offset, &image[..24]);
-            let registers = self.offset_add(offset, 32);
-            self.write_block(segment, registers, &image[32..]);
+            let floats = self.offset_add(offset, 32);
+            self.write_block(segment, floats, &image[32..]);
+            if sse {
+                self.write_u32(segment, mxcsr, self.mxcsr);
+                self.write_u32(segment, self.offset_add(mxcsr, 4), 0);
+                for (to, v) in registers.chunks_mut(4).zip(self.xmm.iter().flatten()) {
+                    to.copy_from_slice(&v.to_le_bytes());
+                }
+                self.write_block(segment, xmm, &registers);
+            }
         } else {
             self.read_block(segment, offset, &mut image);
+            let mut control = self.mxcsr;
+            if sse {
+                control = self.read_u32(segment, mxcsr);
+                self.read_block(segment, xmm, &mut registers);
+                if control & !sse::MXCSR_BITS != 0 {
+                    self.raise_gp(0);
+                }
+            }
             if self.pending_fault.is_none() {
                 self.fpu.fxrstor(&image);
+                if sse {
+                    self.mxcsr = control;
+                    for (v, from) in self.xmm.iter_mut().zip(registers.chunks(16)) {
+                        *v = p3::from_bytes(from);
+                    }
+                }
             }
         }
         60

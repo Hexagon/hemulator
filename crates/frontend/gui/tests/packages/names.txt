@@ -517,6 +517,7 @@ option pc cpu_model Intel8086
 option pc cpu_model Intel8088
 option pc cpu_model IntelPentium
 option pc cpu_model IntelPentiumII
+option pc cpu_model IntelPentiumIII
 option pc cpu_model IntelPentiumMMX
 option pc cpu_speed 10
 option pc cpu_speed 100

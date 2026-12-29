@@ -16,6 +16,12 @@
 //! With CR4.PSE an entry of the page directory can map 4 MB itself. The TLB
 //! has them in pieces of 4 KB. With CR4.PGE (Pentium II) global pages stay in
 //! the TLB when CR3 is written.
+//!
+//! With CR4.PAE (Pentium II) entries have 64 bits, for physical addresses of 36,
+//! and there is a third level: the four entries of the page directory pointer
+//! table, which the processor reads when CR3 is written. Large pages have 2 MB
+//! then. Without it an entry for 4 MB can have an address of 36 bits (PSE-36).
+//! No machine here has anything above 4 GB.
 
 use super::{Cpu8086, Memory8086};
 
@@ -35,8 +41,14 @@ const PTE_G: u32 = 0x100;
 pub(crate) const CR0_PG: u32 = 0x8000_0000;
 /// CR4.PSE: pages of 4 MB
 pub(crate) const CR4_PSE: u32 = 1 << 4;
+/// CR4.PAE: entries of 64 bits
+pub(crate) const CR4_PAE: u32 = 1 << 5;
 /// CR4.PGE: global pages
 pub(crate) const CR4_PGE: u32 = 1 << 7;
+/// The bits of CR4 that change what the page tables mean
+pub(crate) const CR4_PAGING: u32 = CR4_PSE | CR4_PAE | CR4_PGE;
+/// Where physical addresses above 4 GB lead: a page without memory or device
+const NOWHERE: u32 = 0xFEFF_F000;
 /// CR0.WP (486+): supervisor writes honour read-only pages
 const CR0_WP: u32 = 0x0001_0000;
 
@@ -60,6 +72,22 @@ struct TlbEntry {
     /// Stays when CR3 is written
     #[serde(default)]
     global: bool,
+}
+
+/// The entries of the page tables for a linear address
+struct Entries {
+    /// In the page directory, with its address
+    directory: (u32, u64),
+    /// The last one, which has the address of the page. It is the same one for a
+    /// large page.
+    last: (u32, u64),
+    large: bool,
+}
+
+impl Entries {
+    fn is_present(&self) -> bool {
+        self.last.1 & PTE_P as u64 != 0
+    }
 }
 
 /// Direct-mapped translation lookaside buffer
@@ -159,7 +187,7 @@ impl<M: Memory8086> Cpu8086<M> {
     /// Drop the translation of the page holding `lin`
     pub(crate) fn flush_tlb_page(&mut self, lin: u32) {
         self.tlb.flush_page(lin);
-        if self.cr4 & CR4_PSE == 0 {
+        if self.cr4 & (CR4_PSE | CR4_PAE) == 0 {
             self.fast.flush_page(lin);
         } else {
             self.tlb.flush_large_page(lin);
@@ -167,9 +195,76 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    /// The entry of the page directory maps 4 MB
-    fn is_large(&self, pde: u32) -> bool {
-        pde & PDE_PS != 0 && self.cr4 & CR4_PSE != 0
+    fn has_long_entries(&self) -> bool {
+        self.cr4 & CR4_PAE != 0
+    }
+
+    /// Read the page directory pointers for a new value of a control register, if
+    /// CR4 says that paging uses them. False, with #GP, if one of them has bits that
+    /// must be 0.
+    pub(crate) fn load_page_directory_pointers(&mut self, cr3: u32, cr4: u32) -> bool {
+        if cr4 & CR4_PAE == 0 {
+            return true;
+        }
+        let table = cr3 & !31;
+        let entries: [u64; 4] = std::array::from_fn(|i| self.phys_read64(table + 8 * i as u32));
+        const RESERVED: u64 = !0xF_FFFF_FE19;
+        if entries.iter().any(|e| e & 1 != 0 && e & RESERVED != 0) {
+            self.raise_gp(0);
+            return false;
+        }
+        self.pdpt = entries;
+        true
+    }
+
+    /// Walk through the page tables. If the page is not present, neither is
+    /// [`Entries::last`].
+    fn entries(&self, lin: u32) -> Entries {
+        let missing = Entries {
+            directory: (0, 0),
+            last: (0, 0),
+            large: false,
+        };
+        let long = self.has_long_entries();
+        let read = |at: u32| {
+            if long {
+                self.phys_read64(at)
+            } else {
+                self.phys_read32(at) as u64
+            }
+        };
+        // Tables above 4 GB are nowhere
+        let table = |entry: u64| (entry & 0xF_FFFF_F000).try_into().unwrap_or(NOWHERE);
+        let at = if long {
+            let pointer = self.pdpt[lin as usize >> 30];
+            if pointer & PTE_P as u64 == 0 {
+                return missing;
+            }
+            table(pointer) | (lin >> 18) & 0xFF8
+        } else {
+            (self.cr3 & 0xFFFF_F000) | (lin >> 20) & 0xFFC
+        };
+        let directory = (at, read(at));
+        if directory.1 & PTE_P as u64 == 0 {
+            return missing;
+        }
+        if directory.1 & PDE_PS as u64 != 0 && (long || self.cr4 & CR4_PSE != 0) {
+            return Entries {
+                directory,
+                last: directory,
+                large: true,
+            };
+        }
+        let at = if long {
+            table(directory.1) | (lin >> 9) & 0xFF8
+        } else {
+            table(directory.1) | (lin >> 10) & 0xFFC
+        };
+        Entries {
+            directory,
+            last: (at, read(at)),
+            large: false,
+        }
     }
 
     /// Paging is enabled (CR0.PG with CR0.PE)
@@ -206,22 +301,14 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     fn walk(&mut self, lin: u32, write: bool, user: bool) -> Option<u32> {
-        let pde_addr = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
-        let pde = self.phys_read32(pde_addr);
-        if pde & PTE_P == 0 {
+        let entries = self.entries(lin);
+        if !entries.is_present() {
             return self.page_fault(lin, false, write, user);
         }
-        // For a 4 MB page the entry of the directory is the last one
-        let large = self.is_large(pde);
-        let (pte_addr, pte) = if large {
-            (pde_addr, pde)
-        } else {
-            let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
-            (pte_addr, self.phys_read32(pte_addr))
-        };
-        if pte & PTE_P == 0 {
-            return self.page_fault(lin, false, write, user);
-        }
+        let large = entries.large;
+        // All bits but the address are in the lower half
+        let (pde_addr, pde) = (entries.directory.0, entries.directory.1 as u32);
+        let (pte_addr, pte) = (entries.last.0, entries.last.1 as u32);
         let u = pde & pte & PTE_U != 0;
         let w = pde & pte & PTE_W != 0;
         if (user && !u) || (write && !self.write_allowed(w, user)) {
@@ -234,7 +321,7 @@ impl<M: Memory8086> Cpu8086<M> {
         if new_pte != pte {
             self.phys_write32(pte_addr, new_pte);
         }
-        let frame = Self::frame(pte, lin, large);
+        let frame = self.frame(&entries, lin);
         let page = lin >> 12;
         self.tlb.entries[page as usize % TLB_SIZE] = TlbEntry {
             tag: page + 1,
@@ -248,13 +335,19 @@ impl<M: Memory8086> Cpu8086<M> {
         Some(frame | (lin & 0xFFF))
     }
 
-    /// The 4 KB at `lin` in the page of an entry
-    fn frame(entry: u32, lin: u32, large: bool) -> u32 {
-        if large {
-            entry & 0xFFC0_0000 | lin & 0x003F_F000
-        } else {
-            entry & 0xFFFF_F000
-        }
+    /// The 4 KB at `lin` in its page
+    fn frame(&self, entries: &Entries, lin: u32) -> u32 {
+        let (entry, lin) = (entries.last.1, lin as u64);
+        let frame = match (entries.large, self.has_long_entries()) {
+            (false, _) => entry & 0xF_FFFF_F000,
+            (true, true) => entry & 0xF_FFE0_0000 | lin & 0x001F_F000,
+            // Bits 32 to 35 of the address are in bits 13 to 16
+            (true, false) if self.model.supports_p6_instructions() => {
+                entry & 0xFFC0_0000 | (entry & 0x1_E000) << 19 | lin & 0x003F_F000
+            }
+            (true, false) => entry & 0xFFC0_0000 | lin & 0x003F_F000,
+        };
+        frame.try_into().unwrap_or(NOWHERE)
     }
 
     fn page_fault(&mut self, lin: u32, present: bool, write: bool, user: bool) -> Option<u32> {
@@ -270,6 +363,10 @@ impl<M: Memory8086> Cpu8086<M> {
         (0..4).fold(0, |v, i| {
             v | (self.memory.read(addr.wrapping_add(i)) as u32) << (8 * i)
         })
+    }
+
+    fn phys_read64(&self, addr: u32) -> u64 {
+        self.phys_read32(addr) as u64 | (self.phys_read32(addr.wrapping_add(4)) as u64) << 32
     }
 
     fn phys_write32(&mut self, addr: u32, v: u32) {
@@ -308,28 +405,19 @@ impl<M: Memory8086> Cpu8086<M> {
         if !self.paging() {
             return Some(lin & self.address_mask());
         }
-        let pde_addr = (self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC);
-        let pde = self.phys_read32(pde_addr);
-        if pde & PTE_P == 0 {
+        let entries = self.entries(lin);
+        if !entries.is_present() {
             return None;
         }
-        let large = self.is_large(pde);
-        let (pte_addr, pte) = if large {
-            (pde_addr, pde)
-        } else {
-            let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
-            (pte_addr, self.phys_read32(pte_addr))
-        };
-        if pte & PTE_P == 0 {
-            return None;
-        }
-        if pde & PTE_A == 0 && !large {
+        let (pde_addr, pde) = (entries.directory.0, entries.directory.1 as u32);
+        let (pte_addr, pte) = (entries.last.0, entries.last.1 as u32);
+        if pde & PTE_A == 0 && !entries.large {
             self.phys_write32(pde_addr, pde | PTE_A);
         }
         if pte & (PTE_A | PTE_D) != PTE_A | PTE_D {
             self.phys_write32(pte_addr, pte | PTE_A | PTE_D);
         }
-        Some(Self::frame(pte, lin, large) | (lin & 0xFFF))
+        Some(self.frame(&entries, lin) | (lin & 0xFFF))
     }
 
     /// An emulated firmware routine is about to run in place of the
@@ -367,17 +455,9 @@ impl<M: Memory8086> Cpu8086<M> {
         if !self.paging() {
             return Some(lin & self.address_mask());
         }
-        let pde = self.phys_read32((self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC));
-        if pde & PTE_P == 0 {
-            return None;
-        }
-        if self.is_large(pde) {
-            return Some(Self::frame(pde, lin, true) | (lin & 0xFFF));
-        }
-        let pte = self.phys_read32((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC));
-        if pte & PTE_P == 0 {
-            return None;
-        }
-        Some((pte & 0xFFFF_F000) | (lin & 0xFFF))
+        let entries = self.entries(lin);
+        entries
+            .is_present()
+            .then(|| self.frame(&entries, lin) | (lin & 0xFFF))
     }
 }

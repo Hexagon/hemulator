@@ -616,6 +616,7 @@ pub fn write_post_screen_to_vram(
         CpuModel::IntelPentium => "Intel Pentium",
         CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
         CpuModel::IntelPentiumII => "Intel Pentium II",
+        CpuModel::IntelPentiumIII => "Intel Pentium III",
     };
     // Display the actual emulated CPU speed
     let cpu_display = if cpu_speed_mhz.fract() == 0.0 {
