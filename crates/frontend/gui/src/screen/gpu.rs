@@ -30,6 +30,8 @@ pub struct Renderer {
     history_size: [i32; 2],
     /// `history[0]` holds the picture on the screen
     history_valid: bool,
+    /// Counts the frames, for noise that changes
+    frames: u16,
 }
 
 impl Renderer {
@@ -46,6 +48,7 @@ impl Renderer {
                 history: [create_target(gl)?, create_target(gl)?],
                 history_size: [0, 0],
                 history_valid: false,
+                frames: 0,
             })
         }
     }
@@ -80,6 +83,7 @@ impl Renderer {
         if frame.pixels.len() < frame.width as usize * frame.height as usize {
             return;
         }
+        self.frames = self.frames.wrapping_add(1);
         // 0xAARRGGBB is BGRA in memory (as a number, on any machine)
         let pixels: &[u8] = bytemuck::cast_slice(&frame.pixels);
         unsafe {
@@ -170,6 +174,7 @@ impl Renderer {
             set_uniform(gl, program, "uSource", &self.size.map(|n| n as f32));
             set_uniform(gl, program, "uOutput", &output);
             set_uniform(gl, program, "uDot", &[pixels_per_point.round().max(1.0)]);
+            set_uniform(gl, program, "uFrame", &[self.frames.into()]);
             self.run(gl, program, picture, framebuffer, area);
         }
     }
@@ -333,6 +338,35 @@ fn shader(filter: DisplayFilter) -> &'static str {
         DisplayFilter::VgaMonitor => include_str!("shaders/vga_monitor.glsl"),
         DisplayFilter::SharpLcd => include_str!("shaders/sharp_lcd.glsl"),
         DisplayFilter::RcaVictor => include_str!("shaders/rca_victor.glsl"),
+        DisplayFilter::SonyPvm => include_str!("shaders/sony_pvm.glsl"),
+        DisplayFilter::ArcadeMonitor => include_str!("shaders/arcade_monitor.glsl"),
+        DisplayFilter::AmberMonitor => include_str!("shaders/amber_monitor.glsl"),
+        DisplayFilter::AtariSm124 => include_str!("shaders/atari_sm124.glsl"),
+        DisplayFilter::PlasmaDisplay => include_str!("shaders/plasma_display.glsl"),
+        DisplayFilter::CompositeTv => concat!(
+            include_str!("shaders/tv.glsl"),
+            include_str!("shaders/composite_tv.glsl")
+        ),
+        DisplayFilter::AntennaTv => concat!(
+            include_str!("shaders/tv.glsl"),
+            include_str!("shaders/antenna_tv.glsl")
+        ),
+        DisplayFilter::VhsTape => concat!(
+            include_str!("shaders/tv.glsl"),
+            include_str!("shaders/vhs_tape.glsl")
+        ),
+        DisplayFilter::GameBoy => concat!(
+            include_str!("shaders/four_shades.glsl"),
+            include_str!("shaders/game_boy.glsl")
+        ),
+        DisplayFilter::GameBoyPocket => concat!(
+            include_str!("shaders/four_shades.glsl"),
+            include_str!("shaders/game_boy_pocket.glsl")
+        ),
+        DisplayFilter::GameBoyColor => include_str!("shaders/game_boy_color.glsl"),
+        DisplayFilter::GameGear => include_str!("shaders/game_gear.glsl"),
+        DisplayFilter::DstnLaptop => include_str!("shaders/dstn_laptop.glsl"),
+        DisplayFilter::VirtualBoy => include_str!("shaders/virtual_boy.glsl"),
     }
 }
 
@@ -426,21 +460,29 @@ mod tests {
                 for size in [[1280, 960], [800, 600], [320, 240], [200, 150]] {
                     let out = show(gl, filter, &grey, size);
                     let light = [16, 8, 0].map(|shift| mean(&out, shift, true));
-                    let green = light[1];
+                    // Some have one color, which is not always green
+                    let brightest = light.into_iter().fold(0.0, f32::max);
                     println!("{} {size:?}: {light:.3?}", filter.name());
                     // Half grey is a quarter of the light of white
                     let expected = match filter {
                         DisplayFilter::SharpLcd => 0.15..0.30,
+                        DisplayFilter::GameBoyColor => 0.18..0.32,
                         _ => 0.20..0.32,
                     };
-                    assert!(expected.contains(&green), "{} {size:?}", filter.name());
+                    assert!(expected.contains(&brightest), "{} {size:?}", filter.name());
                 }
                 let out = show(gl, filter, &white, [1280, 960]);
-                println!("{} white: {:.3}", filter.name(), mean(&out, 8, true));
-                assert!(mean(&out, 8, true) > 0.4, "{} is too dark", filter.name());
+                let light = [16, 8, 0].map(|shift| mean(&out, shift, true));
+                println!("{} white: {light:.3?}", filter.name());
+                let brightest = light.into_iter().fold(0.0, f32::max);
+                assert!(brightest > 0.4, "{} is too dark", filter.name());
             }
             // Between the lines a CRT is darker than on them
-            for filter in [DisplayFilter::SonyTrinitron, DisplayFilter::RcaVictor] {
+            for filter in [
+                DisplayFilter::SonyTrinitron,
+                DisplayFilter::SonyPvm,
+                DisplayFilter::RcaVictor,
+            ] {
                 let out = show(gl, filter, &grey, [1280, 960]);
                 let green = |y: usize| out.pixels[y * 1280 + 640] >> 8 & 0xFF;
                 assert!(green(480) + 20 < green(482), "{}", filter.name());
@@ -454,8 +496,11 @@ mod tests {
         with_gl(|gl| {
             for filter in [
                 DisplayFilter::SonyTrinitron,
+                DisplayFilter::SonyPvm,
                 DisplayFilter::Commodore1702,
                 DisplayFilter::VgaMonitor,
+                DisplayFilter::ArcadeMonitor,
+                DisplayFilter::CompositeTv,
             ] {
                 for color in [0xFFFFFF, 0xE0A040, 0x40C0F0] {
                     let picture = frame(320, 240, |_, _| color);
@@ -467,8 +512,9 @@ mod tests {
                     let least = kept.iter().copied().fold(f32::MAX, f32::min);
                     let most = kept.iter().copied().fold(0.0, f32::max);
                     assert!((0.9..1.1).contains(&most), "{}", filter.name());
-                    // Trinitron has more vivid colors on purpose
-                    if filter != DisplayFilter::SonyTrinitron {
+                    // These have more vivid colors on purpose
+                    let vivid = [DisplayFilter::SonyTrinitron, DisplayFilter::ArcadeMonitor];
+                    if !vivid.contains(&filter) {
                         assert!(most - least < 0.05, "{}", filter.name());
                     }
                 }
@@ -497,6 +543,47 @@ mod tests {
 
     #[test]
     #[ignore = "needs a display with OpenGL"]
+    fn noise_moves_with_the_frames() {
+        with_gl(|gl| {
+            let grey = frame(64, 48, |_, _| 0x808080);
+            for filter in DisplayFilter::ALL {
+                let mut renderer = Renderer::new(gl).unwrap();
+                renderer.set_filter(gl, filter).unwrap();
+                let mut picture = |next: bool| {
+                    if next {
+                        renderer.upload(gl, &grey);
+                    }
+                    renderer.capture(gl, [256, 192], 1.0).unwrap().pixels
+                };
+                let first = picture(true);
+                // Still while the emulation is paused
+                assert_eq!(first, picture(false), "{}", filter.name());
+                let noisy = [DisplayFilter::AntennaTv, DisplayFilter::VhsTape];
+                let moves = first != picture(true);
+                assert_eq!(moves, noisy.contains(&filter), "{}", filter.name());
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display with OpenGL"]
+    fn a_game_boy_keeps_its_four_shades() {
+        with_gl(|gl| {
+            let bars = frame(160, 144, |x, _| 0x555555 * (x / 40));
+            let out = show(gl, DisplayFilter::GameBoy, &bars, [640, 576]);
+            // In the middle of pixels, away from the shadow of the next bar
+            let shade = |bar: usize| out.pixels[(288 + 2) * 640 + bar * 160 + 82];
+            let green = [0, 1, 2, 3].map(|bar| shade(bar) >> 8 & 0xFF);
+            println!("{green:?}");
+            assert!(green.windows(2).all(|two| two[0] + 25 < two[1]));
+            // All of a bar has the same shade
+            let row = &out.pixels[290 * 640..][..640];
+            assert!((20..36).all(|x| row[x * 4 + 2] == row[82]));
+        });
+    }
+
+    #[test]
+    #[ignore = "needs a display with OpenGL"]
     fn afterglow_reduces_flicker_and_fades_out() {
         with_gl(|gl| {
             let white = frame(4, 4, |_, _| 0xFFFFFF);
@@ -504,7 +591,10 @@ mod tests {
             for filter in [
                 DisplayFilter::PhosphorPersistence,
                 DisplayFilter::Ibm5151,
+                DisplayFilter::AmberMonitor,
                 DisplayFilter::SharpLcd,
+                DisplayFilter::GameBoy,
+                DisplayFilter::DstnLaptop,
             ] {
                 let mut renderer = Renderer::new(gl).unwrap();
                 renderer.set_filter(gl, filter).unwrap();

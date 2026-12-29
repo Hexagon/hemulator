@@ -88,14 +88,28 @@ default sc3000 pal off
 default sg1000 pal off
 default sms controller1 ControlPad
 default sms fm_sound on
+filter AmberMonitor
+filter AntennaTv
+filter ArcadeMonitor
+filter AtariSm124
 filter Commodore1702
+filter CompositeTv
+filter DstnLaptop
+filter GameBoy
+filter GameBoyColor
+filter GameBoyPocket
+filter GameGear
 filter Ibm5151
 filter None
 filter PhosphorPersistence
+filter PlasmaDisplay
 filter RcaVictor
 filter SharpLcd
+filter SonyPvm
 filter SonyTrinitron
 filter VgaMonitor
+filter VhsTape
+filter VirtualBoy
 mount atari2600 Cartridge
 mount atari2600 SaveRam
 mount atari5200 BIOS

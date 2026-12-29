@@ -440,15 +440,31 @@ Press **F11** for the next filter, or pick one under **View → Filters**. The f
 | None (default) | Raw pixels |
 | Phosphor Persistence | Light fades out over a few frames like on a CRT. Reduces flicker of sprites that are drawn every other frame |
 | Sony Trinitron | Sharp color CRT with scan lines, vertical phosphor stripes and vivid colors |
-| IBM 5151 | Green monochrome PC monitor with a long afterglow |
+| Sony PVM | Studio monitor: very sharp, with clear dark gaps between the lines and neutral colors |
 | Commodore 1702 | Softer color CRT monitor with scan lines and dots of phosphor |
 | VGA Monitor | PC monitor of the 1990s: small text stays readable, with a fine phosphor mask, a weak glow and hardly any scan lines |
-| Sharp LCD | Early black and white LCD: slow, with low contrast and gaps between the pixels |
+| Arcade Monitor | Bright color CRT of an arcade cabinet, with a coarse slot mask, vivid colors and a weak glow |
+| IBM 5151 | Green monochrome PC monitor with a long afterglow |
+| Amber Monitor | Amber monochrome PC monitor of the 1980s with a short afterglow |
+| Atari SM124 | Sharp black and white monitor of the Atari ST |
+| Plasma Display | Orange gas plasma screen of an early portable PC, with dark gaps between the pixels |
+| Composite TV | Color TV on the yellow cable: colors bleed, and dots crawl along their edges |
+| Antenna TV | Color TV with a weak signal: soft picture, snow and a ghost to the right |
+| VHS Tape | Worn video tape: smeared colors, noise, unsteady lines and a torn edge at the bottom |
 | RCA Victor | Blurred black and white TV with clear scan lines and dark corners |
+| Sharp LCD | Early black and white LCD: slow, with low contrast and gaps between the pixels |
+| Game Boy | Slow LCD with four shades of green. Pictures with more shades get dot patterns |
+| Game Boy Pocket | Four shades of grey, faster and with more contrast |
+| Game Boy Color | Pale color LCD without light. Also for the first Game Boy Advance |
+| Game Gear | Slow and slightly blurred color LCD with backlight |
+| DSTN Laptop | Color laptop of the 1990s: slow and pale, with faint shadows above and below things |
+| Virtual Boy | Red LEDs on pure black |
 
 The selected filter is automatically saved and restored when you restart the emulator.
 
 The GPU draws the filters at the resolution of the window. Scan lines and phosphor need room: they show best when each pixel of the game is at least three pixels of the window, so use a large window or fullscreen. In a small window they fade out. They are also weaker in the brightest parts of the picture, as on a real tube.
+
+The filters of TVs and of the Game Boy suit consoles. Small text of a PC is hard to read with them, as it was then.
 
 Without a filter the picture has sharp pixels. In a window that is not a whole multiple of the picture, the edges between pixels are blended so that all pixels look equally large.
 

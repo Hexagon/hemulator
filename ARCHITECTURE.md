@@ -427,7 +427,7 @@ System → Frame → Screen → texture → persistence → filter → window
 
 - **`Screen`** takes every emulated frame and is what the UI holds. Only the latest frame is uploaded, or all of them if the filter has afterglow
 - **Persistence** mixes a frame with the ones before at the resolution of the system
-- **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `vignette`
+- **The filter** is a fragment shader that runs at the resolution of the window. `shaders/common.glsl` has the parts: `picture` (scaling), `crt` (electron beam), `phosphor`, `slotMask`, `gap` (LCD), `vignette`. `tv.glsl` (color signal of a TV) and `four_shades.glsl` (Game Boy) are shared by some filters
 
 `System::pixel_aspect` gives the width of a pixel relative to its height, since few old screens had square pixels. It gets the frame, as many systems change resolution. `emu_core::pixel_aspect` calculates it from the pixel clock (TV) or the resolution (4:3 monitor).
 
