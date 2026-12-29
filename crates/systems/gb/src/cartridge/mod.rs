@@ -4,6 +4,7 @@ mod camera;
 mod clock;
 mod eeprom;
 mod huc3;
+mod unlicensed;
 
 use camera::Camera;
 use clock::Clock;
@@ -11,6 +12,7 @@ use eeprom::Eeprom;
 use huc3::Huc3;
 use serde::{Deserialize, Serialize};
 use std::time::{SystemTime, UNIX_EPOCH};
+use unlicensed::{Rocket, Sachen};
 
 const ROM_BANK: usize = 0x4000;
 const RAM_BANK: usize = 0x2000;
@@ -81,6 +83,8 @@ enum Mapper {
     },
     Huc3(Huc3),
     Camera(Camera),
+    Rocket(Rocket),
+    Sachen(Sachen),
 }
 
 /// Registers of a cartridge, for save states
@@ -153,6 +157,7 @@ impl Cartridge {
             _ => 0,
         };
         let mapper = match kind {
+            _ if unlicensed::is_sachen(&rom) => Mapper::Sachen(Sachen::new()),
             0x01..=0x03 => Mapper::Mbc1 {
                 bank: 1,
                 upper: 0,
@@ -190,6 +195,7 @@ impl Cartridge {
                 is_ready: false,
                 position: [0x8000; 2],
             },
+            0x97 | 0x99 => Mapper::Rocket(Rocket::new()),
             0xFC => Mapper::Camera(Camera::new()),
             0xFE => Mapper::Huc3(Huc3::new()),
             0xFF => Mapper::Huc1 {
@@ -230,29 +236,36 @@ impl Cartridge {
         Some(cartridge)
     }
 
-    /// Upper bit: the cartridge knows the Game Boy Color.
-    pub fn color_flag(&self) -> u8 {
-        self.rom[0x143]
+    /// A byte of the header, as the console sees it
+    fn header(&self, address: usize) -> u8 {
+        match self.mapper {
+            Mapper::Sachen(_) => self.rom[unlicensed::swap_lines(address)],
+            _ => self.rom[address],
+        }
     }
 
-    pub fn logo(&self) -> &[u8] {
-        &self.rom[0x104..0x134]
+    /// Upper bit: the cartridge knows the Game Boy Color.
+    pub fn color_flag(&self) -> u8 {
+        self.header(0x143)
+    }
+
+    pub fn logo(&self) -> Vec<u8> {
+        (0x104..0x134).map(|n| self.header(n)).collect()
     }
 
     pub fn header_checksum(&self) -> u8 {
-        self.rom[0x14D]
+        self.header(0x14D)
     }
 
     /// The boot ROM of the Game Boy Color finds colours for old games of Nintendo
     /// with the sum of the letters in the title.
     pub fn title_sum(&self) -> u8 {
-        let is_nintendo = match self.rom[0x14B] {
-            0x33 => self.rom[0x144..0x146] == *b"01",
+        let is_nintendo = match self.header(0x14B) {
+            0x33 => [0x144, 0x145].map(|n| self.header(n)) == *b"01",
             licensee => licensee == 1,
         };
-        let title = self.rom[0x134..0x144].iter();
         if is_nintendo {
-            title.fold(0, |sum, &letter| sum.wrapping_add(letter))
+            (0x134..0x144).fold(0, |sum, n| sum.wrapping_add(self.header(n)))
         } else {
             0
         }
@@ -287,6 +300,12 @@ impl Cartridge {
     pub fn read_rom(&self, address: u16) -> u8 {
         let is_lower = address < 0x4000;
         let bank = match &self.mapper {
+            Mapper::Rocket(rocket) => rocket.bank(is_lower),
+            Mapper::Sachen(sachen) => {
+                let address = unlicensed::swap_lines(address as usize);
+                let index = (sachen.bank(is_lower) * ROM_BANK) | (address & (ROM_BANK - 1));
+                return self.rom[index & (self.rom.len() - 1)];
+            }
             _ if is_lower && !matches!(self.mapper, Mapper::Mbc1 { .. } | Mapper::Mmm01 { .. }) => {
                 0
             }
@@ -475,6 +494,8 @@ impl Cartridge {
                 2 => camera.ram_bank = val & 0x1F,
                 _ => {}
             },
+            Mapper::Rocket(rocket) => rocket.write(address, val),
+            Mapper::Sachen(sachen) => sachen.write(address, val),
         }
     }
 
@@ -483,7 +504,11 @@ impl Cartridge {
     /// Place in the RAM of the chosen bank
     fn ram_index(&self, address: u16) -> Option<usize> {
         let bank = match &self.mapper {
-            Mapper::None | Mapper::Mbc2 { .. } | Mapper::Mbc7 { .. } => 0,
+            Mapper::None
+            | Mapper::Mbc2 { .. }
+            | Mapper::Mbc7 { .. }
+            | Mapper::Rocket(_)
+            | Mapper::Sachen(_) => 0,
             Mapper::Mbc1 {
                 upper, is_advanced, ..
             } => upper * *is_advanced as u8,
@@ -522,7 +547,7 @@ impl Cartridge {
     pub fn read_ram(&self, address: u16) -> u8 {
         let is_enabled = self.is_ram_enabled;
         match &self.mapper {
-            Mapper::None => {}
+            Mapper::None | Mapper::Rocket(_) | Mapper::Sachen(_) => {}
             Mapper::Mbc2 { .. } if is_enabled => {
                 return 0xF0 | self.ram[address as usize & 0x1FF];
             }
@@ -585,7 +610,7 @@ impl Cartridge {
     pub fn write_ram(&mut self, address: u16, val: u8) {
         let is_enabled = self.is_ram_enabled;
         match &mut self.mapper {
-            Mapper::None => {}
+            Mapper::None | Mapper::Rocket(_) | Mapper::Sachen(_) => {}
             Mapper::Mbc3 {
                 ram_bank: number @ 8..,
                 clock,
