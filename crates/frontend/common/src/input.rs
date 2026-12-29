@@ -222,6 +222,7 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
         ]),
         "gba" => v.extend([A, B, L, R, Select, Start]),
         "snes" => v.extend([A, B, X, Y, L, R, Select, Start]),
+        "starling16" => v.extend([A, B, X, Y, L, R, Select, Start]),
         "n64" => v.extend([
             StickUp, StickDown, StickLeft, StickRight, A, B, Z, L, R, Start, CUp, CDown, CLeft,
             CRight,

@@ -37,6 +37,7 @@ pub enum SystemType {
     PcEngine,
     C64,
     NDS,
+    Starling,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,22 +45,25 @@ pub enum Kind {
     Console,
     Handheld,
     Computer,
+    /// Made-up machines
+    Other,
 }
 
 impl Kind {
-    pub const ALL: [Self; 3] = [Self::Console, Self::Handheld, Self::Computer];
+    pub const ALL: [Self; 4] = [Self::Console, Self::Handheld, Self::Computer, Self::Other];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Console => "Consoles",
             Self::Handheld => "Handhelds",
             Self::Computer => "Computers",
+            Self::Other => "Other",
         }
     }
 }
 
 impl SystemType {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
@@ -85,6 +89,7 @@ impl SystemType {
         Self::C64,
         Self::Chip8,
         Self::GameAndWatch,
+        Self::Starling,
     ];
 
     /// Name for the user, also in the menus
@@ -115,6 +120,7 @@ impl SystemType {
             Self::Chip8 => "CHIP-8",
             Self::GameAndWatch => "Game & Watch",
             Self::NDS => "Nintendo DS",
+            Self::Starling => "Starling-16",
         }
     }
 
@@ -146,6 +152,7 @@ impl SystemType {
             Self::PS1 => "Sony PlayStation",
             Self::PC => "IBM PC/XT Compatible",
             Self::NDS => "Nintendo DS",
+            Self::Starling => "Made-up console with games of its own, and a language for yours",
         }
     }
 
@@ -161,6 +168,7 @@ impl SystemType {
             | Self::MSX
             | Self::MSX2
             | Self::Chip8 => Kind::Computer,
+            Self::Starling => Kind::Other,
             _ => Kind::Console,
         }
     }
@@ -193,6 +201,7 @@ impl SystemType {
             Self::Chip8 => "chip8",
             Self::GameAndWatch => "gameandwatch",
             Self::NDS => "nds",
+            Self::Starling => "starling16",
         }
     }
 
@@ -220,6 +229,7 @@ impl SystemType {
             "commodore64" => Self::C64,
             "gamewatch" | "gw" => Self::GameAndWatch,
             "ds" | "nintendods" => Self::NDS,
+            "starling" => Self::Starling,
             id => return Self::ALL.into_iter().find(|system| system.id() == id),
         })
     }
@@ -382,6 +392,7 @@ pub fn detect_rom_type_with_extension(
                 };
             }
             "nds" => return Ok(SystemType::NDS),
+            "s16" => return Ok(SystemType::Starling),
             "a52" => return Ok(SystemType::Atari5200),
             "a78" => return Ok(SystemType::Atari7800),
             "md" | "gen" | "smd" => return Ok(SystemType::MegaDrive),

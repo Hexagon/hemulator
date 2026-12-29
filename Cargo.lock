@@ -1047,6 +1047,7 @@ dependencies = [
  "emu_sg1000",
  "emu_sms",
  "emu_snes",
+ "emu_starling",
  "hemu_gba",
  "png",
  "rand 0.10.5",
@@ -1267,6 +1268,15 @@ dependencies = [
  "emu_core",
  "serde",
  "serde-big-array",
+ "serde_json",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_starling"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
  "serde_json",
  "thiserror 1.0.69",
 ]

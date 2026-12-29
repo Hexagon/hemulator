@@ -207,6 +207,7 @@ mount sms bios
 mount sms cartridge
 mount snes Cartridge
 mount snes SaveRam
+mount starling16 Cartridge
 option atari2600 black_and_white off
 option atari2600 black_and_white on
 option atari2600 controllers1 AmigaMouse
@@ -688,3 +689,4 @@ system sc3000 sc3000
 system sg1000 sg1000
 system sms sms
 system snes snes
+system starling16 starling16

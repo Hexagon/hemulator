@@ -9,7 +9,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 ## Features
 
 - 🎮 **Multiple Systems**: 23 emulated systems — see [System Status](#system-status) for details
-- 💾 **Save States**: 5 slots per game on every system except the Nintendo DS (Ctrl+1-5 / Ctrl+Shift+1-5)
+- 💾 **Save States**: 5 slots per game on every system except the Nintendo DS and Starling-16 (Ctrl+1-5 / Ctrl+Shift+1-5)
 - 🕹️ **Gamepads**: Xbox, PlayStation, Switch and other SDL GameController pads for up to 4 players, analog sticks included; remap keys and buttons per system in View → Input Configuration
 - ⚙️ **Persistent Settings**: Customizable controls, window scaling, and project files
 - 🖥️ **Cross-Platform GUI**: Built with SDL2 for Windows, Linux, and macOS
@@ -28,6 +28,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **Nintendo DS** | 🚧 In Development | Both CPUs, 2D graphics (backgrounds and sprites), sound, cartridge, saves, buttons and touch screen. New Super Mario Bros. reaches its title menu. No 3D yet |
 | **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP and XO-CHIP, found out per program |
+| **Starling-16** | ✅ Functional | Made-up 16-bit console with three built-in games; write your own as a text file (`.s16`). No save states |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | ✅ Functional | 159 handhelds by Nintendo, Tiger, Elektronika, Konami and Tronica from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |
@@ -64,6 +65,7 @@ How each system is emulated. **LLE** (low-level): the hardware is modelled and t
 | **GBA** | Interpreter | ARM7TDMI, PPU, APU, DMA | HLE BIOS (SWI calls implemented by the emulator) |
 | **Nintendo DS** | Interpreter | ARM946E-S (ARMv5TE, CP15) and ARM7TDMI, 2D engines, IPC, timers, DMA, cartridge bus, save chip | HLE BIOS (GBA SWI calls); cartridges start without the BIOS or firmware |
 | **CHIP-8** | Interpreter | CHIP-8 VM (no real hardware) | – |
+| **Starling-16** | Interpreter | Its own language (no real hardware) | – |
 | **SMS / Game Gear** | Interpreter | Z80, VDP, SN76489 | Real BIOS optional; built-in HLE BIOS otherwise |
 | **Game & Watch** | Interpreter | SM500, SM5A, SM510, SM511 or SM512 with divider, buzzer or melody generator; LCD segments | – |
 | **ColecoVision** | Interpreter | Z80, TMS9918A, SN76489, real BIOS (required) | – |
@@ -169,6 +171,7 @@ hemulator/
 │   │   ├── gba/           # Game Boy Advance
 │   │   ├── nds/           # Nintendo DS
 │   │   ├── chip8/         # CHIP-8 variants
+│   │   ├── starling/      # Starling-16, a made-up console
 │   │   ├── sms/           # Sega Master System
 │   │   ├── colecovision/  # ColecoVision
 │   │   ├── sg1000/        # Sega SG-1000

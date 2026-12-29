@@ -2271,6 +2271,7 @@ fn main() {
                         .add_filter("Game Boy ROMs", &["gb", "gbc"])
                         .add_filter("GBA ROMs", &["gba"])
                         .add_filter("Nintendo DS ROMs", &["nds"])
+                        .add_filter("Starling-16 games", &["s16"])
                         .add_filter("Atari 2600 ROMs", &["a26", "bin"])
                         .add_filter("Atari 5200 ROMs", &["a52", "car", "bin", "rom"])
                         .add_filter(
