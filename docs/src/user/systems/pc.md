@@ -213,7 +213,7 @@ Whatever number it calls, a provider in Hemulator answers. It needs no extra sof
 | Address | `10.56.0.2`, assigned |
 | DNS server | `10.56.0.1`, assigned |
 
-- **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://hemulator/`
+- **Web**: pages are fetched by the provider, which also opens the encrypted sites that an old browser cannot. Type `http://`, not `https://`. The start page is `http://www.hemulator/`
 - **Safe mode**, on from the start: only web pages and pictures come through, without scripts, ActiveX, Java and downloads. Other programs are stopped
 - **Other programs**, with safe mode off: TCP and UDP connections go out as they are, for example telnet, IRC and passive FTP. Ports 25, 135, 137 to 139 and 445 are closed
 - **Help for old browsers**: pictures get smaller, in formats that they know, and pages lose what only new browsers understand
