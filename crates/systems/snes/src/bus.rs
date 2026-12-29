@@ -150,25 +150,27 @@ pub struct SnesBus {
     /// $4201/$4213 - WRIO/RDIO (I/O port) latch
     wrio: u8,
 
-    /// $4202/$4203 -> $4216/$4217 multiplication registers/result
+    /// $4202/$4203 - operands of a multiplication
     wrmpya: u8,
     wrmpyb: u8,
-    math_4216: u16,
 
-    /// $4204-$4206 -> $4214-$4217 division registers/results
+    /// $4204-$4206 - operands of a division
     wrdiv: u16,
     wrdivb: u8,
-    div_quotient: u16,
 
-    /// Hardware math delay counters (in master cycles)
-    /// Multiply takes 8 CPU cycles ≈ 48-96 master cycles
-    /// Divide takes 16 CPU cycles ≈ 96-192 master cycles
-    /// While > 0, results at $4214-$4217 are not yet valid
-    math_timer: u32,
-    /// Pending math result (multiply product or divide remainder+quotient)
-    /// Stored as: [quotient, product_or_remainder]
+    /// $4214-$4217 before the last calculation, which are read until it is ready
+    div_quotient: u16,
+    math_4216: u16,
+    /// $4214-$4217 after it
     math_pending_quotient: u16,
     math_pending_product: u16,
+    /// When it is ready, on the clock of `cpu_time`
+    #[serde(default)]
+    math_ready: u64,
+
+    /// Clock cycles of the CPU until the instruction in progress
+    #[serde(default)]
+    cpu_cycles: Cell<u64>,
 
     /// $4207-$420A - H/V timer registers
     htime: u16,
@@ -273,9 +275,10 @@ impl SnesBus {
             wrdiv: 0,
             wrdivb: 0,
             div_quotient: 0,
-            math_timer: 0,
             math_pending_quotient: 0,
             math_pending_product: 0,
+            math_ready: 0,
+            cpu_cycles: Cell::new(0),
             htime: 0,
             vtime: 0,
             irq_flag: Cell::new(false),
@@ -401,10 +404,37 @@ impl SnesBus {
         let bus_accesses = self.bus_access_count.get();
         self.master_cycles_accumulated.set(0);
         self.bus_access_count.set(0);
+        self.cpu_cycles
+            .set(self.cpu_cycles.get() + u64::from(cpu_cycles));
 
         // IO cycles = total WDC cycles - bus accesses actually performed
         let io_cycles = cpu_cycles.saturating_sub(bus_accesses);
         bus_mc + io_cycles * 6
+    }
+
+    /// The clock cycle of the CPU in which it accesses the bus now
+    fn cpu_time(&self) -> u64 {
+        self.cpu_cycles.get() + u64::from(self.bus_access_count.get())
+    }
+
+    /// Start a calculation, whose results are in $4214-$4217 after `cycles` cycles
+    /// of the CPU. The fetches of the instruction that reads them count, too.
+    ///
+    /// Reference: <https://problemkaputt.de/fullsnes.htm#snesmathsmultiplydivide>
+    fn start_math(&mut self, quotient: u16, product: u16, cycles: u32) {
+        (self.div_quotient, self.math_4216) = self.math_results();
+        self.math_pending_quotient = quotient;
+        self.math_pending_product = product;
+        self.math_ready = self.cpu_time() + u64::from(cycles);
+    }
+
+    /// $4214 and $4216 as the CPU reads them now
+    fn math_results(&self) -> (u16, u16) {
+        if self.cpu_time() > self.math_ready {
+            (self.math_pending_quotient, self.math_pending_product)
+        } else {
+            (self.div_quotient, self.math_4216)
+        }
     }
 
     /// Reset WRAM refresh tracking for a new scanline
@@ -565,16 +595,6 @@ impl SnesBus {
         if self.auto_joypad_busy_cycles > 0 {
             self.auto_joypad_busy_cycles =
                 self.auto_joypad_busy_cycles.saturating_sub(master_cycles);
-        }
-
-        // Tick hardware math timer (multiply/divide completion delay)
-        if self.math_timer > 0 {
-            self.math_timer = self.math_timer.saturating_sub(master_cycles);
-            if self.math_timer == 0 {
-                // Math operation complete — latch results
-                self.div_quotient = self.math_pending_quotient;
-                self.math_4216 = self.math_pending_product;
-            }
         }
 
         // Tick cartridge enhancement chip (e.g., SuperFX) with master cycles
@@ -1273,11 +1293,11 @@ impl SnesBus {
                     // $4213 - RDIO - Programmable I/O port (read)
                     0x4213 => self.wrio,
                     // $4214-$4215 - RDDIVL/RDDIVH - Division quotient (read)
-                    0x4214 => (self.div_quotient & 0xFF) as u8,
-                    0x4215 => ((self.div_quotient >> 8) & 0xFF) as u8,
+                    0x4214 => self.math_results().0.to_le_bytes()[0],
+                    0x4215 => self.math_results().0.to_le_bytes()[1],
                     // $4216-$4217 - RDMPYL/RDMPYH (product) / RDMPY (remainder) low/high
-                    0x4216 => (self.math_4216 & 0xFF) as u8,
-                    0x4217 => ((self.math_4216 >> 8) & 0xFF) as u8,
+                    0x4216 => self.math_results().1.to_le_bytes()[0],
+                    0x4217 => self.math_results().1.to_le_bytes()[1],
                     // $4016 - JOYSER0 - Controller 1 Serial Data
                     0x4016 => {
                         // Bit 0: Serial data for controller 1
@@ -1722,13 +1742,11 @@ impl SnesBus {
                     // $4203 - WRMPYB - Multiplicand B (write triggers multiplication)
                     0x4203 => {
                         self.wrmpyb = val;
-                        // Hardware multiply takes 8 CPU cycles.
-                        // CPU cycle = 6-12 master cycles depending on speed.
-                        // Use 8 * 8 = 64 master cycles as a reasonable average.
-                        let product = (self.wrmpya as u16).wrapping_mul(self.wrmpyb as u16);
-                        self.math_pending_quotient = self.div_quotient; // unchanged
-                        self.math_pending_product = product;
-                        self.math_timer = 64;
+                        // One cycle for each bit of the multiplicand below its zeros.
+                        // The multiplier also comes out as the quotient.
+                        let product = u16::from(self.wrmpya) * u16::from(val);
+                        let cycles = 8 - self.wrmpya.leading_zeros();
+                        self.start_math(u16::from(val), product, cycles);
                     }
                     // $4204-$4205 - WRDIVL/WRDIVH - Dividend
                     0x4204 => {
@@ -1740,17 +1758,13 @@ impl SnesBus {
                     // $4206 - WRDIVB - Divisor (write triggers division)
                     0x4206 => {
                         self.wrdivb = val;
-                        // Hardware divide takes 16 CPU cycles.
-                        // Use 16 * 8 = 128 master cycles as a reasonable average.
                         let (quotient, remainder) = if self.wrdivb == 0 {
                             (0xFFFF, self.wrdiv)
                         } else {
                             let divisor = self.wrdivb as u16;
                             (self.wrdiv / divisor, self.wrdiv % divisor)
                         };
-                        self.math_pending_quotient = quotient;
-                        self.math_pending_product = remainder;
-                        self.math_timer = 128;
+                        self.start_math(quotient, remainder, 16);
                     }
                     // $4207-$420A - H/V timer registers
                     0x4207 => {
@@ -2534,8 +2548,7 @@ mod tests {
         bus.write(0x4202, 10); // WRMPYA
         bus.write(0x4203, 20); // WRMPYB (triggers multiplication)
 
-        // Tick enough cycles for multiply to complete (8 CPU cycles ≈ 64 master cycles)
-        bus.tick_cycles(64);
+        bus.take_master_cycles(40);
 
         // Read result from $4216-$4217
         let result_low = bus.read(0x4216);
@@ -2546,7 +2559,7 @@ mod tests {
         // Test maximum values: 255 * 255 = 65025
         bus.write(0x4202, 255);
         bus.write(0x4203, 255);
-        bus.tick_cycles(64);
+        bus.take_master_cycles(40);
         let result_low = bus.read(0x4216);
         let result_high = bus.read(0x4217);
         let result = (result_high as u16) << 8 | result_low as u16;
@@ -2555,7 +2568,7 @@ mod tests {
         // Test zero multiplication
         bus.write(0x4202, 100);
         bus.write(0x4203, 0);
-        bus.tick_cycles(64);
+        bus.take_master_cycles(40);
         let result_low = bus.read(0x4216);
         let result_high = bus.read(0x4217);
         let result = (result_high as u16) << 8 | result_low as u16;
@@ -2571,8 +2584,7 @@ mod tests {
         bus.write(0x4205, 0); // WRDIVH
         bus.write(0x4206, 5); // WRDIVB (triggers division)
 
-        // Tick enough cycles for divide to complete (16 CPU cycles ≈ 128 master cycles)
-        bus.tick_cycles(128);
+        bus.take_master_cycles(40);
 
         // Read quotient from $4214-$4215
         let quotient_low = bus.read(0x4214);
@@ -2590,7 +2602,7 @@ mod tests {
         bus.write(0x4204, 107);
         bus.write(0x4205, 0);
         bus.write(0x4206, 10);
-        bus.tick_cycles(128);
+        bus.take_master_cycles(40);
         let quotient_low = bus.read(0x4214);
         let quotient_high = bus.read(0x4215);
         let quotient = (quotient_high as u16) << 8 | quotient_low as u16;
@@ -2604,7 +2616,7 @@ mod tests {
         bus.write(0x4204, 123);
         bus.write(0x4205, 0);
         bus.write(0x4206, 0); // Divide by zero
-        bus.tick_cycles(128);
+        bus.take_master_cycles(40);
         let quotient_low = bus.read(0x4214);
         let quotient_high = bus.read(0x4215);
         let quotient = (quotient_high as u16) << 8 | quotient_low as u16;
@@ -2621,10 +2633,47 @@ mod tests {
         bus.write(0x4204, 0x50); // Low byte (50000 = 0xC350)
         bus.write(0x4205, 0xC3); // High byte
         bus.write(0x4206, 100);
-        bus.tick_cycles(128);
+        bus.take_master_cycles(40);
         let quotient_low = bus.read(0x4214);
         let quotient_high = bus.read(0x4215);
         let quotient = (quotient_high as u16) << 8 | quotient_low as u16;
         assert_eq!(quotient, 500, "50000 / 100 should equal 500");
+    }
+
+    /// EarthBound reads a product with two NOPs and LDA $004216, which is just in time.
+    #[test]
+    fn the_product_is_ready_after_eight_cycles() {
+        // LDA #$52, STA $004202, LDA #3, STA $004203, NOP..., LDA $004216, BRA -2
+        let product_after = |a: u8, nops: usize| {
+            let mut program = vec![0xA9, a, 0x8F, 0x02, 0x42, 0x00, 0xA9, 3];
+            program.extend([0x8F, 0x03, 0x42, 0x00]);
+            program.extend(vec![0xEA; nops]);
+            program.extend([0xAF, 0x16, 0x42, 0x00, 0x80, 0xFE]);
+            let mut cpu = emu_core::cpu_65c816::Cpu65c816::new(SnesBus::new());
+            for (address, byte) in (0x1000..).zip(&program) {
+                cpu.memory.write(address, *byte);
+            }
+            (cpu.pbr, cpu.pc) = (0, 0x1000);
+            for _ in 0..5 + nops {
+                let cycles = cpu.step();
+                cpu.memory.take_master_cycles(cycles);
+            }
+            cpu.c & 0xFF
+        };
+        assert_eq!(product_after(0x82, 2), 0x86);
+        assert_eq!(product_after(0x82, 1), 0, "too early");
+        // Zeros at the top of the multiplicand take no time
+        assert_eq!(product_after(0x22, 1), 0x66);
+        assert_eq!(product_after(0x22, 0), 0, "too early");
+    }
+
+    #[test]
+    fn a_multiplication_overwrites_the_quotient() {
+        let mut bus = SnesBus::new();
+        bus.write(0x4202, 9);
+        bus.write(0x4203, 7);
+        bus.take_master_cycles(40);
+        assert_eq!([bus.read(0x4214), bus.read(0x4215)], [7, 0]);
+        assert_eq!([bus.read(0x4216), bus.read(0x4217)], [63, 0]);
     }
 }
