@@ -93,7 +93,6 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ### High
 - [ ] **S-DD1: verify with games**: the decoder agrees with that of Snes9x, but Star Ocean and Street Fighter Alpha 2 have not been run yet. — `crates/systems/snes/src/coprocessors/sdd1.rs`
 - [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
-- [ ] **VRAM DMA under forced blank**: DMA to VRAM while an HDMA table blanks some lines loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
 - [ ] **Offset-per-tile in mode 6**: how the columns and offsets count in high resolution is a guess; the reference emulators do not agree. — `crates/systems/snes/src/ppu/render.rs`
 
 ### Medium

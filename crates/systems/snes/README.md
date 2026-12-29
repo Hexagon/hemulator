@@ -93,7 +93,7 @@ The SNES emulator supports comprehensive gameplay with complete CPU, full DMA/HD
   - 64KB VRAM for tiles and tilemaps
   - 512-byte CGRAM for 256 colors (15-bit BGR)
   - 544-byte OAM (512 bytes main + 32 bytes high table)
-  - VRAM access protection during active display
+  - VRAM access protection while the picture is drawn, H-blank included
   - Reference: [VRAM](https://snes.nesdev.org/wiki/PPU_registers#VRAM)
 
 - ✅ **Mosaic Effect** - Pixelation effect for backgrounds ($2106)
@@ -586,7 +586,7 @@ The SNES implementation handles hardware-specific behaviors and edge cases accur
   - Prefetch buffer behavior: reading VRAM returns previously buffered value, then prefetches next
   - Address increment modes: 1/32/128 words configurable via $2115
   - Increment timing: after low byte or high byte write based on VMAIN bit 7
-  - Access protection: writes during active display are ignored (with logging)
+  - Access protection: writes outside of V-blank and forced blank are ignored (with logging), but the address goes on
 
 - **CGRAM (Color Generator RAM)**:
   - Write latch toggles between low/high bytes on each write to $2122
