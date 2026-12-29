@@ -180,6 +180,22 @@ fn trap_flag_steps_through_a_program() {
 }
 
 #[test]
+fn trap_flag_stops_after_each_round_of_a_repeated_string_instruction() {
+    // REP CS: MOVSB, INC AX
+    let mut cpu = cpu_with(CpuModel::Intel80386, &[0xF3, 0x2E, 0xA4, 0x40]);
+    cpu.memory.write(0x3001, 0xCF); // The handler: IRET
+    cpu.cx = 3;
+    cpu.flags |= FLAG_TF;
+    for (left, next) in [(2, 0), (1, 0), (0, 3)] {
+        cpu.step();
+        assert_eq!(vector(&cpu), Some(1));
+        assert_eq!((cpu.cx, stack(&cpu, 0)), (left, next));
+        cpu.step();
+        assert_eq!((cpu.cs, cpu.ip), (0x100, next as u32));
+    }
+}
+
+#[test]
 fn trap_flag_leaves_out_interrupts_and_loads_of_ss() {
     let mut cpu = cpu_with(CpuModel::Intel80386, &[0xCD, 0x10]); // INT 10h
     cpu.flags |= FLAG_TF;
@@ -194,6 +210,27 @@ fn trap_flag_leaves_out_interrupts_and_loads_of_ss() {
     assert_eq!((cpu.ip, vector(&cpu)), (2, None));
     cpu.step();
     assert_eq!(vector(&cpu), Some(1));
+}
+
+#[test]
+fn general_detect_guards_the_debug_registers() {
+    // MOV DR7,EAX / MOV EBX,DR6
+    let program = [0x0F, 0x23, 0xF8, 0x0F, 0x21, 0xF3];
+    let mut cpu = cpu_with(CpuModel::Intel80386, &program);
+    cpu.memory.write(0x3001, 0xCF); // The handler: IRET
+    cpu.ax = 1 << 13;
+    cpu.step();
+    assert_eq!((cpu.ip, vector(&cpu)), (3, None));
+    cpu.step();
+    assert_eq!((vector(&cpu), stack(&cpu, 0)), (Some(1), 3));
+    cpu.step();
+    cpu.step(); // Works after the handler
+    assert_eq!((cpu.ip, cpu.bx), (6, 1 << 13));
+
+    let mut cpu = cpu_with(CpuModel::IntelPentium, &program);
+    cpu.step();
+    cpu.step();
+    assert_eq!(cpu.bx, 0xFFFF_0FF0);
 }
 
 #[test]

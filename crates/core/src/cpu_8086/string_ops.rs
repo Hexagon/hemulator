@@ -191,6 +191,12 @@ impl<M: Memory8086> Cpu8086<M> {
                     break;
                 }
             }
+            // Single-stepping and data breakpoints stop after each round, with
+            // the instruction as the next one until the last round is done
+            if self.debug_trap != 0 && Self::index_get(self.cx, addr32) != 0 {
+                self.ip = self.instruction_start_ip;
+                break;
+            }
         }
         self.cycles += cycles as u64;
         cycles

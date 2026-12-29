@@ -227,6 +227,8 @@ impl<M: Memory8086> Cpu8086<M> {
             || self.shutdown
             || self.irq_inhibit
             || self.flags & FLAG_IF & !interrupts != 0
+            // IRET and POPF may have set the trap flag: `step` single-steps
+            || self.is_debugging()
         {
             // `ip` is the next instruction already
             self.ip = self.ip.wrapping_sub(op.next as u32);
@@ -250,6 +252,10 @@ impl<M: Memory8086> Cpu8086<M> {
         self.tsc = tsc;
         self.fast_enter();
         self.fast.link = 2;
+        if self.is_debugging() {
+            self.ip = self.ip.wrapping_sub(op.next as u32);
+            return STOP;
+        }
         let changed = self.memory.code_watch().is_some_and(|w| w.has_changes());
         if self.ip != expected
             || self.cs != cs

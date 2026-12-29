@@ -697,6 +697,46 @@ fn interrupts_are_accepted_between_sti_and_cli() {
     panic!("no chance for an interrupt");
 }
 
+/// The handler of interrupt 1 counts in CX. Both ways to turn it on stand in
+/// the middle of a block.
+#[test]
+fn a_run_ends_when_single_stepping_or_a_breakpoint_starts() {
+    // POPF / INC BX, three times / PUSH 2 / POPF / HLT
+    let trap_flag = [0x90, 0x9D, 0x43, 0x43, 0x43, 0x6A, 2, 0x9D, 0xF4];
+    // MOV DR7,EDX / INC BX, twice / HLT
+    let breakpoint = [0x90, 0x0F, 0x23, 0xFA, 0x43, 0x43, 0xF4];
+    for (code, traps) in [(&trap_flag[..], 5), (&breakpoint[..], 1)] {
+        for is_fast in [false, true] {
+            let mut cpu = cpu(is_fast, CpuModel::Intel80486);
+            cpu.memory.data[0x1000..0x1000 + code.len()].copy_from_slice(code);
+            // INC CX / IRET
+            cpu.memory.data[0x600..0x602].copy_from_slice(&[0x41, 0xCF]);
+            cpu.memory.data[4..8].copy_from_slice(&[0, 6, 0, 0]);
+            cpu.memory.data[0x2100..0x2102].copy_from_slice(&[0x02, 0x01]);
+            (cpu.cs, cpu.ip) = (0x100, 0);
+            (cpu.ss, cpu.sp) = (0x200, 0x100);
+            (cpu.cx, cpu.bx) = (0, 0);
+            // On the second INC BX
+            cpu.debug_regs[0] = 0x1005;
+            cpu.dx = 1;
+            for _ in 0..100 {
+                if cpu.halted {
+                    break;
+                }
+                // Before the IRET of the handler: the breakpoint is done
+                if cpu.cs == 0 && cpu.ip == 0x601 {
+                    cpu.debug_regs[7] = 0;
+                }
+                if cpu.run(1000) == 0 {
+                    cpu.step();
+                }
+            }
+            assert!(cpu.halted);
+            assert_eq!(cpu.cx, traps, "{code:02X?} {is_fast}");
+        }
+    }
+}
+
 #[test]
 fn a_full_store_of_blocks_starts_over() {
     // More jumps to the next instruction than there is room for blocks
