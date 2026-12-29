@@ -37,6 +37,8 @@ pub enum SidePanel {
     Hidden,
     Machine,
     SaveStates,
+    Debugger,
+    Input,
     /// The user has not chosen, or a later version has
     #[default]
     #[serde(other)]

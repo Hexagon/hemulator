@@ -10,7 +10,7 @@
 pub mod archive_dialog;
 mod command_palette;
 mod dock_layout;
-pub mod input_dialog;
+pub mod input_panel;
 mod inspector_tabs;
 mod layout;
 mod library_tab;

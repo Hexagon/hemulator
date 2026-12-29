@@ -425,7 +425,7 @@ The GUI frontend includes a comprehensive settings system stored in `config.json
 - **Window size**: Actual window dimensions (width and height in pixels)
   - Automatically saved when window is resized, unless a project is open (it has its own size)
   - Default: 1100x700
-- **Recent files**: Shown on the start page and in the File menu
+- **Recent files**: Shown in the library, which is what a tab without a machine shows, and in the File menu
 - **Location**: `config.json` in the data folder (`storage::data_dir`): next to the executable for a portable copy, the user's own folder for an installed one
 
 ### Keyboard Shortcuts
@@ -467,7 +467,7 @@ ROMs are auto-detected based on their format:
 All ways to open a game (command line, file dialog, recent files) go through `load` in `crates/frontend/common/src/loader.rs`; projects go through `open` in `project.rs`. Both build the system with `create_system`. Never load a game anywhere else. For a new system, add it to `SystemType` (with its names) and `detect_rom_type_with_extension` in `rom_detect.rs`, and to `EmulatorSystem` and `create_system` in `system/mod.rs`, with a file for it in the `system` folder; the loader finds the mount point for the game by its id.
 
 ROM loading workflow:
-1. User opens ROM via the start page, Ctrl+O, the File menu or a command-line argument
+1. User opens ROM via the library, Ctrl+O, the File menu or a command-line argument
 2. System detects ROM format automatically
 3. Appropriate emulator core is selected
 4. ROM hash is calculated for save state management

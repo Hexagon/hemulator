@@ -91,6 +91,25 @@ impl DockLayout {
         }
     }
 
+    /// The tabs that can be seen: more than one if the user has put them beside each other
+    pub fn open_tabs(&self) -> impl Iterator<Item = &Tab> {
+        let leaves = self.main_state.iter_leaves();
+        leaves.filter_map(|(_, leaf)| leaf.tabs.get(leaf.active.0))
+    }
+
+    /// The tab of the inspector in front
+    pub fn open_inspector_tab(&self) -> Option<&InspectorTab> {
+        let mut leaves = self.inspector_state.iter_leaves();
+        leaves.find_map(|(_, leaf)| leaf.tabs.get(leaf.active.0))
+    }
+
+    pub fn show_inspector_tab(&mut self, tab: &InspectorTab) {
+        self.show_inspector();
+        if let Some(place) = self.inspector_state.find_tab(tab) {
+            let _ = self.inspector_state.set_active_tab(place);
+        }
+    }
+
     /// Any machine, for when the active one is closed
     pub fn first_machine(&self) -> Option<MachineId> {
         let mut tabs = self.main_state.iter_all_tabs();
@@ -167,8 +186,8 @@ pub struct MainTabViewer<'a> {
     pub property_pane: &'a mut PropertyPane,
     pub machines: &'a mut [MachineView],
     pub scaling_mode: ScalingMode,
-    /// The only tab with a machine is empty, so there is nothing to close.
-    pub only_welcome: bool,
+    /// There is only the library, so there is nothing to close.
+    pub only_library: bool,
     pub closed: &'a mut Vec<MachineId>,
     pub add_tab: &'a mut bool,
 }
@@ -210,14 +229,16 @@ impl TabViewer for MainTabViewer<'_> {
                     return;
                 };
                 view.visible = true;
-                self.tab_manager.picture(ui, view, self.scaling_mode);
-            }
-            Tab::Library => {
+                if view.loaded {
+                    self.tab_manager.picture(ui, view, self.scaling_mode);
+                    return;
+                }
                 let command = self.library_tab.ui(ui);
                 if command.is_some() {
                     self.tab_manager.pending_menu_action = command;
                 }
             }
+            Tab::Library => {}
             Tab::Settings => {
                 let pane = &mut *self.property_pane;
                 let menu = self.menu_bar;
@@ -235,7 +256,7 @@ impl TabViewer for MainTabViewer<'_> {
     }
 
     fn is_closeable(&self, tab: &Self::Tab) -> bool {
-        !matches!(tab, Tab::Machine(_)) || !self.only_welcome
+        !matches!(tab, Tab::Machine(_)) || !self.only_library
     }
 
     fn on_close(&mut self, tab: &mut Self::Tab) -> OnCloseResponse {

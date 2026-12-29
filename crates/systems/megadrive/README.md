@@ -32,7 +32,7 @@ bank of 32 KB of the 68000's memory at `$8000`.
 
 ## Current Status
 
-✅ Functional: every chip works, but no commercial games have been tested yet.
+✅ Functional: every chip works. Few commercial games have been tested yet.
 
 Verified against other emulators and test data:
 
@@ -43,11 +43,12 @@ Verified against other emulators and test data:
 | Picture | BlastEm, every 150th picture of 9000 | Overdrive 2: 5 of 60 differ, by 700 pixels at most. Overdrive 1: equal, one picture later than BlastEm from 7200 on (one picture differs, by 176 pixels) |
 | Picture | Genesis Plus GX | Five other demos equal |
 | Sound | Both | Spectrum within 2 dB of BlastEm |
+| SVP | The test in Virtua Racing (all buttons held at the start) | All 7 parts "OK" |
 
 `cargo run --release -p emu_megadrive --example run` saves pictures and sound for such comparisons. The
 smoke test is `test_roms/megadrive/test.md`.
 
-Missing: Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, Mega-CD, 32X.
+Missing: Mode 4, other controllers than pads, lock-on cartridges, TMSS, Mega-CD, 32X.
 
 ## Architecture
 
@@ -63,6 +64,7 @@ Missing: Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, 
 | Cartridges | `cartridge.rs`, `eeprom.rs` | Region, save RAM, serial EEPROM, bank switching, SMD files |
 | Pads | `pad.rs` | Three and six buttons |
 | J-Cart | `j_cart.rs` | Sockets for players 3 and 4 on Codemasters cartridges. Not tried with a game yet |
+| SVP | `svp.rs` | The processor on the cartridge of Virtua Racing, with its memory |
 | Debugger | `debugger.rs` | |
 
 ## References
@@ -70,4 +72,5 @@ Missing: Mode 4, other controllers than pads, lock-on and SVP cartridges, TMSS, 
 - [Sega Mega Drive / Genesis Technical Reference (Charles MacDonald)](https://segaretro.org/Mega_Drive_Technical_Reference_Manual)
 - [68000 Programmer's Reference Manual (Motorola M68000PM/AD)](https://archive.org/details/M68000PRM)
 - [YM2612 Application Manual (Yamaha)](https://www.smspower.org/maxim/Documents/YM2612)
+- ["notaz's SVP doc" by Gražvydas Ignotas (notaz), with the pioneering work of Tasco Deluxe](https://notaz.gp2x.de/docs/svpdoc.txt)
 - [Genesis/Mega Drive VDP documentation (Charles MacDonald)](http://md.railgun.works/index.php?title=VDP)

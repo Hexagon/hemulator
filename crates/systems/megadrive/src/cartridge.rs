@@ -2,11 +2,14 @@
 
 use crate::eeprom::SerialEeprom;
 use crate::j_cart::JCart;
+use crate::svp::Svp;
 use emu_core::eeprom_24c::Eeprom24c;
 use serde::{Deserialize, Serialize};
 
 /// Size of the banks that the mapper of Super Street Fighter 2 switches
 const BANK_SIZE: usize = 0x8_0000;
+/// First address behind the ROM of a cartridge with an SVP
+const SVP_START: u32 = 0x20_0000;
 /// Largest ROM that needs no mapper
 const UNBANKED_SIZE: usize = 0x40_0000;
 
@@ -124,6 +127,8 @@ pub struct CartridgeState {
     /// Select line of a J-Cart. Not in states of version 0.0.47 and older
     #[serde(default)]
     j_cart_is_selected: bool,
+    #[serde(default)]
+    svp: Option<Svp>,
 }
 
 #[derive(Debug, Clone)]
@@ -136,6 +141,7 @@ pub struct Cartridge {
     save_ram: Option<SaveRam>,
     eeprom: Option<SerialEeprom>,
     j_cart: Option<JCart>,
+    svp: Option<Svp>,
     is_ram_visible: bool,
     is_ram_protected: bool,
 }
@@ -147,9 +153,11 @@ impl Cartridge {
             rom.push(0xFF);
         }
         let eeprom = SerialEeprom::detect(&rom);
-        let save_ram = match eeprom {
-            Some(_) => None,
-            None => SaveRam::detect(&rom),
+        let svp = Svp::detect(&rom);
+        let save_ram = if eeprom.is_some() || svp.is_some() {
+            None
+        } else {
+            SaveRam::detect(&rom)
         };
         let has_mapper =
             rom.len() > UNBANKED_SIZE || rom.get(0x100..0x108) == Some(b"SEGA SSF".as_slice());
@@ -165,6 +173,7 @@ impl Cartridge {
             save_ram,
             eeprom,
             j_cart: JCart::detect(&rom),
+            svp,
             rom,
         }
     }
@@ -175,6 +184,9 @@ impl Cartridge {
         self.is_ram_protected = false;
         if let Some(eeprom) = &mut self.eeprom {
             eeprom.power_cycle();
+        }
+        if let Some(svp) = &mut self.svp {
+            svp.reset();
         }
         self.is_ram_visible = self
             .save_ram
@@ -243,11 +255,37 @@ impl Cartridge {
         if let Some(word) = self.eeprom.as_ref().and_then(|eeprom| eeprom.read(addr)) {
             return word;
         }
+        if let Some(svp) = self.svp.as_ref().filter(|_| addr >= SVP_START) {
+            return svp.read_main(addr);
+        }
         let index = self.rom_index(addr);
         match self.rom.get(index..index + 2) {
             Some(bytes) => u16::from_be_bytes([bytes[0], bytes[1]]),
             None => 0xFFFF,
         }
+    }
+
+    /// The processor on the cartridge, if it has one
+    pub fn svp_mut(&mut self) -> Option<&mut Svp> {
+        self.svp.as_mut()
+    }
+
+    pub fn has_svp(&self) -> bool {
+        self.svp.is_some()
+    }
+
+    /// Let the processor on the cartridge catch up with the master clock.
+    pub fn run(&mut self, now: u64) {
+        if let Some(svp) = &mut self.svp {
+            svp.run(now, &self.rom);
+        }
+    }
+
+    /// Read a word for the VDP. Through the SVP it comes late, and the game asks
+    /// for the next one.
+    pub fn read_dma(&self, addr: u32) -> u16 {
+        let delay = if self.has_svp() { 2 } else { 0 };
+        self.read_word(addr.wrapping_sub(delay) & 0x7F_FFFE)
     }
 
     /// Sockets for the pads of players 3 and 4, if the cartridge has them
@@ -282,6 +320,9 @@ impl Cartridge {
     }
 
     fn write_ram(&mut self, addr: u32, val: u8) {
+        if let Some(svp) = &mut self.svp {
+            svp.write_main(addr, val);
+        }
         if self.is_ram_protected || self.ram_at(addr).is_none() {
             return;
         }
@@ -382,6 +423,7 @@ impl Cartridge {
                 .map_or_else(Vec::new, |ram| ram.data.clone()),
             eeprom: self.eeprom.as_ref().map(|eeprom| eeprom.chip().clone()),
             j_cart_is_selected: self.j_cart.as_ref().is_some_and(|pads| pads.is_selected),
+            svp: self.svp.clone(),
         }
     }
 
@@ -394,6 +436,9 @@ impl Cartridge {
         }
         if let (Some(eeprom), Some(chip)) = (&mut self.eeprom, state.eeprom) {
             eeprom.set_chip(chip);
+        }
+        if let (Some(svp), Some(state)) = (&mut self.svp, state.svp) {
+            *svp = state;
         }
         if let Some(ram) = &mut self.save_ram {
             if ram.data.len() == state.ram.len() && ram.data != state.ram {

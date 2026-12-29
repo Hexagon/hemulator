@@ -151,12 +151,14 @@ MAME
 The list of Game & Watch games comes from its hh_sm510 driver. For the NES, the list of
 arcade games and the numbers of their protection come from vsnes.cpp, and some unlicensed
 cartridge boards follow those in src/devices/bus/nes. The corrections of wrong NES headers
-come from its software list hash/nes.xml, which is in the public domain (CC0 1.0)
+come from its software list hash/nes.xml, which is in the public domain (CC0 1.0). For the
+Game Boy, the cartridges of Rocket Games and Sachen follow src/devices/bus/gameboy/rom.cpp
 https://github.com/mamedev/mame
 
 Copyright (c) hap, Henrik Algestam (hh_sm510)
 Copyright (c) Pierpaolo Prazzoli, Brad Oliver, Fabio Priuli (vsnes.cpp)
 Copyright (c) Fabio Priuli (src/devices/bus/nes)
+Copyright (c) Vas Crabb, Wilbert Pol (src/devices/bus/gameboy/rom.cpp)
 
 Redistribution and use in source and binary forms, with or without
 modification, are permitted provided that the following conditions are
@@ -268,6 +270,14 @@ freely, subject to the following restrictions:
 2. Altered source versions must be plainly marked as such, and must not be
    misrepresented as being the original software.
 3. This notice may not be removed or altered from any source distribution.
+
+--------------------------------------------------------------------------------
+chd
+
+Reads discs in CHD files
+https://github.com/SnowflakePowered/chd-rs
+
+Copyright (c) Ronny Chan. BSD 3-Clause License, further down
 
 --------------------------------------------------------------------------------
 Fonts of the user interface

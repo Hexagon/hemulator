@@ -93,7 +93,6 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ### High
 - [ ] **S-DD1: verify with games**: the decoder agrees with that of Snes9x, but Star Ocean and Street Fighter Alpha 2 have not been run yet. — `crates/systems/snes/src/coprocessors/sdd1.rs`
 - [ ] **Super FX: verify with commercial games**: GSU core passes all krom GSU tests, but Star Fox, Stunt Race FX, Yoshi's Island and Doom have not been run yet. — `crates/systems/snes/src/coprocessors/superfx/`
-- [ ] **VRAM DMA under forced blank**: DMA to VRAM while an HDMA table blanks some lines loses writes (krom GSU 8bpp demos show a split image although GSU RAM is correct). — `crates/systems/snes/src/ppu.rs`
 - [ ] **Offset-per-tile in mode 6**: how the columns and offsets count in high resolution is a guess; the reference emulators do not agree. — `crates/systems/snes/src/ppu/render.rs`
 
 ### Medium
@@ -170,13 +169,13 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ## Mega Drive / Genesis
 
 ### Medium
-- [ ] **Commercial games not tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX only. — `crates/systems/megadrive/src`
+- [ ] **Few commercial games tested**: Verified with homebrew demos against BlastEm and Genesis Plus GX, and with Virtua Racing. — `crates/systems/megadrive/src`
 - [ ] **EEPROM saves with real games**: the boards and chips are tested with generated programs only. — `crates/systems/megadrive/src/eeprom.rs`
 
 ### Low
 - [ ] **Mode 4**: The picture of the Master System mode is not drawn. — `crates/systems/megadrive/src/vdp/render.rs`
 - [ ] **Other controllers**: Multitap (Team Player, 4 Way Play), light guns, mouse. — `crates/systems/megadrive/src/pad.rs`
-- [ ] **Other cartridge hardware**: Sonic & Knuckles lock-on, the SVP chip, unlicensed mappers with protection. — `crates/systems/megadrive/src/cartridge.rs`
+- [ ] **Other cartridge hardware**: Sonic & Knuckles lock-on, unlicensed mappers with protection. — `crates/systems/megadrive/src/cartridge.rs`
 - [ ] **Late Overdrive 2 scenes**: A few hundred pixels at the left border differ from BlastEm from frame 8250 on; which one is right is not known. — `crates/systems/megadrive/src/vdp`
 - [ ] **TMSS**: Consoles from 1990 on lock the VDP until the program writes "SEGA"; this one is the first model. — `crates/systems/megadrive/src/bus.rs`
 - [ ] **Mega-CD and 32X**

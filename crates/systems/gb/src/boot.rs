@@ -54,6 +54,9 @@ pub fn start(bus: &mut Bus) -> Registers {
         if is_color {
             regs.set_de(0xFF56);
             regs.set_hl(0x000D);
+            // The palettes were faded to white from the first byte to the last, so
+            // the address is 0 again and still counts up. Jurassic Boy 2 needs it.
+            bus.set_register(0x68, 0x80);
         } else {
             regs.set_bc((title_sum as u16) << 8);
             regs.set_de(0x0008);

@@ -4,6 +4,7 @@
 //! are returned as raw 2352-byte sectors; tracks stored with 2048 or 2336
 //! bytes per sector get a synthesized sync, header (and for Mode 1, EDC/ECC).
 
+use super::chd;
 use super::cue::{CueSheet, CueTrackMode};
 use super::msf::Msf;
 use super::sector::{RawSector, AUDIO_FRAMES, RAW_SECTOR_SIZE, SYNC};
@@ -159,6 +160,28 @@ impl std::fmt::Display for DiscError {
 
 impl std::error::Error for DiscError {}
 
+/// Files that people take for images of discs. Any other file may be an ISO.
+const OTHER_FORMATS: [(&[u8], &str); 4] = [
+    (b"PK\x03\x04", "a zip archive"),
+    (b"7z\xBC\xAF\x27\x1C", "a 7z archive"),
+    (b"Rar!\x1A\x07", "a RAR archive"),
+    (b"CISO", "a CSO file, which is not supported"),
+];
+
+/// A track for [`Disc::from_tracks`]. Lengths are in sectors.
+pub(super) struct TrackPart {
+    pub number: u8,
+    pub kind: TrackKind,
+    pub sector_size: usize,
+    /// Pregap that `source` does not have
+    pub generated_pregap: u32,
+    /// Pregap at the start of `source`
+    pub stored_pregap: u32,
+    /// Not in `source`
+    pub postgap: u32,
+    pub source: Box<dyn SectorSource>,
+}
+
 /// A CD image.
 pub struct Disc {
     tracks: Vec<Track>,
@@ -274,24 +297,67 @@ impl Disc {
         Self::single(TrackKind::Mode1, 2048, sectors, source)
     }
 
-    /// Guess the format of a single image file: raw 2352-byte sectors if the
-    /// file starts with a sync pattern, otherwise a 2048-byte ISO.
+    /// Guess the format of a single image file: a CHD file by its signature, raw
+    /// 2352-byte sectors if the file starts with a sync pattern, otherwise a
+    /// 2048-byte ISO. Fails if the file is clearly something else.
     pub fn from_image(source: Box<dyn SectorSource>) -> Result<Self, DiscError> {
         let mut head = [0u8; 12];
         source
             .read_at(0, &mut head)
             .map_err(|e| DiscError::Io(e.to_string()))?;
+        if chd::is_chd(&head) {
+            return chd::open(source);
+        }
+        if let Some((_, name)) = OTHER_FORMATS.iter().find(|(id, _)| head.starts_with(id)) {
+            return Err(DiscError::Invalid(format!("this is {name}")));
+        }
         if head == SYNC
             || source.len().is_multiple_of(RAW_SECTOR_SIZE as u64)
                 && !source.len().is_multiple_of(2048)
         {
-            Self::from_raw_bin(source)
-        } else {
-            Self::from_iso(source)
+            return Self::from_raw_bin(source);
         }
+        let is_whole = !source.is_empty() && source.len().is_multiple_of(2048);
+        let disc = Self::from_iso(source)?;
+        // Some images are cut off or have something after the last sector. Then the file
+        // system has to tell that it is a disc.
+        let has_volume = || {
+            let sector = disc.read_data(16);
+            sector.is_ok_and(|data| data[1..6] == *b"CD001")
+        };
+        if !is_whole && !has_volume() {
+            return Err(DiscError::Invalid("this is not an image of a disc".into()));
+        }
+        Ok(disc)
     }
 
-    /// Open a disc image from a path (.cue, .bin, .img or .iso). CUE files
+    /// Build a disc from tracks that each have a source of their own. A pregap that is not
+    /// in the source is generated.
+    pub(super) fn from_tracks(parts: Vec<TrackPart>) -> Result<Self, DiscError> {
+        let mut tracks = Vec::new();
+        let mut sources = Vec::new();
+        let mut position = 0;
+        for part in parts {
+            let stored = (part.source.len() / part.sector_size as u64) as u32;
+            let file_base = position + part.generated_pregap;
+            tracks.push(Track {
+                number: part.number,
+                kind: part.kind,
+                sector_size: part.sector_size,
+                pregap_start: position,
+                start: file_base + part.stored_pregap,
+                end: file_base + stored + part.postgap,
+                source: sources.len(),
+                file_base,
+                file_first: file_base,
+            });
+            sources.push(part.source);
+            position = file_base + stored + part.postgap;
+        }
+        Self::validate(tracks, sources)
+    }
+
+    /// Open a disc image from a path (.cue, .chd, .bin, .img or .iso). CUE files
     /// are resolved relative to the CUE sheet's directory.
     pub fn open(path: &std::path::Path) -> Result<Self, DiscError> {
         let ext = path
@@ -527,6 +593,23 @@ mod tests {
         assert_eq!(s.kind(), SectorKind::Mode1);
         assert_eq!(s.header_msf(), Some(Msf::new(0, 2, 16)));
         assert_eq!(disc.read_data(16).unwrap()[0], 0x42);
+    }
+
+    #[test]
+    fn other_files_are_not_discs() {
+        let mut data = vec![0x55; 2048 * 20 + 7];
+        assert!(Disc::from_image(Box::new(data.clone())).is_err());
+        assert!(Disc::from_image(Box::new(Vec::new())).is_err());
+        // An ISO with something after its last sector
+        data[16 * 2048 + 1..][..5].copy_from_slice(b"CD001");
+        assert_eq!(
+            Disc::from_image(Box::new(data.clone())).unwrap().leadout(),
+            21
+        );
+        data.truncate(2048 * 20);
+        data[..4].copy_from_slice(b"PK\x03\x04");
+        let error = Disc::from_image(Box::new(data)).unwrap_err().to_string();
+        assert!(error.contains("zip"), "{error}");
     }
 
     #[test]

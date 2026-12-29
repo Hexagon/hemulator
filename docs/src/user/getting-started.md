@@ -11,7 +11,7 @@ nav_order: 1
 ## First Run
 
 1. **Launch the emulator**: Choose Hemulator in the Start menu on Windows (or double-click `hemu.exe` in a portable copy), or run `hemu` on Linux
-2. **The start page appears** with buttons to open a game or a project, and the files you used last
+2. **The library appears** with buttons to open a game or a project, and the games you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
    - `.nes` or `.unf` for NES
@@ -19,17 +19,17 @@ nav_order: 1
    - `.z64`/`.n64`/`.v64` for N64
    - `.sms` for Sega Master System and `.gg` for Game Gear
    - `.md`/`.gen`/`.smd` for Mega Drive
-   - `.pce` for PC Engine / TurboGrafx-16 and `.sgx` for SuperGrafx. `.cue` for CD-ROM² games, with a [system card](systems/pc-engine.md#bios)
+   - `.pce` for PC Engine / TurboGrafx-16 and `.sgx` for SuperGrafx. `.cue`/`.chd` for CD-ROM² games, with a [system card](systems/pc-engine.md#bios)
    - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.crt` for C64 (needs the C64 ROMs)
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
    - `.xex`, `.atr`, `.cas` and `.car` for Atari 400/800, XL and XE
-   - `.a78` for Atari 7800
+   - `.a78` or `.bin` for Atari 7800
    - `.gb`/`.gbc` for Game Boy, `.gba` for Game Boy Advance and `.nds` for Nintendo DS
-   - `.cue`/`.iso` for PlayStation (needs a BIOS)
-   - `.cue`/`.iso` for Saturn
+   - `.cue`/`.chd`/`.iso` for PlayStation (needs a BIOS)
+   - `.cue`/`.chd`/`.iso` for Saturn
    - `.ch8`/`.c8` for CHIP-8/Super-CHIP/XO-CHIP
-   - `.col` for ColecoVision
+   - `.col` or `.bin` for ColecoVision
    - `.sg` for SG-1000 and `.sc` for SC-3000
    - `.rom`/`.mx1`/`.mx2`, `.cas` and `.dsk` for MSX and MSX2
    - `.zip` (MAME ROM set) or `.gw` for Game & Watch
@@ -45,11 +45,13 @@ You can also drop a game or a project file on the window, or give the path of a 
 
 A game in a `.zip` file does not have to be unpacked. Open the archive as you would open the game, or choose it for a mount point. If it has several games or disks, Hemulator asks which one to use. This also works for discs with a `.cue` file and its `.bin` files.
 
+A `.chd` file is a whole disc, compressed, and does not have to be unpacked either. The PlayStation, Saturn, PC Engine and PC read those made from CDs, but not those of hard disks, GD-ROMs or DVDs. Save files and save states belong to the file that was opened: if you make a `.chd` of a game that you have played from a `.cue` file, it starts without them.
+
 - To start one of several games from the command line, give its name after the archive: `./hemu "games.zip/disk 2.d64"`. Without a name, the first is used
 - The archive is never changed. When a game saves to a disk in it, the changed disk is kept in `saves/zip/` in the [data folder](configuration.md#settings-file-config-json) and used from then on. Delete that copy to get the original disk back
 - Archives with a password, archives in archives, and `.7z` and `.rar` files have to be unpacked first. So do DOS programs, whose folder can then be [drive D: of a PC](systems/pc.md#use-a-folder-as-drive-d)
 
-The emulator remembers the last files. They are on the start page, under **File > Recent Files** and in the [library](configuration.md#library), which can also show all games in your folders.
+The emulator remembers the last files. They are in the [library](configuration.md#library), which can also show all games in your folders, and under **File > Recent Files**.
 
 ## Advanced Command-Line Options
 

@@ -695,8 +695,8 @@ impl PcSystem {
         self.cpu.bus_mut().audio_samples(count)
     }
 
-    /// Open a disc image from a path (.cue with its BIN files, .bin, .img
-    /// or .iso) and put it in the CD-ROM drive
+    /// Open a disc image from a path (.cue with its BIN files, .chd, .bin,
+    /// .img or .iso) and put it in the CD-ROM drive
     pub fn insert_disc_path(&mut self, path: &std::path::Path) -> Result<(), PcError> {
         let disc = Disc::open(path).map_err(|e| PcError::Disc(e.to_string()))?;
         self.insert_disc(disc);
@@ -1654,7 +1654,9 @@ impl System for PcSystem {
             MountPointInfo {
                 id: "CDROM".to_string(),
                 name: "CD-ROM Drive".to_string(),
-                extensions: ["iso", "cue", "bin", "img"].map(String::from).to_vec(),
+                extensions: ["iso", "cue", "chd", "bin", "img"]
+                    .map(String::from)
+                    .to_vec(),
                 required: false,
                 kind: MountKind::Disc,
             },

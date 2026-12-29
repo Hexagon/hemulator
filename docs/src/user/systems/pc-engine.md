@@ -20,7 +20,7 @@ HuCard images (`.pce`), and `.sgx` for SuperGrafx games. A `.bin` file works wit
 
 If a SuperGrafx game has the extension `.pce`, choose the SuperGrafx in **View → Machine**.
 
-CD-ROM² games: open the CUE sheet (`.cue`) with its `.bin`, `.iso` or `.wav` files next to it, or in a zip archive. An `.iso` of the data track alone also starts, without the music. Discs are recognized by their content.
+CD-ROM² games: open the CUE sheet (`.cue`) with its `.bin`, `.iso` or `.wav` files next to it, or in a zip archive. A `.chd` file has all of the disc in one file. An `.iso` of the data track alone also starts, without the music. Discs are recognized by their content.
 
 ## BIOS
 
@@ -68,7 +68,7 @@ In **View → Machine**:
 - CD-ROM² has not been tried with a real system card and games yet
 - How long the drive takes to find a place is an estimate, so scenes that follow the music can be a little off
 - CD+G discs show no pictures
-- Audio tracks in MP3, OGG or FLAC files, and CHD images, are not supported
+- A CUE sheet with audio tracks in MP3, OGG or FLAC files is not supported
 - The mouse and the Memory Base 128 work in free test programs, but have not been tried with commercial games
 
 ## Controls

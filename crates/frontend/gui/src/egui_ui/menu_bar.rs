@@ -42,7 +42,10 @@ pub struct MenuBar {
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
     pub panels: Panels,
+    /// The one that is shown
     pub side_panel: SidePanel,
+    /// The user wants a panel beside the machines
+    pub has_side_panel: bool,
     pub single_mount_system: bool, // Whether system has only one mount point
     /// Hash of the game that the save slots belong to
     pub save_slots_of: Option<String>,
@@ -71,6 +74,7 @@ impl MenuBar {
             square_pixels: false,
             panels: Panels::default(),
             side_panel: SidePanel::default(),
+            has_side_panel: false,
             single_mount_system: false,
             save_slots_of: None,
             reopen_machines: true,

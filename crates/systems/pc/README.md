@@ -233,7 +233,7 @@ The PC system supports these mount points for loading system files and disk imag
 3. **Floppy B** (Slot 3): Floppy drive B:
 4. **Hard Drive C** (Slot 4): Hard disk drive C:
 5. **Hard Drive D** (Slot 5): Second hard disk, an image or a folder. Without the first one it is drive 80h for the BIOS, but the PC does not start from it
-6. **CD-ROM**: ISO, CUE or BIN
+6. **CD-ROM**: ISO, CUE, CHD or BIN
 
 **Loading via command-line:**
 ```bash

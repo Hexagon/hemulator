@@ -1,13 +1,11 @@
-//! What the emulator tab shows while there is no picture: the start page and, for a
-//! system without its cartridge, a page to pick one.
+//! Pages with a few large buttons: that of a library in which there is nothing yet, and
+//! that of a system without its cartridge
 
 use crate::commands::Command;
 use crate::shortcuts;
-use egui::{vec2, Align, Button, Layout, RichText, ScrollArea, Ui};
+use egui::{vec2, Button, RichText, ScrollArea, Ui};
 
 const BUTTON_WIDTH: f32 = 300.0;
-/// Files on the start page. The File menu has all of them.
-const RECENT_FILES: usize = 5;
 
 /// Centered column that fits small windows: it scrolls if it has to.
 fn page(ui: &mut Ui, contents: impl FnOnce(&mut Ui, f32)) {
@@ -27,8 +25,8 @@ fn wide_button(ui: &mut Ui, button: Button) -> egui::Response {
     ui.add(button.min_size(vec2(width, 34.0)))
 }
 
-/// Page without a system. Returns what the user picked.
-pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
+/// The library of a new user. Returns what the user picked.
+pub fn start_page(ui: &mut Ui) -> Option<Command> {
     let mut action = None;
     page(ui, |ui, height| {
         let icon = (height * 0.25).clamp(64.0, 200.0);
@@ -56,14 +54,14 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
                 Command::OpenProject,
             ),
             (
-                "Library",
-                "Your games and projects, with pictures",
-                Command::Library,
-            ),
-            (
                 "New Machine...",
                 "Choose a system, and see what it needs",
                 Command::NewMachine,
+            ),
+            (
+                "Add Folder...",
+                "Show the games in a folder here, with pictures",
+                Command::AddLibraryFolder,
             ),
         ] {
             let button = Button::new(RichText::new(text).size(16.0))
@@ -75,23 +73,10 @@ pub fn start_page(ui: &mut Ui, recent_files: &[String]) -> Option<Command> {
         }
 
         ui.add_space(height * 0.03);
-        if recent_files.is_empty() {
-            return;
-        }
-        ui.label(RichText::new("Recent Files").strong());
-        ui.add_space(4.0);
-        let width = BUTTON_WIDTH.min(ui.available_width());
-        for path in recent_files.iter().take(RECENT_FILES) {
-            let name = std::path::Path::new(path)
-                .file_name()
-                .map_or(path.as_str().into(), |n| n.to_string_lossy());
-            ui.allocate_ui_with_layout(vec2(width, 0.0), Layout::top_down(Align::Center), |ui| {
-                let button = Button::new(name).truncate().frame(false);
-                if ui.add(button).on_hover_text(path).clicked() {
-                    action = Some(Command::OpenRecentFile(path.clone()));
-                }
-            });
-        }
+        let text = "The games that you open will be here the next time, and those in the \
+                    folders that you add. The files stay where they are.";
+        let width = (BUTTON_WIDTH * 1.4).min(ui.available_width());
+        ui.allocate_ui(vec2(width, 0.0), |ui| ui.weak(text));
     });
     action
 }

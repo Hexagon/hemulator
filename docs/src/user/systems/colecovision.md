@@ -18,7 +18,7 @@ An 8 KB BIOS is required and not included. It is found by itself if it is next t
 
 ## Files
 
-`.col`. Cartridges up to 32 KB, and larger ones with MegaCart bank switching.
+`.col`, or `.bin` with the mark that the console looks for. Cartridges up to 32 KB, and larger ones with MegaCart bank switching.
 
 ## What Works
 

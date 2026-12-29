@@ -311,6 +311,27 @@ fn is_atari_800_rom(data: &[u8]) -> bool {
         && computer > accesses([0xC0, 0xE8, 0xE8])
 }
 
+/// ColecoVision cartridges start with one of two marks, which tell the BIOS whether to
+/// show its title, and have the address of the program at 800Ah.
+///
+/// Reference: "ColecoVision Coding Guide", cartridge header
+fn is_colecovision_rom(data: &[u8]) -> bool {
+    matches!(data, [0xAA, 0x55, ..] | [0x55, 0xAA, ..])
+        && (0x1000..=0x8000).contains(&data.len())
+        && data[11] & 0x80 != 0
+}
+
+/// Archives that are not opened, which could be taken for the ROM of a small system
+fn check_archive(data: &[u8]) -> Result<(), UnsupportedRomError> {
+    let kind = match data {
+        [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, ..] => "7z",
+        [b'R', b'a', b'r', b'!', 0x1A, 0x07, ..] => "RAR",
+        _ => return Ok(()),
+    };
+    let reason = format!("{kind} archives are not supported. Unpack it, or make a zip archive");
+    Err(UnsupportedRomError { reason })
+}
+
 /// Detect ROM type with file extension hint and optional preferred system
 /// This function first checks the file extension for unambiguous cases (like .ch8 for CHIP-8),
 /// then uses the preferred system for ambiguous extensions (like .bin),
@@ -320,6 +341,7 @@ pub fn detect_rom_type_with_extension(
     extension: Option<&str>,
     preferred_system: Option<SystemType>,
 ) -> Result<SystemType, UnsupportedRomError> {
+    check_archive(data)?;
     if is_saturn_disc(data) {
         return Ok(SystemType::Saturn);
     }
@@ -373,12 +395,9 @@ pub fn detect_rom_type_with_extension(
                 // If no header, fall through to content detection
             }
             "gb" | "gbc" => {
-                // For Game Boy extensions, verify the logo
+                // Unlicensed games can have a logo of their own, so the header is enough
                 if data.len() >= 0x150 {
-                    let logo_start = &data[0x104..0x108];
-                    if logo_start == [0xCE, 0xED, 0x66, 0x66] {
-                        return Ok(SystemType::GameBoy);
-                    }
+                    return Ok(SystemType::GameBoy);
                 }
                 // Fall through to content detection
             }
@@ -443,6 +462,12 @@ pub fn detect_rom_type_with_extension(
                 // (minimum 32 KB for ISO 9660 system area, already checked PS1 above)
                 if ext_lower == "iso" && data.len() >= 32 * 1024 {
                     return Ok(SystemType::PC);
+                }
+                if emu_atari7800::cartridge::has_signature(data) {
+                    return Ok(SystemType::Atari7800);
+                }
+                if is_colecovision_rom(data) {
+                    return Ok(SystemType::ColecoVision);
                 }
                 if emu_atari2600::cartridge::has_signature(data) {
                     return Ok(SystemType::Atari2600);
@@ -533,6 +558,12 @@ pub fn detect_rom_type_with_extension(
                 return Ok(SystemType::PS1);
             }
             _ => {
+                if emu_atari7800::cartridge::has_signature(data) {
+                    return Ok(SystemType::Atari7800);
+                }
+                if is_colecovision_rom(data) {
+                    return Ok(SystemType::ColecoVision);
+                }
                 if is_atari_800_rom(data) {
                     return Ok(SystemType::Atari800);
                 }
@@ -577,6 +608,7 @@ pub fn detect_rom_type_with_extension(
 }
 
 pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
+    check_archive(data)?;
     // Check for Mega Drive / Genesis
     // "SEGA" string at offset 0x100 in the ROM header
     if data.len() >= 0x200 && &data[0x100..0x104] == b"SEGA" {
@@ -625,6 +657,13 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
                 return Ok(SystemType::SMS);
             }
         }
+    }
+
+    if emu_atari7800::cartridge::has_signature(data) {
+        return Ok(SystemType::Atari7800);
+    }
+    if is_colecovision_rom(data) {
+        return Ok(SystemType::ColecoVision);
     }
 
     // Some Atari 2600 cartridges have a driver with a name
@@ -710,12 +749,12 @@ pub fn detect_rom_type(data: &[u8]) -> Result<SystemType, UnsupportedRomError> {
     // Check if it might be a raw binary
     if data.len().is_multiple_of(1024) {
         return Err(UnsupportedRomError {
-            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
+            reason: "Unrecognized ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.chd/.bin/.iso), Saturn (.cue/.chd/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)".to_string(),
         });
     }
 
     Err(UnsupportedRomError {
-        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.bin/.iso), Saturn (.cue/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
+        reason: "Unknown ROM format. Supported formats: iNES (.nes), Game Boy (.gb/.gbc), GBA (.gba), Atari 2600 (.a26/.bin), Atari 5200 (.a52/.car/.bin), Atari 7800 (.a78), Atari 8-bit (.xex/.atr/.xfd/.cas/.car), DOS (.com/.exe), SNES (.smc/.sfc), N64 (.z64/.n64/.v64), SMS (.sms), Game Gear (.gg), CHIP-8 (.ch8/.c8), ColecoVision (.col), SG-1000 (.sg/.sc), MSX (.rom/.mx1/.mx2/.cas/.dsk), PS1 (.exe/.psexe/.cue/.chd/.bin/.iso), Saturn (.cue/.chd/.bin/.iso), Game & Watch (.gw/.gnw/.mgw)"
             .to_string(),
     })
 }
@@ -812,7 +851,7 @@ pub fn is_ps1_bios_file(data: &[u8]) -> bool {
 /// Returns the appropriate mount-point ID and message:
 /// - `"FloppyA"` for standard floppy image sizes (`.img`/`.ima`)
 /// - `"HardDrive"` for images ≥ 1 MB that are not floppy-sized (`.img`/`.ima`/`.vhd`)
-/// - `"CDROM"` for CD-ROM images (`.iso`/`.cue`)
+/// - `"CDROM"` for CD-ROM images (`.iso`/`.cue`/`.chd`)
 /// - `("", "<descriptive message>")` when no automatic mount is appropriate
 ///   (unrecognised size, or a non-disk-image file like `.com`/`.exe`)
 ///
@@ -835,7 +874,7 @@ pub fn pc_disk_mount_target(extension: &str, size: usize) -> (&'static str, &'st
                 ("", "PC disk image size not recognised")
             }
         }
-        "iso" | "cue" => ("CDROM", "PC CD-ROM loaded"),
+        "iso" | "cue" | "chd" => ("CDROM", "PC CD-ROM loaded"),
         _ => ("", "PC system started – use mount points to add disks"),
     }
 }
@@ -1412,6 +1451,70 @@ mod edge_case_tests {
                     .unwrap(),
                 SystemType::Atari7800
             );
+        }
+    }
+
+    /// Images without a header were taken for the SNES or the Master System.
+    #[test]
+    fn test_raw_atari_7800_images_detected_by_signature() {
+        for size in [32, 48, 128] {
+            let mut rom = vec![0x60; size * 1024];
+            let end = [0xFF, 0xC7, 0x00, 0xD0, 0x00, 0xC0, 0x00, 0xD0];
+            let start = rom.len() - end.len();
+            rom[start..].copy_from_slice(&end);
+            assert_eq!(detect_rom_type(&rom).unwrap(), SystemType::Atari7800);
+            for ext in ["bin", "rom"] {
+                let system = detect_rom_type_with_extension(&rom, Some(ext), None);
+                assert_eq!(system.unwrap(), SystemType::Atari7800);
+            }
+            rom[start + 1] = 0xFF;
+            assert_ne!(detect_rom_type(&rom).unwrap(), SystemType::Atari7800);
+        }
+    }
+
+    /// They were taken for Atari 2600 games.
+    #[test]
+    fn test_colecovision_bin_detected_by_content() {
+        for mark in [[0xAA, 0x55], [0x55, 0xAA]] {
+            for size in [0x2000, 0x4000, 0x8000] {
+                let mut rom = vec![0x3E; size];
+                rom[..2].copy_from_slice(&mark);
+                rom[10..12].copy_from_slice(&[0x24, 0x80]);
+                assert_eq!(detect_rom_type(&rom).unwrap(), SystemType::ColecoVision);
+                for ext in ["bin", "rom"] {
+                    let system = detect_rom_type_with_extension(&rom, Some(ext), None);
+                    assert_eq!(system.unwrap(), SystemType::ColecoVision);
+                }
+                rom[11] = 0x40; // Not in the cartridge
+                assert_ne!(detect_rom_type(&rom).unwrap(), SystemType::ColecoVision);
+            }
+        }
+    }
+
+    /// ATV Racing has its own logo in place of that of Nintendo.
+    #[test]
+    fn test_game_boy_detected_by_extension_without_the_logo() {
+        let mut rom = vec![0; 0x4_0000];
+        rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+        for ext in ["gb", "gbc"] {
+            let system = detect_rom_type_with_extension(&rom, Some(ext), None);
+            assert_eq!(system.unwrap(), SystemType::GameBoy);
+        }
+    }
+
+    /// Archives of up to 64 KB were taken for DOS programs.
+    #[test]
+    fn test_other_archives_are_refused() {
+        for (mark, name) in [(&b"7z\xBC\xAF\x27\x1C"[..], "7z"), (b"Rar!\x1A\x07", "RAR")] {
+            let mut data = vec![0; 0x3000];
+            data[..mark.len()].copy_from_slice(mark);
+            let extension = name.to_lowercase();
+            for result in [
+                detect_rom_type(&data),
+                detect_rom_type_with_extension(&data, Some(&extension), None),
+            ] {
+                assert!(result.unwrap_err().reason.starts_with(name));
+            }
         }
     }
 

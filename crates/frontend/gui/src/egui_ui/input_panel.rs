@@ -1,7 +1,9 @@
-//! Input configuration dialog: bind keyboard keys and gamepad buttons/axes
+//! Panel for the input configuration: bind keyboard keys and gamepad buttons/axes
 //! to the virtual controller of each player, for all systems or for the
 //! current system only.
 
+use super::side_bar;
+use super::theme::icons;
 use crate::input::{button_label, buttons_for_system, VirtualButton};
 use crate::input_mapper::{CaptureBaseline, CapturedInput};
 use crate::settings::{BindingScope, InputConfig, PLAYERS};
@@ -14,10 +16,22 @@ pub enum CaptureKind {
     Gamepad,
 }
 
-/// Dialog state (lives in `EguiApp`)
+/// What the panel shows and changes
+pub struct InputView<'a> {
+    pub cfg: &'a mut InputConfig,
+    /// `None` without a system with buttons
+    pub system: Option<&'a str>,
+    /// The connected gamepads in the order of the players
+    pub pads: &'a [(u32, String)],
+    /// The user has changed `cfg`.
+    pub changed: bool,
+}
+
+/// State of the panel (lives in `EguiApp`)
 #[derive(Default)]
-pub struct InputDialog {
-    pub open: bool,
+pub struct InputPanel {
+    /// The one that the rest is about
+    system: Option<String>,
     player: usize,
     /// Bind for the current system only (otherwise for all systems)
     system_only: bool,
@@ -25,12 +39,21 @@ pub struct InputDialog {
     baseline: Option<CaptureBaseline>,
 }
 
-impl InputDialog {
-    pub fn open(&mut self, system: Option<&str>) {
-        self.open = true;
+impl InputPanel {
+    fn set_system(&mut self, system: Option<&str>) {
+        if self.system.as_deref() == system {
+            return;
+        }
+        self.system = system.map(String::from);
         // Systems with their own built-in layout are edited per system
         self.system_only = matches!(system, Some("n64" | "megadrive" | "colecovision" | "chip8"));
+        self.stop_capture();
+    }
+
+    /// Do not wait for a key any more, since the panel is closed.
+    pub fn stop_capture(&mut self) {
         self.capturing = None;
+        self.baseline = None;
     }
 
     /// Waiting for a key/button to bind (emulator input is paused meanwhile)
@@ -85,32 +108,17 @@ impl InputDialog {
         true
     }
 
-    /// Draw the dialog. `pads` are the connected gamepads in assignment
-    /// order. Returns true when `cfg` changed.
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        cfg: &mut InputConfig,
-        system: Option<&str>,
-        pads: &[(u32, String)],
-    ) -> bool {
-        if !self.open {
-            return false;
-        }
-        let mut changed = false;
-        let mut open = self.open;
-        egui::Window::new("Input Configuration")
-            .open(&mut open)
-            .resizable(true)
-            .default_width(460.0)
-            .show(ctx, |ui| {
-                changed |= self.contents(ui, cfg, system, pads);
+    pub fn ui(&mut self, ui: &mut egui::Ui, view: &mut InputView) {
+        self.set_system(view.system);
+        side_bar::title(ui, "Input Configuration");
+        egui::ScrollArea::both()
+            .auto_shrink([false; 2])
+            .show(ui, |ui| {
+                let margin = egui::Margin::symmetric(14, 0);
+                egui::Frame::new().inner_margin(margin).show(ui, |ui| {
+                    view.changed |= self.contents(ui, view.cfg, view.system, view.pads);
+                });
             });
-        if !open {
-            self.capturing = None;
-        }
-        self.open = open;
-        changed
     }
 
     fn contents(
@@ -155,10 +163,9 @@ impl InputDialog {
         });
 
         ui.separator();
+        let gamepads = &mut cfg.bindings.gamepad_enabled;
+        changed |= ui.checkbox(gamepads, "Use gamepads").changed();
         ui.horizontal(|ui| {
-            changed |= ui
-                .checkbox(&mut cfg.bindings.gamepad_enabled, "Use gamepads")
-                .changed();
             ui.label("Dead zone:");
             changed |= ui
                 .add(egui::Slider::new(&mut cfg.bindings.deadzone, 0.0..=0.6).step_by(0.05))
@@ -189,66 +196,71 @@ impl InputDialog {
         let effective = cfg.resolve(shown_system, self.player);
         let buttons = buttons_for_system(system.unwrap_or(""));
 
-        egui::ScrollArea::vertical()
-            .max_height(520.0)
+        let hint = "Click, then press the key or button to bind. Esc leaves it as it is.";
+        // The names of gamepad buttons get what the other columns leave.
+        let gamepad_width = (ui.available_width() - 173.0).max(70.0);
+        egui::Grid::new("input_bindings")
+            .num_columns(4)
+            .striped(true)
+            .spacing([6.0, 4.0])
             .show(ui, |ui| {
-                egui::Grid::new("input_bindings")
-                    .num_columns(4)
-                    .striped(true)
-                    .spacing([10.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.strong("Button");
-                        ui.strong("Keyboard");
-                        ui.strong("Gamepad");
-                        ui.label("");
-                        ui.end_row();
-                        for b in buttons {
-                            ui.label(button_label(system.unwrap_or(""), b));
-                            for kind in [CaptureKind::Keyboard, CaptureKind::Gamepad] {
-                                let text = if self.capturing == Some((b, kind)) {
-                                    match kind {
-                                        CaptureKind::Keyboard => "Press a key… (Esc)".to_string(),
-                                        CaptureKind::Gamepad => "Press a button… (Esc)".to_string(),
-                                    }
-                                } else {
-                                    let names: Vec<String> = match kind {
-                                        CaptureKind::Keyboard => {
-                                            effective.keys.get(&b).cloned().unwrap_or_default()
-                                        }
-                                        CaptureKind::Gamepad => effective
-                                            .pad
-                                            .get(&b)
-                                            .map(|v| v.iter().map(|p| p.label()).collect())
-                                            .unwrap_or_default(),
-                                    };
-                                    if names.is_empty() {
-                                        "—".to_string()
-                                    } else {
-                                        names.join(", ")
-                                    }
-                                };
-                                if ui
-                                    .button(text)
-                                    .on_hover_text("Click, then press the key or button to bind")
-                                    .clicked()
-                                {
-                                    self.capturing = Some((b, kind));
-                                    self.baseline = None;
+                ui.strong("Button");
+                ui.strong("Keyboard");
+                ui.strong("Gamepad");
+                ui.label("");
+                ui.end_row();
+                for b in buttons {
+                    ui.label(button_label(system.unwrap_or(""), b));
+                    for kind in [CaptureKind::Keyboard, CaptureKind::Gamepad] {
+                        let text = if self.capturing == Some((b, kind)) {
+                            match kind {
+                                CaptureKind::Keyboard => "Press a key…".to_string(),
+                                CaptureKind::Gamepad => "Press a button…".to_string(),
+                            }
+                        } else {
+                            let names: Vec<String> = match kind {
+                                CaptureKind::Keyboard => {
+                                    effective.keys.get(&b).cloned().unwrap_or_default()
                                 }
+                                CaptureKind::Gamepad => effective
+                                    .pad
+                                    .get(&b)
+                                    .map(|v| v.iter().map(|p| p.label()).collect())
+                                    .unwrap_or_default(),
+                            };
+                            if names.is_empty() {
+                                "—".to_string()
+                            } else {
+                                names.join(", ")
                             }
-                            if ui
-                                .small_button("Clear")
-                                .on_hover_text("Unbind keyboard and gamepad")
-                                .clicked()
-                            {
-                                let o = cfg.bindings.overrides_mut(&scope, self.player);
-                                o.keys.insert(b, Vec::new());
-                                o.pad.insert(b, Vec::new());
-                                changed = true;
+                        };
+                        let (button, hint) = match kind {
+                            CaptureKind::Keyboard => (ui.button(text), hint.to_string()),
+                            CaptureKind::Gamepad => {
+                                let hint = format!("{text}\n{hint}");
+                                let button = ui.scope(|ui| {
+                                    ui.set_max_width(gamepad_width);
+                                    ui.add(egui::Button::new(text).truncate())
+                                });
+                                (button.inner, hint)
                             }
-                            ui.end_row();
+                        };
+                        if button.on_hover_text(hint).clicked() {
+                            self.capturing = Some((b, kind));
+                            self.baseline = None;
                         }
-                    });
+                    }
+                    let clear = ui.add(egui::Button::new(icons::X).frame(false));
+                    let name = "Unbind keyboard and gamepad";
+                    clear.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+                    if clear.on_hover_text(name).clicked() {
+                        let o = cfg.bindings.overrides_mut(&scope, self.player);
+                        o.keys.insert(b, Vec::new());
+                        o.pad.insert(b, Vec::new());
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
             });
 
         ui.separator();

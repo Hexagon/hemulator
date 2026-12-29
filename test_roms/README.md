@@ -29,6 +29,7 @@ These test ROMs are designed to:
 - **ColecoVision** - Graphics II mode with multi-color bands and sprites
 - **Mega Drive** - Color bars, sprites, tones and eight checks of DMA, Z80, sound timer, save RAM, interrupts and collisions
 - **Saturn** - ISO image with ten tests of the CPUs, SCU, SMPC, CD block, backup memory and sound, and a picture made by both video chips
+- **CHD** - Discs in the compressed format of MAME, made with `chdman`, for the reader in `crates/core` (`chd/README.md`)
 - **PS1** - PS-X EXE with CPU load-delay checks, GPU fill (green box on blue = pass) and `PASS` on the debug TTY (`ps1/build.sh`, needs `binutils-mipsel-linux-gnu`)
 
 ## Future Systems

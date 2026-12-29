@@ -73,6 +73,9 @@ impl CommandInterface {
             | (self.pipe_busy as u32) << 5
             | (self.buffer_busy as u32) << 6
             | (self.ready as u32) << 7
+            // DMA_BUSY: the buffer is still being read. Microcode that sends
+            // commands from DMEM waits for that before it uses the memory again.
+            | (self.pending() as u32) << 8
             | (self.end_valid as u32) << 9
             | (self.start_valid as u32) << 10
     }
@@ -302,6 +305,22 @@ mod tests {
         assert!(c.next_buffer());
         assert_eq!((c.current, c.end), (0x2000, 0x2008));
         assert_eq!(c.status() >> 9 & 3, 0);
+    }
+
+    /// Excitebike 64 changes the microcode within a picture. The new one starts
+    /// its own ring of commands in DMEM when the RDP has read the old one.
+    #[test]
+    fn dma_is_busy_until_the_buffer_is_read() {
+        let mut c = CommandInterface::new();
+        let is_busy = |c: &CommandInterface| c.status() >> 8 & 1 != 0;
+        c.write(0, 0x9F8);
+        assert!(!is_busy(&c));
+        c.write(1, 0xE40);
+        assert!(is_busy(&c));
+        c.current = 0xE38;
+        assert!(is_busy(&c));
+        c.current = 0xE40;
+        assert!(!is_busy(&c));
     }
 
     #[test]

@@ -44,6 +44,7 @@ GbSystem (system.rs)            mounts, input, save states, debugger
 | MBC7 | Tilt sensor and EEPROM |
 | MMM01, HuC1, HuC3 | HuC3 with clock; no infrared light arrives |
 | Game Boy Camera | The sensor sees a pattern |
+| Rocket Games, Sachen | Unlicensed; they do not start with a real boot ROM, whose check of the logo they evade by counting |
 
 Save RAM is written in the common `.sav` format, with the clock after it. The clock keeps running while the emulator is closed.
 
