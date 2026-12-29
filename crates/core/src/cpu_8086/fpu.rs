@@ -112,6 +112,9 @@ impl<M: Memory8086> Cpu8086<M> {
                 .note_instruction(full, (self.cs, self.instruction_start_ip));
         }
         if modbits == 0b11 {
+            if self.model.supports_p6_instructions() && X87::is_p6(opcode, modrm) {
+                return self.exec_esc_p6(opcode, modrm);
+            }
             match self.fpu.execute_register(opcode, modrm) {
                 Outcome::Done => {}
                 Outcome::StatusToAx(v) => self.ax = (self.ax & 0xFFFF_0000) | v as u32,
@@ -155,7 +158,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// Read bytes of one operand
-    fn read_block(&mut self, segment: usize, offset: u32, data: &mut [u8]) {
+    pub(super) fn read_block(&mut self, segment: usize, offset: u32, data: &mut [u8]) {
         if data.len() == 2 {
             data.copy_from_slice(&self.read_u16(segment, offset).to_le_bytes());
             return;
@@ -172,7 +175,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
     }
 
-    fn write_block(&mut self, segment: usize, offset: u32, data: &[u8]) {
+    pub(super) fn write_block(&mut self, segment: usize, offset: u32, data: &[u8]) {
         let mut at = 0;
         for part in data.chunks(4) {
             let to = self.offset_add(offset, at);

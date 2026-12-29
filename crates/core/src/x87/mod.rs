@@ -1,4 +1,4 @@
-//! x87 floating point unit (Intel 387, 486DX and Pentium).
+//! x87 floating point unit (Intel 387, 486DX, Pentium and Pentium II).
 //!
 //! [`X87`] has the register stack, the control, status and tag words and all
 //! instructions. It knows nothing of the processor that it sits in: the
@@ -22,9 +22,11 @@
 
 mod f80;
 pub mod host;
+mod p6;
 mod wide;
 
 pub use f80::{Class, Ctx, Rounding, F80};
+pub use p6::P6Outcome;
 
 use f80::*;
 use std::cmp::Ordering;

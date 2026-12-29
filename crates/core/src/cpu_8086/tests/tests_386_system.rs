@@ -5,22 +5,25 @@
 use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
 
 /// 2MB flat memory
-struct Mem {
+pub(super) struct Mem {
     data: Vec<u8>,
 }
 
 impl Mem {
-    fn load(&mut self, addr: u32, bytes: &[u8]) {
+    pub(super) fn load(&mut self, addr: u32, bytes: &[u8]) {
         self.data[addr as usize..addr as usize + bytes.len()].copy_from_slice(bytes);
     }
-    fn r32(&self, addr: u32) -> u32 {
+    pub(super) fn r8(&self, addr: u32) -> u8 {
+        self.data[addr as usize]
+    }
+    pub(super) fn r32(&self, addr: u32) -> u32 {
         u32::from_le_bytes(
             self.data[addr as usize..addr as usize + 4]
                 .try_into()
                 .unwrap(),
         )
     }
-    fn w32(&mut self, addr: u32, v: u32) {
+    pub(super) fn w32(&mut self, addr: u32, v: u32) {
         self.load(addr, &v.to_le_bytes());
     }
 }
@@ -49,14 +52,14 @@ fn desc(base: u32, limit: u32, access: u8, flags: u8) -> [u8; 8] {
 }
 
 const GDT: u32 = 0x1000;
-const IDT: u32 = 0x2000;
-const CODE: u32 = 0x10000;
-const HANDLER: u32 = 0x30000;
+pub(super) const IDT: u32 = 0x2000;
+pub(super) const CODE: u32 = 0x10000;
+pub(super) const HANDLER: u32 = 0x30000;
 const TSS_A: u32 = 0x60000;
 const TSS_B: u32 = 0x61000;
 const TASK_B: u32 = 0x20000;
-const PD: u32 = 0x80000;
-const PT0: u32 = 0x81000;
+pub(super) const PD: u32 = 0x80000;
+pub(super) const PT0: u32 = 0x81000;
 const PT1: u32 = 0x82000;
 
 /// Enter protected mode and run `code` at 10000h until a HLT
@@ -65,7 +68,7 @@ fn flat32(code: &[u8]) -> Cpu8086<Mem> {
 }
 
 /// Like `flat32`, with `setup` run on the memory before execution starts
-fn flat32_with(setup: impl FnOnce(&mut Cpu8086<Mem>), code: &[u8]) -> Cpu8086<Mem> {
+pub(super) fn flat32_with(setup: impl FnOnce(&mut Cpu8086<Mem>), code: &[u8]) -> Cpu8086<Mem> {
     let mut cpu = Cpu8086::with_model(
         Mem {
             data: vec![0; 0x20_0000],

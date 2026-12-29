@@ -341,6 +341,7 @@ impl PcSystem {
             CpuModel::Intel80486DX4 => 100.0,   // 486 DX4-100 (33 MHz x3)
             CpuModel::IntelPentium => 60.0,     // Pentium 60 MHz (first generation)
             CpuModel::IntelPentiumMMX => 166.0, // Pentium MMX 166 MHz (common)
+            CpuModel::IntelPentiumII => 300.0,  // Pentium II 300 MHz
         }
     }
 

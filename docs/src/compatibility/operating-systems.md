@@ -189,7 +189,7 @@ Pentium or Pentium MMX and up to 256 MB of memory. The choice for the newest sys
 
 ## 440FX (external BIOS)
 
-Pentium or Pentium MMX, up to 256 MB of memory and SVGA. The choice for SeaBIOS instead of the built-in BIOS.
+Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice for SeaBIOS instead of the built-in BIOS.
 
 <div class="os-list">
 
