@@ -21,6 +21,7 @@
 //!   the Pentium
 //! - Intel 82420 PCIset (1993) and 82378ZB (290571): the chips of a 486 with PCI.
 //!   The board is like the ASUS PCI/I-486SP3G, with its IDE on the ISA bus
+//! - Intel 82443BX (290633): the Pentium II and III, AGP, and up to 1 GB
 //! - Orchid Righteous 3D user's guide: a Voodoo card for Pentium systems with PCI
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
@@ -54,6 +55,9 @@ pub enum MachineType {
     /// Pentium with the chipset and the layout that open BIOSes such as SeaBIOS
     /// are made for
     Pentium440Fx,
+    /// Pentium II or III with AGP and ACPI, from about 1998 on: the typical PC for
+    /// Windows 98, 2000 and early XP
+    Pentium440Bx,
 }
 
 impl OptionValue for MachineType {
@@ -151,6 +155,11 @@ pub struct Hardware {
     /// ISA bus. Not in older save states.
     #[serde(default)]
     pub is_420zx: bool,
+    /// The chipset is the 440BX: an AGP slot, the SMBus with the memory modules on it,
+    /// and Ultra DMA. The memory ends at its size. In the older machines it ends 384 KB
+    /// later, because all but 640 KB of it is above 1 MB. Not in older save states.
+    #[serde(default)]
+    pub is_440bx: bool,
 }
 
 const PC_XT: u8 = 0xFE;
@@ -161,6 +170,12 @@ impl Hardware {
     /// Whether the BIOS describes the machine (SMBIOS), which came with the Pentium
     pub fn has_smbios(&self) -> bool {
         self.modern_bios && !self.is_420zx
+    }
+
+    /// The address after the last of the memory
+    pub fn memory_end(&self, memory_kb: u32) -> u32 {
+        let hidden_kb = if self.is_440bx { 0 } else { 384 };
+        (memory_kb + hidden_kb) * 1024
     }
 
     /// Whether a chip of the motherboard can answer at the port. Others than
@@ -180,7 +195,7 @@ impl Hardware {
 }
 
 impl MachineType {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Xt,
         Self::At,
         Self::Isa386,
@@ -189,6 +204,7 @@ impl MachineType {
         Self::PciPentium,
         Self::AcpiPentium,
         Self::Pentium440Fx,
+        Self::Pentium440Bx,
         Self::Unrestricted,
     ];
 
@@ -203,6 +219,7 @@ impl MachineType {
             Self::PciPentium => "430VX (Pentium)",
             Self::AcpiPentium => "430TX (Pentium, ACPI)",
             Self::Pentium440Fx => "440FX (external BIOS)",
+            Self::Pentium440Bx => "440BX (Pentium II and III, AGP)",
         }
     }
 
@@ -227,6 +244,7 @@ impl MachineType {
             acpi: false,
             is_440fx: false,
             is_420zx: false,
+            is_440bx: false,
         };
         match self {
             Self::Unrestricted => Hardware {
@@ -251,6 +269,7 @@ impl MachineType {
                 acpi: false,
                 is_440fx: false,
                 is_420zx: false,
+                is_440bx: false,
             },
             Self::At | Self::Isa386 => Hardware {
                 port_92: false,
@@ -274,6 +293,11 @@ impl MachineType {
                 is_440fx: true,
                 ..pci_board
             },
+            Self::Pentium440Bx => Hardware {
+                acpi: true,
+                is_440bx: true,
+                ..pci_board
+            },
         }
     }
 
@@ -290,6 +314,7 @@ impl MachineType {
             // it, but was the only choice here at first. The Pentium III is too fast
             // for its bus.
             Self::Pentium440Fx => is_pentium && !cpu.supports_sse_instructions(),
+            Self::Pentium440Bx => cpu.supports_p6_instructions(),
         }
     }
 
@@ -316,13 +341,14 @@ impl MachineType {
             Self::Intel420 | Self::Pci486 => (16.0..=133.0).contains(&clock.mhz()),
             Self::PciPentium | Self::AcpiPentium => (60.0..=233.0).contains(&clock.mhz()),
             Self::Pentium440Fx => (60.0..=333.0).contains(&clock.mhz()),
+            Self::Pentium440Bx => (233.0..=1100.0).contains(&clock.mhz()),
         }
     }
 
     pub fn fits_memory(self, kb: u32) -> bool {
         const MB: u32 = 1024;
         match self {
-            Self::Unrestricted => true,
+            Self::Unrestricted => kb <= 256 * MB,
             Self::Xt => kb <= 640,
             // The 286 and the DMA controllers reach no more.
             Self::At => (512..=16 * MB).contains(&kb),
@@ -331,6 +357,8 @@ impl MachineType {
             Self::Pci486 => (MB..=64 * MB).contains(&kb),
             Self::PciPentium => (8 * MB..=128 * MB).contains(&kb),
             Self::AcpiPentium | Self::Pentium440Fx => (16 * MB..=256 * MB).contains(&kb),
+            // Whole modules
+            Self::Pentium440Bx => (16 * MB..=1024 * MB).contains(&kb) && kb.is_multiple_of(16 * MB),
         }
     }
 
@@ -342,7 +370,9 @@ impl MachineType {
             Self::Xt | Self::At | Self::Isa386 => !matches!(adapter, Svga | GeForce3),
             // Drivers for the GeForce need a Pentium.
             Self::Intel420 | Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga | GeForce3),
-            Self::PciPentium | Self::AcpiPentium => matches!(adapter, Vga | Svga | GeForce3),
+            Self::PciPentium | Self::AcpiPentium | Self::Pentium440Bx => {
+                matches!(adapter, Vga | Svga | GeForce3)
+            }
             // Its BIOSes look for the adapter on the PCI bus.
             Self::Pentium440Fx => matches!(adapter, Svga | GeForce3),
         }
@@ -353,7 +383,11 @@ impl MachineType {
         card == AcceleratorType::None
             || matches!(
                 self,
-                Self::Unrestricted | Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx
+                Self::Unrestricted
+                    | Self::PciPentium
+                    | Self::AcpiPentium
+                    | Self::Pentium440Fx
+                    | Self::Pentium440Bx
             )
     }
 
@@ -430,6 +464,7 @@ mod tests {
                 acpi: false,
                 is_440fx: false,
                 is_420zx: false,
+                is_440bx: false,
             };
             assert_eq!(hardware, before, "{cpu:?}");
         }
@@ -449,8 +484,8 @@ mod tests {
             let types = offered.filter(|m| m.fits_cpu(cpu));
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
-                CpuModel::IntelPentiumIII => 0,
-                CpuModel::IntelPentiumII => 1,
+                CpuModel::IntelPentiumIII => 1,
+                CpuModel::IntelPentiumII => 2,
                 _ if cpu.supports_pentium_instructions() => 3,
                 _ => 1,
             };

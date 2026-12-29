@@ -19,24 +19,24 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 <div class="os-overview">
 
-| Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | Generic (no limits) |
-|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
-| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
-| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ✅ |
-| **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **Windows 98 SE** | – | – | – | ? | ? | ✅ | 🟡 | ? | 🟡 |
-| **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? |
-| **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? |
-| **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ✅ |
-| **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? |
-| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| **OpenBSD 7.8** | – | – | – | ? | 🟡 | 🟡 | 🟡 | ? | 🟡 |
-| **KolibriOS** | – | – | ? | ? | ✅ | ✅ | ✅ | ? | ✅ |
-| **ReactOS 0.4.15** | – | – | – | – | – | 🟡 | 🟡 | ? | ❌ |
+| Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | 440BX (Pentium II and III, AGP) | Generic (no limits) |
+|---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
+| **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ |
+| **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
+| **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ? | ✅ |
+| **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
+| **Windows 98 SE** | – | – | – | ? | ? | ✅ | 🟡 | ? | ? | 🟡 |
+| **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? | ? |
+| **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
+| **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
+| **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
+| **OpenBSD 7.8** | – | – | – | ? | 🟡 | 🟡 | 🟡 | ? | ? | 🟡 |
+| **KolibriOS** | – | – | ? | ? | ✅ | ✅ | ✅ | ? | ? | ✅ |
+| **ReactOS 0.4.15** | – | – | – | – | – | 🟡 | 🟡 | ? | ? | ❌ |
 
 </div>
 
@@ -203,6 +203,20 @@ Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice 
 </div>
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
+
+## 440BX (Pentium II and III, AGP)
+
+Pentium II or Pentium III and up to 1 GB of memory, as in most PCs from 1998 to 2000.
+
+<div class="os-list">
+
+| Operating system | Result | Version | Notes |
+|---|---|---|---|
+| FreeDOS 1.4 | ✅ Works | 0.0.50 | Starts from a floppy |
+
+</div>
+
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows 3.1, Windows for Workgroups 3.11, Windows 95 OSR2, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, Tiny Core Linux 15, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
 
 ## Generic (no limits)
 

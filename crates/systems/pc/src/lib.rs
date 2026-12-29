@@ -32,6 +32,7 @@ mod machine; // Types of machines: what is on the motherboard and in the BIOS
 #[cfg(test)]
 mod machine_tests;
 mod mda_bios; // Video mode of the MDA and the Hercules
+mod memory_modules; // The SDRAM modules of the 440BX and their descriptions
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod network; // The network card and its router
 mod pci; // PCI devices and the PCI BIOS
@@ -178,7 +179,7 @@ impl OptionValue for MemorySize {
     /// Other sizes than those offered can be in a file.
     fn from_value(value: &str) -> Option<Self> {
         let kb = value.parse().ok()?;
-        (64..=262_144).contains(&kb).then_some(Self(kb))
+        (64..=1_048_576).contains(&kb).then_some(Self(kb))
     }
 }
 
@@ -276,12 +277,14 @@ impl PcSystem {
         memory_kb: u32,
         video_adapter: VideoAdapterType,
     ) -> Self {
-        let mut bus = PcBus::with_memory_kb(memory_kb);
+        let hardware = machine.hardware(cpu_model);
+        // The bus counts the memory below 640 KB and above 1 MB.
+        let between = 0x10_0000 - (hardware.memory_end(0) + 640 * 1024);
+        let mut bus = PcBus::with_memory_kb(memory_kb.saturating_sub(between / 1024));
 
         bus.set_video_adapter_type(video_adapter);
 
         // The BIOS of this motherboard
-        let hardware = machine.hardware(cpu_model);
         let bios = Self::built_in_bios(
             &hardware,
             cpu_model,
@@ -358,8 +361,8 @@ impl PcSystem {
 
     /// Memory sizes (KB) offered for the machine: up to 640 KB
     /// conventional, the rest extended memory
-    pub const MEMORY_SIZES_KB: [u32; 12] = [
-        256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144,
+    pub const MEMORY_SIZES_KB: [u32; 14] = [
+        256, 512, 640, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576,
     ];
 
     pub fn machine_type(&self) -> MachineType {

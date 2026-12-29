@@ -36,6 +36,8 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 | **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 | **IBM AT** | IBM AT (80286) | 80286 with 8 MHz, 1 MB, EGA, PC speaker | 20 MB | Commodore 1702 |
 | **386 PC** | 386 ISA | 80386 with 33 MHz, math coprocessor, 8 MB, VGA, Sound Blaster 16 | 250 MB | VGA Monitor |
+| **Pentium II PC** | 440BX (Pentium II and III, AGP) | Pentium II, 128 MB, SVGA, Sound Blaster 16, network card | 4 GB | VGA Monitor |
+| **Pentium III PC** | 440BX (Pentium II and III, AGP) | Pentium III, 512 MB, SVGA, Sound Blaster 16, network card | 16 GB | VGA Monitor |
 
 The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
 
@@ -101,6 +103,7 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
 | **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
 | **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
+| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
 | **Generic (no limits)** | All | All | All | ✅ | ✅ | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -115,6 +118,7 @@ What the built-in BIOS and the chips offer:
 | **430VX (Pentium)** | ✅ | IDE with DMA | ✅ | APM | Pentium with PCI |
 | **430TX (Pentium, ACPI)** | ✅ | IDE with DMA | ✅ | APM, ACPI | Pentium with ACPI |
 | **440FX (external BIOS)** | ✅ | IDE with DMA | ✅ | APM | |
+| **440BX (Pentium II and III, AGP)** | ✅ | IDE with Ultra DMA/33 | ✅ | APM, ACPI | |
 | **Generic (no limits)** | ✅ | IDE | ✅ | – | Unrestricted |
 
 - The other lists only show what fits. When you change the motherboard, a part that does not fit is replaced by the nearest one that does
@@ -122,11 +126,12 @@ What the built-in BIOS and the chips offer:
 - **420ZX (486)** has the chips that Intel made for a 486 with PCI. The processor moves the data of its disks, as in real ones
 - **486 PCI** has the chips of the 430VX, which no real 486 motherboard had. It is not offered any more, but projects that have it keep it. If you change it to **420ZX (486)**, an installed Windows 95 needs a [repair](../../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)
 - The 440FX was made for the Pentium Pro and the Pentium II. It needs [SeaBIOS](#use-another-bios)
+- **440BX (Pentium II and III, AGP)** has the chips of most PCs from 1998 to 2000, and is the only one with more than 256 MB. Its memory comes in modules, so the size is a multiple of 16 MB. The AGP slot is there, but there is no card for it yet: the GeForce 3 goes in a PCI slot
 - **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and their parts stay the same. One thing was added since: EGA and later adapters have their BIOS in a ROM of their own, which the desktop of some Linux systems needs. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
-- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **430TX (Pentium, ACPI)**
-- **430TX (Pentium, ACPI)** also describes its parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose it before you install: Windows 2000 and XP may not start with another one
+- With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **430TX (Pentium, ACPI)** and **440BX (Pentium II and III, AGP)**
+- These two also describe their parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose the motherboard before you install: Windows 2000 and XP may not start with another one
 
 ### Use Another BIOS
 
@@ -150,14 +155,14 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
 - The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
 - The 486 DX and Pentium models have a floating point unit (x87), and those from the Pentium MMX on have MMX
-- **Pentium II** is for the **Generic** motherboard, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
-- **Pentium III** adds SSE, for calculations with several numbers at once in games and video players. It is for the **Generic** motherboard. Windows 98 and later use it. If your computer cannot keep up with 450 MHz, choose a lower **CPU speed**
+- **Pentium II** is for the **440BX** and **Generic** motherboards, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
+- **Pentium III** adds SSE, for calculations with several numbers at once in games and video players. It is for the **440BX** and **Generic** motherboards. Windows 98 and later use it. If your computer cannot keep up with 450 MHz, choose a lower **CPU speed**
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
 ### Memory
 
-256 KB to 256 MB. The first 640 KB is conventional memory, and the rest is extended memory. Most DOS programs need at least 512 KB.
+256 KB to 256 MB, and up to 1 GB with the **440BX**. The first 640 KB is conventional memory, and the rest is extended memory. Most DOS programs need at least 512 KB.
 
 ### Video
 
@@ -342,11 +347,11 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII` |
-| `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233` |
+| `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
-| `memory_kb` | `640` | 256 to 262144 (256 MB) |
+| `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
@@ -377,7 +382,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported
-- **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)**
+- **Power management**: no standby or hibernation. ACPI needs the motherboard **430TX (Pentium, ACPI)** or **440BX (Pentium II and III, AGP)**
 - **Windows 95 moved to 430TX (Pentium, ACPI)**: Windows 95 is older than the chipset of this motherboard. If it was installed with another one, drive C: changes to the slower MS-DOS compatibility mode. Install Windows 95 with the motherboard you want to use, or [repair the installation](../../guides/windows-95-3.1-emulator.md#drive-c-became-slow-in-windows-95)
 - **Windows 98 and XP** install and run, but few programs have been tested in them, and **Windows 2000** has not been tested at all: see the [list of operating systems](../../compatibility/operating-systems.md). Please [report](https://github.com/Hexagon/hemulator/issues/new?template=os_report.yml) how they run
 - **Timing** is not cycle-accurate

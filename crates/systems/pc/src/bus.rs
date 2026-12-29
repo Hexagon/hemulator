@@ -15,6 +15,7 @@ use crate::dpmi::DpmiDriver;
 use crate::external_bios::ExternalBios;
 use crate::keyboard::Keyboard;
 use crate::machine::{Hardware, MachineType};
+use crate::memory_modules::modules;
 use crate::mouse::Mouse;
 use crate::network::NetworkSettings;
 use crate::pit::Pit;
@@ -45,6 +46,7 @@ use emu_core::parallel_port::ParallelPort;
 use emu_core::pci::{self, PciBus};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::piix4_power::PowerManagement;
+use emu_core::piix4_smbus::{self, SmBus};
 use emu_core::printer::Printer;
 use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
@@ -591,6 +593,9 @@ pub struct PcBus {
     ide_dma: [BusMaster; 2],
     /// The registers for ACPI, which the machine types with it have
     pub(crate) power: PowerManagement,
+    /// The SMBus with the memory modules, which the 440BX has
+    #[serde(default)]
+    smbus: SmBus,
     /// The sound card, if there is one
     sound: Option<Box<SoundBlaster>>,
     /// A second card, for programs that play samples from its memory
@@ -802,6 +807,7 @@ impl PcBus {
             geforce_address: None,
             level_triggered: [0; 2],
             power: PowerManagement::default(),
+            smbus: SmBus::default(),
             port92: 0,
             fpu_error: false,
             fpu_ignore_error: false,
@@ -842,7 +848,14 @@ impl PcBus {
     pub fn memory_kb(&self) -> u32 {
         let conventional_kb = (self.conventional_size / 1024) as u32;
         let extended_kb = self.xms.total_extended_memory_kb();
-        conventional_kb + extended_kb
+        // What is behind the ROMs and the display memory counts too on some.
+        let hidden_kb = 384 - self.hardware.memory_end(0) / 1024;
+        conventional_kb + extended_kb + hidden_kb
+    }
+
+    /// The address after the last of the memory
+    pub fn memory_end(&self) -> u32 {
+        self.hardware.memory_end(self.memory_kb())
     }
 
     /// Get the size of conventional memory in KB (max 640KB)
@@ -904,6 +917,12 @@ impl PcBus {
         self.hardware = machine.hardware(cpu);
         self.fdc.set_any_rate(!self.hardware.at_chips);
         self.set_pci(self.hardware.pci);
+        self.smbus = SmBus::default();
+        if self.hardware.is_440bx {
+            for (address, module) in (0x50..).zip(modules(self.memory_kb())) {
+                self.smbus.add_eeprom(address, module.description());
+            }
+        }
     }
 
     /// Turn the machine off, as the power management does. Only a reset turns it on
@@ -935,13 +954,14 @@ impl PcBus {
         };
         let rom = self.external_bios.as_ref();
         let rom = rom.map(|_| crate::external_bios::VIDEO_ROM_SIZE as u32);
-        let devices = || {
-            let video = self.video_adapter_type;
-            crate::pci::devices(video, card, network, &self.hardware, rom, irq)
-        };
+        let modules = modules(self.memory_kb());
+        let video = self.video_adapter_type;
+        let hardware = &self.hardware;
+        let devices = || crate::pci::devices(video, card, network, hardware, rom, irq, &modules);
         self.pci = present.then(devices);
         for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
             channel.set_dma(self.hardware.ide_dma);
+            channel.set_ultra_dma(self.hardware.is_440bx);
             *dma = BusMaster::set_up();
         }
         self.pci_configured();
@@ -957,6 +977,9 @@ impl PcBus {
     /// Tell the devices about a change in their configuration space
     pub(crate) fn pci_configured(&mut self) {
         let places = self.places();
+        if let Some(pci) = self.pci.as_mut().filter(|_| self.hardware.is_440bx) {
+            crate::pci::update_aperture(pci);
+        }
         if let (Some(bios), Some(pci)) = (&mut self.external_bios, &self.pci) {
             bios.shadow.configure(crate::pci::shadow_registers(pci));
             let display = pci.function(places.display);
@@ -1268,7 +1291,9 @@ impl PcBus {
         self.pic.set_irq(13, self.fpu_error);
         // The EGA and VGA use IRQ 2 of the slot, which is IRQ 9 on an AT
         let video = self.vga_active() && self.vga.irq();
-        self.pic.set_irq(9, video || sound(9) || self.power.irq());
+        let smbus = self.smbus.irq() && self.smbus().is_some_and(|(_, irq_9)| irq_9);
+        self.pic
+            .set_irq(9, video || sound(9) || self.power.irq() || smbus);
         if self.sound.is_some() || self.ultrasound.is_some() {
             for line in [5, 10] {
                 self.pic.set_irq(line, sound(line));
@@ -1393,6 +1418,7 @@ impl PcBus {
         self.run_ide_dma();
         if self.hardware.acpi {
             self.power.set_time(self.elapsed_ns);
+            self.smbus.set_time(self.elapsed_ns);
         }
         if let Some(card) = &mut self.voodoo {
             card.advance(ns);
@@ -1683,6 +1709,7 @@ impl PcBus {
         self.reset_request = false;
         self.is_off = false;
         self.power = PowerManagement::default();
+        self.smbus.reset();
         self.disk_controller.reset();
         for channel in &mut self.ata {
             channel.reset();
@@ -2542,6 +2569,19 @@ impl PcBus {
         }
     }
 
+    /// The first port of the SMBus if the machine has one that is on, and whether it
+    /// uses IRQ 9
+    fn smbus(&self) -> Option<(u16, bool)> {
+        let pci = self.pci.as_ref().filter(|_| self.hardware.is_440bx)?;
+        crate::pci::smbus(pci, self.places())
+    }
+
+    /// Offset in the registers of the SMBus, if they answer at the port
+    fn smbus_register(&self, port: u16) -> Option<u16> {
+        let offset = port.checked_sub(self.smbus()?.0)?;
+        (offset < piix4_smbus::PORTS).then_some(offset)
+    }
+
     /// The DMA of an IDE channel and its register at a port
     fn ide_dma_port(&self, port: u16) -> Option<(usize, u16)> {
         if !self.hardware.ide_dma {
@@ -2707,6 +2747,9 @@ impl PcBus {
         if let Some(v) = self.read_power(port) {
             return v;
         }
+        if let Some(offset) = self.smbus_register(port) {
+            return self.smbus.read(offset);
+        }
         if let Some(v) = self.read_network(port) {
             self.update_irq_lines();
             return v;
@@ -2836,6 +2879,11 @@ impl PcBus {
             return;
         }
         if self.write_power(port, val) {
+            return;
+        }
+        if let Some(offset) = self.smbus_register(port) {
+            self.smbus.write(offset, val);
+            self.update_irq_lines();
             return;
         }
         if self.write_network(port, val) {

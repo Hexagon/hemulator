@@ -580,10 +580,12 @@ option pc machine_type Intel420
 option pc machine_type Isa386
 option pc machine_type Pci486
 option pc machine_type PciPentium
+option pc machine_type Pentium440Bx
 option pc machine_type Pentium440Fx
 option pc machine_type Unrestricted
 option pc machine_type Xt
 option pc memory_kb 1024
+option pc memory_kb 1048576
 option pc memory_kb 131072
 option pc memory_kb 16384
 option pc memory_kb 2048
@@ -592,6 +594,7 @@ option pc memory_kb 262144
 option pc memory_kb 32768
 option pc memory_kb 4096
 option pc memory_kb 512
+option pc memory_kb 524288
 option pc memory_kb 640
 option pc memory_kb 65536
 option pc memory_kb 8192

@@ -6,7 +6,7 @@ use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
 
 /// Each type with a processor that belongs in it
-const MACHINES: [(MachineType, CpuModel, u32); 11] = [
+const MACHINES: [(MachineType, CpuModel, u32); 13] = [
     (MachineType::Xt, CpuModel::Intel8088, 640),
     (MachineType::At, CpuModel::Intel80286, 1024),
     // Not offered any more, but kept
@@ -18,6 +18,8 @@ const MACHINES: [(MachineType, CpuModel, u32); 11] = [
     (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX, 32768),
     (MachineType::Pentium440Fx, CpuModel::IntelPentiumMMX, 32768),
     (MachineType::Pentium440Fx, CpuModel::IntelPentiumII, 32768),
+    (MachineType::Pentium440Bx, CpuModel::IntelPentiumII, 32768),
+    (MachineType::Pentium440Bx, CpuModel::IntelPentiumIII, 65536),
     (MachineType::Unrestricted, CpuModel::Intel8088, 640),
 ];
 
@@ -105,6 +107,7 @@ fn chips_answer_only_where_they_exist() {
         let expected = match kind {
             MachineType::AcpiPentium => 0x7100_8086,
             MachineType::Pentium440Fx => 0x1237_8086,
+            MachineType::Pentium440Bx => 0x7190_8086,
             MachineType::Intel420 => 0x0483_8086,
             _ if has_pci => 0x7030_8086,
             _ => !0,
@@ -394,7 +397,9 @@ fn the_rom_has_the_tables_of_the_machine() {
         let bus = sys.cpu.bus();
         let rom: Vec<u8> = (0xF_0000..=0xF_FFFF).map(|at| bus.read(at)).collect();
         let find = |name: &[u8]| rom.chunks(16).position(|chunk| chunk.starts_with(name));
-        let names: [(&[u8], usize); 3] = [(b"$PIR", 32 + 4 * 16), (b"_32_", 16), (b"_SM_", 31)];
+        // The AGP slot is one more.
+        let slots = 4 + (config.0 == MachineType::Pentium440Bx) as usize;
+        let names: [(&[u8], usize); 3] = [(b"$PIR", 32 + slots * 16), (b"_32_", 16), (b"_SM_", 31)];
         for (name, size) in names {
             let at = find(name).map(|paragraph| paragraph * 16);
             let is_modern = config.0.hardware(config.1).modern_bios;
@@ -758,8 +763,22 @@ fn a_ps2_mouse_belongs_to_the_newer_machines() {
 /// machine off with the registers that the tables tell about.
 #[test]
 fn acpi_turns_the_machine_off() {
-    let mut sys = machine((MachineType::AcpiPentium, CpuModel::IntelPentium, 32768));
+    for config in [
+        (MachineType::AcpiPentium, CpuModel::IntelPentium, 32768),
+        (MachineType::Pentium440Bx, CpuModel::IntelPentiumII, 32768),
+        (
+            MachineType::Pentium440Bx,
+            CpuModel::IntelPentiumIII,
+            1 << 20,
+        ),
+    ] {
+        turn_off_with_acpi(machine(config));
+    }
+}
+
+fn turn_off_with_acpi(mut sys: PcSystem) {
     sys.cpu.bios_post();
+    sys.cpu.bus_mut().io_write(0x92, 0x02);
     let bus = sys.cpu.bus();
     let dword = |at| u32::from_le_bytes(std::array::from_fn(|i| bus.read(at + i as u32)));
     let name = |at| dword(at).to_le_bytes();
@@ -935,6 +954,154 @@ fn the_486_has_its_own_chipset() {
     sys.cpu.bus_mut().tick(50_000_000, 50_000_000);
     assert_eq!(sys.cpu.bus_mut().io_read(0x1F7) & 0x88, 0x08);
     assert_eq!(sys.cpu.bus_mut().io_read_word(0x1F0), 0xA5A5);
+}
+
+/// What an operating system sees of the 440BX. It is a promise to installed systems.
+#[test]
+fn the_440bx_has_its_own_chipset() {
+    let mut sys = machine((MachineType::Pentium440Bx, CpuModel::IntelPentiumIII, 98304));
+    sys.set_machine_option("video_mode", "SVGA").unwrap();
+    sys.set_machine_option("network_card", "Rtl8029").unwrap();
+    sys.cpu.bios_post();
+    let bus = sys.cpu.bus_mut();
+    let mut config = |function: u32, register: u32| {
+        bus.io_write_dword(0xCF8, 0x8000_0000 | function << 8 | register);
+        bus.io_read_dword(0xCFC)
+    };
+    let devices: Vec<_> = (0..0x200)
+        .map(|f| (f >> 3, f & 7, config(f, 0x00), config(f, 0x08)))
+        .filter(|(_, _, id, _)| *id != !0)
+        .collect();
+    let expected = [
+        (0, 0, 0x7190_8086, 0x0600_0002),
+        (1, 0, 0x7191_8086, 0x0604_0002),
+        (7, 0, 0x7110_8086, 0x0601_0002),
+        (7, 1, 0x7111_8086, 0x0101_8001),
+        (7, 3, 0x7113_8086, 0x0680_0002),
+        (8, 0, 0x00B8_1013, 0x0300_0000),
+        (10, 0, 0x8029_10EC, 0x0200_0000),
+    ];
+    assert_eq!(devices, expected);
+    // Modules of 64 MB and 32 MB, with two rows each
+    assert_eq!(
+        (config(0, 0x60), config(0, 0x64)),
+        (0x0C0A_0804, 0x0C0C_0C0C)
+    );
+    assert_eq!(config(0, 0x74) as u16, 0x50);
+    // The capability AGP
+    assert_eq!(config(0, 0x34), 0xA0);
+    assert_eq!(
+        (config(0, 0xA0), config(0, 0xA4)),
+        (0x0010_0002, 0x1F00_0203)
+    );
+    // The bridge leads to bus 1, with closed windows.
+    assert_eq!(config(1 << 3, 0x18), 0x0001_0100);
+    assert_eq!(config(1 << 3, 0x20), 0x0000_FFF0);
+    // Ultra DMA, and the interrupt of the network card
+    assert_eq!(config(7 << 3 | 1, 0x48), 0x2222_000F);
+    assert_eq!(config(7 << 3, 0x60), 0x800B_8080);
+}
+
+#[test]
+fn the_aperture_of_the_440bx_has_a_size() {
+    let mut sys = machine((MachineType::Pentium440Bx, CpuModel::IntelPentiumII, 65536));
+    let bus = sys.cpu.bus_mut();
+    let mut aperture = |size: Option<u32>, address: u32| {
+        if let Some(size) = size {
+            bus.io_write_dword(0xCF8, 0x8000_00B4);
+            bus.io_write(0xCFC, size as u8);
+        }
+        bus.io_write_dword(0xCF8, 0x8000_0010);
+        let before = bus.io_read_dword(0xCFC);
+        bus.io_write_dword(0xCFC, address);
+        (before, bus.io_read_dword(0xCFC))
+    };
+    assert_eq!(aperture(None, !0), (0xD000_0008, 0xFC00_0008));
+    assert_eq!(aperture(Some(0x3F), !0), (0xFC00_0008, 0xFFC0_0008));
+    assert_eq!(aperture(Some(0x20), !0), (0xF800_0008, 0xF800_0008));
+    // 256 MB
+    assert_eq!(aperture(Some(0), 0xCFFF_FFFF), (0xF000_0008, 0xC000_0008));
+}
+
+/// The memory ends at its size, the modules say the same, and it can all be used.
+#[test]
+fn the_440bx_has_up_to_1_gb() {
+    const MB: u32 = 1 << 20;
+    for mb in [16, 256, 512, 1024] {
+        let mut sys = machine((
+            MachineType::Pentium440Bx,
+            CpuModel::IntelPentiumIII,
+            mb * 1024,
+        ));
+        assert_eq!(sys.memory_kb(), mb * 1024);
+        sys.cpu.bios_post();
+        let bus = sys.cpu.bus_mut();
+        bus.io_write(0x92, 0x02);
+        assert_eq!(
+            0x10_0000 + bus.free_extended_kb() * 1024 + 0x1_0000,
+            mb * MB
+        );
+        // The last byte is that of the reserved area. Then there is nothing.
+        bus.write(mb * MB - 1, 0x5A);
+        assert_eq!((bus.read(mb * MB - 1), bus.read(mb * MB)), (0x5A, 0xFF));
+        bus.io_write_dword(0xCF8, 0x8000_0064);
+        assert_eq!(bus.io_read_dword(0xCFC) >> 24, mb / 8);
+
+        // The size of a row and how many there are, from the description of each module
+        let mut found = 0;
+        for slot in 0..4 {
+            let mut read = |at: u8| {
+                bus.io_write(0x5000, 0xFF);
+                bus.io_write(0x5003, at);
+                bus.io_write(0x5004, 0xA1 | slot << 1);
+                bus.io_write(0x5002, 0x48);
+                bus.tick(5_000_000, 1_000_000_000);
+                (bus.io_read(0x5000) == 0x02).then(|| bus.io_read(0x5005) as u32)
+            };
+            if let (Some(rows), Some(size)) = (read(5), read(31)) {
+                found += rows * size * 4;
+            }
+        }
+        assert_eq!(found, mb);
+    }
+}
+
+#[test]
+fn only_the_440bx_has_more_than_256_mb() {
+    let mut sys = PcSystem::new();
+    let limit = sys.set_machine_option("memory_kb", "524288");
+    assert!(matches!(limit, Err(OptionError::DoesNotFit { .. })));
+    for (id, value) in [
+        ("machine_type", "Pentium440Bx"),
+        ("cpu_model", "IntelPentiumIII"),
+        ("memory_kb", "1048576"),
+    ] {
+        sys.set_machine_option(id, value).unwrap();
+    }
+    assert_eq!(sys.memory_kb(), 1 << 20);
+    // It shrinks with a motherboard that cannot have so much.
+    sys.set_machine_option("machine_type", "Pentium440Fx")
+        .unwrap();
+    assert_eq!(sys.memory_kb(), 1 << 18);
+}
+
+/// The SMBus interrupts at the end of a transfer, if it is to.
+#[test]
+fn the_smbus_uses_irq_9() {
+    let mut sys = machine((MachineType::Pentium440Bx, CpuModel::IntelPentiumII, 65536));
+    sys.cpu.bios_post();
+    let bus = sys.cpu.bus_mut();
+    let mut request = |control: u8| {
+        bus.io_write(0x5000, 0xFF);
+        bus.io_write(0x5004, 0xA1);
+        bus.io_write(0x5002, control);
+        bus.tick(5_000_000, 1_000_000_000);
+        // Which lines interrupt, in the second controller
+        bus.io_write(0xA0, 0x0A);
+        bus.io_read(0xA0) & 0x02 != 0
+    };
+    assert!(!request(0x48));
+    assert!(request(0x49));
 }
 
 /// The first 486 motherboard, with chips that no real one had, is only there for the

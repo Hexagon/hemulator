@@ -14,7 +14,7 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486, Pentium, Pentium II and Pentium III models can be selected too: the 386 core with the clock counts of those processors and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B, and CMOVcc, SYSENTER, FXSAVE, 4 MB pages, global pages and 64-bit page table entries on the Pentium II, and SSE on the Pentium III)
 - ✅ **Fast execution on the 386 and later** - `Cpu8086::run` (`emu_core` `cpu_8086/fast/`) decodes instructions in RAM once into blocks and executes them until the memory is written. Instructions it does not handle go to `Cpu8086::step`, the same core instruction by instruction. The devices get their time in steps of 10 µs, or when their ports are used. On x86-64 and AArch64 hosts, blocks that run often and mostly consist of common instructions (moves, arithmetic, the stack and jumps, on registers and RAM) are compiled to native code with Cranelift (`fast/jit.rs`), with the same results and timing; `HEMU_X86_JIT=0` in the environment turns that off
 - ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. `Cpu8086::run` uses the host's own floating point for common instructions when the result and the exceptions are the same (`x87/host.rs`). MMX on the Pentium MMX shares its registers
-- ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB), 128KB VRAM, 256KB ROM
+- ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB, 1 GB on the 440BX), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **Another BIOS** - A file in the slot `BIOS` replaces the built-in one, see [External BIOS](#external-bios)
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
@@ -30,9 +30,9 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Persistent Disk State** - Guest writes are tracked per drive and written back to the image file every 2 seconds, on eject, when another image is mounted, when switching system/project and on exit
 - ✅ **Disk Creation** - Ready-to-use images from the GUI (View → Mount Points → **New...**) or `--create-blank-disk`: hard disks 8 MB-127 GB with MBR and an active FAT16 (up to 2 GB) or FAT32 partition, FAT12 floppies
 - ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
-- ✅ **Motherboards** (`machine.rs`, `MachineType` in the code and in projects) - IBM XT, IBM AT, 386 ISA, 420ZX, 430VX, 430TX and 440FX decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). What fits is what was made for the motherboard (`fits_cpu` and so on). When a part is not offered any more, the machines that have it keep it (`keeps_cpu`), so projects from released versions open unchanged. `Unrestricted`, "Generic (no limits)", is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
+- ✅ **Motherboards** (`machine.rs`, `MachineType` in the code and in projects) - IBM XT, IBM AT, 386 ISA, 420ZX, 430VX, 430TX, 440FX and 440BX decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). What fits is what was made for the motherboard (`fits_cpu` and so on). When a part is not offered any more, the machines that have it keep it (`keeps_cpu`), so projects from released versions open unchanged. `Unrestricted`, "Generic (no limits)", is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
-- ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
+- ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D, Pentium II and III) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
 - ✅ **GUI Mount Point Management** - Mount/eject disks through Property Panel interface
@@ -338,7 +338,7 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 PC systems use `.hemu` project files to save complete system configurations. This includes:
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
-- Memory size (64 KB - 256 MB)
+- Memory size (64 KB - 1 GB)
 - Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA, GeForce 3)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
@@ -476,6 +476,29 @@ interrupt routing of the reference board. The other types keep their identities.
 Known not to work: the BIOS of Bochs. It starts the floppy drive without a seek, which
 only its own controller allows.
 
+## The 440BX
+
+`MachineType::Pentium440Bx` is a reference board with the 82443BX and the PIIX4E:
+
+- Host bridge 8086h:7190h with the AGP capability, the AGP aperture (64 MB at
+  D0000000h) and the row boundaries of the memory. The registers of the aperture keep
+  what is written, but nothing is translated through its table, as no AGP card exists
+  yet.
+- PCI-to-PCI bridge 8086h:7191h as device 1, with the AGP slot on bus 1. Cards for it
+  belong behind it with `PciBus::add_behind`.
+- PIIX4E as device 7: IDE with Ultra DMA/33, power management and the SMBus at 5000h,
+  where each memory module has its SPD (`memory_modules.rs`). There is no USB
+  controller.
+- Up to four modules of 16 to 256 MB (`memory_modules.rs`), 1 GB together.
+- ACPI with a DSDT of its own, from the same source as that of the 430TX:
+  `iasl -D BOARD_440BX -p acpi_dsdt_440bx acpi_dsdt.asl`.
+- There is no local APIC and no memory for the system management mode.
+
+Its BIOS is the built-in one, whose services are reached through invalid opcodes in
+ROM. It needs no file and knows this chipset, and running the processor in another way
+(#1263) only has to stop at such an opcode. Another BIOS can be mounted,
+but SeaBIOS does not know this host bridge.
+
 ## Contributing
 
 When adding PC features:
@@ -493,6 +516,8 @@ When adding PC features:
 - **SoundFont Technical Specification** 2.04 and **General MIDI System Level 1**, for the synthesizer
 - **[GLaBIOS](https://github.com/640-KB/GLaBIOS)**: the source of an open BIOS for the XT, for the 8255, the reset of the keyboard and the memory refresh
 - **Intel 440FX PCIset** data sheet (82441FX PMC, 290549): the registers 59h-5Fh of the shadow memory, `shadow.rs`
+- **Intel 440BX AGPset** data sheet (82443BX, 290633) and specification update (290639), and **82371AB PIIX4** data sheet (290562): `pci.rs`, `emu_core::piix4_smbus`
+- **PCI-to-PCI Bridge Architecture Specification** 1.0, **System Management Bus Specification** 1.0 and **Intel PC SDRAM Serial Presence Detect Specification** 1.2B: the AGP bridge and `memory_modules.rs`
 - **PCI Local Bus Specification** 2.1, 6.3 (expansion ROMs), and **Plug and Play BIOS Specification** 1.0A: `external_bios.rs`
 - **[SeaBIOS](https://www.seabios.org/)** 1.16.3: the BIOS that the 440FX is tested with
 - **Advanced Power Management BIOS Interface Specification**, revision 1.2 (Intel and Microsoft): `apm.rs`

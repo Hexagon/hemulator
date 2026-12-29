@@ -3,8 +3,8 @@
 //!
 //! The BIOS puts the tables at the end of the memory, in an area of 64 KB that the
 //! memory map (INT 15h AX=E820h) marks, and a pointer to them in its ROM. The
-//! description of the motherboard is in `acpi_dsdt.asl`; `acpi_dsdt.aml` is
-//! compiled from it.
+//! description of the motherboard is in `acpi_dsdt.asl`; `acpi_dsdt.aml` and, for the
+//! 440BX, `acpi_dsdt_440bx.aml` are compiled from it.
 //!
 //! There are no APIC tables: the interrupts are those of the two 8259.
 //!
@@ -13,6 +13,7 @@
 
 use crate::bus::{MouseType, PcBus, SoundCardType};
 use crate::cpu::PcCpu;
+use crate::machine::Hardware;
 
 /// Memory that the BIOS keeps at the end
 pub const RESERVED_KB: u32 = 64;
@@ -30,12 +31,11 @@ pub const ENABLE: u8 = 0xA1;
 pub const DISABLE: u8 = 0xA0;
 
 const DSDT: &[u8] = include_bytes!("acpi_dsdt.aml");
+const DSDT_440BX: &[u8] = include_bytes!("acpi_dsdt_440bx.aml");
 const OEM: &[u8; 6] = b"HEMU  ";
 
-/// Where the BIOS puts what is in memory of `memory_kb`: the tables, and the FACS
-fn addresses(memory_kb: u32) -> (u32, u32) {
-    // All but 640 KB is above 1 MB.
-    let end = (memory_kb + 384) * 1024;
+/// Where the BIOS puts what is in memory that ends at `end`: the tables, and the FACS
+fn addresses(end: u32) -> (u32, u32) {
     (end - RESERVED_KB * 1024, end - NVS_SIZE)
 }
 
@@ -60,8 +60,9 @@ const SLOT_IRQS: [u8; 4] = [0x23, 0x00, 0x0C, 0x18];
 
 /// The DSDT, with the interrupts that the PCI slots can have: `pci_irqs`, a set
 /// of bits, of which the table can name IRQ 10 and 11
-pub(crate) fn description(pci_irqs: u16) -> Vec<u8> {
-    let mut table = DSDT.to_vec();
+pub(crate) fn description(hardware: &Hardware, pci_irqs: u16) -> Vec<u8> {
+    let table = if hardware.is_440bx { DSDT_440BX } else { DSDT };
+    let mut table = table.to_vec();
     let [_, high] = pci_irqs.to_le_bytes();
     if high & SLOT_IRQS[2] == SLOT_IRQS[2] {
         return table;
@@ -77,11 +78,11 @@ pub(crate) fn description(pci_irqs: u16) -> Vec<u8> {
 }
 
 /// The pointer to the tables, for the ROM
-pub fn root_pointer(memory_kb: u32) -> Vec<u8> {
+pub fn root_pointer(memory_end: u32) -> Vec<u8> {
     let mut pointer = b"RSD PTR \0".to_vec();
     pointer.extend(OEM);
     pointer.push(0);
-    pointer.extend(addresses(memory_kb).0.to_le_bytes());
+    pointer.extend(addresses(memory_end).0.to_le_bytes());
     crate::bios_tables::set_checksum(&mut pointer, 8);
     pointer
 }
@@ -164,23 +165,29 @@ impl PcCpu {
         if !self.cpu.memory.hardware().acpi {
             return;
         }
-        let (tables, facs) = addresses(self.cpu.memory.memory_kb());
+        let (tables, facs) = addresses(self.cpu.memory.memory_end());
+        let description = description(self.cpu.memory.hardware(), self.cpu.memory.pci_irqs());
         // The root table comes first, with the address of the fixed one.
         let fixed = tables + 0x40;
         let dsdt = tables + 0x100;
         let mut firmware = b"FACS".to_vec();
         firmware.extend(64u32.to_le_bytes());
         firmware.resize(64, 0);
+        // Address line 20 is still off, and some memory sizes put the tables where it
+        // matters.
+        let a20 = self.cpu.memory.xms.is_a20_enabled();
+        self.cpu.memory.xms.set_a20_enabled(true);
         for (at, table) in [
             (tables, table(b"RSDT", 1, &fixed.to_le_bytes())),
             (fixed, fixed_table(facs, dsdt)),
-            (dsdt, description(self.cpu.memory.pci_irqs())),
+            (dsdt, description),
             (facs, firmware),
         ] {
             for (address, byte) in (at..).zip(table) {
                 self.mem_write(address, byte);
             }
         }
+        self.cpu.memory.xms.set_a20_enabled(a20);
     }
 }
 
@@ -193,13 +200,13 @@ mod tests {
         let sum = |table: &[u8]| table.iter().fold(0u8, |sum, b| sum.wrapping_add(*b));
         let fixed = fixed_table(0x0FFF_F000, 0x0FFF_0100);
         assert_eq!((fixed.len(), sum(&fixed)), (116, 0));
-        assert_eq!((sum(DSDT), &DSDT[..4]), (0, &b"DSDT"[..]));
-        assert_eq!(
-            DSDT.len(),
-            u32::from_le_bytes(DSDT[4..8].try_into().unwrap()) as usize
-        );
-        assert!(DSDT.len() < 0x8000);
-        let pointer = root_pointer(0x1_0000);
+        for table in [DSDT, DSDT_440BX] {
+            assert_eq!((sum(table), &table[..4]), (0, &b"DSDT"[..]));
+            let size = u32::from_le_bytes(table[4..8].try_into().unwrap());
+            assert_eq!(table.len(), size as usize);
+            assert!(table.len() < 0x8000);
+        }
+        let pointer = root_pointer(0x0406_0000);
         assert_eq!((pointer.len(), sum(&pointer)), (20, 0));
         assert_eq!(pointer[16..], 0x0405_0000u32.to_le_bytes());
     }

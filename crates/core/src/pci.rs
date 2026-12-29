@@ -1,18 +1,21 @@
 //! PCI bus: configuration space and the ports that reach it
 //!
-//! A [`PciBus`] has the functions of the devices on bus 0, each with 256 bytes
-//! of configuration space. Software reads and writes it with configuration
+//! A [`PciBus`] has the functions of the devices on bus 0, and of those behind a
+//! bridge to another bus, each with 256 bytes of configuration space. Software reads and writes it with configuration
 //! mechanism 1: it writes an address to [`CONFIG_ADDRESS`] and transfers the
 //! data at [`CONFIG_DATA`].
 //!
 //! The bus only holds the registers. The system asks for them, for example
 //! [`Function::bar`] when it decodes an address.
 //!
-//! Not implemented: bridges to other buses, and what writes to registers of a
-//! single chipset do.
+//! Not implemented: bridges behind bridges, the address windows of a bridge (a
+//! device behind one answers wherever its own registers say), and what writes to
+//! registers of a single chipset do.
 //!
-//! Reference: PCI Local Bus Specification, revision 2.1, chapter 6 and
-//! section 3.7.4.1 (mechanism 1).
+//! References:
+//! - PCI Local Bus Specification, revision 2.1, chapter 6 and section 3.7.4.1
+//!   (mechanism 1)
+//! - PCI-to-PCI Bridge Architecture Specification, revision 1.0, chapter 3
 
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +31,10 @@ pub const COMMAND_IO: u8 = 1;
 pub const COMMAND_MEMORY: u8 = 2;
 
 const COMMAND: usize = 0x04;
+const HEADER_TYPE: usize = 0x0E;
 const BARS: usize = 0x10;
+/// Number of the bus behind a bridge
+const SECONDARY_BUS: usize = 0x19;
 /// Expansion ROM base address
 const ROM: usize = 0x30;
 
@@ -78,6 +84,29 @@ impl Function {
     pub fn multifunction(mut self) -> Self {
         self.registers[0x0E] |= 0x80;
         self
+    }
+
+    /// A bridge to another bus. The function begins with the registers for that
+    /// closed: no bus number, and windows that end before they begin.
+    pub fn bridge(mut self) -> Self {
+        self.registers[HEADER_TYPE] |= 0x01;
+        self.writable[COMMAND] |= COMMAND_IO | COMMAND_MEMORY | 0x04;
+        // Bus numbers: the primary one belongs to the device.
+        self.set_writable(SECONDARY_BUS, &[0xFF, 0xFF, 0xF8]);
+        // I/O ports, memory, and memory that can be read ahead: base and limit
+        self.set(0x1C, &[0xF0, 0x00]);
+        self.set_writable(0x1C, &[0xF0, 0xF0]);
+        for window in [0x20, 0x24] {
+            self.set(window, &[0xF0, 0xFF, 0x00, 0x00]);
+            self.set_writable(window, &[0xF0, 0xFF, 0xF0, 0xFF]);
+        }
+        // Parity, SERR#, ISA and VGA
+        self.set_writable(0x3E, &[0x0F]);
+        self
+    }
+
+    fn is_bridge(&self) -> bool {
+        self.registers[HEADER_TYPE] & 0x7F == 1
     }
 
     /// Add base address register `index`, which software finds the size of,
@@ -153,11 +182,14 @@ pub const fn function_number(device: u8, function: u8) -> u8 {
     device << 3 | function
 }
 
-/// Bus 0 and the ports for its configuration spaces
+/// Bus 0, what is behind its bridges, and the ports for the configuration spaces
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PciBus {
     address: u32,
     functions: Vec<(u8, Function)>,
+    /// Functions behind a bridge: the number of the bridge, and theirs
+    #[serde(default)]
+    behind: Vec<(u8, u8, Function)>,
 }
 
 impl PciBus {
@@ -166,7 +198,45 @@ impl PciBus {
         Self {
             address: 0,
             functions,
+            behind: Vec::new(),
         }
+    }
+
+    /// Put a function on the bus behind the bridge that is function `bridge` of
+    /// bus 0.
+    pub fn add_behind(&mut self, bridge: u8, number: u8, function: Function) {
+        self.behind.push((bridge, number, function));
+    }
+
+    /// The number that software gave the bus behind a bridge, if it did
+    fn bus_behind(&self, bridge: u8) -> Option<u8> {
+        let bridge = self.function(bridge).filter(|f| f.is_bridge())?;
+        Some(bridge.read(SECONDARY_BUS as u8)).filter(|bus| *bus != 0)
+    }
+
+    /// The number of the last bus
+    pub fn last_bus(&self) -> u8 {
+        let bridges = self.functions.iter();
+        let buses = bridges.filter_map(|(number, _)| self.bus_behind(*number));
+        buses.max().unwrap_or(0)
+    }
+
+    /// The functions of all buses that have a number, with the bus
+    pub fn all_functions(&self) -> impl Iterator<Item = (u8, u8, &Function)> {
+        let behind = self.behind.iter().filter_map(|(bridge, number, f)| {
+            let bus = self.bus_behind(*bridge)?;
+            Some((bus, *number, f))
+        });
+        self.functions()
+            .map(|(number, f)| (0, number, f))
+            .chain(behind)
+    }
+
+    /// Where a function behind a bridge is in the list
+    fn behind_at(&self, bus: u8, function: u8) -> Option<usize> {
+        self.behind.iter().position(|(bridge, number, _)| {
+            *number == function && self.bus_behind(*bridge) == Some(bus)
+        })
     }
 
     pub fn functions(&self) -> impl Iterator<Item = (u8, &Function)> {
@@ -187,13 +257,21 @@ impl PciBus {
 
     /// Read a register; all ones if there is nothing
     pub fn read_config(&self, bus: u8, function: u8, register: u8) -> u8 {
-        self.function(function)
-            .filter(|_| bus == 0)
-            .map_or(0xFF, |f| f.read(register))
+        let function = match bus {
+            0 => self.function(function),
+            _ => self.behind_at(bus, function).map(|at| &self.behind[at].2),
+        };
+        function.map_or(0xFF, |f| f.read(register))
     }
 
     pub fn write_config(&mut self, bus: u8, function: u8, register: u8, v: u8) {
-        if let Some(function) = self.function_mut(function).filter(|_| bus == 0) {
+        let function = match bus {
+            0 => self.function_mut(function),
+            _ => self
+                .behind_at(bus, function)
+                .map(|at| &mut self.behind[at].2),
+        };
+        if let Some(function) = function {
             function.write(register, v);
         }
     }
@@ -269,6 +347,47 @@ mod tests {
         for address in [0x8000_0000, 0x8000_1100, 0x8001_1000, 0x1000] {
             assert_eq!(read(&mut bus, address), !0, "{address:X}");
         }
+    }
+
+    #[test]
+    fn a_bridge_leads_to_another_bus() {
+        let mut bus = bus();
+        let intel = |device, class| Identity {
+            vendor: 0x8086,
+            device,
+            class,
+            revision: 2,
+        };
+        let number = function_number(1, 0);
+        let bridge = Function::new(intel(0x7191, 0x06_0400)).bridge();
+        bus.functions.push((number, bridge));
+        let card = Function::new(intel(0x1234, 0x03_0000)).with_bar(
+            0,
+            Region::Memory {
+                size: 1 << 20,
+                prefetchable: false,
+            },
+        );
+        bus.add_behind(number, function_number(0, 0), card);
+        // Nothing gets there before the bridge has a number for it.
+        assert_eq!((bus.last_bus(), bus.all_functions().count()), (0, 2));
+        assert_eq!(read(&mut bus, 0x8001_0000), !0);
+        assert_eq!(read(&mut bus, 0x8000_0818), 0);
+        write(&mut bus, 0x8000_0818, 0x0002_0205);
+        assert_eq!(read(&mut bus, 0x8000_0818), 0x0002_0200);
+        assert_eq!(bus.last_bus(), 2);
+        assert_eq!(read(&mut bus, 0x8002_0000), 0x1234_8086);
+        write(&mut bus, 0x8002_0010, !0);
+        assert_eq!(read(&mut bus, 0x8002_0010), 0xFFF0_0000);
+        // Not on the bus in between, not another device, and bus 0 stays.
+        assert_eq!(read(&mut bus, 0x8001_0000), !0);
+        assert_eq!(read(&mut bus, 0x8002_0800), !0);
+        assert_eq!(read(&mut bus, 0x8000_1000), 0x00B8_1013);
+        let found: Vec<_> = bus.all_functions().map(|(b, n, _)| (b, n)).collect();
+        assert_eq!(found, [(0, 0x10), (0, 0x08), (2, 0)]);
+        // Closed windows
+        assert_eq!(read(&mut bus, 0x8000_081C) as u16, 0x00F0);
+        assert_eq!(read(&mut bus, 0x8000_0820), 0x0000_FFF0);
     }
 
     #[test]
