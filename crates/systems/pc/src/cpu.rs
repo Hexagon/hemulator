@@ -2656,8 +2656,8 @@ impl PcCpu {
         for (register, before) in results.into_iter().zip(before) {
             *register = before & 0xFFFF_0000 | *register & 0xFFFF;
         }
-        // AH=15h returns a kind of drive in AH
-        if !matches!(ah, 0x01 | 0x15) {
+        // AH=15h returns a kind of drive in AH, and AH=41h a version
+        if !matches!(ah, 0x01 | 0x15 | 0x41) {
             self.note_disk_status(drive);
         }
 
@@ -6092,6 +6092,13 @@ mod tests {
             cpu.int13h_check_extensions();
             assert_eq!(cpu.cpu.flags & 1 == 0, is_there, "{drive:X}");
         }
+        // AH=41h returns a version in AH, which is no status
+        assert_eq!(call(&mut cpu, 0x0D00, 1, 0x80), 0);
+        (cpu.cpu.cs, cpu.cpu.ip) = (0, 0x1000);
+        (cpu.cpu.ax, cpu.cpu.bx, cpu.cpu.dx) = (0x4100, 0x55AA, 0x80);
+        cpu.step();
+        assert_ne!(cpu.cpu.ax >> 8 & 0xFF, 0);
+        assert_eq!(call(&mut cpu, 0x0100, 0, 0x80), 0, "the last status");
         // 80h sectors fill a segment
         assert_eq!(call(&mut cpu, 0x0280, 1, 0x80), 0);
         assert_eq!([0x2_0000, 0x2_FFFF].map(|at| cpu.mem_read(at)), [0x5A; 2]);
