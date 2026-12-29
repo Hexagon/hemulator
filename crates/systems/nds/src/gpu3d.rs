@@ -304,7 +304,8 @@ impl Gpu3d {
                 u32::from(self.box_test) << 1
                     | u32::from(self.position_sp & 0x1F) << 8
                     | u32::from(self.projection_sp & 1) << 13
-                    | u32::from(self.stack_error) << 14
+                    // Bit 14 is on during a push or pop, which takes no time here
+                    | u32::from(self.stack_error) << 15
                     | 3 << 25 // FIFO empty, less than half full
                     | u32::from(self.swapped.is_some()) << 27
             }
@@ -1068,5 +1069,10 @@ mod tests {
         gpu.write(0x448, 1); // pop 1
         assert_eq!(gpu.read(0x670), Some(0));
         assert_eq!(gpu.read(0x600).unwrap() >> 8 & 0x1F, 0);
+        // One pop too many: the error bit, until it is written, and never busy
+        gpu.write(0x448, 1);
+        assert_eq!(gpu.read(0x600).unwrap() >> 14 & 3, 2);
+        gpu.write(0x600, 0x8000);
+        assert_eq!(gpu.read(0x600).unwrap() >> 14 & 3, 0);
     }
 }
