@@ -849,3 +849,39 @@ fn a_disk_goes_back_to_each_state() {
         assert_eq!(result, Ok(()));
     }
 }
+
+/// States from before PCI devices could share an interrupt: they have the one line that
+/// the network card held, and its ports.
+#[test]
+fn states_with_one_pci_interrupt_go_on() {
+    let new = || {
+        let mut pc = full_pc(MachineType::PciPentium, CpuModel::IntelPentium);
+        pc.set_machine_option("network_card", "Rtl8029").unwrap();
+        pc.set_machine_option("network_address", "02:48:4D:00:00:07")
+            .unwrap();
+        pc
+    };
+    let mut pc = new();
+    run(&mut pc, 30);
+    let mut state = pc.save_state();
+    let bus = state["machine"]["bus"].as_object_mut().unwrap();
+    assert!(bus.remove("pci_irqs_raised").is_some());
+    bus.insert("pci_irq_raised".into(), 11.into());
+    bus.insert("network_port".into(), 0xC000.into());
+    bus.insert("level_triggered".into(), serde_json::json!([0, 8]));
+
+    let mut other = new();
+    other.load_state(&state).unwrap();
+    let bus = other.cpu.bus_mut();
+    // The card holds nothing now, so the line falls.
+    bus.pic.set_irq(11, true);
+    bus.update_irq_lines();
+    bus.io_write(0xA0, 0x0A);
+    assert_eq!(bus.io_read(0xA0) & 0x08, 0);
+    // It answers where its configuration space says, and moves with it.
+    assert_eq!(bus.io_read(0xC00A), 0x50);
+    let number = bus.places().network as u32;
+    bus.io_write_dword(0xCF8, 0x8000_0010 | number << 8);
+    bus.io_write_dword(0xCFC, 0xD001);
+    assert_eq!([bus.io_read(0xC00A), bus.io_read(0xD00A)], [0xFF, 0x50]);
+}

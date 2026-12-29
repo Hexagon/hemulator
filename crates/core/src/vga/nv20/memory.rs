@@ -1,7 +1,7 @@
 //! Memory as the FIFO and the drawing engine see it: through DMA objects, which are
 //! descriptions of a range in the instance memory
 
-use super::SystemMemory;
+use crate::pci_device::DeviceMemory;
 use serde::{Deserialize, Serialize};
 
 /// Where a byte of the instance memory is in the memory of the card: it counts
@@ -24,7 +24,7 @@ pub(super) fn instance_write(card: &mut [u8], offset: u32, v: u32) {
 
 pub(super) struct Memory<'a> {
     pub(super) card: &'a mut [u8],
-    pub(super) system: &'a mut dyn SystemMemory,
+    pub(super) system: &'a mut dyn DeviceMemory,
 }
 
 /// A range of memory
@@ -131,7 +131,7 @@ impl Memory<'_> {
         self.parts(object, offset, data.len(), |memory, address, part| {
             let data = &mut data[part];
             if is_system {
-                return memory.system.read(address, data);
+                return memory.system.read_memory(address.into(), data);
             }
             let start = address as usize & (memory.card.len() - 1);
             match memory.card.get(start..start + data.len()) {
@@ -147,7 +147,7 @@ impl Memory<'_> {
         self.parts(object, offset, data.len(), |memory, address, part| {
             let data = &data[part];
             if is_system {
-                return memory.system.write(address, data);
+                return memory.system.write_memory(address.into(), data);
             }
             let start = address as usize & (memory.card.len() - 1);
             if let Some(bytes) = memory.card.get_mut(start..start + data.len()) {

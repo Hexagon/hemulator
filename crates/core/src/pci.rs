@@ -1,12 +1,13 @@
 //! PCI bus: configuration space and the ports that reach it
 //!
 //! A [`PciBus`] has the functions of the devices on bus 0, and of those behind a
-//! bridge to another bus, each with 256 bytes of configuration space. Software reads and writes it with configuration
-//! mechanism 1: it writes an address to [`CONFIG_ADDRESS`] and transfers the
+//! bridge to another bus, each with 256 bytes of configuration space. Software
+//! reads and writes it with configuration mechanism 1: it writes an address to [`CONFIG_ADDRESS`] and transfers the
 //! data at [`CONFIG_DATA`].
 //!
 //! The bus only holds the registers. The system asks for them, for example
-//! [`Function::bar`] when it decodes an address.
+//! [`Function::bar`] when it decodes an address. What is behind them is a
+//! [`PciDevice`](crate::pci_device::PciDevice).
 //!
 //! Not implemented: bridges behind bridges, the address windows of a bridge (a
 //! device behind one answers wherever its own registers say), and what writes to
@@ -29,6 +30,8 @@ const ENABLE: u32 = 1 << 31;
 /// Command register: answers at I/O and at memory addresses
 pub const COMMAND_IO: u8 = 1;
 pub const COMMAND_MEMORY: u8 = 2;
+/// Command register: may use the memory of the machine
+pub const COMMAND_MASTER: u8 = 4;
 
 const COMMAND: usize = 0x04;
 const HEADER_TYPE: usize = 0x0E;
@@ -90,7 +93,7 @@ impl Function {
     /// closed: no bus number, and windows that end before they begin.
     pub fn bridge(mut self) -> Self {
         self.registers[HEADER_TYPE] |= 0x01;
-        self.writable[COMMAND] |= COMMAND_IO | COMMAND_MEMORY | 0x04;
+        self.writable[COMMAND] |= COMMAND_IO | COMMAND_MEMORY | COMMAND_MASTER;
         // Bus numbers: the primary one belongs to the device.
         self.set_writable(SECONDARY_BUS, &[0xFF, 0xFF, 0xF8]);
         // I/O ports, memory, and memory that can be read ahead: base and limit
@@ -136,6 +139,25 @@ impl Function {
         let v = self.read_dword(ROM as u8);
         let is_on = v & 1 != 0 && self.registers[COMMAND] & COMMAND_MEMORY != 0;
         is_on.then_some(v & !0x7FF)
+    }
+
+    /// Whether the device may use the memory of the machine by itself
+    pub fn is_bus_master(&self) -> bool {
+        self.registers[COMMAND] & COMMAND_MASTER != 0
+    }
+
+    /// The base address registers where the function answers now: number, whether
+    /// they are ports, first address and size. None is at address 0.
+    pub fn open_regions(&self) -> impl Iterator<Item = (usize, bool, u32, u32)> + '_ {
+        let count = if self.is_bridge() { 2 } else { 6 };
+        (0..count).filter_map(|index| {
+            let at = BARS + index * 4;
+            let bits: [u8; 4] = std::array::from_fn(|i| self.writable[at + i]);
+            let bits = u32::from_le_bytes(bits);
+            let first = self.bar(index).filter(|first| *first != 0 && bits != 0)?;
+            let is_ports = self.registers[at] & 1 != 0;
+            Some((index, is_ports, first, bits.wrapping_neg()))
+        })
     }
 
     /// Set registers from the side of the device
@@ -208,6 +230,11 @@ impl PciBus {
         self.behind.push((bridge, number, function));
     }
 
+    /// Put a function on bus 0.
+    pub fn add(&mut self, number: u8, function: Function) {
+        self.functions.push((number, function));
+    }
+
     /// The number that software gave the bus behind a bridge, if it did
     fn bus_behind(&self, bridge: u8) -> Option<u8> {
         let bridge = self.function(bridge).filter(|f| f.is_bridge())?;
@@ -255,23 +282,29 @@ impl PciBus {
             .find_map(|(n, f)| (*n == number).then_some(f))
     }
 
+    /// A function by the number of its bus
+    pub fn function_on(&self, bus: u8, number: u8) -> Option<&Function> {
+        match bus {
+            0 => self.function(number),
+            _ => self.behind_at(bus, number).map(|at| &self.behind[at].2),
+        }
+    }
+
+    pub fn function_on_mut(&mut self, bus: u8, number: u8) -> Option<&mut Function> {
+        match bus {
+            0 => self.function_mut(number),
+            _ => self.behind_at(bus, number).map(|at| &mut self.behind[at].2),
+        }
+    }
+
     /// Read a register; all ones if there is nothing
     pub fn read_config(&self, bus: u8, function: u8, register: u8) -> u8 {
-        let function = match bus {
-            0 => self.function(function),
-            _ => self.behind_at(bus, function).map(|at| &self.behind[at].2),
-        };
+        let function = self.function_on(bus, function);
         function.map_or(0xFF, |f| f.read(register))
     }
 
     pub fn write_config(&mut self, bus: u8, function: u8, register: u8, v: u8) {
-        let function = match bus {
-            0 => self.function_mut(function),
-            _ => self
-                .behind_at(bus, function)
-                .map(|at| &mut self.behind[at].2),
-        };
-        if let Some(function) = function {
+        if let Some(function) = self.function_on_mut(bus, function) {
             function.write(register, v);
         }
     }

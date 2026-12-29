@@ -366,6 +366,18 @@ A network chip never knows its bus, its system or what its cable leads to:
 
 A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. The card for PCI reuses the chip and the card for ISA, and adds its PCI function: the system maps its ports where the base address register says, and sends its interrupt where the chipset routes the line of its slot. A bridge to a network of the host is another `NetworkLink`.
 
+## PCI Devices (`crates/core/`)
+
+A device on a PCI bus never knows its system either:
+
+| Layer | Where | |
+| --- | --- | --- |
+| Bus | `emu_core::pci` | the configuration spaces, and the buses behind bridges |
+| Device | `emu_core::pci_device::PciDevice` | answers at the ports and the memory of its base address registers, tells which interrupt pins it holds up, and moves data to and from the memory of the machine |
+| System | the system crate | finds the device for an address (`Windows`), routes the pins to its interrupt controller, and implements `DeviceMemory` |
+
+A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`) and the RTL8029AS use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
+
 ## System Implementations (`crates/systems/`)
 
 Each system crate combines core components with system-specific logic.

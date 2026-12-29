@@ -257,7 +257,7 @@ impl Nv20 {
     }
 
     /// Carry out what is in the FIFO, until there is no more or it has to wait
-    pub(super) fn run(&mut self, memory: &mut [u8], system: &mut dyn SystemMemory) {
+    pub(super) fn run(&mut self, memory: &mut [u8], system: &mut dyn DeviceMemory) {
         let mut memory = memory::Memory {
             card: memory,
             system,

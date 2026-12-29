@@ -69,6 +69,14 @@ impl CodeWatch {
         true
     }
 
+    /// `len` bytes from `offset` were written.
+    pub fn block_written(&mut self, offset: usize, len: usize) {
+        const PIECE: usize = 1 << PIECE_SHIFT;
+        for piece in offset / PIECE..(offset + len).div_ceil(PIECE) {
+            self.written(piece * PIECE);
+        }
+    }
+
     /// Everything was written (memory cleared or exchanged)
     pub fn all_written(&mut self) {
         for (page, pieces) in self.pieces.iter_mut().enumerate() {
@@ -108,5 +116,15 @@ mod tests {
         assert_eq!(watch.take_changes(), [(1, 0b10)]);
         watch.all_written();
         assert_eq!(watch.take_changes(), [(1, 0b01)]);
+
+        // Blocks: the pieces that they touch, also in the next page
+        watch.mark(0, u64::MAX);
+        watch.mark(1, u64::MAX);
+        watch.block_written(PAGE_SIZE - 65, 130);
+        let changes = [(0, 1 << 62), (0, 1 << 63), (1, 0b01), (1, 0b10)];
+        assert_eq!(watch.take_changes(), changes);
+        watch.block_written(PAGE_SIZE + 128, 64);
+        watch.block_written(0, 0);
+        assert_eq!(watch.take_changes(), [(1, 0b100)]);
     }
 }
