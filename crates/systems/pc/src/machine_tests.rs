@@ -166,6 +166,7 @@ fn the_bios_has_the_functions_of_the_machine() {
     for config in MACHINES {
         let kind = config.0;
         let mut sys = machine(config);
+        sys.mount("HardDrive", &vec![0; 10 << 20]).unwrap();
         let mut call = |n, ax, bx| {
             let (ax, carry) = bios_call(&mut sys, n, ax, bx, false);
             ((ax >> 8) as u8, carry)
