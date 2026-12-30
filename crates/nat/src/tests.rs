@@ -357,14 +357,21 @@ fn the_local_network_opens_and_closes_while_the_machine_runs() {
 #[test]
 fn questions_about_names_reach_the_name_server_unchanged() {
     // A name server that answers with the question and something of its own,
-    // with the same port number for UDP and TCP. The system chooses one
-    // that is free for UDP, and now and then TCP may not have it.
-    let (over_udp, address, over_tcp) = (0..100)
-        .find_map(|_| {
-            let over_udp = UdpSocket::bind("127.0.0.1:0").ok()?;
-            let address = over_udp.local_addr().ok()?;
-            let over_tcp = TcpListener::bind(address).ok()?;
-            Some((over_udp, address, over_tcp))
+    // with the same port number for UDP and TCP. The system chooses one that
+    // is free for the first of them. Windows can keep a hundred ports in a
+    // row from the other one, so each of them is the first in turn.
+    let (over_udp, address, over_tcp) = (0..1000)
+        .find_map(|n| {
+            let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+            if n % 2 == 0 {
+                let over_tcp = TcpListener::bind(any).ok()?;
+                let address = over_tcp.local_addr().ok()?;
+                Some((UdpSocket::bind(address).ok()?, address, over_tcp))
+            } else {
+                let over_udp = UdpSocket::bind(any).ok()?;
+                let address = over_udp.local_addr().ok()?;
+                Some((over_udp, address, TcpListener::bind(address).ok()?))
+            }
         })
         .expect("a port that is free for UDP and TCP");
     // The local network is closed: the name server is reached all the same
