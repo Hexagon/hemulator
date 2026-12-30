@@ -91,6 +91,7 @@ fn prototype(builtin: &Builtin) -> String {
             Kind::Str => "const char *",
             Kind::Map => "const struct map *",
             Kind::Image => "const struct image *",
+            Kind::Layer => "const struct layer *",
             _ => "int ",
         };
         format!("{kind}{}", param.name)
@@ -149,6 +150,11 @@ pub fn art(text: &str) -> Result<String, CompileError> {
             let row: Vec<_> = row.iter().map(u8::to_string).collect();
             let _ = writeln!(out, "    .byte {}", row.join(", "));
         }
+    }
+    for layer in &cartridge.layers {
+        out += "    .align 2\n";
+        out += &label(&layer.name);
+        out += &words(cart::layer_words(layer));
     }
     for image in &cartridge.images {
         out += "    .align 2\n";

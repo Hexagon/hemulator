@@ -61,6 +61,8 @@ pub const NEXT_STRIP: u32 = 0xFF_A5A8;
 pub const CHOSEN: u32 = 0xFF_A5AC;
 /// Behind the last strip for the next picture
 pub const STRIPS_END: u32 = 0xFF_A5B0;
+/// The layers whose pictures are on the chip: eight times an address and the place there
+const LAYERS: u32 = 0xFF_A5C0;
 pub const LIBRARY_GLOBALS: u32 = 0xFF_A600;
 /// Four bytes for each cell of the drawing layer: the letter that was drawn there last, its
 /// color, and the color behind it with 256 added. 0 after any other drawing.
@@ -118,6 +120,7 @@ pub fn names() -> String {
         ("DRAW_CHIP", DRAW_CHIP),
         ("MAP_CHIP", MAP_CHIP),
         ("CHOSEN", CHOSEN),
+        ("LAYERS", LAYERS),
         ("STRIPS_1", STRIPS_1),
         ("STRIPS_2", STRIPS_2),
         ("STRIPS", STRIPS),

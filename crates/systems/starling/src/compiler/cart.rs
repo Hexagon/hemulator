@@ -31,6 +31,16 @@ pub struct Image {
 /// A cell of 8x8 dots
 pub type Cell = [[u8; 8]; 8];
 
+/// Hills, trees and the like between the drawings and the map: sprites side by side
+#[derive(Debug, Default)]
+pub struct Layer {
+    pub name: String,
+    /// Its height in pictures: 1, 2 or 4
+    pub high: usize,
+    /// Two pictures wide each, line after line
+    pub pieces: Vec<Vec<Picture>>,
+}
+
 #[derive(Debug, Default)]
 pub struct Cartridge {
     pub title: String,
@@ -43,6 +53,7 @@ pub struct Cartridge {
     pub picture_rows: Vec<u8>,
     pub maps: Vec<Map>,
     pub images: Vec<Image>,
+    pub layers: Vec<Layer>,
     /// Name and notes
     pub tunes: Vec<(String, String)>,
     pub waves: Vec<(String, [u8; 32])>,
@@ -143,6 +154,7 @@ impl<'a> Reader<'a> {
             "tile" => Ok(()),
             "map" => self.map(&words),
             "image" => self.image(&words),
+            "layer" => self.layer(&words),
             "tune" => {
                 let name = self.name(&words, "tune")?;
                 let notes = self.rows().join(" ");
@@ -151,7 +163,7 @@ impl<'a> Reader<'a> {
             }
             "wave" => self.wave(&words),
             _ => self.error(format!(
-                "there is no `@{kind}`: use @sprite, @palette, @map, @tile, @image, @tune or @wave"
+                "there is no `@{kind}`: use @sprite, @palette, @map, @tile, @image, @layer, @tune or @wave"
             )),
         }
     }
@@ -292,6 +304,44 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    fn layer(&mut self, words: &[&str]) -> Result<(), CompileError> {
+        let name = self.name(words, "layer")?;
+        let first = self.at;
+        let mut lines: Vec<Vec<u8>> = Vec::new();
+        for (y, line) in self.rows().into_iter().enumerate() {
+            let digit = |c: char| if c == '.' { Some(0) } else { c.to_digit(16) };
+            let dots: Option<Vec<u8>> = line.chars().map(|c| Some(digit(c)? as u8)).collect();
+            self.at = first + y + 1;
+            let wide = lines.first().map_or(line.len(), Vec::len);
+            let Some(dots) = dots.filter(|dots| dots.len() == wide) else {
+                return self
+                    .error("the lines of a layer have the same number of dots, 1 to f or `.`");
+            };
+            if !wide.is_multiple_of(32) || !(256..=512).contains(&wide) {
+                return self.error("a layer is 256 to 512 dots wide, in steps of 32");
+            }
+            if y == 64 {
+                return self.error("a layer can be up to 64 lines high");
+            }
+            lines.push(dots);
+        }
+        if lines.is_empty() {
+            return self.error("a layer needs lines of dots");
+        }
+        let high = lines.len().div_ceil(SIZE).next_power_of_two();
+        let wide = lines[0].len() / 32;
+        let dot = |x: usize, y: usize| lines.get(y).map_or(0, |line| line[x]);
+        let part = |piece: usize, n: usize| -> Picture {
+            let (left, top) = (piece * 32 + n % 2 * SIZE, n / 2 * SIZE);
+            std::array::from_fn(|y| std::array::from_fn(|x| dot(left + x, top + y)))
+        };
+        let pieces = (0..wide).map(|piece| (0..high * 2).map(|n| part(piece, n)).collect());
+        let pieces = pieces.collect();
+        let layer = Layer { name, high, pieces };
+        self.cartridge.layers.push(layer);
+        Ok(())
+    }
+
     /// Lines of dots. Behind the first one of every eight, there can be the rows of colors
     /// of its cells.
     fn image(&mut self, words: &[&str]) -> Result<(), CompileError> {
@@ -391,6 +441,17 @@ pub fn cell_words(cell: &Cell) -> [u16; 16] {
     })
 }
 
+/// A layer as the library wants it: how many pieces it has, the pictures in each, for each
+/// piece whether there is something in it, and the pictures as sprites
+pub fn layer_words(layer: &Layer) -> Vec<u16> {
+    let mut words = vec![layer.pieces.len() as u16, layer.high as u16 * 2];
+    let is_empty = |piece: &Vec<Picture>| piece.iter().flatten().flatten().all(|dot| *dot == 0);
+    words.extend(layer.pieces.iter().map(|piece| !is_empty(piece) as u16));
+    let pictures = layer.pieces.iter().flatten();
+    words.extend(pictures.flat_map(sprite_words));
+    words
+}
+
 /// An image as the library wants it: its size in cells, the row of colors of each cell, and
 /// the tiles
 pub fn image_words(image: &Image) -> Vec<u16> {
@@ -434,6 +495,8 @@ mod tests {
             ("@image i\n1234567\n", 2),
             ("@image i\n12345678\n1234567812345678\n", 3),
             ("@image i\n12345678 12\n", 2),
+            ("@layer l\n", 1),
+            ("@layer l\n1234\n", 2),
         ] {
             assert_eq!(parse(text).unwrap_err().line, line, "{text}");
         }
@@ -451,6 +514,24 @@ mod tests {
         assert_eq!(words[..5], [2, 1, 0x030F, 0x0080, 0]);
         assert_eq!(words[3 + 16..][..2], [0x8000, 0x8000]);
         assert_eq!(words.len(), 3 + 32);
+    }
+
+    #[test]
+    fn layers_have_pieces() {
+        let line = ".".repeat(48) + "1" + &".".repeat(207) + "\n";
+        let text = format!("@layer trees\n{}", line.repeat(17));
+        let cartridge = parse(&text).unwrap();
+        let words = layer_words(&cartridge.layers[0]);
+        // Eight pieces of 2x2 pictures, and only the second one has something
+        assert_eq!(words[..10], [8, 4, 0, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(words.len(), 10 + 8 * 4 * 64);
+        let pictures: Vec<_> = words[10..]
+            .chunks(64)
+            .map(|p| p.iter().any(|w| *w != 0))
+            .collect();
+        let used: Vec<usize> = (0..32).filter(|n| pictures[*n]).collect();
+        assert_eq!(used, [5, 7]);
+        assert!(parse(&format!("@layer t\n{}", line.repeat(65))).is_err());
     }
 
     #[test]

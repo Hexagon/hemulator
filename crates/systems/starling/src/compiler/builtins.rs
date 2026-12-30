@@ -13,6 +13,7 @@ pub enum Kind {
     Wave,
     Map,
     Image,
+    Layer,
     /// The name of a note, or a number of hertz
     Pitch,
 }
@@ -110,6 +111,7 @@ builtins! {
     print(need("text", Str), need("x", Int), need("y", Int), or("color", Int, 7),
         or("size", Int, 1), or("back", Int, NONE)) -> Nothing;
     image(need("image", Image), or("x", Int, 0), or("y", Int, 0)) -> Nothing;
+    layer(need("layer", Layer), need("x", Int), need("y", Int), or("row", Int, 0)) -> Nothing;
     textwidth(need("text", Str), or("size", Int, 1)) -> Int;
     spr(need("picture", Int), need("x", Int), need("y", Int), or("flipx", Bool, 0),
         or("flipy", Bool, 0), or("row", Int, 0), or("width", Int, 1),

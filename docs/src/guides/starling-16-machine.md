@@ -55,7 +55,7 @@ A game in Lua, and one in C that uses the library, has this in memory:
 | `$FEF400`-`$FFDFFF` | The library, and the variables of a game in Lua |
 | `$FFE000`-`$FFFFFF` | Stack |
 
-The first HuC6270 shows the drawings and the last 64 sprites. The second one shows the map and the other sprites. After `behind`, the map is on the first one and the drawings on the second one. The chip with the drawings interrupts where a strip begins.
+The first HuC6270 shows the drawings and the last 64 sprites. The second one shows the map and the other sprites. After `behind`, the map is on the first one and the drawings on the second one. The chip with the drawings interrupts where a strip begins. If there are layers, they are its sprites, and the first one shows the other sprites, up to 64.
 
 ## The Program `starling`
 
@@ -90,9 +90,10 @@ The functions are the same as in [Lua](starling-16-lua.md), with these differenc
 | `sfx("coin")` | `sfx(SOUND_COIN, 5);` |
 | `tone(0, "A4")` | `tone(0, 440, 10, SQUARE, FIXED(0.5));` |
 | `image("hills")` | `image(&hills, 0, 0);` |
+| `layer("trees", x, 80)` | `layer(&trees, x, 80, 0);` |
 | `x = 1.5` | `fixed x = FIXED(1.5);` |
 | `x * y` with fractions | `fixed_mul(x, y)` |
 | `x / y` with fractions | `fixed_div(x, y)` |
 | `flr(rnd(6))` | `rnd(FIXED(6)) >> 16` |
 
-`fixed` is a number with 16 bits behind the point. Pictures, images, maps and tunes are in `art.s16`, written as in Lua. A map, image or tune has its name in C as well: `extern const char tune[];` and `extern const struct image hills;`.
+`fixed` is a number with 16 bits behind the point. Pictures, images, layers, maps and tunes are in `art.s16`, written as in Lua. A map, image, layer or tune has its name in C as well: `extern const char tune[];`, `extern const struct image hills;` and `extern const struct layer trees;`.

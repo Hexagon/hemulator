@@ -803,6 +803,74 @@ function draw() for line = 60, 90 do strip(line, 0) end image(\"two\", 0, 160) e
     }
 }
 
+/// Layers are in front of the drawings and behind the map and the sprites, and the last one
+/// is in front. They go around the screen, each at its own speed.
+#[test]
+fn layers_go_past_each_other() {
+    let wide = |dots: &str| format!("{dots:.<256}\n").repeat(32);
+    let text = format!(
+        "at = 0
+function init() rectfill(0, 0, 256, 224, 2) behind() rectfill(0, 0, 256, 224, 2) end
+function update() at += 1 end
+function draw()
+  map() spr(1, 100, 100) spr(1, 0, 0)
+  layer(\"far\", at, 90, 1) layer(\"near\", at * 2, 100)
+  if at == 300 then behind(false) end
+end
+@tile # 2
+@map m
+{}................
+#...............
+@layer far
+{}@layer near
+{}@sprite 1
+{}@sprite 2
+{}@palette
+2 000000
+3 FF0000
+20 00FF00
+5 0000FF
+6 FFFFFF
+",
+        "................\n".repeat(6),
+        wide(&"4".repeat(64)),
+        wide(&"3".repeat(32)),
+        "5555555555555555\n".repeat(16),
+        "6666666666666666\n".repeat(16),
+    );
+    let mut sys = run(&text, 60);
+    let (mut seen, mut last) = ([false; 5], None);
+    for _ in 0..200 {
+        let frame = step(&mut sys, 1);
+        let color = |x: usize, y| dot(&frame, x % 256, y) & 0xFF_FFFF;
+        // The left edges of the two
+        let edge = |y, own| (0..256).find(|x| color(*x, y) == own && color(x + 255, y) != own);
+        let (far, near) = (edge(92, 0x00FF00).unwrap(), edge(130, 0xFF0000).unwrap());
+        if let Some((old_far, old_near)) = last {
+            let steps: usize = (old_far + 256 - far) % 256;
+            assert_eq!((old_near + 256 - near) % 256, 2 * steps);
+        }
+        last = Some((far, near));
+        for x in 0..256 {
+            let is_near = (x + 256 - near) % 256 < 32;
+            let is_far = (x + 256 - far) % 256 < 64;
+            let (want, kind) = match (x, is_near, is_far) {
+                (0..16, ..) => (0xFFFFFF, 0),
+                (100..116, ..) => (0x0000FF, 1),
+                (_, true, _) => (0xFF0000, 2),
+                (_, _, true) => (0x00FF00, 3),
+                _ => (0x000000, 4),
+            };
+            seen[kind] = true;
+            assert_eq!(color(x, 114), want, "{x} {far} {near}");
+        }
+    }
+    assert_eq!(seen, [true; 5]);
+    // Without `behind` there are none.
+    let frame = step(&mut sys, 200);
+    assert!((0..256).all(|x| dot(&frame, x, 92) & 0xFF_FFFF != 0x00FF00));
+}
+
 /// A picture has its row of colors in a map, also when the map scrolls.
 #[test]
 fn pictures_of_a_map_have_their_colors() {

@@ -15,6 +15,9 @@ struct map;
 /* An image of art.s16 */
 struct image;
 
+/* A layer of art.s16 */
+struct layer;
+
 /* x * y and x / y for numbers with a point */
 fixed fixed_mul(fixed x, fixed y);
 fixed fixed_div(fixed x, fixed y);
