@@ -208,6 +208,8 @@ pub fn pci_function() -> Function {
     let mut function = Function::new(identity)
         .with_bar(0, Region::Io { size: 256 })
         .with_bar(1, memory);
+    // Its regions and its access to the memory can be turned on.
+    function.set_writable(0x04, &[0x07]);
     // Medium speed of address decoding
     function.set(0x06, &[0x00, 0x02]);
     // The subsystem is the chip itself

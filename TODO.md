@@ -238,7 +238,7 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 - [ ] **Dial-up**: the provider has no SLIP, no header compression (Van Jacobson), no ping to other computers and no connections from outside (active FTP). — `crates/dialup/src/lib.rs`
 - [ ] **3dfx Voodoo: drawing time and video filter**: Triangles and blits take no time, so programs run as fast as the CPU lets them. The filter that smooths the dithering in the video output, border colors, interlaced output and SLI are missing. — `crates/core/src/voodoo/`
 - [ ] **3dfx Voodoo3 or Banshee**: Windows 2000 and XP have Direct3D drivers for these and not for the Voodoo Graphics and Voodoo2. The pixel pipeline in `emu_core::voodoo` is nearly the same; the 2D part, the PCI and AGP side and the video overlay are new. — `crates/core/src/voodoo/`
-- [ ] **Sound Blaster 16 recording**: Recording returns silence. — `crates/core/src/sound_blaster.rs`
+- [ ] **Recording with the sound cards of the PC**: Recording returns silence. — `crates/core/src/sound_blaster.rs`, `crates/core/src/es1371.rs`
 - [ ] **General MIDI synthesizer**: No portamento, mono mode, soft pedal or NRPNs (GS and XG sound parameters). — `crates/core/src/midi/synth.rs`
 - [ ] **Hercules and MDA**: no light pen (3B9h, 3BBh), no printer port on the card (3BCh-3BEh), no Hercules Plus or InColor, and no second adapter beside a CGA or VGA. — `crates/core/src/mda.rs`
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`

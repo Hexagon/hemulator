@@ -1238,3 +1238,67 @@ fn a_coprocessor_is_for_processors_without() {
     sys.set_machine_option("cpu_model", "Intel80386").unwrap();
     assert_eq!(value(&sys, "coprocessor").unwrap(), "off");
 }
+
+/// The sound card for PCI plays from the memory and shares its interrupt with the
+/// network card.
+#[test]
+fn the_audio_pci_plays_beside_a_network_card() {
+    let mut sys = PcSystem::new();
+    sys.set_machine_option("machine_type", "At").unwrap();
+    assert!(sys.set_machine_option("sound_card", "AudioPci").is_err());
+    for (id, value) in [
+        ("machine_type", "AcpiPentium"),
+        ("network_card", "Rtl8139"),
+        ("sound_card", "AudioPci"),
+    ] {
+        sys.set_machine_option(id, value).unwrap();
+    }
+    let bus = sys.cpu.bus_mut();
+    let config = |bus: &mut PcBus, register: u32, value: Option<u32>| {
+        let slot = crate::pci::COMMON_PLACES.sound as u32;
+        bus.io_write_dword(0xCF8, 0x8000_0000 | slot << 8 | register);
+        if let Some(value) = value {
+            bus.io_write_dword(0xCFC, value);
+        }
+        bus.io_read_dword(0xCFC)
+    };
+    assert_eq!(config(bus, 0x00, None), 0x1371_1274);
+    assert_eq!(config(bus, 0x3C, None) & 0xFFFF, 0x010B);
+    assert_eq!(config(bus, 0x10, None), 0xC401);
+    config(bus, 0x04, Some(0x05));
+    let ports = 0xC400;
+    for v in 0x9000..0xA000 {
+        bus.write_ram(v, &[0xC0]);
+    }
+    // The volumes, the rate of 24 kHz, and the place in the memory
+    for (register, value) in [
+        (0x14, 0x0002_0000),
+        (0x14, 0x0018_0808),
+        (0x10, 0x7E << 25 | 1 << 24 | 0x1000),
+        (0x10, 0x7F << 25 | 1 << 24 | 0x1000),
+        (0x10, 0x75 << 25 | 1 << 24 | 8 << 10),
+        (0x0C, 0x0C),
+        (0x38, 0x9000),
+        (0x3C, 0x3FF),
+        (0x28, 99),
+        (0x20, 1 << 9),
+        (0x00, 1 << 5),
+    ] {
+        bus.io_write_dword(ports + register, value);
+    }
+    bus.audio_samples(1000);
+    bus.tick(20_000, 1_000_000);
+    let samples = bus.audio_samples(800);
+    assert_eq!(samples[1598..], [0x4000; 2]);
+    // Its interrupt is there, until software has seen it.
+    let requests = |bus: &mut PcBus| {
+        bus.io_write(0xA0, 0x0A);
+        bus.io_read(0xA0)
+    };
+    assert_eq!(requests(bus), 1 << 3);
+    bus.io_write_dword(ports + 0x20, 0);
+    assert_eq!(requests(bus), 0);
+    sys.set_machine_option("machine_type", "At").unwrap();
+    // The nearest card that fits
+    assert_eq!(sys.sound_card(), SoundCardType::SoundBlaster16);
+}

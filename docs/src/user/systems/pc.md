@@ -104,18 +104,18 @@ Press **New...** next to a drive under **View → Mount Points**, pick a size an
 
 The motherboard decides which parts fit, which chips there are and what the built-in BIOS can do, so that old programs find an old PC, and new systems a new one.
 
-| Motherboard | Processor | Memory | Video | 3D card | Sound Blaster 16 | Network card | Mouse |
+| Motherboard | Processor | Memory | Video | 3D card | Sound card | Network card | Mouse |
 |---|---|---|---|---|---|---|---|
 | **IBM XT (8088)** | 8088 | 256 to 640 KB | MDA to VGA | – | – | – | Serial |
-| **IBM AT (80286)** | 80286 | 512 KB to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
-| **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | ✅ | NE2000 | Serial |
-| **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
-| **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | ✅ | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
-| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
-| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | ✅ | All | Serial, PS/2 |
-| **Generic (no limits)** | All | All | All | ✅ | ✅ | All | Serial |
+| **IBM AT (80286)** | 80286 | 512 KB to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
+| **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
+| **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
+| **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
+| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **Generic (no limits)** | All | All | All | ✅ | All | All | Serial |
 
 What the built-in BIOS and the chips offer:
 
@@ -229,6 +229,8 @@ SET BLASTER=A220 I5 D1 H5 P330 T6
 ```
 
 Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
+
+**Ensoniq AudioPCI (PCI)** is a card for the PCI bus, for the motherboards with PCI and in place of the Sound Blaster 16. Systems with Plug and Play find it by themselves and it moves the sound from the memory on its own. It is for Windows and Linux: DOS programs do not know it, so choose the Sound Blaster 16 for DOS. Windows XP calls it **Creative Sound Blaster PCI** and sets it up at the first start, at a low volume. The card has no synthesizer of its own; Windows XP plays MIDI music with one in software.
 
 **Gravis UltraSound** is a second sound card with 1 MB of memory for samples, which many demos and some games of the 1990s sound best with. Turn it on under **View → Machine**; it works beside the Sound Blaster and needs any motherboard but the XT. It is at port 240h with IRQ 11 and DMA channel 3. Programs find it with this line in `AUTOEXEC.BAT`:
 
@@ -397,7 +399,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
-| `sound_card` | `None` | `None`, `SoundBlaster16` |
+| `sound_card` | `None` | `None`, `SoundBlaster16`, `AudioPci` (motherboards with PCI) |
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
@@ -416,7 +418,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 ## Known Limitations
 
-- **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
+- **Sound**: recording is silent, on both sound cards. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB

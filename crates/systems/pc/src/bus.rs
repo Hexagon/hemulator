@@ -34,6 +34,7 @@ use emu_core::disk_storage::{
     content_hash, DiskFile, DiskImage, DiskPiece, DiskPrint, DiskStorage, PieceKeeper,
 };
 use emu_core::dma_8237::{Dma8237, DmaTransfer, SoftwareCycle};
+use emu_core::es1371::Es1371;
 use emu_core::fdc_82077::{Fdc82077, FdcHost};
 use emu_core::floppy::{floppy_geometry, FloppyGeometry};
 use emu_core::game_port::GamePort;
@@ -308,10 +309,12 @@ pub enum SoundCardType {
     /// Creative Sound Blaster 16 at port 220h, with IRQ 5 and DMA channels 1
     /// and 5
     SoundBlaster16,
+    /// Ensoniq AudioPCI with the ES1371, PCI
+    AudioPci,
 }
 
 impl SoundCardType {
-    pub const ALL: [Self; 2] = [Self::None, Self::SoundBlaster16];
+    pub const ALL: [Self; 3] = [Self::None, Self::SoundBlaster16, Self::AudioPci];
 }
 
 impl emu_core::options::OptionValue for SoundCardType {
@@ -323,6 +326,7 @@ impl emu_core::options::OptionValue for SoundCardType {
         match self {
             Self::None => "None",
             Self::SoundBlaster16 => "Sound Blaster 16",
+            Self::AudioPci => "Ensoniq AudioPCI (PCI)",
         }
         .into()
     }
@@ -607,6 +611,9 @@ pub struct PcBus {
     /// A second card, for programs that play samples from its memory
     #[serde(default)]
     ultrasound: Option<Box<Ultrasound>>,
+    /// The sound card, if it is one for PCI
+    #[serde(default)]
+    pub(crate) pci_sound: Option<Box<Es1371>>,
     /// Accesses to the ports of both that the processor has not waited for yet
     sound_accesses: u32,
     /// Game port (201h)
@@ -808,6 +815,7 @@ impl PcBus {
             ide: Default::default(),
             sound: None,
             ultrasound: None,
+            pci_sound: None,
             sound_accesses: 0,
             game_port: GamePort::default(),
             pci: None,
@@ -955,7 +963,16 @@ impl PcBus {
     pub fn set_pci(&mut self, present: bool) {
         let card = self.voodoo.as_ref().map(|card| card.pci_function());
         let network = self.network_function();
-        let has_irq = network.is_some() || self.has_geforce();
+        let sound = self
+            .pci_sound
+            .is_some()
+            .then(emu_core::es1371::pci_function);
+        let has_irq = network.is_some() || sound.is_some() || self.has_geforce();
+        let cards = crate::pci::Cards {
+            accelerator: card,
+            network,
+            sound,
+        };
         // With a GeForce, the BIOS takes the last interrupt that no other card has.
         let irq = if self.has_geforce() {
             15 - self.pci_irqs().leading_zeros() as u8
@@ -967,7 +984,7 @@ impl PcBus {
         let modules = modules(self.memory_kb());
         let video = self.video_adapter_type;
         let hardware = &self.hardware;
-        let devices = || crate::pci::devices(video, card, network, hardware, rom, irq, &modules);
+        let devices = || crate::pci::devices(video, cards, hardware, rom, irq, &modules);
         self.pci = present.then(devices);
         for (channel, dma) in self.ide.channels.iter_mut().zip(&mut self.ide.masters) {
             channel.set_dma(self.hardware.ide_dma);
@@ -1456,22 +1473,25 @@ impl PcBus {
     }
 
     pub fn sound_card(&self) -> SoundCardType {
-        match self.sound {
-            Some(_) => SoundCardType::SoundBlaster16,
-            None => SoundCardType::None,
+        if self.sound.is_some() {
+            SoundCardType::SoundBlaster16
+        } else if self.pci_sound.is_some() {
+            SoundCardType::AudioPci
+        } else {
+            SoundCardType::None
         }
     }
 
     /// Put in another sound card, or none
     pub fn set_sound_card(&mut self, card: SoundCardType) {
-        self.sound = match card {
-            SoundCardType::None => None,
-            SoundCardType::SoundBlaster16 => {
-                let mut card = Box::<SoundBlaster>::default();
-                card.connect_synth(sound_bank::synth());
-                Some(card)
-            }
-        };
+        self.sound = (card == SoundCardType::SoundBlaster16).then(|| {
+            let mut card = Box::<SoundBlaster>::default();
+            card.connect_synth(sound_bank::synth());
+            card
+        });
+        self.pci_sound = (card == SoundCardType::AudioPci).then(Box::default);
+        // It is one of the devices on the bus.
+        self.set_pci(self.pci.is_some());
     }
 
     pub fn has_ultrasound(&self) -> bool {
@@ -1993,6 +2013,8 @@ impl PcBus {
             && self.sound.is_some() == running.sound.is_some()
             && self.ultrasound.is_some() == running.ultrasound.is_some()
             && self.ultrasound.iter().all(|card| card.is_valid())
+            && self.pci_sound.is_some() == running.pci_sound.is_some()
+            && self.pci_sound.iter().all(|card| card.is_valid())
             && self.voodoo.as_ref().map(|card| card.model())
                 == running.voodoo.as_ref().map(|card| card.model())
             && self.vga.model() == running.vga.model()
@@ -2359,10 +2381,11 @@ impl PcBus {
         let mut samples = Vec::with_capacity(count * 2);
         for speaker in speaker {
             let cd = self.cd_drive_mut().audio_frame();
-            let frame = match &mut self.sound {
-                // The drive is connected to the card
-                Some(sound) => sound.output(cd),
-                None => cd,
+            // The drive is connected to the card.
+            let frame = match (&mut self.sound, &mut self.pci_sound) {
+                (Some(sound), _) => sound.output(cd),
+                (_, Some(sound)) => sound.output(cd),
+                _ => cd,
             };
             let ultrasound = self.ultrasound.as_mut();
             let ultrasound = ultrasound.map_or([0; 2], |card| card.output());
@@ -2376,6 +2399,9 @@ impl PcBus {
             card.limit_waiting(count * 2);
         }
         if let Some(sound) = &mut self.sound {
+            sound.limit_waiting(count * 2);
+        }
+        if let Some(sound) = &mut self.pci_sound {
             sound.limit_waiting(count * 2);
         }
         if let Some(modem) = self.serial[1].modem_mut() {

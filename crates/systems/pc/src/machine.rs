@@ -411,15 +411,21 @@ impl MachineType {
             // The card needs a slot with 16 bits and an interrupt of the
             // second controller.
             NetworkCardType::Ne2000 => self != Self::Xt,
-            NetworkCardType::Rtl8029 | NetworkCardType::Rtl8139 => {
-                !matches!(self, Self::Xt | Self::At | Self::Isa386)
-            }
+            NetworkCardType::Rtl8029 | NetworkCardType::Rtl8139 => self.has_pci_slots(),
         }
     }
 
+    fn has_pci_slots(self) -> bool {
+        !matches!(self, Self::Xt | Self::At | Self::Isa386)
+    }
+
     pub fn fits_sound_card(self, card: SoundCardType) -> bool {
-        // The Sound Blaster 16 needs a slot with 16 bits.
-        card == SoundCardType::None || self != Self::Xt
+        match card {
+            SoundCardType::None => true,
+            // It needs a slot with 16 bits.
+            SoundCardType::SoundBlaster16 => self != Self::Xt,
+            SoundCardType::AudioPci => self.has_pci_slots(),
+        }
     }
 
     pub fn fits_ultrasound(self, fitted: bool) -> bool {

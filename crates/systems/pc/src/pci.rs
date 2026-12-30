@@ -55,6 +55,7 @@ pub struct Places {
     pub display: u8,
     pub accelerator: u8,
     pub network: u8,
+    pub sound: u8,
     /// Devices that can have an interrupt: the display and three slots
     pub irq_slots: [u8; 4],
     /// The interrupt line that pin A of the first of them is connected to
@@ -72,6 +73,7 @@ impl Places {
             display: function_number(first_slot, 0),
             accelerator: function_number(first_slot + 1, 0),
             network: function_number(first_slot + 2, 0),
+            sound: function_number(first_slot + 3, 0),
             irq_slots: [first_slot, first_slot + 1, first_slot + 2, first_slot + 3],
             first_line,
             has_agp: false,
@@ -115,6 +117,7 @@ const PLACES_420ZX: Places = Places {
     display: function_number(6, 0),
     accelerator: function_number(5, 0),
     network: function_number(4, 0),
+    sound: function_number(3, 0),
     irq_slots: [6, 5, 4, 3],
     first_line: 0,
     has_agp: false,
@@ -169,7 +172,10 @@ const NETWORK_PORT: u16 = 0xC000;
 /// Where it puts the registers of one that has them in memory too
 const NETWORK_ADDRESS: u32 = 0xE300_0000;
 
-/// The interrupt that the BIOS gives it
+/// Where the BIOS puts the ports of a sound card
+const SOUND_PORT: u16 = 0xC400;
+
+/// The interrupt that the BIOS gives both
 pub const NETWORK_IRQ: u8 = 11;
 
 /// Where the BIOS puts the DMA registers of the IDE channels
@@ -181,13 +187,20 @@ pub const PCI_IRQS: u16 = 0x0E00;
 const INTEL: u16 = 0x8086;
 const CIRRUS: u16 = 0x1013;
 
+/// The cards in the slots, those that are there
+#[derive(Default)]
+pub struct Cards {
+    pub accelerator: Option<Function>,
+    pub network: Option<Function>,
+    pub sound: Option<Function>,
+}
+
 /// The devices as the BIOS leaves them. `display_rom` is the size of the ROM of
 /// the display adapter, if a BIOS is to find it on the bus, and `irq` the interrupt
 /// for the devices that raise one.
 pub fn devices(
     video: VideoAdapterType,
-    accelerator: Option<Function>,
-    network: Option<Function>,
+    cards: Cards,
     hardware: &Hardware,
     display_rom: Option<u32>,
     irq: u8,
@@ -343,13 +356,13 @@ pub fn devices(
         functions.push((places.display, display));
         irq_places.push(places.display);
     }
-    if let Some(mut card) = accelerator {
+    if let Some(mut card) = cards.accelerator {
         card.set_writable(0x04, &[0x02]);
         card.set(0x04, &[0x02]);
         card.set(0x10, &(ACCELERATOR_ADDRESS | 8).to_le_bytes());
         functions.push((places.accelerator, card));
     }
-    if let Some(mut card) = network {
+    if let Some(mut card) = cards.network {
         card.set(0x04, &[0x01]);
         card.set(0x10, &(NETWORK_PORT as u32 | 1).to_le_bytes());
         card.set(0x3C, &[irq]);
@@ -362,6 +375,13 @@ pub fn devices(
         }
         functions.push((places.network, card));
         irq_places.push(places.network);
+    }
+    if let Some(mut card) = cards.sound {
+        card.set(0x04, &[0x01]);
+        card.set(0x10, &(SOUND_PORT as u32 | 1).to_le_bytes());
+        card.set(0x3C, &[irq]);
+        functions.push((places.sound, card));
+        irq_places.push(places.sound);
     }
     // The BIOS connects the interrupt lines of these slots. Without a card that
     // uses one, the lines stay as they always were: unconnected.

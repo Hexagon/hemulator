@@ -1214,6 +1214,10 @@ impl System for PcSystem {
                 ),
             );
         }
+        if self.sound_card() == SoundCardType::AudioPci {
+            let name = "Ensoniq AudioPCI (ES1371), AC '97 codec";
+            components.insert(3, C::lle("Sound card", name));
+        }
         if self.has_ultrasound() {
             components.push(C::lle("Sound card", "Gravis UltraSound (GF1), 1 MB"));
         }
