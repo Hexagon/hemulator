@@ -345,7 +345,7 @@ function show_title()
   print("TORQUE", 32, 56, 67, 4, 70)
   show_choice()
   center("PRESS START", 176, 68)
-  center("A GAS  B BRAKE  X TURN", 200, 69)
+  center("A GAS  B BRAKE  X TURN", 192, 69)
   center("LEFT AND RIGHT: LEAN", 208, 69)
   play_song()
 end
@@ -353,7 +353,7 @@ end
 function show_choice()
   sky_colors()
   rectfill(0, 0, 256, 24, 70)
-  center("< " .. level .. " " .. names[level] .. " >", 0, 65)
+  center("< " .. level .. " " .. names[level] .. " >", 8, 65)
   local best = load(level)
   if best ~= nil then center("BEST " .. clock(best), 16, 68) end
 end
