@@ -246,8 +246,18 @@ mod tests {
                         sys = start();
                         set(&mut sys, &mut input, "machine_type", model).unwrap();
                     }
-                    set(&mut sys, &mut input, id, &choice.value).unwrap();
-                    assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
+                    let before = values(&sys, input);
+                    match set(&mut sys, &mut input, id, &choice.value) {
+                        // Not every computer has a virtual machine.
+                        Err(OptionError::NotHere(why)) => {
+                            assert!(!why.is_empty());
+                            assert_eq!(values(&sys, input), before);
+                        }
+                        result => {
+                            result.unwrap();
+                            assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
+                        }
+                    }
                 }
             }
             let input = &mut c64::InputConfig::default();

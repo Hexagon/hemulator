@@ -879,6 +879,13 @@ impl AtaChannel {
         v
     }
 
+    /// Whether the next word of [`Self::read_data`] or [`Self::write_data`] is neither the
+    /// first nor the last of its block: it changes nothing but the place in the block.
+    pub fn is_within_block(&self) -> bool {
+        let drive = &self.drives[self.selected];
+        drive.status & DRQ != 0 && drive.at > 0 && drive.at + 2 < drive.buffer.len()
+    }
+
     pub fn write_data(&mut self, v: u16) {
         let drive = &mut self.drives[self.selected];
         if drive.status & DRQ == 0 || !drive.writing {

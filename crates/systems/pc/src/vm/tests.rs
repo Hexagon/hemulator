@@ -1,0 +1,223 @@
+use crate::{BootPriority, CpuModel, MachineType, PcSystem, ProcessorMode};
+use emu_core::System;
+
+/// A PC that starts `program` from a floppy in protected mode, with flat segments. `None`
+/// where Windows has no virtual machines, as on most computers that run the tests.
+fn boot(program: &[u8], mode: ProcessorMode) -> Option<PcSystem> {
+    // cli; xor ax,ax; mov ds,ax; lgdt [7D80h]; mov eax,cr0; or al,1; mov cr0,eax;
+    // jmp 8:7C20h
+    let mut code = vec![
+        0xFA, 0x31, 0xC0, 0x8E, 0xD8, 0x0F, 0x01, 0x16, 0x80, 0x7D, 0x0F, 0x20, 0xC0, 0x0C, 0x01,
+        0x0F, 0x22, 0xC0, 0xEA, 0x20, 0x7C, 0x08, 0x00,
+    ];
+    code.resize(0x20, 0x90);
+    // mov ax,10h; mov ds,ax; mov es,ax; mov ss,ax; mov esp,7000h
+    code.extend([0x66, 0xB8, 0x10, 0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0]);
+    code.extend([0xBC, 0, 0x70, 0, 0]);
+    code.extend(program);
+    assert!(code.len() < 0x180);
+    code.resize(0x180, 0);
+    code.extend([0x17, 0, 0x88, 0x7D, 0, 0, 0, 0]);
+    code.extend([0; 8]);
+    code.extend([0xFF, 0xFF, 0, 0, 0, 0x9B, 0xCF, 0]);
+    code.extend([0xFF, 0xFF, 0, 0, 0, 0x93, 0xCF, 0]);
+    code.resize(1_474_560, 0);
+    code[510..512].copy_from_slice(&[0x55, 0xAA]);
+
+    let mut pc = PcSystem::new();
+    for (id, value) in [
+        ("machine_type", MachineType::Unrestricted.value()),
+        ("cpu_model", CpuModel::IntelPentiumIII.value()),
+        ("memory_kb", "16384".into()),
+    ] {
+        pc.set_machine_option(id, &value).unwrap();
+    }
+    pc.mount("FloppyA", &code).unwrap();
+    pc.set_boot_priority(BootPriority::FloppyFirst);
+    pc.boot_delay_frames = 0;
+    if let Err(why) = pc.set_processor_mode(mode) {
+        println!("not tested: {why}");
+        return None;
+    }
+    Some(pc)
+}
+
+fn word(pc: &PcSystem, address: u32) -> u32 {
+    (0..4)
+        .rev()
+        .fold(0, |v, i| v << 8 | pc.cpu.mem_read(address + i) as u32)
+}
+
+/// Run until the program writes 1 to 600h.
+fn run(pc: &mut PcSystem) {
+    for _ in 0..200 {
+        pc.step_frame().unwrap();
+        if word(pc, 0x600) == 1 {
+            return;
+        }
+    }
+    panic!("the program did not end: {:?}", pc.cpu.get_registers());
+}
+
+/// mov dword [600h],1; jmp $
+const END: [u8; 12] = [0xC7, 0x05, 0, 6, 0, 0, 1, 0, 0, 0, 0xEB, 0xFE];
+
+fn both(program: &[u8], results: &[u32]) -> Option<Vec<u32>> {
+    let program = [program, &END].concat();
+    let result = |mode| {
+        let mut pc = boot(&program, mode)?;
+        run(&mut pc);
+        assert_eq!(pc.processor_mode(), mode);
+        Some(results.iter().map(|at| word(&pc, *at)).collect::<Vec<_>>())
+    };
+    let virtual_result = result(ProcessorMode::Virtual)?;
+    assert_eq!(
+        Some(&virtual_result),
+        result(ProcessorMode::Emulated).as_ref()
+    );
+    Some(virtual_result)
+}
+
+use emu_core::options::OptionValue;
+
+#[test]
+fn calculates_the_same() {
+    // mov ecx,1000000; l: add eax,ecx; imul edx,eax,7; xor eax,edx; loop l;
+    // mov [604h],eax; pushfd; pop [608h]
+    let program = [
+        0xB9, 0x40, 0x42, 0x0F, 0, 0x01, 0xC8, 0x6B, 0xD0, 7, 0x31, 0xD0, 0xE2, 0xF7, 0xA3, 4, 6,
+        0, 0, 0x9C, 0x8F, 0x05, 8, 6, 0, 0,
+    ];
+    both(&program, &[0x604, 0x608]);
+}
+
+/// The registers of the FPU and SSE go back and forth between the two.
+#[test]
+fn keeps_the_floating_point_registers() {
+    // finit; fldpi; fld1; mov eax,3F800000h; movd mm.. is left out; push eax;
+    // movss xmm3,[esp]; then an access to display memory, so that the emulator goes on;
+    // fadd st0,st1; fstp dword [604h]; fstp dword [608h]; fnstsw ax; mov [60Ch],eax;
+    // addss xmm3,xmm3; movss [610h],xmm3
+    let program = [
+        0x0F, 0x20, 0xE0, 0x66, 0x0D, 0, 6, 0x0F, 0x22, 0xE0, // CR4: SSE
+        0xDB, 0xE3, 0xD9, 0xEB, 0xD9, 0xE8, 0xB8, 0, 0, 0x80, 0x3F, 0x50, //
+        0xF3, 0x0F, 0x10, 0x1C, 0x24, 0xA3, 0, 0, 0x0A, 0, //
+        0xD8, 0xC1, 0xD9, 0x1D, 4, 6, 0, 0, 0xD9, 0x1D, 8, 6, 0, 0, 0xDF, 0xE0, 0xA3, 0x0C, 6, 0,
+        0, 0xF3, 0x0F, 0x58, 0xDB, 0xF3, 0x0F, 0x11, 0x1D, 0x10, 6, 0, 0,
+    ];
+    let Some(results) = both(&program, &[0x604, 0x608, 0x60C, 0x610]) else {
+        return;
+    };
+    let floats = [results[0], results[1], results[3]].map(f32::from_bits);
+    let pi = std::f64::consts::PI;
+    assert_eq!(floats, [(pi + 1.0) as f32, pi as f32, 2.0]);
+}
+
+/// Ports, CPUID, a register of the processor, and memory above 1 MB
+#[test]
+fn asks_the_machine() {
+    // CMOS 15h; cpuid 1; rdmsr 1Bh is left out; write and read at 2 MB
+    let program = [
+        0xB0, 0x15, 0xE6, 0x70, 0x31, 0xC0, 0xE4, 0x71, 0xA3, 4, 6, 0, 0, // in al,71h
+        0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0xA3, 8, 6, 0, 0, 0x89, 0x15, 0x0C, 6, 0, 0, // cpuid
+        0xB8, 0x78, 0x56, 0x34, 0x12, 0xA3, 0, 0, 0x20, 0, 0xA1, 0, 0, 0x20, 0, 0xA3, 0x10, 6, 0,
+        0,
+    ];
+    if let Some(results) = both(&program, &[0x604, 0x608, 0x60C, 0x610]) {
+        assert_eq!((results[0], results[3]), (0x80, 0x1234_5678));
+    }
+}
+
+/// The user changes between the two while a program counts.
+#[test]
+fn changes_while_it_runs() {
+    // l: inc dword [604h]; mov eax,[604h]; mov [608h],eax; jmp l
+    let program = [
+        0xFF, 0x05, 4, 6, 0, 0, 0xA1, 4, 6, 0, 0, 0xA3, 8, 6, 0, 0, 0xEB, 0xEE,
+    ];
+    let Some(mut pc) = boot(&program, ProcessorMode::Virtual) else {
+        return;
+    };
+    // Other parts make it another PC, which keeps the choice.
+    pc.set_machine_option("sound_card", "SoundBlaster16")
+        .unwrap();
+    pc.boot_delay_frames = 0;
+    assert_eq!(pc.processor_mode(), ProcessorMode::Virtual);
+    let mut last = 0;
+    for mode in [
+        ProcessorMode::Virtual,
+        ProcessorMode::Emulated,
+        ProcessorMode::Virtual,
+        ProcessorMode::Emulated,
+    ] {
+        pc.set_machine_option("processor_mode", &mode.value())
+            .unwrap();
+        for _ in 0..3 {
+            pc.step_frame().unwrap();
+        }
+        let count = word(&pc, 0x604);
+        assert!(count > last + 1000, "{mode:?}: {last} to {count}");
+        assert!(count - word(&pc, 0x608) <= 1);
+        last = count;
+        // A save state from the one goes on in the other.
+        let state = pc.save_state();
+        pc.load_state(&state).unwrap();
+        assert_eq!(word(&pc, 0x604), count);
+    }
+}
+
+/// The timer interrupt wakes a program that waits with HLT.
+#[test]
+fn takes_interrupts() {
+    // A table at 1000h with an interrupt gate for vector 8 to the handler at 7CF0h:
+    // mov dword [1040h],00087CF0h; mov dword [1044h],00008E00h; lidt [7CE8h];
+    // sti; l: hlt; cmp dword [604h],10; jb l; cli
+    let mut program = vec![
+        0xC7, 0x05, 0x40, 0x10, 0, 0, 0xF0, 0x7C, 8, 0, 0xC7, 0x05, 0x44, 0x10, 0, 0, 0, 0x8E, 0,
+        0, 0x0F, 0x01, 0x1D, 0xE8, 0x7C, 0, 0, 0xFB, 0xF4, 0x83, 0x3D, 4, 6, 0, 0, 10, 0x72, 0xF6,
+        0xFA,
+    ];
+    program.extend(END);
+    program.resize(0xE8 - 0x2F, 0);
+    program.extend([0xFF, 7, 0, 0x10, 0, 0, 0, 0]);
+    // push eax; inc dword [604h]; mov al,20h; out 20h,al; pop eax; iretd
+    program.extend([
+        0x50, 0xFF, 0x05, 4, 6, 0, 0, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF,
+    ]);
+    for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        run(&mut pc);
+        assert_eq!(word(&pc, 0x604), 10, "{mode:?}");
+    }
+}
+
+/// The program changes where a page is, and the emulator executes the INVLPG for it. The
+/// processor of the host must not use the old place then.
+#[test]
+fn forgets_old_pages() {
+    let mut program = vec![
+        // The page table at 3000h: each address is itself
+        0xBF, 0, 0x30, 0, 0, 0xB8, 3, 0, 0, 0, 0xB9, 0, 4, 0, 0, 0xFC, //
+        0xAB, 0x05, 0, 0x10, 0, 0, 0xE2, 0xF8, // l: stosd; add eax,1000h; loop l
+        0xC7, 0x05, 0, 0x20, 0, 0, 3, 0x30, 0, 0, // the page directory at 2000h
+        0xC7, 0x05, 0, 0, 3, 0, 0x11, 0, 0, 0, // mov dword [30000h],11h
+        0xC7, 0x05, 0, 0x10, 3, 0, 0x22, 0, 0, 0, // mov dword [31000h],22h
+        0xC7, 0x05, 0x40, 0x31, 0, 0, 3, 1, 3, 0, // 50000h is 30000h, a global page
+        0xB8, 0, 0x20, 0, 0, 0x0F, 0x22, 0xD8, // CR3
+        0x0F, 0x20, 0xE0, 0x0C, 0x80, 0x0F, 0x22, 0xE0, // CR4: global pages
+        0x0F, 0x20, 0xC0, 0x0D, 0, 0, 0, 0x80, 0x0F, 0x22, 0xC0, // CR0: paging
+        0xB9, 20, 0, 0, 0, // mov ecx,20
+        0xA1, 0, 0, 5, 0, // m: mov eax,[50000h]
+        0x01, 0x05, 4, 6, 0, 0, // add [604h],eax
+        0x81, 0x35, 0x40, 0x31, 0, 0, 0, 0x10, 0, 0, // xor dword [3140h],1000h
+        0xA2, 0, 0, 0x0A, 0, // mov [A0000h],al: here the emulator takes over
+        0x0F, 0x01, 0x3D, 0, 0, 5, 0, // invlpg [50000h]
+    ];
+    program.extend([0x90; 40]);
+    program.extend([0xE2, 0xB5]); // loop m
+    if let Some(results) = both(&program, &[0x604]) {
+        assert_eq!(results, [10 * 0x33]);
+    }
+}

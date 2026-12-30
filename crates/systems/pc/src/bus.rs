@@ -20,6 +20,7 @@ use crate::mouse::Mouse;
 use crate::network::NetworkSettings;
 use crate::pci_cards::Card;
 use crate::pit::Pit;
+use crate::ram::Ram;
 use crate::serial::SerialPort;
 use crate::shared_folder::{SharedFolder, SyncReport};
 use crate::sound_bank;
@@ -442,8 +443,7 @@ pub(crate) const EXTENDED_RAM: usize = 0xA0000;
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PcBus {
     /// Conventional memory, and from [`EXTENDED_RAM`] the memory above 1 MB
-    #[serde(with = "emu_core::serde_state::blob")]
-    ram: Vec<u8>,
+    ram: Ram,
     /// Size of the conventional memory (640 KB at most)
     pub(crate) conventional_size: usize,
     /// Which RAM the CPU has decoded instructions from
@@ -740,7 +740,7 @@ impl PcBus {
         let mut dpmi = DpmiDriver::new();
         dpmi.install();
 
-        let ram = vec![0; EXTENDED_RAM + extended_ram_size];
+        let ram = Ram::new(EXTENDED_RAM + extended_ram_size);
         let vram = vec![0; 0x20000]; // 128KB
         let rom = vec![0; 0x40000]; // 256KB
 
@@ -2599,6 +2599,20 @@ impl PcBus {
         }
     }
 
+    /// The drives behind a data port in the middle of a block, when no time has passed since
+    /// the last access. The other devices have nothing to do then: a repeated instruction
+    /// reads thousands of words in one go.
+    fn ata_block_port(&mut self, port: u16) -> Option<&mut AtaChannel> {
+        if self.unsettled_cycles != 0 || self.waiting_ns != 0 {
+            return None;
+        }
+        let Some((channel, ata::REG_DATA)) = self.ata_port(port) else {
+            return None;
+        };
+        let channel = &mut self.ide.channels[channel];
+        channel.is_within_block().then_some(channel)
+    }
+
     /// Bits 6 and 7 of port 61h on the XT: the clock line of the keyboard, which
     /// resets it when it is held low, and the reset of the shift register
     fn xt_keyboard_lines(&mut self, value: u8) {
@@ -3020,6 +3034,9 @@ impl Memory8086 for PcBus {
     }
 
     fn io_read_word(&mut self, port: u16) -> u16 {
+        if let Some(channel) = self.ata_block_port(port) {
+            return channel.read_data();
+        }
         if let Some(channel) = self.ata_data_port(port) {
             let v = channel.read_data();
             self.update_irq_lines();
@@ -3038,6 +3055,9 @@ impl Memory8086 for PcBus {
     }
 
     fn io_write_word(&mut self, port: u16, val: u16) {
+        if let Some(channel) = self.ata_block_port(port) {
+            return channel.write_data(val);
+        }
         if let Some(channel) = self.ata_data_port(port) {
             channel.write_data(val);
             self.update_irq_lines();
@@ -3300,6 +3320,40 @@ impl PcBus {
     pub(crate) fn write_ram(&mut self, offset: usize, data: &[u8]) {
         self.ram[offset..offset + data.len()].copy_from_slice(data);
         self.code_watch.block_written(offset, data.len());
+    }
+
+    /// Which memory it is, see [`Ram::id`]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn ram_id(&self) -> u64 {
+        self.ram.id()
+    }
+
+    /// The whole pages of RAM: where they are, their address in the machine and their size
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn ram_for_vm(&mut self) -> [(*mut u8, u64, u64); 2] {
+        let pages = |bytes: usize| (bytes & !(PAGE_SIZE - 1)) as u64;
+        let (low, high) = (
+            pages(self.conventional_size.min(EXTENDED_RAM)),
+            pages(self.ram.len() - EXTENDED_RAM),
+        );
+        let (first, second) = self.ram.split_at_mut(EXTENDED_RAM);
+        [
+            (first.as_mut_ptr(), 0, low),
+            (second.as_mut_ptr(), 0x10_0000, high),
+        ]
+    }
+
+    /// Whether a virtual machine sees the memory where the program expects it. While the
+    /// gate of address line 20 is closed it does not.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn is_memory_plain(&self) -> bool {
+        self.xms.is_a20_enabled()
+    }
+
+    /// Whether an interrupt waits
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn wants_attention(&self) -> bool {
+        self.pic.interrupt_pending()
     }
 
     /// A program uses a port: bring the devices up to date.

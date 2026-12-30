@@ -20,6 +20,7 @@ option memory_kb 8192
 option modem None
 option network_card None
 option mouse Serial
+option processor_mode Emulated
 option sound_card None
 option ultrasound off
 option video_mode VGA
