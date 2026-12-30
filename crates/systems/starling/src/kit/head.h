@@ -12,6 +12,9 @@ typedef int fixed;
 /* A map of art.s16 */
 struct map;
 
+/* An image of art.s16 */
+struct image;
+
 /* x * y and x / y for numbers with a point */
 fixed fixed_mul(fixed x, fixed y);
 fixed fixed_div(fixed x, fixed y);

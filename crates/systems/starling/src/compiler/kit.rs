@@ -90,6 +90,7 @@ fn prototype(builtin: &Builtin) -> String {
             Kind::Fixed => "fixed ",
             Kind::Str => "const char *",
             Kind::Map => "const struct map *",
+            Kind::Image => "const struct image *",
             _ => "int ",
         };
         format!("{kind}{}", param.name)
@@ -130,6 +131,9 @@ pub fn art(text: &str) -> Result<String, CompileError> {
         out += &words(cart::sprite_words(picture).collect());
         out += &words(cart::tile_words(picture).collect());
     }
+    let rows: Vec<_> = cartridge.picture_rows.iter().map(u8::to_string).collect();
+    let _ = writeln!(out, "    .byte {}", rows.join(", "));
+    out += "    .align 2\n";
     out += &label("art_colors");
     for (number, rgb) in &cartridge.colors {
         out += &words(vec![*number as u16, layout::color(*rgb)]);
@@ -145,6 +149,11 @@ pub fn art(text: &str) -> Result<String, CompileError> {
             let row: Vec<_> = row.iter().map(u8::to_string).collect();
             let _ = writeln!(out, "    .byte {}", row.join(", "));
         }
+    }
+    for image in &cartridge.images {
+        out += "    .align 2\n";
+        out += &label(&image.name);
+        out += &words(cart::image_words(image));
     }
     for (name, notes) in &cartridge.tunes {
         out += &label(name);

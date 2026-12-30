@@ -117,6 +117,7 @@ pub fn names() -> String {
         ("NONE", NONE as u32),
         ("DRAW_CHIP", DRAW_CHIP),
         ("MAP_CHIP", MAP_CHIP),
+        ("CHOSEN", CHOSEN),
         ("STRIPS_1", STRIPS_1),
         ("STRIPS_2", STRIPS_2),
         ("STRIPS", STRIPS),
