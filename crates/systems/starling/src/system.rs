@@ -63,22 +63,27 @@ pub struct StarlingSystem {
 /// The ROM in the console: the menu, and a game on each page after it
 pub fn built_in_rom() -> Arc<[u8]> {
     static ROM: OnceLock<Arc<[u8]>> = OnceLock::new();
-    let build = || {
-        let mut rom = Vec::new();
-        let menu = ("the menu", MENU);
-        for (page, (title, text)) in [menu].into_iter().chain(GAMES).enumerate() {
-            rom.resize(page * PAGE_SIZE, 0xFF);
-            let game = compiler::compile(text);
-            rom.extend(game.unwrap_or_else(|error| {
-                log(LogCategory::Bus, LogLevel::Error, || {
-                    format!("Starling-16: {title}: {error}")
-                });
-                compiler::error_rom(&error)
-            }));
-        }
-        rom.into()
-    };
+    let build = || add_games(compile_built_in("the menu", MENU)).into();
     ROM.get_or_init(build).clone()
+}
+
+fn compile_built_in(title: &str, text: &str) -> Vec<u8> {
+    compiler::compile(text).unwrap_or_else(|error| {
+        log(LogCategory::Bus, LogLevel::Error, || {
+            format!("Starling-16: {title}: {error}")
+        });
+        compiler::error_rom(&error)
+    })
+}
+
+/// Put the built-in games on the pages after a menu.
+fn add_games(menu: Vec<u8>) -> Vec<u8> {
+    let mut rom = menu;
+    for (n, (title, text)) in GAMES.into_iter().enumerate() {
+        rom.resize((n + 1) * PAGE_SIZE, 0xFF);
+        rom.extend(compile_built_in(title, text));
+    }
+    rom
 }
 
 impl Default for StarlingSystem {
@@ -283,11 +288,19 @@ impl System for StarlingSystem {
                     data.to_vec()
                 } else {
                     let text = std::str::from_utf8(data).map_err(|_| StarlingError::NotAGame)?;
-                    compiler::compile(text).unwrap_or_else(|found| {
-                        let rom = compiler::error_rom(&found);
-                        error = Some(found);
-                        rom
-                    })
+                    match compiler::compile(text) {
+                        // The console's own menu, perhaps with changes, is nothing
+                        // without its games.
+                        Ok(rom) if compiler::title(&rom) == compiler::title(&built_in_rom()) => {
+                            add_games(rom)
+                        }
+                        Ok(rom) => rom,
+                        Err(found) => {
+                            let rom = compiler::error_rom(&found);
+                            error = Some(found);
+                            rom
+                        }
+                    }
                 };
                 self.has_cartridge = true;
                 self.error = error;

@@ -383,6 +383,27 @@ fn built_in_games_start_from_the_menu() {
     }
 }
 
+/// Somebody opens the file of the menu, as an example of a program.
+#[test]
+fn the_menu_as_a_cartridge_has_the_games() {
+    let mut sys = console(include_str!("games/menu.s16"));
+    wait_for(&mut sys, "Star Blaster");
+    sys.set_buttons(0, buttons::A);
+    step(&mut sys, 5);
+    sys.set_buttons(0, 0);
+    wait_for(&mut sys, "PRESS START");
+}
+
+#[test]
+fn a_game_that_is_not_there_is_a_mistake() {
+    for (page, part) in [(1, "not on this"), (15, "not on this"), (16, "0 to 15")] {
+        let mut sys = run(&format!("x = 1\nplay({page})"), 60);
+        let screen = letters(&step(&mut sys, 1)).replace('\n', " ");
+        assert!(screen.contains(part), "{page}\n{screen}");
+        assert!(screen.contains("Line     2"), "{page}\n{screen}");
+    }
+}
+
 /// Somebody presses all kinds of buttons for a while.
 #[test]
 fn built_in_games_do_not_stop() {
