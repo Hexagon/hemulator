@@ -55,7 +55,8 @@ function update()
     sfx("blip")
     show()
   end
-  if btnp("a") or btnp("start") then play(choice) end
+  -- Any button will do: which one is called A differs between controllers.
+  if btnp("a") or btnp("b") or btnp("x") or btnp("y") or btnp("start") then play(choice) end
 end
 
 function draw()
