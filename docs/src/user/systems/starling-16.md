@@ -1,7 +1,7 @@
 ---
 title: "Starling-16"
 seo_title: "Starling-16: a Made-Up 16-bit Console | Hemulator"
-description: "Starling-16 is a made-up 16-bit console in Hemulator, built from real chips, with three built-in games. Write your own games for it in Lua or C."
+description: "Starling-16 is a made-up 16-bit console in Hemulator, built from real chips, with four built-in games. Write your own games for it in Lua or C."
 parent: "Supported Systems"
 nav_order: 20
 ---
@@ -10,7 +10,7 @@ nav_order: 20
 
 **Status**: ✅ Functional
 
-A 16-bit console that never existed, made up for Hemulator from real chips of its time. It comes with three games, and you can make your own.
+A 16-bit console that never existed, made up for Hemulator from real chips of its time. It comes with four games, and you can make your own.
 
 ## Files
 
@@ -18,7 +18,7 @@ A 16-bit console that never existed, made up for Hemulator from real chips of it
 
 ## Built-in Games
 
-Choose **File** > **New Machine** > **Other** > **Starling-16** and start it without a cartridge. Its menu has *Star Blaster*, *Brick Bounce* and *Pip's Big Jump*. Start and Select together go back to the menu.
+Choose **File** > **New Machine** > **Other** > **Starling-16** and start it without a cartridge. Its menu has *Star Blaster*, *Brick Bounce*, *Pip's Big Jump* and *Night Torque*, a motorcycle game with three scrolling levels. Start and Select together go back to the menu.
 
 ## The Console
 
@@ -37,6 +37,7 @@ Choose **File** > **New Machine** > **Other** > **Starling-16** and start it wit
 
 ## Known Limitations
 
+- The built-in games forget their best results when the console is turned off. Only games on a cartridge have saves
 - Nobody has built the console yet, so games have only run in Hemulator
 - The project for games in C has not been tried with a compiler yet
 - Games for the Starling-16 of version 0.0.51 and earlier may need changes, since the language is stricter now

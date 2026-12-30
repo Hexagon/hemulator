@@ -43,8 +43,9 @@ pub const WIDTH: u32 = 256;
 pub const HEIGHT: u32 = 224;
 
 /// The games built into the console: title and program
-pub const GAMES: [(&str, &str); 3] = [
+pub const GAMES: [(&str, &str); 4] = [
     ("Star Blaster", include_str!("games/blaster.s16")),
     ("Brick Bounce", include_str!("games/bricks.s16")),
     ("Pip's Big Jump", include_str!("games/jump.s16")),
+    ("Night Torque", include_str!("games/torque.s16")),
 ];

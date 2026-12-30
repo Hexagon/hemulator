@@ -1,7 +1,7 @@
 -- title: Starling-16
 -- The menu of the games built into the console
 
-local list = {"Star Blaster", "Brick Bounce", "Pip's Big Jump"}
+local list = {"Star Blaster", "Brick Bounce", "Pip's Big Jump", "Night Torque"}
 local choice = 1
 local stars = {}
 
@@ -12,7 +12,7 @@ function init()
   cls(1)
   center("STARLING-16", 64, 10, 2)
   center("the console that never was", 88, 13)
-  rect(32, 112, 192, 64, 12)
+  rect(32, 112, 192, 72, 12)
   center("A or START: play", 192, 6)
   center("START + SELECT: back here", 208, 6)
   show()
