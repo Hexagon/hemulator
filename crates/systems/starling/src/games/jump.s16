@@ -6,8 +6,11 @@
 -- Pictures in the map
 local GRASS, DIRT, BRICK, COIN, FLAG, SPIKES, BLOB, PIP = 3, 4, 5, 6, 7, 8, 9, 1
 local STANDS, WALKS, JUMPS, FALLS, HURT = 16, 20, 24, 28, 32
+local SHOWN_BLOB, FLAT_BLOB, SHOWN_FLAG = 36, 38, 40
 local WIDE, HIGH = 100, 14
 local p, blobs
+local flat = {}
+local flag_x, flag_y = 0, 0
 local coins, lives, score, best = 0, 3, 0, 0
 local state = "title"
 local view, wait = 0, 0
@@ -27,7 +30,7 @@ end
 
 function respawn()
   loadmap("level")
-  blobs = {}
+  blobs, flat = {}, {}
   p = {x = 0, y = 0, vx = 0, vy = 0, ground = false, turned = false}
   -- Pip and the blobs are in the map, too.
   for y = 0, HIGH - 1 do
@@ -39,6 +42,8 @@ function respawn()
       elseif picture == PIP then
         p.x, p.y = x * 16 + 2, y * 16 + 2
         mset(x, y, 0)
+      elseif picture == FLAG then
+        flag_x, flag_y = x * 16, y * 16
       end
     end
   end
@@ -219,6 +224,7 @@ function update_pip()
     if hit(p.x, p.y, 12, 14, b.x + 2, b.y + 6, 12, 10) then
       if p.vy > 0 and p.y + 14 < b.y + 14 then
         remove(blobs, i)
+        add(flat, {x = b.x, y = b.y, left = 25})
         p.vy = -5
         score += 20
         show_score()
@@ -233,6 +239,10 @@ function update_pip()
 end
 
 function update_blobs()
+  for i = #flat, 1, -1 do
+    flat[i].left -= 1
+    if flat[i].left == 0 then remove(flat, i) end
+  end
   for _, b in ipairs(blobs) do
     -- Those that are far away wait.
     if abs(b.x - p.x) < 300 then
@@ -281,6 +291,7 @@ function draw()
   strip(8, view // 8 + frame() // 16)
   strip(80, view // 5)
   strip(150, view // 2)
+  spr(SHOWN_FLAG, flag_x - 8, flag_y - 16, false, false, 8, 2, 2)
   if state ~= "dead" or frame() % 8 < 4 then
     local picture = STANDS
     if state == "dead" then
@@ -294,7 +305,10 @@ function draw()
     spr(picture, p.x - 10, p.y - 18, p.turned, false, 6, 2, 2)
   end
   for _, b in ipairs(blobs) do
-    spr(BLOB, b.x, b.y, b.vx > 0)
+    spr(SHOWN_BLOB, b.x - 8, b.y, b.vx > 0, false, 7, 2, 1)
+  end
+  for _, b in ipairs(flat) do
+    spr(FLAT_BLOB, b.x - 8, b.y, false, false, 7, 2, 1)
   end
 end
 
@@ -383,42 +397,6 @@ ffffffffffffffff
 888f8888888f8888
 ffffffffffffffff
 
-@sprite 6
-................
-................
-.....999999.....
-....9aaaaaa9....
-...9aa7aaaaa9...
-...9a7aaaaaa9...
-...9a7aaa9aa9...
-...9aaaaa9aa9...
-...9aaaaa9aa9...
-...9aaaaaaaa9...
-...9aaaaaaaa9...
-....9aaaaaa9....
-.....999999.....
-................
-................
-................
-
-@sprite 7
-..6.............
-..6bbbbbbbb.....
-..6bbbbbbbbbb...
-..6bbbbbbbbbbbb.
-..6bbbbbbbbbb...
-..6bbbbbbbb.....
-..6.............
-..6.............
-..6.............
-..6.............
-..6.............
-..6.............
-..6.............
-..6.............
-.666............
-66666...........
-
 @sprite 8
 ................
 ................
@@ -437,59 +415,25 @@ ffffffffffffffff
 6666666.6666666.
 5555555555555555
 
-@sprite 9
-................
-................
-................
-................
-................
-......2222......
-....22222222....
-...2222222222...
-..222722227222..
-..222122221222..
-.22222222222222.
-.22222222222222.
-.2dd22222222dd2.
-2222222222222222
-.22.22.22.22.22.
-................
+@sprite 6
+.
+.....44444
+...47aaaaaa4
+..47a9aaa9a94
+..7aaaaaaa9a9
+.4a9aaaa7aaaa4
+.4aaaaaaaaa7a4
+.4aaaaaaaaa7a4
+.4aaaaaaaaa7a4
+.4a9aaaaaaaaa4
+..aaaaaaaaaa9
+..4aa9aaa7a94
+...4aaaaaa94
+.....44444
 
-@sprite 11
-................
-7...............
-7777............
-77777...........
-777777..........
-777777..........
-777777.7........
-7777777777......
-77777777777.....
-77777777777.....
-777777777777....
-77777777777.....
-77777777777.....
-7....77777......
-.......7........
-................
-
-@sprite 13
-................
-................
-................
-................
-333333..........
-33333333........
-3333333333......
-33333333333.....
-333333333333....
-3333333333333...
-33333333333333..
-33333333333333..
-333333333333333.
-333333333333333.
-333333333333333.
-333333333333333.
+-- The place of the flag: the flag itself is bigger.
+@sprite 7
+.
 
 -- Pip: stands, walks, jumps, falls, is hurt
 
@@ -663,6 +607,77 @@ ffffffffffffffff
 ............1112211...1
 ...............1
 
+-- A blob, a flat blob and the flag
+@sprite 36 32x16
+.
+.
+..............2222
+............54565556
+...........7775555552
+..........267565555662
+..........255255455535
+.........25227655555362
+.........26225555454332
+.........25536554444332
+.........26225555444332
+.........65556444443332
+........4565555445433335
+.......265565553333333332
+.......266566533333335662
+..........22222222222
+
+@sprite 38 32x16
+.
+.
+.
+.
+.
+.
+.
+............2222222
+..........22775555622
+.........277755555555
+.........7222562225536
+........252245552366332
+.......26552655655553332
+......2646255555455333332
+......2453555533333334442
+..........22222222222
+
+@sprite 40 32x32
+.
+.
+.
+.
+.
+.
+.
+.........22
+........2642
+........2452.2222
+.........2222554522....22
+.........2323444443222252
+.........2523444453334552
+.........2523444553335452
+.........252344444333552
+.........252344544335442
+.........252344445334442
+.........252355555334452
+.........2523222233335552
+.........2522....22335522
+.........252.......2222
+.........252
+.........252
+.........252
+.........252
+.........252
+.........252
+.........252
+.........242
+........22322
+.......2465332
+.......2222222
+
 @palette
 97 492424
 98 DB6D24
@@ -670,3 +685,16 @@ ffffffffffffffff
 100 FFDB49
 101 FFDB6D
 102 FFFFFF
+113 000000
+114 242449
+115 6D49B6
+116 9249B6
+117 B649B6
+118 B66DB6
+119 DB92DB
+129 000000
+130 492424
+131 B62424
+132 DB2424
+133 DB4924
+134 FF6D6D
