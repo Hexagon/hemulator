@@ -143,6 +143,28 @@ fn identify_tells_the_geometry() {
     assert_eq!(&data[54..58], b"EHUM", "text has swapped bytes");
 }
 
+/// Windows XP tells drives apart by it, and does not start the second of two that are the
+/// same.
+#[test]
+fn every_drive_has_a_serial_number_of_its_own() {
+    let (mut ata, mut host) = (with_disk(), disks());
+    ata.set_disk(1, Some(GEOMETRY));
+    let mut serial = |device| {
+        command(&mut ata, device, [0, 0, 0], 0, 0xEC);
+        wait(&mut ata, &mut host);
+        read_bytes(&mut ata, 512)[20..40].to_vec()
+    };
+    let (first, second) = (serial(0xA0), serial(0xB0));
+    assert_eq!(
+        &first[..8],
+        b"EHUM0010",
+        "Windows knows the first disk by it"
+    );
+    assert_ne!(first, second);
+    // The same after a look at the other one
+    assert_eq!((serial(0xE0), serial(0xF0)), (first, second));
+}
+
 #[test]
 fn control_register_stops_interrupts_and_resets() {
     let (mut ata, mut host) = (with_disk(), disks());

@@ -563,7 +563,11 @@ impl Drive {
         w[1] = g.cylinders;
         w[3] = g.heads as u16;
         w[6] = g.sectors as u16;
-        put_text(&mut w[10..20], "HEMU0001");
+        // Windows XP takes two disks with the same model and serial number for one, and
+        // does not start the second. The first keeps its number: Windows knows it by that.
+        let is_second = self.device & 0x10 != 0;
+        let serial = if is_second { "HEMU0003" } else { "HEMU0001" };
+        put_text(&mut w[10..20], serial);
         w[21] = 512; // buffer of 256 KB
         put_text(&mut w[23..27], "1.0");
         put_text(&mut w[27..47], "HEMULATOR HARD DISK");

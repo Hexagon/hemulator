@@ -12,6 +12,8 @@ nav_order: 7
 
 Hemulator includes powerful debugging and tracing features for developers and advanced users. These tools run in **headless mode** (no GUI) for faster execution and automated testing.
 
+On Windows, the text appears in the terminal that Hemulator was started from. The terminal does not wait for it, so the prompt can come back before the text. To wait, use `start /wait hemu ...` in the Command Prompt, or send the text to a file or another program: `hemu --help | more`.
+
 #### Debug Dumps
 
 Generate comprehensive snapshots of emulation state at specific execution points:
