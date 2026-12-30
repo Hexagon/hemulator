@@ -423,36 +423,21 @@ fn built_in_games_do_not_stop() {
     }
 }
 
-/// The programs in a page of the documentation
-fn programs_of(page: &str) -> Vec<&str> {
-    let blocks = page.split("```lua\n").skip(1);
-    blocks
-        .map(|block| block.split("```").next().unwrap())
-        .collect()
-}
-
-/// Everything that the guides and the examples show really works.
+/// The programs of the guides, which are at <https://starling.56k.guru>, really work.
 #[test]
 fn programs_of_the_guides_run() {
-    // Windows may have checked out the files with other line ends.
-    let read = |text: &str| text.replace("\r\n", "\n");
-    let first = read(include_str!(
-        "../../../../docs/src/guides/starling-16-first-game.md"
-    ));
-    let lua = read(include_str!(
-        "../../../../docs/src/guides/starling-16-lua.md"
-    ));
-    let mut programs = programs_of(&first);
-    let examples = [
-        read(include_str!("../examples/hello.s16")),
-        read(include_str!("../examples/stars.s16")),
+    let programs = [
+        include_str!("../examples/hello.s16"),
+        include_str!("../examples/stars.s16"),
+        include_str!("../examples/reference/image.s16"),
+        include_str!("../examples/reference/lists.s16"),
+        include_str!("../examples/reference/map.s16"),
+        include_str!("../examples/reference/saves.s16"),
+        include_str!("../examples/reference/sound.s16"),
+        include_str!("../examples/reference/sprites.s16"),
+        include_str!("../examples/reference/the-language.s16"),
+        include_str!("../examples/reference/the-sea.s16"),
     ];
-    assert!(
-        programs == examples,
-        "the examples are not those of the guide"
-    );
-    programs.extend(programs_of(&lua));
-    assert!(programs.len() > 6);
     for program in programs {
         let mut sys = console(program);
         for frame in 0..300 {
@@ -467,23 +452,6 @@ fn programs_of_the_guides_run() {
             sys.step_frame().unwrap();
             assert_eq!(sys.error(), None, "{program}");
         }
-    }
-}
-
-/// The reference has every function of the language.
-#[test]
-fn the_reference_is_complete() {
-    let lua = include_str!("../../../../docs/src/guides/starling-16-lua.md");
-    // `play` is only for the menu.
-    for builtin in compiler::builtins::BUILTINS
-        .iter()
-        .filter(|b| b.name != "play")
-    {
-        assert!(
-            lua.contains(&format!("{}(", builtin.name)),
-            "{} is missing",
-            builtin.name
-        );
     }
 }
 

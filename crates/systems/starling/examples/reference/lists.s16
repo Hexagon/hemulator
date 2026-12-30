@@ -1,0 +1,10 @@
+-- title: Lists
+shots = {}
+for i = 1, 5 do add(shots, {y = i * 40}) end
+
+function update()
+  for i = #shots, 1, -1 do
+    shots[i].y -= 2
+    if shots[i].y < 0 then remove(shots, i) end
+  end
+end

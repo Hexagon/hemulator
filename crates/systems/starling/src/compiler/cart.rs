@@ -1,5 +1,6 @@
 //! The text file of a game (`.s16`): the program, with pictures, maps, tunes and waves
-//! among it. See `docs/src/guides/starling-16-lua.md` for how they are written.
+//! among it. See <https://starling.56k.guru/guides/starling-16-lua/> for how they
+//! are written.
 
 use super::layout::MOST_PICTURES;
 use super::CompileError;

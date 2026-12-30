@@ -28,7 +28,7 @@ A cross-platform, multi-system console emulator written in Rust. **NES emulation
 | **GBA** | ✅ Functional | Most games working; ARM7TDMI CPU, PPU, Flash/EEPROM/SRAM saves, save states |
 | **Nintendo DS** | 🚧 In Development | Both CPUs, 2D graphics (backgrounds and sprites), sound, cartridge, saves, buttons and touch screen. New Super Mario Bros. reaches its title menu. No 3D yet |
 | **CHIP-8** | ✅ Fully Working | CHIP-8, CHIP-48, SUPER-CHIP and XO-CHIP, found out per program |
-| **Starling-16** | ✅ Functional | Made-up 16-bit console with a 68000 and real chips, and four built-in games; [write your own](https://hemulator.56k.guru/guides/starling-16-first-game/) in Lua |
+| **Starling-16** | ✅ Functional | Fictional 16-bit console with a 68000 and real chips, and four built-in games; [write your own](https://starling.56k.guru/guides/starling-16-first-game/) in Lua |
 | **SMS** | ✅ Fully Working | Z80 CPU, VDP, PSG, ROM banking; ~90% game compatibility |
 | **Game Gear** | ✅ Fully Working | SMS-compatible; 160×144 viewport, 12-bit CRAM, GG I/O ports |
 | **Game & Watch** | ✅ Functional | 159 handhelds by Nintendo, Tiger, Elektronika, Konami and Tronica from MAME ROM sets, and `.gw` files; picture, sound, melodies and save states. No case artwork |
