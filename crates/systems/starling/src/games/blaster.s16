@@ -1,14 +1,22 @@
 -- title: Star Blaster
 -- Arrows: move   A or B: shoot (hold A to keep shooting)
--- Shoot the saucers and the red divers. Every 200 points a new wave
--- comes, faster than the one before.
+-- Every 200 points a new wave comes, faster than the one before and with
+-- new enemies. Every third wave begins with a boss.
 
 local ship, shots, foes, bits, stars
 local score, lives, wave, timer, hurt = 0, 3, 1, 0, 0
 local best = 0
+-- The enemies: how high they are, how often they must be hit, and points
+local SAUCER, DIVER, BEETLE, MINE, DART, BOSS = 1, 2, 3, 4, 5, 6
+local HIGH = {16, 22, 24, 24, 24, 35}
+local HITS = {1, 2, 4, 3, 1, 30}
+local POINTS = {10, 25, 40, 20, 30, 200}
+local boss_there = false
 local state = "title"
 
 function init()
+  -- Space is behind all that flies.
+  behind()
   stars = {}
   for i = 1, 24 do
     add(stars, {x = rnd(256), y = rnd(224), v = rnd(2.5) + 0.4})
@@ -23,6 +31,7 @@ function new_game()
   ship = {x = 120, y = 190}
   shots, foes, bits = {}, {}, {}
   score, lives, wave, timer, hurt = 0, 3, 1, 0, 0
+  boss_there = false
 end
 
 function center(text, y, color, size)
@@ -43,11 +52,25 @@ function show(new_state)
     return
   end
   show_score()
+  if state == "play" then draw_space() end
   if state == "over" then
     center("GAME OVER", 80, 8, 3)
     center("SCORE " .. score, 120, 7)
     center("PRESS START", 152, 11)
   end
+end
+
+function draw_space()
+  pal(81, 0x502878) pal(82, 0x7840A8) pal(83, 0xA868D0) pal(84, 0xD8A0F0)
+  pal(85, 0x282848) pal(86, 0x8080A8) pal(87, 0xFFFFFF)
+  for n = 1, 120 do pset(flr(rnd(256)), 8 + flr(rnd(216)), 85 + n % 3) end
+  -- A planet and its moon
+  circfill(190, 90, 44, 81)
+  circfill(186, 86, 39, 82)
+  circfill(180, 80, 30, 83)
+  circfill(173, 73, 16, 84)
+  circfill(50, 190, 14, 85)
+  circfill(47, 187, 10, 86)
 end
 
 function show_score()
@@ -67,14 +90,47 @@ function boom(x, y)
   end
 end
 
+function add_foe(kind, x, y, vy)
+  local wide = 24
+  if kind == BOSS then wide = 40 end
+  add(foes, {kind = kind, x = x, y = y, vy = vy, t = rnd(6), wide = wide, high = HIGH[kind], hits = HITS[kind]})
+end
+
 function spawn()
-  local f = {x = rnd(224) + 8, y = -16, t = rnd(6)}
-  if rnd(1) < 0.6 then
-    f.kind, f.vy, f.hp, f.points = 2, 0.7 + wave * 0.15, 1, 10
+  local x, dice = rnd(216) + 8, rnd(1)
+  if wave >= 4 and dice < 0.15 then
+    add_foe(BEETLE, x, -24, 0.8 + wave * 0.1)
+  elseif wave >= 3 and dice < 0.3 then
+    add_foe(MINE, x, -24, 0.7)
+  elseif wave >= 2 and dice < 0.45 then
+    add_foe(DART, x, -24, 2.5 + wave * 0.2)
+  elseif dice < 0.75 then
+    add_foe(SAUCER, x, -24, 0.7 + wave * 0.15)
   else
-    f.kind, f.vy, f.hp, f.points = 3, 1.4 + wave * 0.2, 2, 25
+    add_foe(DIVER, x, -24, 1.4 + wave * 0.2)
   end
-  add(foes, f)
+end
+
+-- The boss stays at the top, goes from side to side and sends darts.
+function move_boss(f)
+  if f.y > 24 then f.vy = 0 end
+  f.x = 108 + sin(f.t) * 90
+  if f.vy == 0 and timer % 45 == 0 then
+    local side = 2
+    if timer % 90 == 0 then side = 14 end
+    add_foe(DART, f.x + side, f.y + 20, 2.5)
+    sfx("laser", 4)
+  end
+end
+
+function show_foe(f)
+  if f.kind == BOSS then
+    -- Both halves are the same picture.
+    spr(40, f.x - 12, f.y, false, false, 11, 2, 4)
+    spr(40, f.x + 20, f.y, true, false, 11, 2, 4)
+  else
+    spr(12 + f.kind * 4, f.x - 4, f.y - 16 + f.high // 2, false, false, 5 + f.kind, 2, 2)
+  end
 end
 
 function update_sky()
@@ -94,23 +150,32 @@ function update_sky()
   end
 end
 
--- A shot hits the saucer or diver f. Gives true if it is gone.
+-- A shot hits the enemy f. Gives true if it is gone.
 function is_shot(f)
   for i = #shots, 1, -1 do
     local s = shots[i]
-    if hit(s.x, s.y, 2, 6, f.x, f.y + 1, 16, 14) then
+    if hit(s.x, s.y, 2, 6, f.x + 2, f.y + 1, f.wide - 4, f.high - 2) then
       remove(shots, i)
-      f.hp -= 1
-      if f.hp > 0 then
+      f.hits -= 1
+      if f.hits > 0 then
         sfx("hit", 4)
         return false
       end
-      boom(f.x + 8, f.y + 8)
+      boom(f.x + f.wide / 2, f.y + f.high / 2)
+      if f.kind == BOSS then
+        boss_there = false
+        boom(f.x + 4, f.y + 10)
+        boom(f.x + 36, f.y + 10)
+      end
       sfx("boom", 5)
-      score += f.points
+      score += POINTS[f.kind]
       if score >= wave * 200 then
         wave += 1
         sfx("powerup", 2)
+        if wave % 3 == 0 and not boss_there then
+          boss_there = true
+          add_foe(BOSS, 108, -40, 0.7)
+        end
       end
       show_score()
       return true
@@ -135,11 +200,11 @@ function update()
   if btn("right") then ship.x += speed end
   if btn("up") then ship.y -= speed end
   if btn("down") then ship.y += speed end
-  ship.x = mid(0, ship.x, 240)
-  ship.y = mid(96, ship.y, 206)
+  ship.x = mid(4, ship.x, 236)
+  ship.y = mid(96, ship.y, 200)
 
   if btnp("a") or btnp("b") or (btn("a") and frame() % 8 == 0) then
-    add(shots, {x = ship.x + 7, y = ship.y})
+    add(shots, {x = ship.x + 7, y = ship.y - 8})
     sfx("shoot", 3)
   end
   for i = #shots, 1, -1 do
@@ -149,7 +214,7 @@ function update()
   end
 
   timer += 1
-  if timer > max(10, 48 - wave * 4) then
+  if not boss_there and timer > max(10, 48 - wave * 4) then
     timer = 0
     spawn()
   end
@@ -158,17 +223,20 @@ function update()
     local f = foes[i]
     f.t += 0.05
     f.y += f.vy
-    if f.kind == 2 then
+    if f.kind == SAUCER or f.kind == BEETLE then
       f.x += sin(f.t * 2) * 1.5
-    else
-      f.x += (ship.x - f.x) / 80
+    elseif f.kind == DIVER then
+      f.x += (ship.x - 4 - f.x) * 0.0125
+    elseif f.kind == BOSS then
+      f.t -= 0.03
+      move_boss(f)
     end
     if is_shot(f) or f.y > 230 then
       remove(foes, i)
-    elseif hurt == 0 and hit(f.x, f.y, 12, 12, ship.x, ship.y, 12, 12) then
+    elseif hurt == 0 and hit(f.x + 5, f.y + 4, f.wide - 10, f.high - 8, ship.x + 2, ship.y + 2, 12, 12) then
       remove(foes, i)
       boom(ship.x + 8, ship.y + 8)
-      boom(f.x + 8, f.y + 8)
+      boom(f.x + 12, f.y + 12)
       sfx("die", 2)
       lives -= 1
       hurt = 90
@@ -184,14 +252,24 @@ function update()
 end
 
 function draw()
+  strip(0, 0)
+  if state == "play" then
+    -- Space is on the lines 8 to 223 of the drawing. The second strip begins it again.
+    local from = 8 + (-(frame() // 3)) % 216
+    strip(8, 0, from - 8)
+    if from > 8 then strip(232 - from, 0, from - 224) end
+  end
   if state == "title" then
-    spr(1, 120, 128)
+    spr(48, 112, 116, false, false, 12, 2, 2)
   else
     if state == "play" and (hurt == 0 or frame() % 6 < 3) then
-      spr(1, ship.x, ship.y)
+      -- The picture is bigger than what can be hit.
+      local picture = 48
+      if btn("left") ~= btn("right") then picture = 52 end
+      spr(picture, ship.x - 8, ship.y - 8, btn("right"), false, 12, 2, 2)
     end
     for _, s in ipairs(shots) do spr(4, s.x, s.y) end
-    for _, f in ipairs(foes) do spr(f.kind, f.x, f.y) end
+    for _, f in ipairs(foes) do show_foe(f) end
   end
   for _, b in ipairs(bits) do
     if b.life > 20 then
@@ -206,60 +284,6 @@ function draw()
     if s.v > 2 then spr(10, s.x, s.y) elseif s.v > 1.2 then spr(9, s.x, s.y) else spr(8, s.x, s.y) end
   end
 end
-
-@sprite 1
-.......77.......
-......7667......
-......7cc7......
-.....76cc67.....
-.....76cc67.....
-....776cc677....
-...7766cc6677...
-..876666666678..
-.88766666666788.
-8876666666666788
-88.7666666667.88
-8...76666667...8
-.....766667.....
-......9999......
-......9aa9......
-.......aa.......
-
-@sprite 2
-................
-................
-................
-.....bbbbbb.....
-....b77bb77b....
-....bbbbbbbb....
-..dddddddddddd..
-.d2d2d2dd2d2d2d.
-dddddddddddddddd
-.dddddddddddddd.
-..2.2.2..2.2.2..
-................
-................
-................
-................
-................
-
-@sprite 3
-................
-..8..........8..
-...8........8...
-....88888888....
-...8888888888...
-..889888888988..
-.88998888889988.
-.88888888888888.
-88.8888888888.88
-8..8888888888..8
-...8.888888.8...
-..8...8888...8..
-.8............8.
-................
-................
-................
 
 @sprite 4
 aa
@@ -292,3 +316,322 @@ aaa
 
 @sprite 10
 7
+
+-- The ship, straight on and in a turn to the left
+@sprite 48 32x32
+.
+...............11
+..............1441
+.............144421
+.............144421
+.............147721
+............17777751
+............17777751
+............17777751
+............17711751
+...........1771221551
+...........1771521551
+...........1712542151
+...........1715222151
+..........137152221531
+.........17371222215351
+........1473712222153521
+..1....144737712215535241....1
+.171.1144473771111553524411.171
+.171144444737777775535244441171
+.171444444731177771135244444171
+.172444447717177771715544444271
+.172444777174177771471577444271
+.172477771744157751447157774271
+.175777717444157751444715777571
+.171111117444157751444711111171
+.151....1741115555111471....151
+..1.....1111211551121111.....1
+..........123211112321
+..........13631..13631
+...........111....111
+
+@sprite 52 32x32
+.
+............11
+............441
+...........14421
+...........14421
+...........17721
+...........777751
+...........777751
+...........777751
+...........711751
+..........17221551
+..........17521551
+..........11542151
+..........11222151
+.........1312221531
+.........73122215351
+........173122215352
+........4737221553521....1
+....1111473711155352411.171
+....11444737777553524441171
+....11444731777113524444171
+....12444711777171554444271
+....12447171777147157444271
+....12777741775144717774271
+....15771441775144475777571
+....11111441775144471111171
+....11..141155511147....151
+........111155112111.....1
+.........1221112321
+.........133..13631
+..........11...111
+
+-- Saucer, diver, beetle, mine, dart, and the left half of the boss
+
+@sprite 16 32x32
+.
+.
+.
+.
+.
+.
+.
+.
+.............111111
+............1aaaa531
+.........111aabaaa55111
+.......11a35abaaaaa532611
+......177725aaaaaa55424441
+.....183aa24355555533266361
+....1a393a389333333963639361
+....1a838aa33799994336663661
+....1aaaa4a88333333666366661
+....1baa493a6888888463936681
+.....1baa4a6a88338884636681
+.....13bbaaa888898888668831
+......137bb888a778888aa431
+.......1134abbbbbbaa63311
+.........11133333333111
+............11111111
+
+@sprite 20 32x32
+.
+.
+.
+.
+.
+.........11.11....11.11
+.........1a1991..1991a1
+....11...1a6131111315a1...11
+....1a...1a5672552765a1...a1
+....1a11..156535535671..11a1
+....1a7611.1563aa3651.1167a1
+....1a565711525aa725117737a1
+....1a556751625aa726165677a1
+.....1a7765625a2276235657a1
+......1a55572a2882a26755a1
+.......1a555627bb423677a1
+........1a7532bbb82365a1
+.........1a562bbb8236a1
+..........1a62bbb823a1
+...........1652bb2531
+............15288251
+............16a22a61
+.............15a551
+.............13a731
+..............1571
+..............1661
+...............11
+
+@sprite 24 32x32
+.
+.
+.
+.
+..............1111
+.............141131
+........1...14611641...1
+.......13..1633333361..31
+......161.163663366461.161
+......161.136663366631.161
+......13615666333366651631
+.......141564383384464141
+........1153688338862411
+.......1.11566834866511.1
+......16115566111166451161
+.....1634155318884144514361
+....164111513588885414111561
+....141...146838858641...151
+....11...11115844861111...11
+.......114119158851911511
+.......151.1791661971.151
+......181...17144171...181
+......181..1511331151..181
+......181.155181181551.181
+......11..181.1..1.181..11
+.......1..181......181..1
+...........181....181
+............11....11
+
+@sprite 28 32x32
+.
+.
+.
+.
+...............11
+...............21
+...............21
+.......11.....1881.....11
+.......1811.11111111.1141
+........1a81884994841451
+........1818aa4334884141
+.........18a2a439482841
+........1882aa1111882841
+........188aa1a888188841
+.......114441a46648122211
+....111819491869765172714111
+....111813931867765127714111
+.......114441846648122211
+........1488818448155441
+........1582881111452541
+.........14828273252551
+........1414552232544141
+........1841552372551251
+.......181..11111111..141
+.......11.....1441.....11
+...............11
+...............11
+...............11
+
+@sprite 32 32x32
+.
+.
+.
+.
+...........111....111
+...........171....171
+....11.....111.11.111.....11
+....14....145411114541....41
+....1511..145414414541..1151
+....155511145415514541115551
+....195588149419514941885591
+.....1954838183953818384591
+......19554161595416145591
+.......195541452344145591
+........1955152552515591
+.........19535295253591
+..........183529525381
+...........1182552811
+............19243281
+............19433481
+.............193381
+.............194481
+.............195581
+..............1551
+..............1981
+..............1981
+...............11
+...............11
+
+@sprite 40 32x64
+..........................22
+.........................242
+..................22.....2732
+.................272....25882.22
+.................272....22223234
+................27322..223762347
+................2737722237962627
+................2637774232332627
+................2253774288832622
+..................25532388823269
+...................2223258532669
+...................2533279722672
+.............22..225732423232728
+.............2722557732237324725
+............27255777732377326928
+............27437774326377326672
+............27377435526379623679
+............27336552226383726269
+............27355523226338723624
+............29222237226373732272
+............262..277223677732526
+.............22...22.23255522582
+..................22..2558552288
+..................23..2522252228
+..................27..2247422262
+..................22..2249422423
+.......................224222722
+.......................24932.32
+.......................24942..2
+.......................24942
+.......................22422
+.......................26962
+.......................26762
+.......................23232
+........................222
+
+@palette
+97 242424
+98 494949
+99 496D92
+100 6D9292
+101 49B6DB
+102 9292B6
+103 92B6B6
+104 B6B6B6
+105 FFDB6D
+106 B6DBDB
+107 FFFFDB
+113 242424
+114 6D2449
+115 922449
+116 B64924
+117 DB2424
+118 B62449
+119 DB4924
+120 DB9224
+121 6D9292
+122 FF6D49
+123 FFDB49
+129 242424
+130 492424
+131 494924
+132 6D4924
+133 6D4949
+134 6D6D49
+135 FF4924
+136 929249
+137 FFB649
+145 242424
+146 494949
+147 6D4949
+148 49496D
+149 496D6D
+150 DB2449
+151 DB9224
+152 6D9292
+153 FFB624
+154 92B6B6
+161 242424
+162 244949
+163 24496D
+164 246D92
+165 24B6B6
+166 6D9292
+167 9292B6
+168 B6B6B6
+169 DBFFDB
+177 000000
+178 242424
+179 494949
+180 49496D
+181 922449
+182 496D6D
+183 6D6D92
+184 DB9249
+185 92B6B6
+193 242449
+194 244992
+195 6D9292
+196 2492DB
+197 B6B6DB
+198 DBDBFF
+199 FFFFFF
