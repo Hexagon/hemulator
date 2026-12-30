@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 mod audio_out;
 pub mod commands;
 mod crash;
@@ -8,6 +10,8 @@ pub mod screen;
 pub mod shortcuts;
 pub mod snapshot;
 mod system_adapter;
+#[cfg(windows)]
+mod terminal;
 pub mod window_backend;
 
 use egui_ui::input_panel::InputView;
@@ -1179,6 +1183,8 @@ fn set_fullscreen(
 }
 
 fn main() {
+    #[cfg(windows)]
+    terminal::attach();
     crash::install();
 
     // Parse command-line arguments
