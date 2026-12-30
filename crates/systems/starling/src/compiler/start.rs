@@ -250,6 +250,56 @@ impl Start<'_> {
         self.asm.mov(L, Off(8, SP), D(1));
         self.function("__mulf");
         let a = &mut *self.asm;
+        let (general, second, above, below) = (a.label(), a.label(), a.label(), a.label());
+        // Shorter if one of them is from -1 to 1, such as all of `sin`. Its upper word is
+        // 0 or -1 then.
+        a.swap(1);
+        a.tst(W, D(1));
+        a.branch(Cond::Eq, above);
+        a.op(Op::Cmp, W, Imm(-1), D(1));
+        a.branch(Cond::Eq, below);
+        a.swap(1);
+        a.swap(0);
+        a.tst(W, D(0));
+        a.branch(Cond::Eq, second);
+        a.op(Op::Cmp, W, Imm(-1), D(0));
+        a.branch(Cond::Ne, general);
+        a.exg(D(0), D(1));
+        a.bind(below);
+        // x * (y - 1) = x * y - x
+        a.clr(W, D(1));
+        a.swap(1);
+        a.mov(L, D(0), PUSH);
+        let part = a.label();
+        a.call(part);
+        a.op(Op::Sub, L, POP, D(0));
+        a.rts();
+        a.bind(second);
+        a.exg(D(0), D(1));
+        a.bind(above);
+        a.swap(1);
+        // D0 times the lower word of D1. The upper word is 0.
+        a.bind(part);
+        a.mov(L, D(2), PUSH);
+        a.mov(L, D(0), D(2));
+        a.swap(2);
+        a.mulu(D(1), 0);
+        a.clr(W, D(0));
+        a.swap(0);
+        let positive = a.label();
+        a.tst(W, D(2));
+        a.branch(Cond::Pl, positive);
+        a.swap(1);
+        a.op(Op::Sub, L, D(1), D(0));
+        a.swap(1);
+        a.bind(positive);
+        a.mulu(D(1), 2);
+        a.op(Op::Add, L, D(2), D(0));
+        a.mov(L, POP, D(2));
+        a.rts();
+
+        a.bind(general);
+        a.swap(0);
         a.push_all(0x003C);
         // As a*b without signs, corrected for each negative number
         a.mov(L, D(0), D(2));
@@ -350,7 +400,7 @@ impl Start<'_> {
         self.signed_division("__udivf");
         self.function("__udivf");
         let a = &mut *self.asm;
-        let (long, next, no, yes) = (a.label(), a.label(), a.label(), a.label());
+        let (long, big) = (a.label(), a.label());
         a.op(Op::Cmp, L, Imm(0x1_0000), D(0));
         a.branch(Cond::Cc, long);
         a.swap(0);
@@ -359,23 +409,95 @@ impl Start<'_> {
         let a = &mut *self.asm;
         a.jmp(At32(short, 0));
         a.bind(long);
-        // 48 steps: the first 32 bits come from D0 and the others are 0.
-        a.push_all(0x001C);
+        a.op(Op::Cmp, L, Imm(0x1_0000), D(1));
+        a.branch(Cond::Cc, big);
+        // The divisor has 16 bits: a step for each word
+        a.mov(L, D(2), PUSH);
+        a.mov(L, Imm(0), D(2));
+        a.swap(0);
+        a.mov(W, D(0), D(2));
+        a.divu(D(1), 2);
+        a.swap(0);
+        a.mov(W, D(0), D(2));
+        a.divu(D(1), 2);
+        a.mov(W, D(2), D(0));
+        a.swap(0);
+        a.clr(W, D(2));
+        a.divu(D(1), 2);
+        a.mov(W, D(2), D(0));
+        a.mov(L, POP, D(2));
+        a.rts();
+
+        // Long division with 16-bit digits. The divisor is moved up until its highest bit
+        // is set, by D6 bits. Then a digit guessed from its upper word is at most 2 too big.
+        a.bind(big);
+        a.push_all(0x007C);
+        let (near, more, ready, digit) = (a.label(), a.label(), a.label(), a.label());
+        a.mov(L, Imm(0), D(6));
+        a.op(Op::Cmp, L, Imm(0x100_0000), D(1));
+        a.branch(Cond::Cc, near);
+        a.shift(Shift::Lsl, L, Imm(8), 1);
+        a.mov(L, Imm(8), D(6));
+        a.bind(near);
+        a.tst(L, D(1));
+        a.branch(Cond::Mi, ready);
+        a.bind(more);
+        a.op(Op::Add, W, Imm(1), D(6));
+        a.op(Op::Add, L, D(1), D(1));
+        a.branch(Cond::Pl, more);
+        a.bind(ready);
         a.mov(L, D(1), D(3));
-        a.mov(L, Imm(0), D(1));
-        a.mov(L, Imm(47), D(4));
-        a.bind(next);
-        a.op(Op::Add, L, D(0), D(0));
-        a.addx(L, 1, 1);
-        a.branch(Cond::Cs, yes);
-        a.op(Op::Cmp, L, D(3), D(1));
-        a.branch(Cond::Cs, no);
-        a.bind(yes);
-        a.op(Op::Sub, L, D(3), D(1));
-        a.op(Op::Add, L, Imm(1), D(0));
-        a.bind(no);
-        a.dbra(4, next);
-        a.pop_all(0x001C);
+        a.swap(3);
+        // The first 32 bits in D2, and the next 16 in D0
+        a.mov(L, D(0), D(2));
+        a.shift(Shift::Lsl, L, D(6), 0);
+        a.neg(W, D(6));
+        a.op(Op::Add, W, Imm(16), D(6));
+        a.shift(Shift::Lsr, L, D(6), 2);
+        a.call(digit);
+        a.mov(W, D(4), D(6));
+        a.swap(6);
+        a.clr(W, D(0));
+        a.call(digit);
+        a.mov(W, D(4), D(6));
+        a.mov(L, D(6), D(0));
+        a.pop_all(0x007C);
+        a.rts();
+
+        // (D2, D0 as a word) / D1: the digit in D4, and what is left in D2
+        a.bind(digit);
+        let (most, fits, fix, right) = (a.label(), a.label(), a.label(), a.label());
+        a.mov(L, D(2), D(4));
+        a.divu(D(3), 4);
+        a.branch(Cond::Vs, most);
+        a.mov(L, D(4), D(2));
+        a.bind(fits);
+        a.mov(W, D(0), D(2));
+        a.mov(W, D(4), D(5));
+        a.mulu(D(1), 5);
+        a.op(Op::Sub, L, D(5), D(2));
+        a.branch(Cond::Cc, right);
+        a.bind(fix);
+        a.op(Op::Sub, W, Imm(1), D(4));
+        a.op(Op::Add, L, D(1), D(2));
+        a.branch(Cond::Cc, fix);
+        a.bind(right);
+        a.rts();
+        // The biggest digit. What is left after it can have 17 bits, and is right then.
+        a.bind(most);
+        a.mov(L, Imm(-1), D(4));
+        a.mov(L, Imm(0), D(5));
+        a.mov(W, D(3), D(5));
+        a.op(Op::And, L, Imm(0xFFFF), D(2));
+        a.op(Op::Add, L, D(5), D(2));
+        a.swap(2);
+        // The 17th bit is in the lower word now.
+        a.tst(W, D(2));
+        a.branch(Cond::Eq, fits);
+        a.mov(W, D(0), D(2));
+        a.mov(W, D(4), D(5));
+        a.mulu(D(1), 5);
+        a.op(Op::Sub, L, D(5), D(2));
         a.rts();
 
         // Rounds down
@@ -589,6 +711,12 @@ impl Start<'_> {
     fn cell_row(&mut self, skip: Label) {
         let a = &mut *self.asm;
         let (erase, same) = (a.label(), a.label());
+        // Another drawing than the letter that `print` remembers
+        a.mov(L, D(4), D(0));
+        a.op(Op::Add, L, D(0), D(0));
+        a.op(Op::Add, L, D(0), D(0));
+        a.lea(Abs(LETTERS), 3);
+        a.clr(L, Index(0, 3, 0));
         a.lea(Abs(CELLS), 3);
         a.op(Op::Add, L, D(4), A(3));
         a.mov(W, D(5), D(0));
@@ -783,6 +911,11 @@ impl Start<'_> {
         a.tst(B, Inc(1));
         a.branch(Cond::Eq, clean);
         a.clr(B, Off(-1, 1));
+        a.mov(L, D(4), D(0));
+        a.op(Op::Add, L, D(0), D(0));
+        a.op(Op::Add, L, D(0), D(0));
+        a.lea(Abs(LETTERS), 0);
+        a.mov(L, D(5), Index(0, 0, 0));
         for n in 0..8 {
             a.mov(L, D(5), Off(n * 4, 2));
         }

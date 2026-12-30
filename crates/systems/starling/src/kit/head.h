@@ -9,3 +9,10 @@ typedef int fixed;
 /* A value that is not given, such as the color behind a text */
 #define NONE ((int)0x80000000)
 
+/* A map of art.s16 */
+struct map;
+
+/* x * y and x / y for numbers with a point */
+fixed fixed_mul(fixed x, fixed y);
+fixed fixed_div(fixed x, fixed y);
+

@@ -58,6 +58,9 @@ pub enum Cond {
     Cs = 5,
     Ne = 6,
     Eq = 7,
+    /// Overflow, which is also a quotient with more than 16 bits
+    Vc = 8,
+    Vs = 9,
     Pl = 10,
     Mi = 11,
     Ge = 12,
@@ -77,6 +80,8 @@ impl Cond {
             Cs => Cc,
             Ne => Eq,
             Eq => Ne,
+            Vc => Vs,
+            Vs => Vc,
             Pl => Mi,
             Mi => Pl,
             Ge => Lt,

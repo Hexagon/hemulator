@@ -27,8 +27,21 @@ fn addresses() -> String {
         let address = layout::TABLE + n * 6;
         format!("{} = 0x{address:X};\n", builtin.name)
     });
-    lines.collect()
+    let mut text: String = lines.collect();
+    for (name, function) in ARITHMETIC {
+        let _ = writeln!(text, "{name} = 0x{:X};", library().symbols[function]);
+    }
+    text
 }
+
+/// What a game in C needs besides, and which functions of the library do it
+const ARITHMETIC: [(&str, &str); 5] = [
+    ("fixed_mul", "__mulf_c"),
+    ("fixed_div", "__divf_c"),
+    ("library_mul", "__mul"),
+    ("library_udiv", "__udiv32"),
+    ("library_div", "__div"),
+];
 
 fn header() -> String {
     let mut text = String::from(include_str!("../kit/head.h"));
@@ -52,7 +65,10 @@ fn header() -> String {
     group("Buttons", buttons.collect());
     let numbered =
         |names: &[&str]| -> Vec<_> { names.iter().map(|name| name.to_string()).zip(0..).collect() };
-    group("Sounds", numbered(&SOUNDS));
+    // `select` is a button as well.
+    let sounds = numbered(&SOUNDS).into_iter();
+    let sounds = sounds.map(|(name, n)| (format!("sound_{name}"), n));
+    group("Sounds", sounds.collect());
     group("Waves. Those of @wave follow.", numbered(&WAVES));
     text += "/* The library, as in the Lua guide. All values have to be given. */\n";
     BUILTINS
@@ -156,8 +172,17 @@ mod tests {
         let header = header();
         assert!(header.contains("\nvoid cls(int color);\n"), "{header}");
         assert!(header.contains("\nfixed rnd(fixed limit);\n"));
-        assert!(header.contains("    COIN = 1,\n"));
-        assert_eq!(addresses().lines().count(), BUILTINS.len());
+        assert!(header.contains("    SOUND_COIN = 1,\n"));
+        assert_eq!(
+            addresses().lines().count(),
+            BUILTINS.len() + ARITHMETIC.len()
+        );
+        // Every name has one meaning.
+        let words = |line: &str| line.trim().split(" = ").next().map(String::from);
+        let names = header.lines().filter(|line| line.starts_with("    "));
+        let names: Vec<_> = names.filter_map(words).collect();
+        let different: std::collections::HashSet<_> = names.iter().collect();
+        assert_eq!(names.len(), different.len(), "{names:?}");
         // The table really has a jump at each address.
         let rom = &library().rom;
         for n in 0..BUILTINS.len() {
