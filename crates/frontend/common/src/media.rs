@@ -267,6 +267,22 @@ pub fn takes_folder(mount_id: &str) -> bool {
     mount_id == emu_pc::FOLDER_MOUNT
 }
 
+/// The drive of a PC that takes files and folders as a disc
+pub const FILES_MOUNT: &str = "CDROM";
+
+/// Whether a dropped file goes in the running system as a file, and does not start as a
+/// program or an image of its own: everything for a PC but projects and images.
+pub fn is_for_guest(sys: &EmulatorSystem, path: &Path) -> bool {
+    const IMAGES: [&str; 10] = [
+        "img", "ima", "vhd", "vfd", "iso", "cue", "bin", "chd", "hemu", "hemupack",
+    ];
+    let extension = path.extension().unwrap_or_default();
+    let is_image = IMAGES
+        .iter()
+        .any(|image| extension.eq_ignore_ascii_case(image));
+    matches!(sys, EmulatorSystem::PC(_)) && (path.is_dir() || !is_image)
+}
+
 /// The files that can go in a mount point when the user chooses `path`: the file
 /// itself, or those in a zip archive that fit.
 pub fn choices(sys: &EmulatorSystem, mount_id: &str, path: &Path) -> Result<Vec<PathBuf>, String> {
@@ -299,6 +315,14 @@ pub fn insert(sys: &mut EmulatorSystem, mount_id: &str, path: &Path) -> Result<I
             path: path.to_path_buf(),
             data: Vec::new(),
             messages,
+        });
+    }
+    if let (EmulatorSystem::PC(pc), true) = (&mut *sys, path.is_dir() && mount_id == FILES_MOUNT) {
+        let messages = pc.insert_files(&[path.to_path_buf()]);
+        return Ok(Inserted {
+            path: path.to_path_buf(),
+            data: Vec::new(),
+            messages: messages.map_err(|e| e.to_string())?,
         });
     }
     let path = choices(sys, mount_id, path)?.swap_remove(0);

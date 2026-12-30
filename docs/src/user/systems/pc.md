@@ -61,9 +61,20 @@ Mount files under **View → Mount Points**, or from the [command line](../getti
 
 What the PC writes is saved in the image file within 2 seconds, and when you eject it or exit. Programs notice when a floppy is swapped.
 
+### Put Files in the PC
+
+**Drop files or folders on the picture of the PC.** They are then on a CD in its CD-ROM drive, at once and without a restart: open **My Computer** and the CD. You can also press **Files...** or **Folder...** next to **CD-ROM Drive** under **View → Mount Points**.
+
+- The CD takes the place of the one that was in the drive. Drop more files, and there is a new CD with only those
+- Windows 95 and later show the long names. DOS needs a driver for the CD-ROM drive, such as `MSCDEX`, and shows short names like `MYFILE~1.TXT`
+- The PC can only read the CD. Copy the files to C: to change them. To get files out of the PC, use [a folder as drive D:](#use-a-folder-as-drive-d)
+- The files are not copied: leave them where they are until the PC has read them. A folder is on the CD as it was when you put it in, so put it in again after you have changed what is in it
+- A single image of a disk or a disc (`.img`, `.vhd`, `.iso`, `.cue`, `.chd`, `.bin`), a project or a package is opened instead, as in other systems
+- A project remembers a folder, but not loose files. In a project file: `"CDROM": "my-files"`
+
 ### Use a Folder as Drive D:
 
-Press **Folder...** next to **Hard Drive D:** under **View → Mount Points** and choose a folder. Its files are then on a hard disk in the PC, with long names in Windows 95. No driver is needed, and it works in DOS and all versions of Windows. This is the easiest way to get installation programs into the PC, and files out of it.
+Press **Folder...** next to **Hard Drive D:** under **View → Mount Points** and choose a folder. Its files are then on a hard disk in the PC, with long names in Windows 95. No driver is needed, and it works in DOS and all versions of Windows. This is the easiest way to get files out of the PC.
 
 - **Restart the PC** after you mount the folder, or put new files in it. DOS and Windows only look for new files on a hard disk when they start
 - **What the PC saves on D:** is in the folder a few seconds after it has stopped writing. Windows 95 can keep files in memory for a while first

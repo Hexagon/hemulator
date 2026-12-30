@@ -7,7 +7,7 @@ use crate::egui_ui;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use emu_core::debug::Debugger;
 use emu_core::System;
-use emu_frontend::{EmulatorSystem, Session};
+use emu_frontend::{media, EmulatorSystem, Session};
 
 /// Bytes of memory that are read for the memory view
 const MEMORY_SIZE: usize = 512;
@@ -489,7 +489,11 @@ pub fn mounts(session: &Session) -> Vec<egui_ui::MountInfo> {
     let mounts = session.sys.mount_points().into_iter();
     mounts
         .map(|mount| egui_ui::MountInfo {
-            mounted_file: session.runtime.get_mount(&mount.id).cloned(),
+            mounted_file: session.runtime.get_mount(&mount.id).cloned().or_else(|| {
+                // A disc of loose files has no file of its own.
+                let has_files = mount.id == media::FILES_MOUNT && session.sys.is_mounted(&mount.id);
+                has_files.then(|| "Your files".to_string())
+            }),
             id: mount.id,
             name: mount.name,
             extensions: mount.extensions,

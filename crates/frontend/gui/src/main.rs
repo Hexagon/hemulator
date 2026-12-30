@@ -638,6 +638,39 @@ fn create_disk_image(
     update_tab_mount_info(egui_app, session);
 }
 
+/// Put files of the user in the running PC, as a CD.
+fn give_files(egui_app: &mut EguiApp, session: &mut Session, files: &[PathBuf]) {
+    let inserted = session.insert_files(files);
+    let name = inserted.as_ref().map_or("", |disc| &disc.name).to_string();
+    let message = format!("{name} is on the CD in the PC");
+    report_files(egui_app, session, inserted, &message);
+}
+
+/// Tell how it went to use files or a folder as a disk, and what did not fit on it.
+fn report_files(
+    egui_app: &mut EguiApp,
+    session: &Session,
+    mounted: Result<Mounted, String>,
+    message: &str,
+) {
+    match mounted {
+        Ok(Mounted { left_out, .. }) => {
+            let mut message = message.to_string();
+            if !left_out.is_empty() {
+                let count = left_out.len();
+                message += &format!(". {count} files left out, see the log");
+            }
+            egui_app.tab_manager.add_log(message.clone());
+            for line in left_out {
+                egui_app.tab_manager.add_log(line);
+            }
+            egui_app.status_bar.set_message(message);
+            update_tab_mount_info(egui_app, session);
+        }
+        Err(e) => egui_app.status_bar.set_error(e),
+    }
+}
+
 /// Write a new disk to a file, which is replaced if it exists.
 fn write_disk(path: &Path, disk: &emu_pc::NewHardDisk) -> std::io::Result<()> {
     let mut file = fs::File::create(path)?;
@@ -2751,7 +2784,17 @@ fn main() {
             None => {}
         }
 
-        for file in egui_backend.take_dropped_files() {
+        let mut dropped = egui_backend.take_dropped_files();
+        let tab = Tab::Machine(egui_app.machine().id);
+        let is_shown = cli_args.no_gui || egui_app.dock_layout.open_tabs().any(|t| *t == tab);
+        if session.loaded && is_shown && !dropped.is_empty() {
+            // What is dropped on a PC goes in it, with all that was dropped together.
+            let is_for_guest = |file: &PathBuf| media::is_for_guest(&session.sys, file);
+            if dropped.iter().any(is_for_guest) {
+                give_files(&mut egui_app, session, &std::mem::take(&mut dropped));
+            }
+        }
+        for file in dropped {
             if hemu_project::is_project(&file) {
                 project_to_open = Some(file);
             } else {
@@ -2890,29 +2933,21 @@ fn main() {
                     file_to_mount = path.map(|path| (mount_id, path));
                 }
                 PropertyAction::MountFolder(mount_id) => {
-                    let folder = rfd::FileDialog::new()
-                        .set_title("Folder for the hard drive")
-                        .pick_folder();
-                    if let Some(path) = folder {
-                        match session.mount(&mount_id, &path) {
-                            Ok(Mounted {
-                                left_out: skipped, ..
-                            }) => {
-                                let folder = path.to_string_lossy().into_owned();
-                                let mut message = format!("Mounted {folder}");
-                                if !skipped.is_empty() {
-                                    let count = skipped.len();
-                                    message += &format!(". {count} files left out, see the log");
-                                }
-                                egui_app.tab_manager.add_log(message.clone());
-                                for line in skipped {
-                                    egui_app.tab_manager.add_log(line);
-                                }
-                                egui_app.status_bar.set_message(message);
-                                update_tab_mount_info(&mut egui_app, session);
-                            }
-                            Err(e) => egui_app.status_bar.set_error(e),
-                        }
+                    let title = if mount_id == media::FILES_MOUNT {
+                        "Folder for the CD"
+                    } else {
+                        "Folder for the hard drive"
+                    };
+                    if let Some(path) = rfd::FileDialog::new().set_title(title).pick_folder() {
+                        let mounted = session.mount(&mount_id, &path);
+                        let name = path.to_string_lossy();
+                        report_files(&mut egui_app, session, mounted, &format!("Mounted {name}"));
+                    }
+                }
+                PropertyAction::InsertFiles => {
+                    let dialog = rfd::FileDialog::new().set_title("Files for the PC");
+                    if let Some(files) = dialog.pick_files() {
+                        give_files(&mut egui_app, session, &files);
                     }
                 }
                 PropertyAction::EjectFile(mount_id) => {

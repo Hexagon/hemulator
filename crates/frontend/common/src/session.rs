@@ -369,6 +369,31 @@ impl Session {
         })
     }
 
+    /// Put files of the user in the running PC, as a disc in its CD-ROM drive.
+    pub fn insert_files(&mut self, paths: &[PathBuf]) -> Result<Mounted, String> {
+        let id = media::FILES_MOUNT;
+        if let [folder] = paths {
+            if folder.is_dir() {
+                return self.mount(id, folder);
+            }
+        }
+        let EmulatorSystem::PC(pc) = &mut self.sys else {
+            return Err("only a PC takes files".into());
+        };
+        let left_out = pc.insert_files(paths).map_err(|e| e.to_string())?;
+        // A project cannot have this disc: it has no file of its own.
+        self.runtime.current_mounts.remove(id);
+        self.runtime.missing_mounts.remove(id);
+        let name = match paths {
+            [file] => {
+                let name = file.file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+            _ => format!("{} files", paths.len()),
+        };
+        Ok(Mounted { name, left_out })
+    }
+
     /// Take the medium out of a mount point.
     pub fn eject(&mut self, id: &str) -> Result<(), String> {
         self.save_media();
