@@ -37,6 +37,9 @@ pub const ASSEMBLY: [&str; 17] = [
 const VDC: u32 = 0x80_0000;
 /// Register numbers of the HuC6270
 const DATA: i32 = 2;
+/// Bits of its status
+const RASTER: u8 = 2;
+const VBLANK: u8 = 5;
 
 struct Start<'a> {
     asm: &'a mut Asm,
@@ -123,34 +126,74 @@ impl Start<'_> {
     }
 
     fn interrupts(&mut self) {
-        // The second video chip does not interrupt, but it could.
+        const SAVED: u16 = 0x0301;
+        // The next strip of the drawing layer: A1 is the one that begins now. The chip asks
+        // for it a line before, and reads the registers between the two lines. The interrupt
+        // of a chip comes early enough that they must not be written at once: the
+        // line for the next strip goes first.
+        self.function("__next_strip");
+        let a = &mut *self.asm;
+        a.mov(L, Abs(NEXT_STRIP), A(1));
+        a.mov(L, Abs(DRAW_CHIP), A(0));
+        self.write_strip();
+        self.asm.rts();
+
+        // The first strip, from the top of the picture
+        self.function("__first_strip");
+        let a = &mut *self.asm;
+        a.mov(L, Abs(STRIPS), A(1));
+        a.mov(L, Abs(DRAW_CHIP), A(0));
+        self.write_strip();
+        self.asm.rts();
+
         self.function("__video2");
-        self.asm.tst(W, Abs(VDC + 0x10));
+        let done = self.asm.label();
+        let a = &mut *self.asm;
+        a.push_all(SAVED);
+        a.mov(W, Abs(VDC + 0x10), D(0));
+        a.btst(RASTER, D(0));
+        a.branch(Cond::Eq, done);
+        self.call("__next_strip");
+        self.asm.bind(done);
+        self.asm.pop_all(SAVED);
         self.asm.rte();
 
         self.function("__vblank");
+        let (field, only_strip) = (self.asm.label(), self.asm.label());
+        let a = &mut *self.asm;
+        a.push_all(SAVED);
+        a.mov(W, Abs(VDC), D(0));
+        a.btst(VBLANK, D(0));
+        a.branch(Cond::Ne, field);
+        a.btst(RASTER, D(0));
+        a.branch(Cond::Eq, only_strip);
+        self.call("__next_strip");
+        self.asm.bind(only_strip);
+        self.asm.pop_all(SAVED);
+        self.asm.rte();
+        self.asm.bind(field);
+        self.asm.pop_all(SAVED);
+
         let late = self.asm.label();
         let done = self.asm.label();
         let a = &mut *self.asm;
         a.push_all(!0x8000);
-        a.tst(W, Abs(VDC));
         a.op(Op::Add, L, Imm(1), Abs(FIELDS));
         a.tst(W, Abs(READY));
         a.branch(Cond::Eq, late);
-        // Scrolling is one picture late, since the sprites are as well.
-        for (chip, new, old) in [(0, SCROLL_A, OLD_A), (0x10, SCROLL_B, OLD_B)] {
-            for (n, register) in [(0, 7), (2, 8)] {
-                a.mov(W, Imm(register), Abs(VDC + chip));
-                a.mov(W, Abs(old + n), Abs(VDC + chip + 2));
-            }
-            a.mov(L, Abs(new), Abs(old));
+        a.mov(L, Abs(NEW_STRIPS), Abs(STRIPS));
+        self.call("__first_strip");
+        let a = &mut *self.asm;
+        // The map moves one picture late, since the sprites do as well.
+        a.mov(L, Abs(MAP_CHIP), A(0));
+        for (n, register) in [(0, 7), (2, 8)] {
+            a.mov(W, Imm(register), At(0));
+            a.mov(W, Abs(OLD_B + n), Off(2, 0));
         }
-        for (chip, table, from, port) in [
-            (0, SATB_A, SPRITES_A, 0x100),
-            (0x10, SATB_B, SPRITES_B, 0x200),
-        ] {
+        a.mov(L, Abs(SCROLL_B), Abs(OLD_B));
+        for (chip, from, port) in [(0, SPRITES_A, 0x100), (0x10, SPRITES_B, 0x200)] {
             a.mov(W, Imm(0), Abs(VDC + chip));
-            a.mov(W, Imm(table), Abs(VDC + chip + 2));
+            a.mov(W, Imm(SPRITE_TABLE), Abs(VDC + chip + 2));
             a.mov(W, Imm(DATA), Abs(VDC + chip));
             a.lea(Abs(from), 0);
             a.lea(Abs(VDC + port), 1);
@@ -169,6 +212,14 @@ impl Start<'_> {
         a.branch(Cond::Always, done);
         // The program is not ready yet. After five seconds it is stuck.
         a.bind(late);
+        // It can be writing to a chip, so the strips only begin again if there are some.
+        let no_strips = a.label();
+        a.mov(L, Abs(STRIPS), A(1));
+        a.tst(W, Off(STRIP, 1));
+        a.branch(Cond::Eq, no_strips);
+        self.call("__first_strip");
+        let a = &mut *self.asm;
+        a.bind(no_strips);
         a.op(Op::Add, W, Imm(1), Abs(LATE));
         a.op(Op::Cmp, W, Imm(300), Abs(LATE));
         a.branch(Cond::Ne, done);
@@ -179,6 +230,25 @@ impl Start<'_> {
         self.asm.bind(done);
         self.asm.pop_all(0x7FFF);
         self.asm.rte();
+    }
+
+    /// Move the drawing layer as the strip at A1 says, and tell the chip at A0 where the
+    /// one after it begins
+    fn write_strip(&mut self) {
+        let a = &mut *self.asm;
+        for (register, word) in [(6, STRIP), (8, 4), (7, 2)] {
+            a.mov(W, Imm(register), At(0));
+            a.mov(W, Off(word, 1), Off(2, 0));
+        }
+        a.lea(Off(STRIP, 1), 1);
+        a.mov(L, A(1), Abs(NEXT_STRIP));
+        a.mov(W, Abs(CHOSEN), At(0));
+    }
+
+    /// Choose a register of the chip with the drawing layer, whose address is in A0.
+    fn choose(&mut self, register: i32) {
+        self.asm.mov(W, Imm(register), Abs(CHOSEN));
+        self.asm.mov(W, Imm(register), At(0));
     }
 
     fn faults(&mut self) {
@@ -707,7 +777,7 @@ impl Start<'_> {
     }
 
     /// Give the cell with its number in D4 the row of the color in D5, if it is another.
-    /// Jumps to `skip` if nothing has to be drawn. Uses D0 and A3.
+    /// Jumps to `skip` if nothing has to be drawn. Uses D0, A0 and A3.
     fn cell_row(&mut self, skip: Label) {
         let a = &mut *self.asm;
         let (erase, same) = (a.label(), a.label());
@@ -728,15 +798,17 @@ impl Start<'_> {
         a.op(Op::Cmp, B, At(3), D(0));
         a.branch(Cond::Eq, same);
         a.mov(B, D(0), At(3));
-        // The map of the first chip: the row in the upper four bits, and the tile
+        // The cells of the video chip: the row in the upper four bits, and the tile
         a.shift(Shift::Lsl, W, Imm(8), 0);
         a.shift(Shift::Lsl, W, Imm(4), 0);
         a.op(Op::Or, W, D(4), D(0));
         a.op(Op::Add, W, Imm(FIRST_TILE), D(0));
-        a.mov(W, Imm(0), Abs(VDC));
-        a.mov(W, D(4), Abs(VDC + 2));
-        a.mov(W, Imm(DATA), Abs(VDC));
-        a.mov(W, D(0), Abs(VDC + 2));
+        a.mov(L, Abs(DRAW_CHIP), A(0));
+        self.choose(0);
+        self.asm.mov(W, D(4), Off(2, 0));
+        self.choose(DATA);
+        let a = &mut *self.asm;
+        a.mov(W, D(0), Off(2, 0));
         a.branch(Cond::Always, same);
         a.bind(erase);
         a.tst(B, At(3));
@@ -801,18 +873,22 @@ impl Start<'_> {
         a.op(Op::Add, L, D(0), D(0));
         a.op(Op::Add, L, Imm(TILES as i32), D(0));
         a.mov(L, D(0), A(2));
+        a.mov(L, Abs(DRAW_CHIP), A(0));
         for (offset, color) in [(0i16, 6u8), (16, 7)] {
-            a.mov(W, Imm(0), Abs(VDC));
+            self.choose(0);
+            let a = &mut *self.asm;
             a.lea(Off(FIRST_WORD as i16 + offset / 2, 4), 3);
-            a.mov(W, A(3), Abs(VDC + 2));
-            a.mov(W, Imm(DATA), Abs(VDC));
+            a.mov(W, A(3), Off(2, 0));
+            self.choose(DATA);
+            let a = &mut *self.asm;
             a.mov(W, D(color), D(0));
             a.op(Op::And, W, D(2), D(0));
             a.op(Op::And, W, D(1), Off(offset, 2));
             a.op(Op::Or, W, Off(offset, 2), D(0));
             a.mov(W, D(0), Off(offset, 2));
-            a.mov(W, D(0), Abs(VDC + 2));
+            a.mov(W, D(0), Off(2, 0));
         }
+        let a = &mut *self.asm;
         a.bind(skip);
         a.op(Op::Add, W, Imm(1), D(4));
         a.mov(L, Imm(0xFF), D(2));
@@ -936,16 +1012,39 @@ impl Start<'_> {
         a.mov(W, D(4), D(0));
         a.shift(Shift::Lsl, W, Imm(4), 0);
         a.op(Op::Add, W, Imm(FIRST_WORD), D(0));
-        a.mov(W, Imm(0), Abs(VDC));
-        a.mov(W, D(0), Abs(VDC + 2));
-        a.mov(W, Imm(DATA), Abs(VDC));
-        a.lea(Abs(VDC + 2), 0);
+        a.mov(L, Abs(DRAW_CHIP), A(0));
+        self.choose(0);
+        self.asm.mov(W, D(0), Off(2, 0));
+        self.choose(DATA);
+        let a = &mut *self.asm;
+        a.lea(Off(2, 0), 0);
         for n in 0..16 {
             a.mov(W, Off(n * 2, 2), At(0));
         }
     }
 
     fn video(&mut self) {
+        // strip(line, x, y): most programs begin at the top, so it goes behind the others.
+        self.function("strip");
+        let (no, between) = (self.asm.label(), self.name("__strip_between"));
+        let a = &mut *self.asm;
+        a.mov(L, Off(4, SP), D(0));
+        a.branch(Cond::Eq, between);
+        a.op(Op::Cmp, L, Imm(223), D(0));
+        a.branch(Cond::Hi, no);
+        a.mov(L, Abs(STRIPS_END), A(0));
+        a.op(Op::Add, W, Imm(63), D(0));
+        a.op(Op::Cmp, W, Off(-STRIP, 0), D(0));
+        a.branch(Cond::Ls, between);
+        a.mov(W, D(0), Inc(0));
+        a.mov(W, Off(10, SP), Inc(0));
+        a.op(Op::Sub, W, Imm(64), D(0));
+        a.op(Op::Add, W, Off(14, SP), D(0));
+        a.mov(W, D(0), Inc(0));
+        a.mov(L, A(0), Abs(STRIPS_END));
+        a.bind(no);
+        a.rts();
+
         // sprites(count): the last 64 go to the first chip and those before them to the
         // second one. The first sprite of a chip is over the others, so the order turns.
         self.function("__sprites");

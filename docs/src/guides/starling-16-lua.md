@@ -189,6 +189,45 @@ aaaa
 
 `@tile` says which picture a letter of the map is. `.` is empty. Any letter will do, also one such as `Ö` or `→`. A row cannot begin with `--` or `@`.
 
+## Layers and Strips
+
+| Function | What it does |
+| --- | --- |
+| `behind([yes])` | Put the drawings behind the map, or in front of it again with `behind(false)`. Erases the drawings |
+| `strip(line, x, [y])` | In this frame, move the drawings from this line of the screen on: `x` dots to the left and `y` dots up |
+
+Call `behind` in `init`, since it takes a few frames. After that, everything that you draw is a background, such as mountains and sky, with the map and all sprites over it. Text is a drawing too, so a map without holes covers it.
+
+A strip goes on until the next one, and the drawings begin again on the other side of the screen. `strip(0, x)` moves all of them. With many strips you get:
+
+- **Depth**: far mountains move slower than near ones.
+- **Water, heat and waves**: each strip moves a little to the left or to the right.
+- **Roads**: draw a straight road once, and bend it with the strips.
+- **Mirrors**: with `y`, a line of the screen shows another line of the drawing.
+
+`strip` does not move the map or the sprites, and `camera` does not move the drawings.
+
+```lua
+-- title: The Sea
+wave = {}
+
+function init()
+  cls(1)
+  behind()
+  rectfill(0, 80, 256, 40, 2)
+  circfill(128, 100, 45, 10)
+  rectfill(0, 144, 256, 5, 12)
+  for n = 1, 32 do wave[n] = flr(sin(n * pi / 16) * 4) end
+end
+
+function draw()
+  -- Every second line of the sea shows a line from above it
+  for line = 150, 222, 2 do
+    strip(line, wave[(line + frame() // 2) % 32 + 1], 298 - 2 * line)
+  end
+end
+```
+
 ## Buttons
 
 - `btn(button, [player])` is true while the button is held.
@@ -293,12 +332,14 @@ The processor has about 179,000 clocks for a frame. These are rough numbers:
 | `a * b` with other fractions | 500 |
 | `a / b` with fractions | 1,100 |
 | `spr` | 1,100 |
+| `strip` | 650, most of it while the screen is drawn |
 | `print` with 8 new letters | 22,000 to 29,000 |
 | `print` with 8 letters that are there already | 3,000 |
 
 What helps:
 
 - Draw only what changes. `rectfill` over a large part of the screen takes several frames.
+- Use a strip for every second line instead of every line.
 - Multiply by `0.1` instead of dividing by 10.
 - Copy a global variable to a `local` one before a long loop. The processor keeps those in its registers.
 

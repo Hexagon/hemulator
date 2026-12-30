@@ -1,5 +1,6 @@
 -- The picture. The first video chip has the drawing layer in the background and the last
--- 64 sprites, and the second one has the map and the sprites before those.
+-- 64 sprites, and the second one has the map and the sprites before those. After `behind`,
+-- the first one has the map and the second one the drawing layer.
 
 local camera_x, camera_y = 0, 0
 local sprite_count = 0
@@ -249,6 +250,71 @@ function textwidth(text, size)
   return __length(text) * size * 8
 end
 
+-- Layers -----------------------------------------------------------------
+
+local is_behind = 0
+
+function behind(yes)
+  if yes == is_behind then return end
+  is_behind = yes
+  __clear()
+  __start_layers(yes)
+  __load_pictures()
+end
+
+-- Strips: from a line on, the drawings are moved. The first one is always there, and the
+-- function `strip` itself is in assembly.
+local strips = STRIPS_1
+
+function __no_strips()
+  -- An interrupt can come at any time, and stops at a strip without a line.
+  for list = STRIPS_1, STRIPS_2, 0x600 do
+    poke16(list + 6, 0)
+    poke32(list + 2, 0)
+  end
+  strips = STRIPS_1
+  poke32(STRIPS_END, strips + 6)
+  poke32(STRIPS, STRIPS_2)
+  poke32(NEW_STRIPS, STRIPS_1)
+end
+
+-- A strip that does not come after all the others
+function __strip_between(line, x, y)
+  if line == 0 then
+    poke16(strips + 2, x)
+    poke16(strips + 4, y)
+    return
+  end
+  local last = peek32(STRIPS_END)
+  -- The chip counts from 64, and is asked a line before.
+  local key, at = line + 63, last
+  while at > strips + 6 and peek16(at - 6) >= key do at -= 6 end
+  if at == last or peek16(at) ~= key then
+    local from = last
+    while from > at do
+      from -= 2
+      poke16(from + 6, peek16(from))
+    end
+    poke32(STRIPS_END, last + 6)
+  end
+  poke16(at, key)
+  poke16(at + 2, x)
+  -- After a change, the chip goes on from the line below the one it was given.
+  poke16(at + 4, y + line - 1)
+end
+
+function __end_strips()
+  poke16(peek32(STRIPS_END), 0)
+  poke32(NEW_STRIPS, strips)
+  if strips == STRIPS_1 then strips = STRIPS_2 else strips = STRIPS_1 end
+end
+
+function __start_strips()
+  poke16(strips, 0)
+  poke32(strips + 2, 0)
+  poke32(STRIPS_END, strips + 6)
+end
+
 -- Sprites ----------------------------------------------------------------
 
 function camera(x, y)
@@ -277,12 +343,18 @@ end
 
 function __end_sprites()
   __sprites(sprite_count)
-  -- Those of the second chip are over the map.
-  for at = SPRITES_B + 6, SPRITES_B + 510, 8 do
+  -- Those of the second chip are over its background, and with the map in front, the
+  -- others are as well.
+  __over_background(SPRITES_B)
+  if is_behind ~= 0 then __over_background(SPRITES_A) end
+  sprite_count = 0
+end
+
+function __over_background(table)
+  for at = table + 6, table + 510, 8 do
     if peek16(at - 6) == 0 then break end
     poke16(at, bor(peek16(at), 0x80))
   end
-  sprite_count = 0
 end
 
 -- The map: 128x64 pictures. The chip has room for 32x16 of them, so what comes into
@@ -294,23 +366,25 @@ local first_x, first_y, look = 0, 0, 1
 
 function __load_pictures()
   local pictures = peek32(PICTURES)
-  __vdc(VDC_B, 0, 0)
-  poke16(VDC_B, 2)
-  for n = 0, 2047 do poke16(VDC_B + 2, MAP_TILE) end
+  local chip = peek32(MAP_CHIP)
+  __vdc(chip, 0, 0)
+  poke16(chip, 2)
+  for n = 0, 2047 do poke16(chip + 2, MAP_TILE) end
+  for at = SHOWN, SHOWN + 508, 4 do poke32(at, 0) end
+  look = 1
   if pictures == 0 then return end
   -- How many there are, and then 128 bytes as a sprite and 128 as tiles for each
   local count = peek16(pictures)
   pictures += 2
   for n = 1, count do
-    __vdc(VDC_A, 0, 0x4000 + n * 64)
-    poke16(VDC_A, 2)
-    __video(pictures, VDC_A + 2, 64)
-    __vdc(VDC_B, 0, 0x4000 + n * 64)
-    poke16(VDC_B, 2)
-    __video(pictures, VDC_B + 2, 64)
-    __vdc(VDC_B, 0, MAP_TILE * 16 + n * 64)
-    poke16(VDC_B, 2)
-    __video(pictures + 128, VDC_B + 2, 64)
+    for each = VDC_A, VDC_B, 16 do
+      __vdc(each, 0, 0x4000 + n * 64)
+      poke16(each, 2)
+      __video(pictures, each + 2, 64)
+    end
+    __vdc(chip, 0, MAP_TILE * 16 + n * 64)
+    poke16(chip, 2)
+    __video(pictures + 128, chip + 2, 64)
     pictures += 256
   end
 end
@@ -333,14 +407,15 @@ function __show_picture(x, y)
   poke8(shown, picture)
   local at = slot_y * 128 + slot_x * 2
   local tile = MAP_TILE + picture * 4
-  __vdc(VDC_B, 0, at)
-  poke16(VDC_B, 2)
-  poke16(VDC_B + 2, tile)
-  poke16(VDC_B + 2, tile + 1)
-  __vdc(VDC_B, 0, at + 64)
-  poke16(VDC_B, 2)
-  poke16(VDC_B + 2, tile + 2)
-  poke16(VDC_B + 2, tile + 3)
+  local chip = peek32(MAP_CHIP)
+  __vdc(chip, 0, at)
+  poke16(chip, 2)
+  poke16(chip + 2, tile)
+  poke16(chip + 2, tile + 1)
+  __vdc(chip, 0, at + 64)
+  poke16(chip, 2)
+  poke16(chip + 2, tile + 2)
+  poke16(chip + 2, tile + 3)
 end
 
 function mset(x, y, picture)

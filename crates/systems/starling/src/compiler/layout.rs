@@ -21,7 +21,13 @@ pub const LIBRARY: u32 = 0xF00;
 pub const GAME: u32 = 0x1_0000;
 
 pub const HEAP: u32 = 0xFC_0000;
-const HEAP_END: u32 = 0xFF_0000;
+const HEAP_END: u32 = 0xFE_F400;
+/// Two lists of strips of the drawing layer, one that is shown and one for the next
+/// picture. A strip has three words: the line that asks for it as the video chip counts
+/// (0 behind the last one), and how far the picture is moved.
+pub const STRIPS_1: u32 = 0xFE_F400;
+const STRIPS_2: u32 = 0xFE_FA00;
+pub const STRIP: i16 = 6;
 /// The drawing layer, 32 bytes for each cell
 pub const TILES: u32 = 0xFF_0000;
 const MAP: u32 = 0xFF_7000;
@@ -43,6 +49,18 @@ pub const SCROLL_A: u32 = 0xFF_A588;
 pub const OLD_A: u32 = 0xFF_A58C;
 pub const SCROLL_B: u32 = 0xFF_A590;
 pub const OLD_B: u32 = 0xFF_A594;
+/// The video chip with the drawing layer, and the other one, which has the map
+pub const DRAW_CHIP: u32 = 0xFF_A598;
+pub const MAP_CHIP: u32 = 0xFF_A59C;
+/// The strips that are shown, those for the next picture, and the one that comes next
+pub const STRIPS: u32 = 0xFF_A5A0;
+pub const NEW_STRIPS: u32 = 0xFF_A5A4;
+pub const NEXT_STRIP: u32 = 0xFF_A5A8;
+/// The register of the chip with the drawing layer that the program has chosen. An
+/// interrupt between two strips has to choose it again.
+pub const CHOSEN: u32 = 0xFF_A5AC;
+/// Behind the last strip for the next picture
+pub const STRIPS_END: u32 = 0xFF_A5B0;
 pub const LIBRARY_GLOBALS: u32 = 0xFF_A600;
 /// Four bytes for each cell of the drawing layer: the letter that was drawn there last, its
 /// color, and the color behind it with 256 added. 0 after any other drawing.
@@ -50,14 +68,16 @@ pub const LETTERS: u32 = 0xFF_A800;
 pub const GAME_GLOBALS: u32 = 0xFF_B600;
 pub const GLOBALS_END: u32 = 0xFF_E000;
 
-/// Video memory of the first chip: sprite table, and tiles of the drawing layer
-pub const SATB_A: i32 = 0x400;
-pub const SATB_B: i32 = 0x800;
+/// Video memory of both chips: the sprite table, behind the pictures
+pub const SPRITE_TABLE: i32 = 0x7F00;
+/// Tiles of the drawing layer
 pub const FIRST_TILE: i32 = 0x50;
 pub const FIRST_WORD: i32 = FIRST_TILE * 16;
-/// First tile of the map in the second chip, for picture 0
+/// The empty tile behind those of the drawing layer
+const EMPTY_TILE: i32 = FIRST_TILE + 896;
+/// First tile of the map, for picture 0
 const MAP_TILE: i32 = 0x90;
-/// Pictures that fit in the video memory of the second chip twice, as sprites and tiles
+/// Pictures that fit in the video memory of a chip twice, as sprites and tiles
 pub const MOST_PICTURES: usize = 219;
 
 pub const FAULT_OTHER: i32 = 0;
@@ -95,8 +115,15 @@ pub fn names() -> String {
         ("FIELDS", FIELDS),
         ("SCROLL_B", SCROLL_B),
         ("NONE", NONE as u32),
-        ("SATB_A", SATB_A as u32),
-        ("SATB_B", SATB_B as u32),
+        ("DRAW_CHIP", DRAW_CHIP),
+        ("MAP_CHIP", MAP_CHIP),
+        ("STRIPS_1", STRIPS_1),
+        ("STRIPS_2", STRIPS_2),
+        ("STRIPS", STRIPS),
+        ("STRIPS_END", STRIPS_END),
+        ("NEW_STRIPS", NEW_STRIPS),
+        ("SPRITE_TABLE", SPRITE_TABLE as u32),
+        ("EMPTY_TILE", EMPTY_TILE as u32),
         ("FIRST_TILE", FIRST_TILE as u32),
         ("MAP_TILE", MAP_TILE as u32),
         ("MOST_PICTURES", MOST_PICTURES as u32),

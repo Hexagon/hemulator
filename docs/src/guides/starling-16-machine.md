@@ -51,11 +51,11 @@ A game in Lua, and one in C that uses the library, has this in memory:
 | --- | --- |
 | `$000200` | A jump to each function of the library |
 | `$010000` | The game |
-| `$FC0000`-`$FEFFFF` | Variables in C, tables and texts |
-| `$FF0000`-`$FFDFFF` | The library, and the variables of a game in Lua |
+| `$FC0000`-`$FEF3FF` | Variables in C, tables and texts |
+| `$FEF400`-`$FFDFFF` | The library, and the variables of a game in Lua |
 | `$FFE000`-`$FFFFFF` | Stack |
 
-The first HuC6270 shows the drawings and the front sprites. The second one shows the map and the other sprites.
+The first HuC6270 shows the drawings and the last 64 sprites. The second one shows the map and the other sprites. After `behind`, the map is on the first one and the drawings on the second one. The chip with the drawings interrupts where a strip begins.
 
 ## The Program `starling`
 
