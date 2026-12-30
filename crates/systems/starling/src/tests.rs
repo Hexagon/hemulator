@@ -360,7 +360,9 @@ fn built_in_games_start_from_the_menu() {
     for (title, text) in GAMES {
         compile(text).unwrap_or_else(|error| panic!("{title}: {error}"));
     }
-    for n in 0..GAMES.len() {
+    // The menu takes any button: which one is called A differs between controllers.
+    let any = [buttons::A, buttons::B, buttons::X, buttons::Y];
+    for (n, button) in (0..GAMES.len()).zip(any.into_iter().cycle()) {
         let mut sys = StarlingSystem::new();
         wait_for(&mut sys, "Star Blaster");
         for _ in 0..n {
@@ -369,7 +371,7 @@ fn built_in_games_start_from_the_menu() {
             sys.set_buttons(0, 0);
             step(&mut sys, 3);
         }
-        sys.set_buttons(0, buttons::A);
+        sys.set_buttons(0, button);
         step(&mut sys, 5);
         sys.set_buttons(0, 0);
         wait_for(&mut sys, "PRESS START");
