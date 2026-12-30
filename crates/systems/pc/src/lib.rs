@@ -39,6 +39,8 @@ mod network; // The network card and its router
 mod pci;
 mod pci_cards; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
+mod processor_mode;
+mod ram;
 mod serial; // COM ports (16550A UARTs) and the serial mouse
 mod shadow; // RAM behind the ROMs
 mod shared_folder; // A folder of the host as a hard disk
@@ -52,6 +54,8 @@ mod svga_bios; // Extended modes of the SVGA adapter
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod vm; // The processor of the host runs the programs
 mod xms; // XMS (Extended Memory Specification) driver
 
 use bios::generate_minimal_bios;
@@ -88,6 +92,7 @@ pub use emu_core::mda::Phosphor; // Color of a monochrome monitor
 pub use keyboard::*;
 pub use machine::{ClockSpeed, MachineType};
 pub use network::{NetworkCardType, NetworkType};
+pub use processor_mode::ProcessorMode;
 
 /// Heading of the modem, the network card and their settings
 const NETWORK_GROUP: &str = "Network";
@@ -132,6 +137,12 @@ pub struct PcSystem {
     joysticks: [Option<Joystick>; 2],
     /// Another clock than the usual one of the processor
     clock: Option<ClockSpeed>,
+    /// The processor of the host, when that runs the programs
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    vm: Option<Box<vm::Vm>>,
+    /// Cycles that the last frame was too long with it
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    vm_overrun: u32,
 }
 
 /// Waiting for the PC to stop writing before its files are saved in the folder
@@ -315,6 +326,10 @@ impl PcSystem {
             custom_bios: None,
             joysticks: [None; 2],
             clock: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            vm: None,
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            vm_overrun: 0,
         }
     }
 
@@ -326,8 +341,86 @@ impl PcSystem {
     /// Clock of the processor in MHz: the one that was chosen, or else the
     /// usual one of the model
     pub fn cpu_speed_mhz(&self) -> f64 {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.uses_vm() {
+            return vm::mhz();
+        }
         let usual = || Self::cpu_speed_for_model(self.cpu.model());
         self.clock.map_or_else(usual, ClockSpeed::mhz)
+    }
+
+    /// Who runs the programs of the PC
+    pub fn processor_mode(&self) -> ProcessorMode {
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if self.vm.is_some() {
+            return ProcessorMode::Virtual;
+        }
+        ProcessorMode::Emulated
+    }
+
+    /// Change who runs the programs, also while they run. The error is for the user.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
+        if mode == self.processor_mode() {
+            return Ok(());
+        }
+        match mode {
+            ProcessorMode::Virtual => self.vm = Some(Box::new(vm::Vm::new()?)),
+            ProcessorMode::Emulated => {
+                if let Some(mut vm) = self.vm.take() {
+                    vm.leave(&mut self.cpu);
+                }
+            }
+        }
+        // The clock speed is another one now.
+        self.frame_cycles = 0;
+        self.vm_overrun = 0;
+        Ok(())
+    }
+
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
+        match mode {
+            ProcessorMode::Emulated => Ok(()),
+            ProcessorMode::Virtual => {
+                Err("The virtual machine is only there on 64-bit Windows.".into())
+            }
+        }
+    }
+
+    /// Whether the processor of the host runs the programs now. The debugger needs the
+    /// emulator, and so do processors before the Pentium.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn uses_vm(&self) -> bool {
+        self.vm.is_some()
+            && self.cpu.model().supports_pentium_instructions()
+            && !self.breakpoint_manager.is_armed()
+            && !self.instruction_tracer.is_enabled()
+    }
+
+    /// Let the processor of the host run the program for the rest of the frame at most.
+    /// Returns the cycles that went by, or `None` if the emulator has to do it.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    fn run_vm(&mut self, budget: u32, cpu_hz: u64) -> Option<u32> {
+        let is_used = self.uses_vm();
+        let vm = self.vm.as_mut()?;
+        if !is_used {
+            vm.leave(&mut self.cpu);
+            return None;
+        }
+        let (cycles, result) = vm.run(&mut self.cpu, budget);
+        if let Err(problem) = result {
+            emu_core::logging::log(
+                emu_core::logging::LogCategory::CPU,
+                emu_core::logging::LogLevel::Error,
+                || format!("The virtual machine stopped, and the emulator goes on: {problem}"),
+            );
+            vm.leave(&mut self.cpu);
+            self.vm = None;
+        }
+        // The waits of old display memory are part of the real time already.
+        self.cpu.bus_mut().take_wait_cycles(cpu_hz);
+        Some(cycles)
     }
 
     /// Whether there is a coprocessor in the socket beside the processor. Those
@@ -396,6 +489,10 @@ impl PcSystem {
         next.set_phosphor(self.phosphor());
         next.set_network(self.cpu.bus().network().clone());
         next.clock = self.clock;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            next.vm = self.vm.take();
+        }
         if self.has_coprocessor() && takes_coprocessor(cpu_model) {
             next.cpu.cpu.set_fpu_fitted(true);
         }
@@ -1252,11 +1349,18 @@ impl System for PcSystem {
         if cycles_this_frame == 0 {
             self.cpu.bus_mut().pit.start_frame();
         }
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        {
+            cycles_this_frame += std::mem::take(&mut self.vm_overrun);
+        }
         let has_breakpoints = self.breakpoint_manager.is_armed();
         self.cpu.cpu.watch(&self.breakpoint_manager);
         // Devices and interrupts wait this long at most
         const BATCHES_PER_SECOND: u64 = 100_000;
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
+        // A virtual machine stops less often, and so does the waiting for an interrupt.
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let batch = if self.uses_vm() { batch * 5 } else { batch };
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
         while cycles_this_frame < cycles_per_frame && !self.is_off() {
@@ -1281,6 +1385,23 @@ impl System for PcSystem {
             if has_breakpoints && self.breakpoint_manager.stops_at(self.cpu.linear_pc()) {
                 self.frame_cycles = cycles_this_frame;
                 break;
+            }
+
+            #[cfg(all(windows, target_arch = "x86_64"))]
+            if let Some(cycles) = self.run_vm(cycles_per_frame - cycles_this_frame, cpu_hz) {
+                cycles_this_frame += cycles;
+                self.cycles += cycles as u64;
+                self.cpu.take_used_bios();
+                self.cpu.bus_mut().tick(0, cpu_hz);
+                if self.cpu.reset_pending() {
+                    self.cpu.cpu_reset();
+                }
+                self.cpu.service_interrupts();
+                if self.vm.is_none() {
+                    // The clock speed is another one now.
+                    break;
+                }
+                continue;
             }
 
             // Capture linear PC before stepping
@@ -1336,6 +1457,14 @@ impl System for PcSystem {
             }
         }
 
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        if let Some(vm) = &mut self.vm {
+            // For save states and the debugger
+            vm.fetch_fpu(&mut self.cpu);
+            self.vm_overrun = cycles_this_frame
+                .saturating_sub(cycles_per_frame)
+                .min(cycles_per_frame / 2);
+        }
         Ok(self.frame())
     }
 
@@ -1369,6 +1498,10 @@ impl System for PcSystem {
             // Without a restart, like the turbo button of a real PC
             MachineOption::new("cpu_speed", "CPU speed", self.clock)
                 .limited(MachineType::fits_clock)
+                .per_game(),
+            // On every host, since projects go from one to another. Where there is no
+            // virtual machine, the answer to that choice says so.
+            MachineOption::new("processor_mode", "Run programs with", self.processor_mode())
                 .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
                 .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
@@ -1531,6 +1664,10 @@ impl System for PcSystem {
             }
             "cpu_model" => cpu_model = parse(id, value)?,
             "cpu_speed" => clock = parse(id, value)?,
+            "processor_mode" => {
+                let mode = parse(id, value)?;
+                return self.set_processor_mode(mode).map_err(OptionError::NotHere);
+            }
             // Nothing to do for a processor that has no socket for it
             "coprocessor" => {
                 coprocessor = parse::<bool>(id, value)? && takes_coprocessor(cpu_model);
@@ -4255,6 +4392,7 @@ mod freedos_regression {
                 "Unrestricted",
                 "Intel80486",
                 "Automatic",
+                "Emulated",
                 "16384",
                 "VGA",
                 "Voodoo2",

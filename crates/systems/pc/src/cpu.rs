@@ -360,6 +360,12 @@ impl PcCpu {
         self.cpu.run(budget)
     }
 
+    /// Whether the processor of the host can go on with the program, see [`crate::vm`]
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn can_leave(&self) -> bool {
+        self.cpu.can_leave() && self.cpu.memory.is_memory_plain()
+    }
+
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         // Check if the next instruction is a BIOS/DOS interrupt we need to handle

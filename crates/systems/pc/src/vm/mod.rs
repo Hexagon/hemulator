@@ -1,0 +1,351 @@
+//! The processor of the host runs the programs of the PC, in a virtual machine.
+//!
+//! [`PcCpu`] stays in charge. A program in protected mode or virtual 8086 mode gets the
+//! processor of the host for a millisecond at a time, with the same memory. When it needs
+//! something of the machine, such as a port, the display memory or the BIOS, its state
+//! comes back, and [`PcCpu`] executes that instruction as always. So the devices, the BIOS
+//! and the save states know nothing of it, and the user can change between the two while
+//! the PC runs. Programs in real mode are emulated: the built-in BIOS answers their
+//! software interrupts itself.
+//!
+//! Time is that of the host here, not the number of clock cycles of the instructions.
+
+use crate::cpu::PcCpu;
+use emu_core::cpu_8086::{CpuState, FpuState, Memory8086};
+use std::arch::x86_64::_rdtsc;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
+
+mod whp;
+
+use whp::Processor;
+
+/// So much faster than the host does time go by for the PC while its processor works. The
+/// rest of the time of a frame is for everything else: the devices, the picture, and the
+/// parts that are emulated.
+const HEAD_START: f64 = 1.5;
+
+/// The time stamp counter of the host
+fn now() -> u64 {
+    // SAFETY: every 64-bit processor has it
+    unsafe { _rdtsc() }
+}
+
+/// Clock cycles of the host in a microsecond
+fn host_mhz() -> f64 {
+    static MHZ: OnceLock<f64> = OnceLock::new();
+    *MHZ.get_or_init(|| {
+        let (begin, time) = (now(), Instant::now());
+        std::thread::sleep(Duration::from_millis(20));
+        (now() - begin) as f64 / time.elapsed().as_nanos() as f64 * 1000.0
+    })
+}
+
+/// Clock speed of the processor that the PC sees: its time stamp counter is that of the host.
+pub fn mhz() -> f64 {
+    host_mhz() / HEAD_START
+}
+
+/// An instruction that uses a port
+#[derive(Debug, Clone, Copy)]
+struct Port {
+    number: u16,
+    size: u8,
+    is_write: bool,
+    eax: u32,
+    ip: u32,
+    length: u8,
+    /// Whether the program takes an interrupt after it
+    can_interrupt: bool,
+}
+
+/// Why the processor of the host has stopped
+#[derive(Debug, Clone, Copy)]
+enum Stop {
+    /// It has run for a while.
+    Timer,
+    Port(Port),
+    /// Another instruction that the emulator has to execute
+    Instruction,
+    /// An access to memory that is not RAM
+    Memory,
+    Halt,
+    CanInterrupt,
+    /// A debug exception, with bits of DR6
+    Debug(u32),
+    /// A triple fault
+    Shutdown,
+}
+
+/// The time since a start, and how much of it the devices know
+struct Clock {
+    start: u64,
+    told: u32,
+}
+
+impl Clock {
+    fn passed(&self) -> u32 {
+        // It can go back a little on another core.
+        let passed = now().saturating_sub(self.start);
+        passed.min(1 << 30) as u32
+    }
+
+    fn tell(&mut self, cpu: &mut PcCpu) {
+        let more = self.passed().saturating_sub(self.told);
+        cpu.bus_mut().add_cycles(more);
+        self.told += more;
+    }
+}
+
+/// Instructions that are emulated in one go at most
+const MAX_BURST: u32 = 8192;
+/// Instructions in real mode before the code of the program is decoded in blocks
+const REAL_MODE_START: u32 = 2000;
+
+pub struct Vm {
+    processor: Processor,
+    /// The memory that the processor has
+    ram: u64,
+    /// The FPU as the processor of the host last got it or gave it
+    fpu: Option<FpuState>,
+    /// The FPU registers of the program are in the processor of the host.
+    has_fpu: bool,
+    /// The program has written to memory, and the emulator does not know where.
+    has_written: bool,
+    /// How many instructions the emulator executes when the program uses display memory.
+    /// Others that do the same often follow, and going back and forth takes longer.
+    burst: u32,
+    /// Instructions emulated since the last time in protected mode
+    in_real_mode: u32,
+}
+
+impl Vm {
+    pub fn new() -> Result<Self, String> {
+        host_mhz();
+        Ok(Self {
+            processor: Processor::new()?,
+            ram: u64::MAX,
+            fpu: None,
+            has_fpu: false,
+            has_written: true,
+            burst: 1,
+            in_real_mode: 0,
+        })
+    }
+
+    /// Run the program for about `budget` cycles of [`mhz`], and tell the devices of the
+    /// time. Returns the cycles that went by. After an error the program can go on in the
+    /// emulator.
+    pub fn run(&mut self, cpu: &mut PcCpu, budget: u32) -> (u32, Result<(), String>) {
+        let mut clock = Clock {
+            start: now(),
+            told: 0,
+        };
+        let first = cpu.time_stamp();
+        let result = if cpu.can_leave() {
+            self.run_outside(cpu, budget, &mut clock)
+        } else {
+            self.emulate(cpu, &clock);
+            Ok(())
+        };
+        clock.tell(cpu);
+        let last = first.wrapping_add(clock.told as u64);
+        cpu.set_time_stamp(cpu.time_stamp().max(last));
+        (clock.told, result)
+    }
+
+    /// Everything that is still in the processor of the host goes to the emulator, which can
+    /// then go on alone.
+    pub fn leave(&mut self, cpu: &mut PcCpu) {
+        self.fetch_fpu(cpu);
+        if std::mem::take(&mut self.has_written) {
+            cpu.cpu.memory_was_written();
+        }
+    }
+
+    /// Bring the FPU registers to the emulator.
+    pub fn fetch_fpu(&mut self, cpu: &mut PcCpu) {
+        if std::mem::take(&mut self.has_fpu) {
+            match self.processor.fpu_state() {
+                Ok(state) => {
+                    cpu.cpu.set_fpu_state(&state);
+                    self.fpu = Some(state);
+                }
+                Err(_) => self.fpu = None,
+            }
+        }
+    }
+
+    fn enter(&mut self, cpu: &mut PcCpu, state: &mut CpuState) -> Result<(), String> {
+        let ram = cpu.bus().ram_id();
+        if ram != self.ram {
+            // A new machine, so that nothing is left of the memory from before
+            if self.ram != u64::MAX {
+                self.fetch_fpu(cpu);
+                self.processor = Processor::new()?;
+                self.fpu = None;
+            }
+            for (memory, address, length) in cpu.bus_mut().ram_for_vm() {
+                // SAFETY: the memory of another machine has another id, and this one does
+                // not run then. The emulator does nothing during `Processor::run`.
+                unsafe { self.processor.map(memory, address, length)? };
+            }
+            self.ram = ram;
+        }
+        *state = cpu.cpu.state();
+        let has_interrupt = cpu.bus().pic.interrupt_pending();
+        self.processor.set_state(state, has_interrupt)?;
+        if !self.has_fpu {
+            let fpu = cpu.cpu.fpu_state();
+            if self.fpu != Some(fpu) {
+                self.processor.set_fpu_state(&fpu)?;
+                self.fpu = Some(fpu);
+            }
+            self.has_fpu = true;
+        }
+        self.has_written = true;
+        self.in_real_mode = 0;
+        Ok(())
+    }
+
+    fn run_outside(
+        &mut self,
+        cpu: &mut PcCpu,
+        budget: u32,
+        clock: &mut Clock,
+    ) -> Result<(), String> {
+        let mut state = CpuState::default();
+        loop {
+            self.enter(cpu, &mut state)?;
+            let begin = clock.passed();
+            let stop = self.run_until_stop(cpu, budget, clock);
+            self.processor.state(&mut state)?;
+            cpu.cpu.set_state(&state);
+            match stop? {
+                Stop::Timer | Stop::CanInterrupt | Stop::Port(_) => return Ok(()),
+                Stop::Halt => {
+                    cpu.cpu.stop_at_hlt();
+                    return Ok(());
+                }
+                Stop::Shutdown => {
+                    cpu.cpu.shut_down();
+                    return Ok(());
+                }
+                Stop::Debug(reasons) => cpu.cpu.debug_exception(reasons),
+                Stop::Instruction => {
+                    cpu.step();
+                }
+                Stop::Memory => {
+                    // Longer the sooner it comes back
+                    let was_short = clock.passed() - begin < (host_mhz() * 50.0) as u32;
+                    self.burst = match was_short {
+                        true => (self.burst * 2).min(MAX_BURST),
+                        false => (self.burst / 2).max(1),
+                    };
+                    self.fetch_fpu(cpu);
+                    for _ in 0..self.burst {
+                        cpu.step();
+                        if !cpu.can_leave() || cpu.bus().wants_attention() {
+                            break;
+                        }
+                    }
+                }
+            }
+            clock.tell(cpu);
+            if clock.told >= budget || !cpu.can_leave() || cpu.bus().wants_attention() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Run the program, and answer accesses to ports meanwhile.
+    fn run_until_stop(
+        &mut self,
+        cpu: &mut PcCpu,
+        budget: u32,
+        clock: &mut Clock,
+    ) -> Result<Stop, String> {
+        let slice = budget.min((host_mhz() * 200.0) as u32);
+        let mut notifies = cpu.bus().pic.interrupt_pending();
+        loop {
+            let stop = self.processor.run()?;
+            clock.tell(cpu);
+            let port = match stop {
+                // Meant for the time before
+                Stop::Timer if clock.told < slice => continue,
+                Stop::Port(port) if !port.changes_machine() => port,
+                Stop::Port(_) => return Ok(Stop::Instruction),
+                other => return Ok(other),
+            };
+            let bus = cpu.bus_mut();
+            let Port { number, eax, .. } = port;
+            let value = match (port.is_write, port.size) {
+                (false, 1) => Some(eax & !0xFF | bus.io_read(number) as u32),
+                (false, 2) => Some(eax & !0xFFFF | bus.io_read_word(number) as u32),
+                (false, _) => Some(bus.io_read_dword(number)),
+                (true, size) => {
+                    match size {
+                        1 => bus.io_write(number, eax as u8),
+                        2 => bus.io_write_word(number, eax as u16),
+                        _ => bus.io_write_dword(number, eax),
+                    }
+                    None
+                }
+            };
+            let next = port.ip.wrapping_add(port.length as u32);
+            self.processor.after_port(next, value)?;
+            if clock.told >= budget {
+                return Ok(stop);
+            }
+            if cpu.bus().pic.interrupt_pending() {
+                if port.can_interrupt {
+                    return Ok(stop);
+                }
+                if !notifies {
+                    self.processor.notify()?;
+                    notifies = true;
+                }
+            }
+        }
+    }
+
+    /// Real mode, and the few instructions that need the emulator
+    fn emulate(&mut self, cpu: &mut PcCpu, clock: &Clock) {
+        self.fetch_fpu(cpu);
+        let limit = (host_mhz() * 50.0) as u32;
+        while clock.passed() < limit {
+            let mut cycles = 0;
+            if self.has_written {
+                // The code that was decoded before is worth nothing now. Programs that go
+                // to real mode for a moment do not need new.
+                if self.in_real_mode >= REAL_MODE_START {
+                    self.leave(cpu);
+                }
+                self.in_real_mode += 1;
+            } else {
+                cycles = cpu.run(10_000);
+            }
+            if cycles == 0 {
+                cpu.step();
+            }
+            if cpu.can_leave() || cpu.is_halted() || cpu.bus().wants_attention() {
+                return;
+            }
+        }
+    }
+}
+
+impl Port {
+    /// The keyboard controller, port 92h, the power management and the reset register can
+    /// change the memory map, stop the processor or start its system management mode.
+    fn changes_machine(&self) -> bool {
+        self.is_write
+            && matches!(
+                self.number,
+                0x60 | 0x64 | 0x92 | 0xB2 | 0xB3 | 0xCF8..=0xCFF
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests;

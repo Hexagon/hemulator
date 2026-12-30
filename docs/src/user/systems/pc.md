@@ -171,6 +171,27 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
+#### Emulator or Virtual Machine
+
+**Run programs with** chooses who executes the programs. You can change it at any time, also while the PC runs, and nothing restarts.
+
+- **Emulator** is the usual one. It has the speed of the processor you chose, works on every computer, and is the right choice for DOS games
+- **Virtual machine** lets the processor of your own computer run the programs. That is much faster, and good for Windows 98, Windows XP and Linux. Everything else, such as the video adapter, the sound card and the disks, stays as it is
+
+The virtual machine needs 64-bit Windows, and a Pentium or later as the processor of the PC. If Hemulator says that something is missing:
+
+1. Open **Turn Windows features on or off** from the Start menu.
+2. Select **Windows Hypervisor Platform**, and press **OK**.
+3. Restart your computer. If it still does not work, turn virtualization on in the BIOS of your computer (often called VT-x, AMD-V or SVM).
+
+Good to know:
+
+- **CPU speed** is not used: programs see a processor that is about as fast as yours. Old games can run too fast, so use the emulator for them
+- Programs in real mode, which is most of DOS, are still emulated, at full speed
+- Programs that draw straight to the display memory gain less than those that calculate
+- Save states work in both, and one from the virtual machine opens in the emulator too
+- With breakpoints or a trace in the debugger, the emulator runs the programs meanwhile
+
 ### Memory
 
 256 KB to 256 MB, and up to 1 GB with the **440BX**. The first 640 KB is conventional memory, and the rest is extended memory. Most DOS programs need at least 512 KB.
@@ -361,6 +382,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
+| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows, see [Emulator or Virtual Machine](#emulator-or-virtual-machine) |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |

@@ -441,6 +441,18 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 - **Typical**: Runs at full speed on modern CPUs
 - **Single-threaded**: Uses one CPU core
 
+### The virtual machine
+
+With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows only). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it.
+
+- `PcCpu` stays in charge. `Cpu8086::state` and `set_state` (`cpu_8086/outside.rs`) hand the registers over, for a millisecond at a time. The RAM (`ram.rs`) is the same memory for both, so save states and changing between the two need nothing special
+- Ports are answered at once in `Vm::run_until_stop`. For the display memory, CPUID, the model-specific registers and the calls into the built-in BIOS (F1), the state comes back and the emulator executes the instruction. After an access to display memory it goes on for a while, since more of them often follow: how long adapts
+- Real mode is always emulated: the BIOS answers software interrupts itself there. So are processors before the Pentium, and everything while the debugger has breakpoints
+- Time is that of the host. The time stamp counter runs outside too, so the clock speed that programs see is that of the host divided by `HEAD_START`
+- When the processor of the host refuses to go on, the emulator does, and the log says why
+
+Tried with Windows XP SP3, Windows 98 SE, MS-DOS 6.22 with HIMEM and Lubuntu 18.04 (PAE). Windows XP reaches its desktop in 50 seconds, on a Core i7 of 2018.
+
 ## 32-bit (80386) Support Status
 
 The 80386 model runs 32-bit software: 32-bit registers, operand/address-size prefixes, SIB addressing, the 386 0F instructions, 32-bit code and stack segments, paging and virtual-8086 mode. Small Linux 0.8.1, Windows 3.1 in 386 enhanced mode and Windows 95 run on it. The real-mode instruction set is checked against the SingleStepTests 80386 suite (`crates/core/src/cpu_8086/tests/tests_sst386.rs`, ignored by default). 93% of 368,300 sampled cases agree (2026-12-24). Missing: real-mode segment-limit #GP/#SS, LOCK #UD, debug-register #DB. An x87 FPU can be added to the 386 (`set_fpu_fitted`) and is part of the 486DX and Pentium models.
@@ -512,6 +524,8 @@ When adding PC features:
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
 
 ## References
+
+- **[Windows Hypervisor Platform API](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform)** (Microsoft Learn): the functions, registers and reasons to stop that `vm/whp.rs` uses. What it does with INT1, port accesses and the time stamp counter, and what each of them costs, was measured
 
 - [Chips and Technologies CS8240 Enhanced Graphics CHIPSet, revision 4, 1987](https://theretroweb.com/chips/6487) - the chips of the EXEGA-II
 - **Sound Blaster Series Hardware Programming Guide**, second edition (Creative Labs, 1996), and the [disassembled firmware of DSP 2.02](https://github.com/schlae/sb-firmware) for ADPCM
