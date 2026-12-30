@@ -23,6 +23,7 @@ mod disk;
 mod disk_image; // Partitioned/formatted hard disk and floppy images
 mod dpmi; // DPMI (DOS Protected Mode Interface) driver
 mod external_bios; // A BIOS from a file, and the ROM of the video adapter for it
+mod files_disc;
 mod font; // Fonts of the video adapters
 mod geforce_bios; // Modes and tables of the BIOS of the GeForce 3
 #[cfg(test)]
@@ -710,6 +711,15 @@ impl PcSystem {
     /// Put a disc in the CD-ROM drive.
     pub fn insert_disc(&mut self, disc: Disc) {
         self.cpu.bus_mut().insert_disc(disc);
+    }
+
+    /// Put a new disc with files and folders of the host in the CD-ROM drive, also while
+    /// the PC runs. What is in a single folder is at the top of the disc. Returns messages
+    /// about files that are not on it.
+    pub fn insert_files(&mut self, paths: &[std::path::PathBuf]) -> Result<Vec<String>, PcError> {
+        let (disc, left_out) = files_disc::disc_of(paths).map_err(PcError::Disc)?;
+        self.insert_disc(disc);
+        Ok(left_out)
     }
 
     /// Mount a folder of the host as the second hard drive, D: in DOS and Windows

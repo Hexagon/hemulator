@@ -897,9 +897,9 @@ impl AtaChannel {
 
     /// Whether time has to pass for a drive ([`AtaChannel::advance`])
     pub fn busy(&self) -> bool {
-        self.drives.iter().any(|d| {
-            d.pending != Work::None || matches!(&d.kind, Kind::Cdrom(cd) if cd.is_playing())
-        })
+        self.drives
+            .iter()
+            .any(|d| d.pending != Work::None || matches!(&d.kind, Kind::Cdrom(cd) if cd.busy()))
     }
 
     pub fn advance(&mut self, ns: u64, host: &mut dyn AtaHost) {

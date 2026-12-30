@@ -193,6 +193,7 @@ mod tests {
     use super::*;
     use crate::display_filter::DisplayFilter;
     use crate::storage::test_dir;
+    use crate::{media, Session};
     use std::fs;
 
     /// Save the system in `dir` and open the file.
@@ -346,6 +347,43 @@ mod tests {
         let project = capture(&sys, &state, &Settings::default(), (1, 1), &moved);
         assert!(!project.mounts.contains_key("SaveRam"));
         fs::remove_dir_all(moved).unwrap();
+    }
+
+    /// Files that the user gives to a PC are on a CD. A folder comes back with the project,
+    /// and loose files do not.
+    #[test]
+    fn files_for_a_pc() {
+        let dir = test_dir("project-files");
+        fs::create_dir_all(dir.join("files")).unwrap();
+        for file in ["files/setup.exe", "game.nes", "disk.img"] {
+            fs::write(dir.join(file), b"text").unwrap();
+        }
+        let mut session = Session::new();
+        assert!(!media::is_for_guest(&session.sys, &dir.join("files")));
+        assert!(session.insert_files(&[dir.join("game.nes")]).is_err());
+        session.sys = create_system(SystemType::PC, &Settings::default());
+        for (file, expected) in [("files", true), ("game.nes", true), ("disk.img", false)] {
+            let file = dir.join(file);
+            assert_eq!(media::is_for_guest(&session.sys, &file), expected);
+        }
+
+        let mounted = session.insert_files(&[dir.join("files")]).unwrap();
+        assert_eq!((&mounted.name[..], mounted.left_out.len()), ("files", 0));
+        assert!(session.sys.is_mounted(media::FILES_MOUNT));
+        let (sys, state) = (&session.sys, &session.runtime);
+        let project = capture(sys, state, &Settings::default(), (1, 1), &dir);
+        assert_eq!(project.mounts[media::FILES_MOUNT], "files");
+        let opened = reopen(sys, state, &dir);
+        assert!(opened.problems.is_empty(), "{:?}", opened.problems);
+        assert!(opened.sys.is_mounted(media::FILES_MOUNT));
+
+        let files = [dir.join("game.nes"), dir.join("files")];
+        assert_eq!(session.insert_files(&files).unwrap().name, "2 files");
+        assert!(session.sys.is_mounted(media::FILES_MOUNT));
+        assert!(session.runtime.get_mount(media::FILES_MOUNT).is_none());
+        session.eject(media::FILES_MOUNT).unwrap();
+        assert!(!session.sys.is_mounted(media::FILES_MOUNT));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

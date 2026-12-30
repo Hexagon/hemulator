@@ -198,6 +198,14 @@ fn stops_at_breakpoints() {
         0xFF, 0x06, 0x00, 0x06, // INC word [0600h]
         0xEB, 0xFA, // JMP to the INC
     ];
+    // Both machines of a check start at midnight, however long it takes to make them.
+    let boot = |program: &[u8]| {
+        let mut system = boot(program);
+        for (register, value) in [(0, 0), (2, 0), (4, 0), (6, 1), (7, 1), (8, 1), (9, 0)] {
+            system.cpu.bus_mut().rtc.poke(register, value);
+        }
+        system
+    };
     let stop = PcSystem::breakpoint_manager_mut;
     check_breakpoint(|| boot(&program), stop, 0x7C08, 5).unwrap();
     check_data_breakpoint(|| boot(&program), stop, Breakpoint::new_read(0x600), 5).unwrap();

@@ -37,7 +37,7 @@ nav_order: 1
    - `.com`/`.exe`/`.img` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section
 
-You can also drop a game or a project file on the window, or give the path of a ROM as an argument:
+You can also drop a game or a project file on the window (on the picture of a PC, files [go in the PC](systems/pc.md#put-files-in-the-pc)), or give the path of a ROM as an argument:
 ```bash
 ./hemu path/to/your/game.nes
 ```

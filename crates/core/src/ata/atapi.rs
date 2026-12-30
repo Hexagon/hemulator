@@ -45,6 +45,9 @@ pub(super) enum Execution {
     Receive(usize),
 }
 
+/// How long the tray is open when a disc is changed. Windows XP looks every second.
+const TRAY_NS: u64 = 3_000_000_000;
+
 /// Sense key, additional sense code
 type Sense = (u8, u8);
 
@@ -71,6 +74,10 @@ pub struct Cdrom {
     /// Not saved: the disc is put back after loading a state
     #[serde(skip)]
     disc: Option<Disc>,
+    /// Time until the tray is closed after a change of discs. The machine sees no disc
+    /// until then.
+    #[serde(default)]
+    tray_ns: u64,
     sense: Sense,
     /// Media changed or reset, not reported yet
     attention: Option<u8>,
@@ -99,6 +106,7 @@ impl Default for Cdrom {
     fn default() -> Self {
         Self {
             disc: None,
+            tray_ns: 0,
             sense: (0, 0),
             attention: None,
             data: VecDeque::new(),
@@ -119,8 +127,11 @@ impl Default for Cdrom {
 }
 
 impl Cdrom {
-    /// Put in or take out the disc
+    /// Put in or take out the disc. When there is one already, the tray is open for a
+    /// moment: Windows only looks for a new disc after the drive was empty.
     pub fn set_disc(&mut self, disc: Option<Disc>) {
+        let change = disc.is_some() && (self.disc.is_some() || self.tray_ns > 0);
+        self.tray_ns = if change { TRAY_NS } else { 0 };
         self.disc = disc;
         self.attention = Some(0x28);
         self.stop_audio(NO_AUDIO);
@@ -155,6 +166,12 @@ impl Cdrom {
         self.stop_audio(NO_AUDIO);
         self.volume = [0xFF; 2];
         self.sense = (0, 0);
+        self.tray_ns = 0;
+    }
+
+    /// Whether time has to pass for the drive
+    pub(super) fn busy(&self) -> bool {
+        self.is_playing() || self.tray_ns > 0
     }
 
     // ------------------------------------------------------------------
@@ -202,8 +219,14 @@ impl Cdrom {
         Ok(Execution::Done)
     }
 
-    /// Let the disc turn while audio plays
+    /// Close the tray, and let the disc turn while audio plays
     pub(super) fn advance(&mut self, ns: u64) {
+        if self.tray_ns > 0 {
+            self.tray_ns = self.tray_ns.saturating_sub(ns);
+            if self.tray_ns == 0 {
+                self.attention = Some(0x28);
+            }
+        }
         if self.audio_status != PLAYING {
             return;
         }
@@ -331,7 +354,15 @@ impl Cdrom {
                 return Execution::Failed(UNIT_ATTENTION);
             }
         }
-        match self.command(&p) {
+        let result = if self.tray_ns > 0 {
+            let disc = self.disc.take();
+            let result = self.command(&p);
+            self.disc = disc;
+            result
+        } else {
+            self.command(&p)
+        };
+        match result {
             Ok(result) => {
                 if p[0] != 0x03 {
                     self.sense = (0, 0);

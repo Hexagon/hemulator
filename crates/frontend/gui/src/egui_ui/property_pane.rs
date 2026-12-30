@@ -7,6 +7,7 @@ use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
 use emu_core::options::{machine_model, MachineOption};
+use emu_frontend::media;
 use emu_pc::FloppyFormat;
 use std::collections::BTreeMap;
 
@@ -22,6 +23,7 @@ pub enum InputConfigSource {
 pub enum PropertyAction {
     MountFile(String),                 // Mount point ID
     MountFolder(String),               // Mount point ID
+    InsertFiles,                       // Files for the PC, as a CD
     EjectFile(String),                 // Mount point ID
     ConfigureInput,                    // Open the panel with the keys and buttons
     SetInputSource(InputConfigSource), // Switch between global/project input config
@@ -235,6 +237,16 @@ fn render_empty_mount(
             format!("Use a folder on this computer as {name}. What the PC changes is saved in it");
         if ui.button("Folder...").on_hover_text(hover).clicked() {
             action = Some(PropertyAction::MountFolder(mount.id.clone()));
+        }
+    }
+    if mount.id == media::FILES_MOUNT {
+        let hover = "Use a folder on this computer as a CD";
+        if ui.button("Folder...").on_hover_text(hover).clicked() {
+            action = Some(PropertyAction::MountFolder(mount.id.clone()));
+        }
+        let hover = "Give files to the PC, on a CD. You can also drop them on its picture";
+        if ui.button("Files...").on_hover_text(hover).clicked() {
+            action = Some(PropertyAction::InsertFiles);
         }
     }
     let hover = format!("Load a file to mount in {name}");

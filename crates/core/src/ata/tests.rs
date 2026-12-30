@@ -308,6 +308,29 @@ fn errors_leave_sense_data() {
     assert_eq!(packet(&mut ata, &mut host, &[0x00], &[]), Err((2, 0x3A)));
 }
 
+/// Windows XP does not see that a disc was changed when the drive was never empty.
+#[test]
+fn a_drive_is_empty_while_the_disc_is_changed() {
+    let (mut ata, mut host) = (with_cdrom(), Disks(Vec::new()));
+    let toc = [0x43, 2, 0, 0, 0, 0, 0, 0, 0xFF];
+    assert!(!ata.busy());
+    ata.cdrom_mut(0).unwrap().set_disc(Some(mixed_disc()));
+    assert!(ata.busy() && ata.cdrom_mut(0).unwrap().disc().is_some());
+    assert_eq!(packet(&mut ata, &mut host, &[0x00], &[]), Err((6, 0x28)));
+    assert_eq!(packet(&mut ata, &mut host, &[0x00], &[]), Err((2, 0x3A)));
+    assert_eq!(packet(&mut ata, &mut host, &toc, &[]), Err((2, 0x3A)));
+    ata.advance(3_000_000_000, &mut host);
+    assert!(!ata.busy());
+    assert_eq!(packet(&mut ata, &mut host, &[0x00], &[]), Err((6, 0x28)));
+    assert!(packet(&mut ata, &mut host, &toc, &[]).is_ok());
+
+    // A machine that starts finds the disc at once.
+    ata.cdrom_mut(0).unwrap().set_disc(Some(mixed_disc()));
+    ata.reset();
+    assert_eq!(packet(&mut ata, &mut host, &[0x00], &[]), Err((6, 0x28)));
+    assert!(packet(&mut ata, &mut host, &toc, &[]).is_ok());
+}
+
 #[test]
 fn table_of_contents() {
     let (mut ata, mut host) = (with_cdrom(), Disks(Vec::new()));
