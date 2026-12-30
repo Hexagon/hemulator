@@ -411,7 +411,9 @@ impl MachineType {
             // The card needs a slot with 16 bits and an interrupt of the
             // second controller.
             NetworkCardType::Ne2000 => self != Self::Xt,
-            NetworkCardType::Rtl8029 => !matches!(self, Self::Xt | Self::At | Self::Isa386),
+            NetworkCardType::Rtl8029 | NetworkCardType::Rtl8139 => {
+                !matches!(self, Self::Xt | Self::At | Self::Isa386)
+            }
         }
     }
 

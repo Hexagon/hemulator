@@ -1126,13 +1126,14 @@ impl System for PcSystem {
                     .with_note("its commands and sounds, with a built-in internet provider"),
             );
         }
-        if self.cpu.bus().network_card.is_some() {
+        if self.cpu.bus().has_network_card() {
             let note = match self.network() {
                 NetworkType::None => "its cable is not plugged in",
                 NetworkType::Nat => "behind a built-in router with address translation",
             };
             let chip = match self.network_card() {
                 NetworkCardType::Rtl8029 => "Realtek RTL8029AS (PCI)",
+                NetworkCardType::Rtl8139 => "Realtek RTL8139 (PCI, 100 Mbit/s)",
                 _ => "NE2000 compatible (DP8390)",
             };
             components.push(C::lle("Network card", chip).with_note(note));

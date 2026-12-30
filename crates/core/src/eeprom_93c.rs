@@ -56,6 +56,11 @@ impl Eeprom93c {
         }
     }
 
+    /// 93C46: 64 words
+    pub fn new_93c46() -> Self {
+        Self::new(64)
+    }
+
     /// 93C56: 128 words
     pub fn new_93c56() -> Self {
         Self::new(128)

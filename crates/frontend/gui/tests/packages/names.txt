@@ -611,6 +611,7 @@ option pc network None
 option pc network_card Ne2000
 option pc network_card None
 option pc network_card Rtl8029
+option pc network_card Rtl8139
 option pc network_local_network off
 option pc network_local_network on
 option pc sound_card None

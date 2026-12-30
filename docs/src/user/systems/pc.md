@@ -247,15 +247,16 @@ Choose a card under **View → Machine → Network card**:
 
 - **NE2000 compatible** is an Ethernet card for the ISA bus, which DOS, Windows 3.11, Windows 95 and later, OS/2 and Linux have drivers for. You tell the driver its ports and interrupt. The XT has no slot for it
 - **Realtek RTL8029AS** is the same kind of card for the PCI bus, for the motherboards with PCI. Systems with Plug and Play, such as Windows 95 and later and Linux, find it and set it up themselves
+- **Realtek RTL8139** is a card for the PCI bus with 100 Mbit/s, one of the most common of its time. It moves the data to and from the memory by itself, so it is much faster than the other two. Windows XP and Linux have a driver for it
 
-| | NE2000 compatible | Realtek RTL8029AS |
-|---|---|---|
-| Ports | 300h to 31Fh | C000h to C01Fh, unless the system moves them |
-| Interrupt | IRQ 10 | IRQ 11, unless the system chooses another |
+| | NE2000 compatible | Realtek RTL8029AS | Realtek RTL8139 |
+|---|---|---|---|
+| Speed | 10 Mbit/s | 10 Mbit/s | 100 Mbit/s |
+| Ports | 300h to 31Fh | C000h to C01Fh, unless the system moves them | C000h to C0FFh, and memory at E3000000h, unless the system moves them |
+| Interrupt | IRQ 10 | IRQ 11, unless the system chooses another | The same |
 
 | | |
 |---|---|
-| Speed | 10 Mbit/s |
 | Address of the PC | `10.56.1.2`, assigned by DHCP |
 | Router and DNS server | `10.56.1.1`, assigned by DHCP |
 | Subnet mask | `255.255.255.0` |
@@ -286,6 +287,14 @@ The Realtek RTL8029AS:
 | Linux | `ne2k-pci`, which loads by itself. Then a DHCP client such as `udhcpc -i eth0`, if the system does not start one | Tiny Core 15, with and without ACPI |
 | Windows 95 and later | Found at the first start as a **PCI Ethernet Controller**. Windows 95 has no driver for it: give the wizard the folder with the one from Realtek (`NETRTP.INF`, `RTL8029.SYS`). It works without a restart. Windows 98 finds it as **Realtek RTL8029(AS) PCI Ethernet NIC** and has a driver: press **Next** until it is installed, with the CD of Windows in the drive, and restart | Windows 95 OSR2 with the driver of Realtek, version 5.06, and Windows 98 SE with its own |
 | DOS | The packet driver of Realtek, `PCIPKT 0x60`, which finds the card itself. Realtek also has NDIS and ODI drivers | FreeDOS with mTCP |
+
+The Realtek RTL8139:
+
+| System | Driver | Tested |
+|---|---|---|
+| Linux | `8139too`, which loads by itself | Lubuntu 18.04 |
+| Windows XP | Has a driver, and sets it up by itself at the first start | Windows XP SP3: 20 MB from the internet in 2 seconds, against 18 with the RTL8029AS |
+| Windows 95 to 2000, DOS | Take one from Realtek if the system has none for it | Not yet |
 
 What a router with NAT cannot carry:
 
@@ -369,7 +378,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `sound_card` | `None` | `None`, `SoundBlaster16` |
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
-| `network_card` | `None` | `None`, `Ne2000`, `Rtl8029` (motherboards with PCI) |
+| `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
 | `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
@@ -387,7 +396,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The cards are 10 Mbit/s; there is no faster one yet. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
+- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
 - **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing

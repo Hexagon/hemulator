@@ -21,7 +21,7 @@
 //! The registers for shadow memory keep their values. They only have an effect
 //! with a BIOS from a file ([`crate::external_bios`]): the built-in one needs no
 //! shadow memory, and installed systems have never seen any with it. The
-//! registers for interrupt routing connect the interrupts of the network card for
+//! registers for interrupt routing connect the interrupts of the network cards for
 //! PCI and the GeForce, the only devices that raise one; without them the BIOS
 //! leaves the lines unconnected.
 //!
@@ -165,6 +165,9 @@ const GEFORCE_MEMORY: u32 = 0xE800_0000;
 
 /// Where the BIOS puts the ports of a network card
 const NETWORK_PORT: u16 = 0xC000;
+
+/// Where it puts the registers of one that has them in memory too
+const NETWORK_ADDRESS: u32 = 0xE300_0000;
 
 /// The interrupt that the BIOS gives it
 pub const NETWORK_IRQ: u8 = 11;
@@ -350,6 +353,13 @@ pub fn devices(
         card.set(0x04, &[0x01]);
         card.set(0x10, &(NETWORK_PORT as u32 | 1).to_le_bytes());
         card.set(0x3C, &[irq]);
+        for (register, byte) in (0x14..).zip(NETWORK_ADDRESS.to_le_bytes()) {
+            card.write(register, byte);
+        }
+        // Without that region, nothing has stayed there.
+        if card.read_dword(0x14) != 0 {
+            card.set(0x04, &[0x07]);
+        }
         functions.push((places.network, card));
         irq_places.push(places.network);
     }

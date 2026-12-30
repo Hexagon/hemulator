@@ -221,6 +221,7 @@ impl Ne2000 {
             // A stopped card hears nothing. One whose ring is full lets the
             // network wait, as a busy wire does.
             if self.chip.is_listening() && !self.chip.has_room() {
+                self.chip.remind();
                 return;
             }
             let Some(frame) = self.link.receive() else {
@@ -352,6 +353,12 @@ mod tests {
         card.write(0x00, 0x62);
         // 122 pages hold 20 frames
         assert_eq!(card.read(0x07), 0xBF);
+        // A driver that clears the interrupt and forgets to read them is told again.
+        card.write(0x00, 0x22);
+        card.write(0x07, 0xFF);
+        assert_eq!(card.read(0x07) & 1, 0);
+        card.advance(1000);
+        assert_eq!(card.read(0x07) & 1, 1);
         // The driver catches up
         card.write(0x00, 0x22);
         card.write(0x03, 0xBE);

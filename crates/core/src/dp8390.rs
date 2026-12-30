@@ -382,6 +382,13 @@ impl Dp8390 {
         free > LONGEST_PAGES
     }
 
+    /// Tell software again that there are frames, when the ring is full. A driver may
+    /// have cleared the interrupt between looking at the ring and the arrival of the
+    /// frames in it. With a network that waits, no further frame would set it again.
+    pub fn remind(&mut self) {
+        self.interrupts |= interrupt::RECEIVED;
+    }
+
     /// Whether the chip listens to the address that a frame is for
     fn accepts(&self, to: &[u8]) -> bool {
         if to[0] & 1 == 0 {
