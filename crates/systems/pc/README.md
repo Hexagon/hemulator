@@ -143,6 +143,9 @@ correctly. `VideoAdapterType` selects the adapter.
   functions 4F04h (save state), 4F0Ah (protected mode interface) and, with the
   SVGA adapter, 4F15h (DDC) are not supported.
 - `pci.rs`: the PCI devices of the machine and the PCI BIOS.
+- `pci_cards.rs`: what connects devices with the interface `emu_core::pci_device` to
+  the machine: their ports and memory, their shared interrupts and their access to the
+  memory. A new card goes there; the display adapter and the 3D card are in `bus.rs`.
 - `bios_tables.rs`: what the BIOS of the machine types with PCI has for later
   systems: the PCI interrupt routing table, the BIOS32 service directory, SMBIOS 2.1 (not for the 486)
   and, for every machine with an EGA or later, a video ROM at C0000h (X servers

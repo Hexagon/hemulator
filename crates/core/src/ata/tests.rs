@@ -1,5 +1,6 @@
 use super::*;
 use crate::optical::Disc;
+use crate::pci_device::DeviceMemory;
 
 const GEOMETRY: DiskGeometry = DiskGeometry {
     cylinders: 20,
@@ -387,12 +388,14 @@ fn mode_select_sets_the_volume() {
 /// 64 KB of memory
 struct Ram(Vec<u8>);
 
-impl bus_master::DmaMemory for Ram {
-    fn dma_read(&mut self, address: u32) -> u8 {
-        self.0[address as usize]
+impl DeviceMemory for Ram {
+    fn read_memory(&mut self, address: u64, data: &mut [u8]) {
+        let at = address as usize;
+        data.copy_from_slice(&self.0[at..at + data.len()]);
     }
-    fn dma_write(&mut self, address: u32, v: u8) {
-        self.0[address as usize] = v;
+    fn write_memory(&mut self, address: u64, data: &[u8]) {
+        let at = address as usize;
+        self.0[at..at + data.len()].copy_from_slice(data);
     }
 }
 
@@ -415,7 +418,7 @@ fn run_dma(ata: &mut AtaChannel, host: &mut Disks, ram: &mut Ram, direction: u8)
     dma.write(0, direction | 1);
     assert_eq!(dma.read(2) & 5, 1);
     for _ in 0..100_000 {
-        dma.run(ata, ram);
+        dma.run(ata, Some(ram));
         if dma.read(2) & 4 != 0 {
             assert!(ata.irq());
             let status = dma.read(2);
@@ -477,7 +480,7 @@ fn dma_tells_of_the_wrong_length() {
     dma.write(5, 0x01);
     dma.write(0, 9);
     for _ in 0..10_000 {
-        dma.run(&mut ata, &mut ram);
+        dma.run(&mut ata, Some(&mut ram));
         ata.advance(1000, &mut host);
     }
     assert_eq!(dma.read(2), 0x60);
@@ -541,4 +544,45 @@ fn ultra_dma_takes_the_place_of_the_multiword_mode() {
     ata.write(REG_ERROR, 0x03);
     command(&mut ata, 0xE0, [0, 0, 0], 0x44, 0xEF);
     assert_eq!(wait(&mut ata, &mut host) & 1, 1);
+}
+
+/// The controller as a PCI device: the registers of both channels, and data that waits
+/// until it may use the memory
+#[test]
+fn the_controller_is_a_pci_device() {
+    use crate::pci_device::PciDevice;
+    let mut host = disks();
+    let mut ram = ram_with_table(&[(0x1000, 512)]);
+    let mut ide = bus_master::IdeController {
+        channels: [with_cdrom(), disk_with_dma()],
+        ..Default::default()
+    };
+    ide.write_ports(4, 0x0C, &0x100u32.to_le_bytes(), None);
+    let mut table = [0; 4];
+    ide.read_ports(4, 0x0C, &mut table);
+    assert_eq!(u32::from_le_bytes(table), 0x100);
+    ide.read_ports(4, 0x04, &mut table);
+    assert_eq!(table, [0; 4], "the other channel");
+    ide.write_ports(0, 0x0C, &[0x55], None);
+    ide.read_ports(0, 0x0C, &mut table);
+    assert_eq!(table, [0xFF; 4], "there is no such region");
+
+    command(&mut ide.channels[1], 0xE0, [30, 0, 0], 1, 0xC8);
+    ide.write_ports(4, 0x08, &[0x09], None);
+    for _ in 0..100_000 {
+        ide.channels[1].advance(1000, &mut host);
+        ide.advance(1000, None);
+    }
+    assert!(ide.has_work());
+    assert_eq!(ram.0[0x1000..0x1200], [0; 512]);
+    for _ in 0..1000 {
+        ide.advance(1000, Some(&mut ram));
+        ide.channels[1].advance(1000, &mut host);
+    }
+    assert_eq!(ram.0[0x1000..0x1200], host.0[30 * 512..31 * 512]);
+    let mut status = [0];
+    ide.read_ports(4, 0x0A, &mut status);
+    assert_eq!(status[0] & 7, 4, "the interrupt, and not active");
+    assert!(!ide.has_work());
+    assert_eq!(ide.interrupts(), 0, "it has IRQ 14 and 15 instead");
 }

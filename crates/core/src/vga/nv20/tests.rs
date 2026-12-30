@@ -15,12 +15,12 @@ const FIRST: u32 = 0x2100;
 
 pub(super) struct Ram(pub(super) Vec<u8>);
 
-impl SystemMemory for Ram {
-    fn read(&mut self, address: u32, data: &mut [u8]) {
+impl DeviceMemory for Ram {
+    fn read_memory(&mut self, address: u64, data: &mut [u8]) {
         data.copy_from_slice(&self.0[address as usize..][..data.len()]);
     }
 
-    fn write(&mut self, address: u32, data: &[u8]) {
+    fn write_memory(&mut self, address: u64, data: &[u8]) {
         self.0[address as usize..][..data.len()].copy_from_slice(data);
     }
 }
@@ -121,7 +121,7 @@ impl Card {
         let header = (values.len() as u32) << 18 | subchannel << 13 | method;
         for v in std::iter::once(&header).chain(values) {
             let put = &mut self.put[channel as usize];
-            self.ram.write(*put, &v.to_le_bytes());
+            self.ram.write_memory((*put).into(), &v.to_le_bytes());
             *put += 4;
         }
     }
@@ -456,7 +456,8 @@ fn a_picture_from_memory_is_scaled() {
     let mut card = Card::new();
     card.surface(0xA, 256);
     for (i, v) in [0xFF00_0000u32, 0xFF40_8000].into_iter().enumerate() {
-        card.ram.write(0x8_0000 + i as u32 * 4, &v.to_le_bytes());
+        card.ram
+            .write_memory(0x8_0000 + i as u64 * 4, &v.to_le_bytes());
     }
     card.object(0, 1, 0x89);
     card.push(0, 1, 0x184, &[0xBEEF_0002]);
@@ -489,11 +490,11 @@ fn a_picture_from_memory_is_scaled() {
 fn copies_between_memories_and_their_notifiers() {
     let mut card = Card::new();
     let text: Vec<u8> = (1..=32).collect();
-    card.ram.write(0x8_0100, &text);
+    card.ram.write_memory(0x8_0100, &text);
     card.object(0, 0, 0x39);
     card.push(0, 0, 0x180, &[0xBEEF_0002, 0xBEEF_0002, 0xBEEF_0001]);
-    card.ram.write(0x8_000C, &[0xFF; 4]);
-    card.ram.write(0x8_001C, &[0xFF; 4]);
+    card.ram.write_memory(0x8_000C, &[0xFF; 4]);
+    card.ram.write_memory(0x8_001C, &[0xFF; 4]);
     // An interrupt when it is done
     card.push(0, 0, 0x104, &[1]);
     card.push(0, 0, 0x30C, &[0x100, 0x2000, 16, 64, 8, 2, 0x101, 0]);
@@ -516,7 +517,8 @@ fn jumps_and_a_call_in_the_push_buffer() {
     let mut card = Card::new();
     let write = |card: &mut Card, at: u32, words: &[u32]| {
         for (i, v) in words.iter().enumerate() {
-            card.ram.write(at + i as u32 * 4, &v.to_le_bytes());
+            card.ram
+                .write_memory(u64::from(at + i as u32 * 4), &v.to_le_bytes());
         }
     };
     let reference = |v: u32| [1 << 18 | 0x50, v];

@@ -18,12 +18,13 @@ use crate::machine::{Hardware, MachineType};
 use crate::memory_modules::modules;
 use crate::mouse::Mouse;
 use crate::network::NetworkSettings;
+use crate::pci_cards::Card;
 use crate::pit::Pit;
 use crate::serial::SerialPort;
 use crate::shared_folder::{SharedFolder, SyncReport};
 use crate::sound_bank;
 use crate::xms::XmsDriver;
-use emu_core::ata::bus_master::{self, BusMaster, DmaMemory};
+use emu_core::ata::bus_master::{BusMaster, IdeController};
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
 use emu_core::cga::Cga;
 use emu_core::code_watch::{CodeWatch, PAGE_SIZE};
@@ -44,6 +45,7 @@ use emu_core::ne2000::Ne2000;
 use emu_core::optical::Disc;
 use emu_core::parallel_port::ParallelPort;
 use emu_core::pci::{self, PciBus};
+use emu_core::pci_device::{DeviceMemory, Windows};
 use emu_core::pic_8259::DualPic8259;
 use emu_core::piix4_power::PowerManagement;
 use emu_core::piix4_smbus::{self, SmBus};
@@ -109,16 +111,6 @@ impl DiskStorage for Watched<'_> {
     }
 }
 
-impl DmaMemory for PcBus {
-    fn dma_read(&mut self, address: u32) -> u8 {
-        self.read(address)
-    }
-
-    fn dma_write(&mut self, address: u32, v: u8) {
-        self.write(address, v);
-    }
-}
-
 impl AtaHost for HardDisks<'_> {
     fn read_sectors(&mut self, drive: usize, lba: u32, data: &mut [u8]) -> bool {
         let image = self.images[drive].as_ref();
@@ -170,7 +162,7 @@ struct CardRam<'a> {
 impl CardRam<'_> {
     /// The RAM from an address for at most `len` bytes, or how many bytes there are
     /// without any
-    fn place(&self, address: u32, len: usize) -> Result<Range<usize>, usize> {
+    fn place(&self, address: u64, len: usize) -> Result<Range<usize>, usize> {
         let (start, end) = match address as usize {
             address @ 0..0x10_0000 if address < self.conventional => (address, self.conventional),
             address @ 0..0x10_0000 => return Err(len.min(0x10_0000 - address)),
@@ -183,8 +175,8 @@ impl CardRam<'_> {
     }
 }
 
-impl nv20::SystemMemory for CardRam<'_> {
-    fn read(&mut self, mut address: u32, mut data: &mut [u8]) {
+impl DeviceMemory for CardRam<'_> {
+    fn read_memory(&mut self, mut address: u64, mut data: &mut [u8]) {
         while !data.is_empty() {
             let place = self.place(address, data.len());
             let len = place.as_ref().map_or_else(|len| *len, |place| place.len());
@@ -194,11 +186,11 @@ impl nv20::SystemMemory for CardRam<'_> {
                 Err(_) => part.fill(0xFF),
             }
             data = rest;
-            address = address.wrapping_add(len as u32);
+            address += len as u64;
         }
     }
 
-    fn write(&mut self, mut address: u32, mut data: &[u8]) {
+    fn write_memory(&mut self, mut address: u64, mut data: &[u8]) {
         while !data.is_empty() {
             let place = self.place(address, data.len());
             let len = place.as_ref().map_or_else(|len| *len, |place| place.len());
@@ -210,7 +202,7 @@ impl nv20::SystemMemory for CardRam<'_> {
                 self.ram[place].copy_from_slice(part);
             }
             data = rest;
-            address = address.wrapping_add(len as u32);
+            address += len as u64;
         }
     }
 }
@@ -443,7 +435,7 @@ impl emu_core::options::OptionValue for AcceleratorType {
 }
 
 /// Where the memory above 1 MB begins in the RAM array
-const EXTENDED_RAM: usize = 0xA0000;
+pub(crate) const EXTENDED_RAM: usize = 0xA0000;
 
 /// PC memory bus
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -452,7 +444,7 @@ pub struct PcBus {
     #[serde(with = "emu_core::serde_state::blob")]
     ram: Vec<u8>,
     /// Size of the conventional memory (640 KB at most)
-    conventional_size: usize,
+    pub(crate) conventional_size: usize,
     /// Which RAM the CPU has decoded instructions from
     code_watch: CodeWatch,
     /// Video RAM (128KB)
@@ -569,12 +561,22 @@ pub struct PcBus {
     pub(crate) network: NetworkSettings,
     /// The network card, if there is one
     pub(crate) network_card: Option<Box<Ne2000>>,
-    /// The first of its 32 ports, if it answers at any
+    /// The first of its 32 ports, if it is on the ISA bus
     pub(crate) network_port: Option<u16>,
-    /// The interrupt lines that PCI devices hold up, to let them go again, as a set
-    /// of bits
+    /// The interrupt lines that PCI devices hold up, as a set of bits, to let them go
+    /// again
     #[serde(default)]
     pci_irqs_raised: u16,
+    /// The same in older save states, where only one device had an interrupt
+    #[serde(default, skip_serializing)]
+    pci_irq_raised: Option<u8>,
+    /// Where the PCI devices answer, from their configuration space
+    #[serde(skip)]
+    pub(crate) pci_windows: Windows<Card>,
+    /// Cards that only tests have
+    #[cfg(test)]
+    #[serde(skip)]
+    pub(crate) test_cards: Vec<crate::pci_cards::TestSlot>,
     /// DMA controllers: 8-bit channels 0-3 (ports 00-0F) and 16-bit
     /// channels 4-7 (ports C0-DF, word addresses)
     pub dma: [Dma8237; 2],
@@ -587,10 +589,10 @@ pub struct PcBus {
     /// Floppy disk controller (ports 3F0-3F7, IRQ 6, DMA channel 2)
     pub fdc: Fdc82077,
     /// IDE channels of the AT: the hard disk on the first (ports 1F0-1F7 and
-    /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15)
-    ata: [AtaChannel; 2],
-    /// Their DMA, which the machine types with PCI have
-    ide_dma: [BusMaster; 2],
+    /// 3F6, IRQ 14), the CD-ROM drive on the second (170-177 and 376, IRQ 15), and
+    /// their DMA, which the machine types with PCI have
+    #[serde(flatten)]
+    pub(crate) ide: IdeController,
     /// The registers for ACPI, which the machine types with it have
     pub(crate) power: PowerManagement,
     /// The SMBus with the memory modules, which the 440BX has
@@ -790,12 +792,15 @@ impl PcBus {
             network_card: None,
             network_port: None,
             pci_irqs_raised: 0,
+            pci_irq_raised: None,
+            pci_windows: Default::default(),
+            #[cfg(test)]
+            test_cards: Vec::new(),
             dma: [Dma8237::new(), Dma8237::new()],
             deleted_sectors: Default::default(),
             dma_page: [0; 16],
             fdc: Fdc82077::new(),
-            ata: Default::default(),
-            ide_dma: Default::default(),
+            ide: Default::default(),
             sound: None,
             ultrasound: None,
             sound_accesses: 0,
@@ -837,7 +842,7 @@ impl PcBus {
         bus.ram[0x0002] = 0x00; // segment low byte
         bus.ram[0x0003] = 0xF0; // segment high byte (F000)
 
-        bus.ata[1].set_cdrom(0);
+        bus.ide.channels[1].set_cdrom(0);
 
         bus.set_mouse_type(MouseType::Serial);
 
@@ -959,11 +964,13 @@ impl PcBus {
         let hardware = &self.hardware;
         let devices = || crate::pci::devices(video, card, network, hardware, rom, irq, &modules);
         self.pci = present.then(devices);
-        for (channel, dma) in self.ata.iter_mut().zip(&mut self.ide_dma) {
+        for (channel, dma) in self.ide.channels.iter_mut().zip(&mut self.ide.masters) {
             channel.set_dma(self.hardware.ide_dma);
             channel.set_ultra_dma(self.hardware.is_440bx);
             *dma = BusMaster::set_up();
         }
+        #[cfg(test)]
+        self.test_cards.clear();
         self.pci_configured();
         self.level_triggered = [0; 2];
         if present && has_irq {
@@ -994,7 +1001,7 @@ impl PcBus {
             card.configured(function.read_dword(voodoo::INIT_ENABLE as u8));
         }
         self.place_display();
-        self.place_network_card();
+        self.configure_cards();
     }
 
     /// Find out where the display adapter on the PCI bus answers
@@ -1030,6 +1037,7 @@ impl PcBus {
         if let (Some(card), Some(function)) = (&self.voodoo, function) {
             function.set(voodoo::CONFIG_STATUS, &card.status().to_le_bytes());
         }
+        self.refresh_cards();
     }
 
     pub fn accelerator(&self) -> AcceleratorType {
@@ -1225,39 +1233,22 @@ impl PcBus {
 
     /// Propagate device interrupt outputs to the PIC inputs
     pub fn update_irq_lines(&mut self) {
-        // The interrupt of a PCI device goes where the ISA bridge sends it,
-        // and the system can change that. The line it held before is let go
-        // here; what else is on that line sets it again below.
-        let pci = self.held_pci_irqs();
-        for line in lines(self.pci_irqs_raised & !pci) {
+        // The interrupts of PCI devices go where the ISA bridge sends them,
+        // and the system can change that. A line that they held before and do
+        // not now is let go here; what else is on it sets it again below.
+        let held = self.pci_lines();
+        for line in lines(self.pci_irqs_raised & !held) {
             self.pic.set_irq(line, false);
         }
-        self.update_isa_irq_lines(pci);
+        self.update_isa_irq_lines(held);
         // Only these lines follow the register for level triggered lines: the
         // others worked without it before a device used the register.
-        let level = u16::from_le_bytes(self.level_triggered) & pci;
-        self.pic.set_level_lines(level);
-        for line in lines(pci) {
+        self.pic
+            .set_level_lines(u16::from_le_bytes(self.level_triggered) & held);
+        for line in lines(held) {
             self.pic.set_irq(line, true);
         }
-        self.pci_irqs_raised = pci;
-    }
-
-    /// The lines that PCI devices hold up now, as a set of bits
-    fn held_pci_irqs(&self) -> u16 {
-        let mut held = 0;
-        let has_network = self.network.card == crate::network::NetworkCardType::Rtl8029;
-        if has_network && self.network_card.as_ref().is_some_and(|card| card.irq()) {
-            held |= self.network_irq().map_or(0, |line| 1 << line);
-        }
-        if self.vga.nv_interrupt() {
-            let places = self.places();
-            let pci = self.pci.as_ref();
-            let line = pci.and_then(|pci| crate::pci::irq_of(pci, places, places.display));
-            held |= line.map_or(0, |line| 1 << line);
-        }
-        // IRQ 0, 1, 2, 8 and 13 belong to the motherboard
-        held & !0x2107
+        self.pci_irqs_raised = held;
     }
 
     /// The lines that the sound cards hold up now, as a set of bits
@@ -1267,12 +1258,13 @@ impl PcBus {
         sound.map_or(0, |line| 1 << line) | ultrasound
     }
 
-    /// `pci` are the lines that PCI devices hold up. What shares one leaves it up.
+    /// Set the lines of the devices on the ISA bus. `pci` are those that PCI devices
+    /// hold up, which must not fall in between.
     fn update_isa_irq_lines(&mut self, pci: u16) {
         self.pic.set_irq(1, self.kbc.irq1());
         self.pic.set_irq(6, self.fdc.irq());
-        let sound_irqs = self.sound_irqs();
-        let sound = |line: u8| (sound_irqs | pci) & 1 << line != 0;
+        let sound_irqs = self.sound_irqs() | pci;
+        let sound = |line: u8| sound_irqs & 1 << line != 0;
         for port in &self.serial {
             self.pic
                 .set_irq(port.irq, port.irq_line() || sound(port.irq));
@@ -1285,7 +1277,7 @@ impl PcBus {
         }
         self.pic.set_irq(8, self.rtc.irq());
         self.pic.set_irq(12, self.kbc.irq12() || sound(12));
-        for (channel, irq) in self.ata.iter().zip([14, 15]) {
+        for (channel, irq) in self.ide.channels.iter().zip([14, 15]) {
             self.pic.set_irq(irq, channel.irq() || sound(irq));
         }
         self.pic.set_irq(13, self.fpu_error);
@@ -1405,7 +1397,7 @@ impl PcBus {
             fdc.advance(ns, self);
             self.fdc = fdc;
         }
-        for channel in self.ata.iter_mut().filter(|c| c.busy()) {
+        for channel in self.ide.channels.iter_mut().filter(|c| c.busy()) {
             let mut disk = HardDisks {
                 images: &mut self.hard_drives,
                 changes: &mut self.media_changes,
@@ -1415,7 +1407,7 @@ impl PcBus {
             };
             channel.advance(ns, &mut disk);
         }
-        self.run_ide_dma();
+        self.advance_cards(ns);
         if self.hardware.acpi {
             self.power.set_time(self.elapsed_ns);
             self.smbus.set_time(self.elapsed_ns);
@@ -1427,7 +1419,7 @@ impl PcBus {
         if self.vga.has_nv_commands() {
             self.run_geforce();
         }
-        if let Some(card) = &mut self.network_card {
+        if let (Some(card), Some(_)) = (&mut self.network_card, self.network_port) {
             card.advance(ns);
         }
         if let Some(mut sound) = self.sound.take() {
@@ -1711,7 +1703,7 @@ impl PcBus {
         self.power = PowerManagement::default();
         self.smbus.reset();
         self.disk_controller.reset();
-        for channel in &mut self.ata {
+        for channel in &mut self.ide.channels {
             channel.reset();
         }
         // Also resets the PCI devices
@@ -2015,6 +2007,9 @@ impl PcBus {
         if let Some(sound) = &mut self.sound {
             sound.restore_synth(sound_bank::synth().font().clone());
         }
+        if let Some(line) = self.pci_irq_raised.take() {
+            self.pci_irqs_raised |= 1 << line;
+        }
         Ok(())
     }
 
@@ -2075,6 +2070,8 @@ impl PcBus {
         self.take_printed_from(running);
         self.network = running.network.clone();
         self.connect_network(self.network.connection);
+        self.place_network_card();
+        self.find_cards();
     }
 
     /// Take what the printer of `other`, which this machine replaces, has printed
@@ -2244,7 +2241,7 @@ impl PcBus {
     fn connect_hard_drives(&mut self) {
         for (i, image) in self.hard_drives.iter().enumerate() {
             let geometry = image.as_ref().map(|image| ide_geometry(image));
-            self.ata[0].set_disk(i, geometry);
+            self.ide.channels[0].set_disk(i, geometry);
         }
     }
 
@@ -2323,11 +2320,13 @@ impl PcBus {
     }
 
     fn cd_drive(&self) -> &Cdrom {
-        self.ata[1].cdrom(0).expect("the CD-ROM drive is built in")
+        self.ide.channels[1]
+            .cdrom(0)
+            .expect("the CD-ROM drive is built in")
     }
 
     fn cd_drive_mut(&mut self) -> &mut Cdrom {
-        self.ata[1]
+        self.ide.channels[1]
             .cdrom_mut(0)
             .expect("the CD-ROM drive is built in")
     }
@@ -2582,43 +2581,13 @@ impl PcBus {
         (offset < piix4_smbus::PORTS).then_some(offset)
     }
 
-    /// The DMA of an IDE channel and its register at a port
-    fn ide_dma_port(&self, port: u16) -> Option<(usize, u16)> {
-        if !self.hardware.ide_dma {
-            return None;
-        }
-        let (first, _) = crate::pci::ide_dma(self.pci.as_ref()?, self.places())?;
-        let register = port.checked_sub(first)?;
-        let channel = (register / bus_master::PORTS) as usize;
-        (channel < self.ide_dma.len()).then_some((channel, register % bus_master::PORTS))
-    }
-
-    /// Move the data of the IDE drives that is ready for DMA
-    fn run_ide_dma(&mut self) {
-        if !self.hardware.ide_dma {
-            return;
-        }
-        let may_use_memory =
-            || crate::pci::ide_dma(self.pci.as_ref()?, self.places()).map(|(_, may)| may);
-        if self.ide_dma.iter().any(|dma| dma.is_active()) && may_use_memory() != Some(true) {
-            return;
-        }
-        let mut channels = std::mem::take(&mut self.ata);
-        let mut controllers = std::mem::take(&mut self.ide_dma);
-        for (dma, channel) in controllers.iter_mut().zip(&mut channels) {
-            dma.run(channel, self);
-        }
-        self.ata = channels;
-        self.ide_dma = controllers;
-    }
-
     /// The IDE channel if `port` is its 16-bit data port
     fn ata_data_port(&mut self, port: u16) -> Option<&mut AtaChannel> {
         match self.ata_port(port) {
             Some((channel, ata::REG_DATA)) => {
                 self.advance_devices();
                 self.ports_used = true;
-                Some(&mut self.ata[channel])
+                Some(&mut self.ide.channels[channel])
             }
             _ => None,
         }
@@ -2754,11 +2723,11 @@ impl PcBus {
             self.update_irq_lines();
             return v;
         }
-        if let Some((channel, register)) = self.ide_dma_port(port) {
-            return self.ide_dma[channel].read(register);
+        if let Some([v]) = self.read_card_ports(port) {
+            return v;
         }
         if let Some((channel, register)) = self.ata_port(port) {
-            let channel = &mut self.ata[channel];
+            let channel = &mut self.ide.channels[channel];
             let v = match register {
                 ATA_CONTROL => channel.alternate_status(),
                 register => channel.read(register),
@@ -2890,10 +2859,7 @@ impl PcBus {
             self.update_irq_lines();
             return;
         }
-        if let Some((channel, register)) = self.ide_dma_port(port) {
-            self.ide_dma[channel].write(register, val);
-            self.run_ide_dma();
-            self.update_irq_lines();
+        if self.write_card_ports(port, &[val]) {
             return;
         }
         if let Some(i) = self.serial.iter().position(|s| s.handles_port(port)) {
@@ -2902,7 +2868,7 @@ impl PcBus {
             return;
         }
         if let Some((channel, register)) = self.ata_port(port) {
-            let channel = &mut self.ata[channel];
+            let channel = &mut self.ide.channels[channel];
             match register {
                 ATA_CONTROL => channel.write_control(val),
                 register => channel.write(register, val),
@@ -3058,6 +3024,9 @@ impl Memory8086 for PcBus {
             self.update_irq_lines();
             return v;
         }
+        if let Some(v) = self.read_card_ports(port) {
+            return u16::from_le_bytes(v);
+        }
         let low = self.io_read(port);
         u16::from_le_bytes([low, self.io_read(port.wrapping_add(1))])
     }
@@ -3073,6 +3042,9 @@ impl Memory8086 for PcBus {
             self.update_irq_lines();
             return;
         }
+        if self.write_card_ports(port, &val.to_le_bytes()) {
+            return;
+        }
         let [low, high] = val.to_le_bytes();
         self.io_write(port, low);
         self.io_write(port.wrapping_add(1), high);
@@ -3081,6 +3053,9 @@ impl Memory8086 for PcBus {
     fn io_read_dword(&mut self, port: u16) -> u32 {
         if let (pci::CONFIG_ADDRESS, Some(bus)) = (port, &self.pci) {
             return bus.address();
+        }
+        if let Some(v) = self.read_card_ports(port) {
+            return u32::from_le_bytes(v);
         }
         // Two words of the data port
         let second = match self.ata_port(port) {
@@ -3094,6 +3069,9 @@ impl Memory8086 for PcBus {
     fn io_write_dword(&mut self, port: u16, val: u32) {
         if let (pci::CONFIG_ADDRESS, Some(bus)) = (port, &mut self.pci) {
             bus.set_address(val);
+            return;
+        }
+        if self.write_card_ports(port, &val.to_le_bytes()) {
             return;
         }
         let second = match self.ata_port(port) {
@@ -3141,60 +3119,9 @@ impl Memory8086 for PcBus {
     }
 
     fn read(&self, addr: u32) -> u8 {
-        let effective_addr = self.physical_address(addr);
-
-        match effective_addr {
-            // Conventional memory (640KB)
-            0x00000..=0x9FFFF => {
-                let offset = effective_addr as usize;
-                if offset < self.conventional_size {
-                    self.ram[offset]
-                } else {
-                    0xFF
-                }
-            }
-            // Video memory (128KB)
-            0xA0000..=0xBFFFF => match self.video_adapter_type {
-                VideoAdapterType::Cga if effective_addr >= 0xB8000 => {
-                    self.cga.mem_read(effective_addr)
-                }
-                VideoAdapterType::Cga => 0xFF,
-                VideoAdapterType::Mda | VideoAdapterType::Hercules => {
-                    let mda = self.mda.as_ref();
-                    mda.map_or(0xFF, |mda| mda.mem_read(effective_addr))
-                }
-                _ => self.vga.mem_read(effective_addr).unwrap_or(0xFF),
-            },
-            // ROM area (256KB) - includes BIOS
-            0xC0000..=0xFFFFF => {
-                let offset = (effective_addr - 0xC0000) as usize;
-                if let Some(bios) = &self.external_bios {
-                    // The end of the address space is always the ROM.
-                    let is_at_end = addr & self.address_mask > 0x1F_FFFF;
-                    match bios.shadow.read(offset) {
-                        Some(byte) if !is_at_end => return byte,
-                        _ => {}
-                    }
-                }
-                if offset < self.rom.len() {
-                    self.rom[offset]
-                } else {
-                    0xFF
-                }
-            }
-            // Extended memory (starts at 1MB = 0x100000)
-            0x100000..=0xFFFFFFFF => {
-                let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
-                match self.ram.get(offset) {
-                    Some(byte) => *byte,
-                    None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
-                        (Some(card), Some(offset)) => card.read(offset),
-                        _ if self.external_bios.is_some() => self.read_with_roms(effective_addr),
-                        _ => self.read_card(effective_addr),
-                    },
-                }
-            }
-        }
+        // The end of the address space is always the ROM.
+        let is_at_end = addr & self.address_mask > 0x1F_FFFF;
+        self.read_physical(self.physical_address(addr), is_at_end)
     }
 
     /// Display memory takes blocks
@@ -3227,8 +3154,74 @@ impl Memory8086 for PcBus {
     }
 
     fn write(&mut self, addr: u32, val: u8) {
-        let effective_addr = self.physical_address(addr);
+        self.write_physical(self.physical_address(addr), val);
+    }
+}
 
+impl PcBus {
+    /// Read from an address that memory and devices see. `is_at_end` tells that the
+    /// processor asked for the end of its address space.
+    #[inline(always)]
+    pub(crate) fn read_physical(&self, effective_addr: u32, is_at_end: bool) -> u8 {
+        match effective_addr {
+            // Conventional memory (640KB)
+            0x00000..=0x9FFFF => {
+                let offset = effective_addr as usize;
+                if offset < self.conventional_size {
+                    self.ram[offset]
+                } else {
+                    0xFF
+                }
+            }
+            // Video memory (128KB)
+            0xA0000..=0xBFFFF => match self.video_adapter_type {
+                VideoAdapterType::Cga if effective_addr >= 0xB8000 => {
+                    self.cga.mem_read(effective_addr)
+                }
+                VideoAdapterType::Cga => 0xFF,
+                VideoAdapterType::Mda | VideoAdapterType::Hercules => {
+                    let mda = self.mda.as_ref();
+                    mda.map_or(0xFF, |mda| mda.mem_read(effective_addr))
+                }
+                _ => self.vga.mem_read(effective_addr).unwrap_or(0xFF),
+            },
+            // ROM area (256KB) - includes BIOS
+            0xC0000..=0xFFFFF => {
+                let offset = (effective_addr - 0xC0000) as usize;
+                if let Some(bios) = &self.external_bios {
+                    match bios.shadow.read(offset) {
+                        Some(byte) if !is_at_end => return byte,
+                        _ => {}
+                    }
+                }
+                if offset < self.rom.len() {
+                    self.rom[offset]
+                } else {
+                    0xFF
+                }
+            }
+            // Extended memory (starts at 1MB = 0x100000)
+            0x100000..=0xFFFFFFFF => {
+                let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
+                match self.ram.get(offset) {
+                    Some(byte) => *byte,
+                    None => match self.read_card_memory(effective_addr) {
+                        Some(byte) => byte,
+                        None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
+                            (Some(card), Some(offset)) => card.read(offset),
+                            _ if self.external_bios.is_some() => {
+                                self.read_with_roms(effective_addr)
+                            }
+                            _ => self.read_card(effective_addr),
+                        },
+                    },
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn write_physical(&mut self, effective_addr: u32, val: u8) {
         match effective_addr {
             // Conventional memory (640KB) - writable
             0x00000..=0x9FFFF => {
@@ -3241,7 +3234,7 @@ impl Memory8086 for PcBus {
                     log(LogCategory::Bus, LogLevel::Debug, || {
                         format!(
                             "!!! RAM write out of bounds: addr=0x{:08X}, offset={}, ram size={}",
-                            addr, offset, self.conventional_size
+                            effective_addr, offset, self.conventional_size
                         )
                     });
                 }
@@ -3274,6 +3267,7 @@ impl Memory8086 for PcBus {
                 if let Some(byte) = self.ram.get_mut(offset) {
                     *byte = val;
                     self.code_watch.written(offset);
+                } else if self.write_card_memory(effective_addr, val) {
                 } else if let Some(offset) = self.voodoo_offset(effective_addr) {
                     if let Some(card) = &mut self.voodoo {
                         card.write(offset, val);
@@ -3296,6 +3290,18 @@ impl Memory8086 for PcBus {
 }
 
 impl PcBus {
+    /// Write to an offset in the RAM. The processor forgets what it has decoded there.
+    pub(crate) fn write_ram(&mut self, offset: usize, data: &[u8]) {
+        self.ram[offset..offset + data.len()].copy_from_slice(data);
+        self.code_watch.block_written(offset, data.len());
+    }
+
+    /// A program uses a port: bring the devices up to date.
+    pub(crate) fn port_access(&mut self) {
+        self.advance_devices();
+        self.ports_used = true;
+    }
+
     /// Number of address lines of the CPU: 20, 24 or 32
     pub fn set_address_lines(&mut self, lines: u32) {
         self.address_mask = u32::MAX >> (32 - lines);

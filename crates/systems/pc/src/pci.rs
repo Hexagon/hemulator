@@ -50,7 +50,7 @@ const HOST_BRIDGE: u8 = function_number(0, 0);
 #[derive(Debug, PartialEq, Eq)]
 pub struct Places {
     pub isa_bridge: u8,
-    ide: u8,
+    pub ide: u8,
     power: u8,
     pub display: u8,
     pub accelerator: u8,
@@ -444,11 +444,11 @@ fn irq_link(places: &Places, function: u8) -> u8 {
     places.irq_register(slot.unwrap_or(0), 0)
 }
 
-/// The interrupt that pin A of the device with function `function` raises:
-/// what the ISA bridge has for its line, if that is connected
-pub fn irq_of(pci: &PciBus, places: &Places, function: u8) -> Option<u8> {
+/// The interrupt that pin `pin` (0 is A) of the device with function `function` on bus
+/// `bus` raises: what the ISA bridge has for its line, if that is connected
+pub fn irq_of(pci: &PciBus, places: &Places, bus: u8, function: u8, pin: u8) -> Option<u8> {
     let bridge = pci.function(places.isa_bridge)?;
-    let route = bridge.read(irq_link(places, function));
+    let route = bridge.read(places.irq_register_of(bus, function >> 3, pin)?);
     (route & 0x80 == 0).then_some(route & 0x0F)
 }
 
@@ -458,15 +458,6 @@ const NOT_FOUND: u8 = 0x86;
 const BAD_REGISTER: u8 = 0x87;
 const SET_FAILED: u8 = 0x88;
 const BUFFER_TOO_SMALL: u8 = 0x89;
-
-/// The first port of the DMA of the IDE channels, if it answers, and whether it may
-/// use the memory
-pub fn ide_dma(pci: &PciBus, places: &Places) -> Option<(u16, bool)> {
-    const BUS_MASTER: u8 = 4;
-    let ide = pci.function(places.ide)?;
-    let port = ide.bar(4).filter(|port| *port != 0)?;
-    Some((port as u16, ide.read(0x04) & BUS_MASTER != 0))
-}
 
 /// The registers for shadow memory
 pub fn shadow_registers(pci: &PciBus) -> [u8; 7] {

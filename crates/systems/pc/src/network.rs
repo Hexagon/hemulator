@@ -144,34 +144,14 @@ impl PcBus {
         };
         self.network_card = Some(Box::new(card));
         self.place_network_card();
+        self.find_cards();
         self.connect_network(self.network.connection);
     }
 
-    /// Find the ports of the card: fixed on the ISA bus, and where the
-    /// configuration space says on the PCI bus, if it has them turned on
+    /// The ports of a card on the ISA bus. One for PCI is among [`crate::pci_cards`].
     pub(crate) fn place_network_card(&mut self) {
-        self.network_port = match (self.network_card.is_some(), self.network.card) {
-            (true, NetworkCardType::Ne2000) => Some(PORTS.start),
-            (true, NetworkCardType::Rtl8029) => {
-                let place = self.places().network;
-                let function = |pci: &emu_core::pci::PciBus| pci.function(place)?.bar(0);
-                self.pci.as_ref().and_then(function).map(|port| port as u16)
-            }
-            _ => None,
-        };
-    }
-
-    /// The interrupt line that the card raises now, if it is connected to one
-    pub(crate) fn network_irq(&self) -> Option<u8> {
-        self.network_card.as_ref()?;
-        match self.network.card {
-            NetworkCardType::None => None,
-            NetworkCardType::Ne2000 => Some(IRQ),
-            NetworkCardType::Rtl8029 => {
-                let places = self.places();
-                crate::pci::irq_of(self.pci.as_ref()?, places, places.network)
-            }
-        }
+        let is_isa = self.network.card == NetworkCardType::Ne2000;
+        self.network_port = (is_isa && self.network_card.is_some()).then_some(PORTS.start);
     }
 
     /// Plug the cable into something else. The machine keeps running.

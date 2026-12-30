@@ -36,7 +36,8 @@ mod mda_bios; // Video mode of the MDA and the Hercules
 mod memory_modules; // The SDRAM modules of the 440BX and their descriptions
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod network; // The network card and its router
-mod pci; // PCI devices and the PCI BIOS
+mod pci;
+mod pci_cards; // PCI devices and the PCI BIOS
 mod pit; // Programmable Interval Timer (8253/8254)
 mod serial; // COM ports (16550A UARTs) and the serial mouse
 mod shadow; // RAM behind the ROMs

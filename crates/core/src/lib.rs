@@ -79,6 +79,7 @@ pub mod optical;
 pub mod options;
 pub mod parallel_port;
 pub mod pci;
+pub mod pci_device;
 pub mod pic_8259;
 pub mod piix4_power;
 pub mod piix4_smbus;

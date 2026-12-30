@@ -54,6 +54,7 @@ mod two_d;
 
 use super::Vga;
 use crate::ddc::Ddc;
+use crate::pci_device::DeviceMemory;
 use memory::instance_address;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -102,21 +103,15 @@ const PORT_ADDRESS: u8 = 1;
 const PORT_DATA: u8 = 2;
 const SIGNATURE: u32 = 0x2B16_D065;
 
-/// Memory of the computer, which the card reads and writes by itself
-pub trait SystemMemory {
-    fn read(&mut self, address: u32, data: &mut [u8]);
-    fn write(&mut self, address: u32, data: &[u8]);
-}
-
 /// A computer whose memory the card may not use
 pub struct NoMemory;
 
-impl SystemMemory for NoMemory {
-    fn read(&mut self, _address: u32, data: &mut [u8]) {
+impl DeviceMemory for NoMemory {
+    fn read_memory(&mut self, _address: u64, data: &mut [u8]) {
         data.fill(0xFF);
     }
 
-    fn write(&mut self, _address: u32, _data: &[u8]) {}
+    fn write_memory(&mut self, _address: u64, _data: &[u8]) {}
 }
 
 /// Registers that belong to the display and that a BIOS sets for a mode
@@ -254,7 +249,7 @@ impl Vga {
 
     /// Carry out the commands in the FIFO. `system` is the memory of the computer,
     /// or [`NoMemory`] if the card may not use it.
-    pub fn run_nv_commands(&mut self, system: &mut dyn SystemMemory) {
+    pub fn run_nv_commands(&mut self, system: &mut dyn DeviceMemory) {
         if let Some(nv) = &mut self.nv {
             nv.run(&mut self.memory, system);
         }
