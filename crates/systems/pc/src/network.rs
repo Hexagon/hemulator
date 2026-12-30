@@ -3,7 +3,8 @@
 //! An NE2000 compatible card on the ISA bus at ports 300h-31Fh with IRQ 10,
 //! which is what its drivers try first or can be told, or a Realtek RTL8029AS
 //! on the PCI bus, which has the same chip behind a PCI function: the BIOS
-//! gives it ports and an interrupt, and the system can move both. The card is
+//! gives it ports and an interrupt, and the system can move both. The third is a
+//! Realtek RTL8139 for PCI, which is faster and moves its data itself. The card is
 //! an option: a machine without it has nothing at these ports and nothing on
 //! the interrupt lines, as before the card existed.
 //!
@@ -13,8 +14,9 @@
 
 use crate::bus::PcBus;
 use emu_core::ne2000::Ne2000;
-use emu_core::net::{MacAddress, Unplugged};
+use emu_core::net::{MacAddress, NetworkLink, Unplugged};
 use emu_core::options::OptionValue;
+use emu_core::rtl8139::Rtl8139;
 use emu_nat::{Router, SharedAccess};
 
 /// The ports of the card
@@ -31,11 +33,13 @@ pub enum NetworkCardType {
     Ne2000,
     /// Realtek RTL8029AS, PCI
     Rtl8029,
+    /// Realtek RTL8139, PCI, 100 Mbit/s
+    Rtl8139,
 }
 
 impl OptionValue for NetworkCardType {
     fn choices() -> Vec<Self> {
-        vec![Self::None, Self::Ne2000, Self::Rtl8029]
+        vec![Self::None, Self::Ne2000, Self::Rtl8029, Self::Rtl8139]
     }
 
     fn label(self) -> String {
@@ -43,6 +47,7 @@ impl OptionValue for NetworkCardType {
             Self::None => "None",
             Self::Ne2000 => "NE2000 compatible (ISA, port 300h, IRQ 10)",
             Self::Rtl8029 => "Realtek RTL8029AS (PCI)",
+            Self::Rtl8139 => "Realtek RTL8139 (PCI, 100 Mbit/s)",
         }
         .into()
     }
@@ -104,8 +109,8 @@ impl PcBus {
     /// and 11, less those that cards on the ISA bus have taken
     pub fn pci_irqs(&self) -> u16 {
         let network = match self.network.card {
-            NetworkCardType::None | NetworkCardType::Rtl8029 => 0,
             NetworkCardType::Ne2000 => 1 << IRQ,
+            _ => 0,
         };
         let ultrasound = (self.has_ultrasound() as u16) << crate::bus::ULTRASOUND_IRQ;
         crate::pci::PCI_IRQS & !(network | ultrasound)
@@ -122,27 +127,36 @@ impl PcBus {
 
     /// The PCI function of the network card, if it is one for PCI
     pub(crate) fn network_function(&self) -> Option<emu_core::pci::Function> {
-        (self.network.card == NetworkCardType::Rtl8029).then(emu_core::rtl8029::pci_function)
+        match self.network.card {
+            NetworkCardType::None | NetworkCardType::Ne2000 => None,
+            NetworkCardType::Rtl8029 => Some(emu_core::rtl8029::pci_function()),
+            NetworkCardType::Rtl8139 => Some(emu_core::rtl8139::pci_function()),
+        }
     }
 
     /// A new card, as when the machine is switched on
     pub(crate) fn build_network_card(&mut self) {
         self.network_card = None;
+        self.fast_network_card = None;
         self.network_port = None;
         let fits = match self.network.card {
             NetworkCardType::None => false,
             NetworkCardType::Ne2000 => self.hardware().at_chips,
-            NetworkCardType::Rtl8029 => self.pci.is_some(),
+            NetworkCardType::Rtl8029 | NetworkCardType::Rtl8139 => self.pci.is_some(),
         };
         if !fits {
             return;
         }
         let address = *self.network.address.get_or_insert_with(new_address);
-        let card = match self.network.card {
-            NetworkCardType::Rtl8029 => emu_core::rtl8029::card(address),
-            _ => Ne2000::new(address),
+        let slow = match self.network.card {
+            NetworkCardType::Rtl8139 => {
+                self.fast_network_card = Some(Box::new(Rtl8139::new(address)));
+                None
+            }
+            NetworkCardType::Rtl8029 => Some(emu_core::rtl8029::card(address)),
+            _ => Some(Ne2000::new(address)),
         };
-        self.network_card = Some(Box::new(card));
+        self.network_card = slow.map(Box::new);
         self.place_network_card();
         self.find_cards();
         self.connect_network(self.network.connection);
@@ -154,17 +168,24 @@ impl PcBus {
         self.network_port = (is_isa && self.network_card.is_some()).then_some(PORTS.start);
     }
 
+    pub fn has_network_card(&self) -> bool {
+        self.network_card.is_some() || self.fast_network_card.is_some()
+    }
+
     /// Plug the cable into something else. The machine keeps running.
     pub fn connect_network(&mut self, connection: NetworkType) {
         self.network.connection = connection;
-        let Some(card) = &mut self.network_card else {
+        if !self.has_network_card() {
             return;
+        }
+        let link: Box<dyn NetworkLink> = match connection {
+            NetworkType::None => Box::new(Unplugged),
+            NetworkType::Nat => Box::new(Router::new(self.network.access.clone())),
         };
-        match connection {
-            NetworkType::None => card.connect(Box::new(Unplugged)),
-            NetworkType::Nat => {
-                card.connect(Box::new(Router::new(self.network.access.clone())));
-            }
+        if let Some(card) = &mut self.fast_network_card {
+            card.connect(link);
+        } else if let Some(card) = &mut self.network_card {
+            card.connect(link);
         }
     }
 
@@ -214,6 +235,18 @@ mod tests {
     fn option(sys: &PcSystem, id: &str) -> Option<String> {
         let options = sys.machine_options();
         options.into_iter().find(|o| o.id == id).map(|o| o.value)
+    }
+
+    /// The frame of a card that asks for an address (DHCP)
+    fn discover(address: MacAddress) -> Vec<u8> {
+        let mut discover = vec![0; 240];
+        discover[..4].copy_from_slice(&[1, 1, 6, 0]);
+        discover[28..34].copy_from_slice(&address.0);
+        discover[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        discover.extend([53, 1, 1, 255]);
+        let from = (Ipv4Addr::UNSPECIFIED, 68);
+        let packet = udp_packet(from, (Ipv4Addr::BROADCAST, 67), &discover);
+        [&[0xFF; 6][..], &address.0, &[8, 0], &packet].concat()
     }
 
     fn with_card() -> PcSystem {
@@ -382,15 +415,7 @@ mod tests {
         ] {
             bus.io_write(port, value);
         }
-        // DHCP: discover
-        let mut discover = vec![0; 240];
-        discover[..4].copy_from_slice(&[1, 1, 6, 0]);
-        discover[28..34].copy_from_slice(&address.0);
-        discover[236..240].copy_from_slice(&[99, 130, 83, 99]);
-        discover.extend([53, 1, 1, 255]);
-        let from = (Ipv4Addr::UNSPECIFIED, 68);
-        let packet = udp_packet(from, (Ipv4Addr::BROADCAST, 67), &discover);
-        let frame = [&[0xFF; 6][..], &address.0, &[8, 0], &packet].concat();
+        let frame = discover(address);
         let [low, high] = (frame.len() as u16).to_le_bytes();
         for (port, value) in [
             (0x30A, low),
@@ -743,5 +768,46 @@ mod tests {
         sys.set_machine_option("machine_type", "At").unwrap();
         sys.set_machine_option("network_card", "Ne2000").unwrap();
         assert!(sys.cpu.bus().network_card.is_some());
+    }
+
+    /// It sends a frame from the memory, and its registers are ports and memory.
+    #[test]
+    fn the_fast_card_uses_the_memory_by_itself() {
+        let mut sys = pci_machine("Rtl8139");
+        let id: Vec<u8> = (0..4).map(|register| config(&mut sys, register)).collect();
+        assert_eq!(id, [0xEC, 0x10, 0x39, 0x81]);
+        assert_eq!(config(&mut sys, 0x04), 0x07);
+        let place = [0x11, 0x17].map(|register| config(&mut sys, register));
+        assert_eq!(place, [0xC0, 0xE3]);
+        let address = sys.network_address().unwrap();
+
+        let bus = sys.cpu.bus_mut();
+        let (base, ports) = (0xE300_0000, 0xC000);
+        let read: Vec<u8> = (0..6).map(|i| bus.read(base + i)).collect();
+        assert_eq!(read, address.0);
+        assert_eq!(bus.io_read(ports), address.0[0]);
+        let request = discover(address);
+        bus.write_ram(0x9000, &request);
+        bus.io_write(ports + 0x37, 0x0C);
+        bus.io_write_dword(ports + 0x30, 0x5000);
+        bus.io_write_dword(ports + 0x44, 0x0A);
+        bus.io_write_dword(ports + 0x3C, 0xFFFF_0005);
+        bus.io_write_dword(ports + 0x20, 0x9000);
+        bus.io_write_dword(ports + 0x10, request.len() as u32);
+        assert_eq!(bus.io_read_word(ports + 0x3E) & 0x04, 0x04);
+        // The offer comes when some time has passed.
+        bus.tick(100_000, 4_770_000);
+        assert_eq!(bus.io_read_word(ports + 0x3E), 0x05);
+        assert_eq!(requests(&mut sys), 1 << 11);
+        // Software takes note of both through the memory, which lets go of the interrupt.
+        let bus = sys.cpu.bus_mut();
+        bus.write(base + 0x3E, 0x05);
+        assert_eq!(bus.io_read_word(ports + 0x3E), 0);
+        assert_eq!(requests(&mut sys), 0);
+        let bus = sys.cpu.bus_mut();
+        let ring = &bus.ram()[0x5000..];
+        assert_eq!(ring[..2], [0x01, 0x20], "received, and it was for all");
+        assert_eq!(ring[4 + 26..][..4], [10, 56, 1, 1]);
+        assert_eq!(ring[4 + 42 + 16..][..4], [10, 56, 1, 2]);
     }
 }

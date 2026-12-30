@@ -96,6 +96,7 @@ pub mod rtc_mc146818;
 pub mod rtc_rp5c01;
 pub mod rtc_seiko;
 pub mod rtl8029;
+pub mod rtl8139;
 pub mod save_key;
 pub mod serde_state;
 pub mod serial_mouse;

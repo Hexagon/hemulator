@@ -19,6 +19,28 @@ pub const MIN_FRAME: usize = 60;
 /// The longest frame without its checksum: 14 bytes of header and 1500 of data
 pub const MAX_FRAME: usize = 1514;
 
+/// The checksum that follows a frame on the wire, lowest byte first (IEEE 802.3, 3.2.9:
+/// CRC-32 with the polynomial 04C11DB7h)
+pub fn checksum(data: &[u8]) -> u32 {
+    const TABLE: [u32; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < 256 {
+            let (mut value, mut bit) = (i as u32, 0);
+            while bit < 8 {
+                // The bits go through in the order of the wire: lowest first
+                value = value >> 1 ^ if value & 1 != 0 { 0xEDB8_8320 } else { 0 };
+                bit += 1;
+            }
+            table[i] = value;
+            i += 1;
+        }
+        table
+    };
+    let next = |sum: u32, byte: &u8| sum >> 8 ^ TABLE[(sum as u8 ^ byte) as usize];
+    !data.iter().fold(u32::MAX, next)
+}
+
 /// The other end of the cable
 pub trait NetworkLink: Send {
     /// Send a frame from the machine

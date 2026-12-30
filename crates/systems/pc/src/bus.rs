@@ -52,6 +52,7 @@ use emu_core::piix4_smbus::{self, SmBus};
 use emu_core::printer::Printer;
 use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
+use emu_core::rtl8139::Rtl8139;
 use emu_core::serial_mouse::SerialMouseModel;
 use emu_core::sound_blaster::{SoundBlaster, SoundHost};
 use emu_core::ultrasound::{Ultrasound, UltrasoundHost};
@@ -561,6 +562,9 @@ pub struct PcBus {
     pub(crate) network: NetworkSettings,
     /// The network card, if there is one
     pub(crate) network_card: Option<Box<Ne2000>>,
+    /// The network card, if it is the one with 100 Mbit/s
+    #[serde(default)]
+    pub(crate) fast_network_card: Option<Box<Rtl8139>>,
     /// The first of its 32 ports, if it is on the ISA bus
     pub(crate) network_port: Option<u16>,
     /// The interrupt lines that PCI devices hold up, as a set of bits, to let them go
@@ -790,6 +794,7 @@ impl PcBus {
             internet: SharedSettings::default(),
             network: NetworkSettings::default(),
             network_card: None,
+            fast_network_card: None,
             network_port: None,
             pci_irqs_raised: 0,
             pci_irq_raised: None,
@@ -1992,6 +1997,7 @@ impl PcBus {
                 == running.voodoo.as_ref().map(|card| card.model())
             && self.vga.model() == running.vga.model()
             && self.network_card.is_some() == running.network_card.is_some()
+            && self.fast_network_card.is_some() == running.fast_network_card.is_some()
             && self.pci.is_some() == running.pci.is_some()
             && self.external_bios.is_some() == running.external_bios.is_some()
             && self.serial.iter().zip(&running.serial).all(|(a, b)| {

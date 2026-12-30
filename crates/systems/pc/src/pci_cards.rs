@@ -16,6 +16,7 @@ use emu_core::pci_device::{DeviceMemory, Master, PciDevice, Windows};
 pub enum Card {
     Ide,
     Network,
+    FastNetwork,
     #[cfg(test)]
     Test(usize),
 }
@@ -39,9 +40,11 @@ impl PcBus {
         let has_ide = has_pci && self.hardware().ide_dma;
         let is_pci = self.network().card == NetworkCardType::Rtl8029;
         let has_network = has_pci && is_pci && self.network_card.is_some();
+        let has_fast = has_pci && self.fast_network_card.is_some();
         let cards = [
             has_ide.then_some((0, places.ide, Card::Ide)),
             has_network.then_some((0, places.network, Card::Network)),
+            has_fast.then_some((0, places.network, Card::FastNetwork)),
         ];
         let cards = cards.into_iter().flatten();
         #[cfg(test)]
@@ -57,6 +60,7 @@ impl PcBus {
         match card {
             Card::Ide => Some(&self.ide),
             Card::Network => self.network_card.as_deref().map(|card| card as _),
+            Card::FastNetwork => self.fast_network_card.as_deref().map(|card| card as _),
             #[cfg(test)]
             Card::Test(i) => self.test_cards[i].device.as_deref().map(|card| card as _),
         }
@@ -88,6 +92,12 @@ impl PcBus {
                 let mut device = self.network_card.take()?;
                 let result = call(&mut *device, is_master.then_some(&mut *self as _));
                 self.network_card = Some(device);
+                Some(result)
+            }
+            Card::FastNetwork => {
+                let mut device = self.fast_network_card.take()?;
+                let result = call(&mut *device, is_master.then_some(&mut *self as _));
+                self.fast_network_card = Some(device);
                 Some(result)
             }
             #[cfg(test)]
@@ -176,6 +186,7 @@ impl PcBus {
         self.with_card(card, |device, memory| {
             device.write_region(region, offset, &[v], memory)
         });
+        self.update_irq_lines();
         true
     }
 

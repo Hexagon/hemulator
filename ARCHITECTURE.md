@@ -360,7 +360,7 @@ A network chip never knows its bus, its system or what its cable leads to:
 | Layer | Where | |
 | --- | --- | --- |
 | System | the system crate | maps the card to ports or memory and to an interrupt line, and lets time pass |
-| Card | `emu_core::ne2000`, `emu_core::rtl8029` | a chip with what its bus needs: packet memory, address ROM, data and reset ports, and for PCI a function with its configuration space |
+| Card | `emu_core::ne2000`, `emu_core::rtl8029`, `emu_core::rtl8139` | a chip with what its bus needs: packet memory, address ROM, data and reset ports, and for PCI a function with its configuration space |
 | Chip | `emu_core::dp8390` | registers and the receive ring. It reaches packet memory through the `PacketMemory` trait and returns the frames it sends |
 | Link | `emu_core::net::NetworkLink` | whole Ethernet frames in both directions: `emu_nat::Router`, `MemoryLink` (a cable in memory, for tests and between two machines), `Unplugged` |
 
@@ -376,7 +376,7 @@ A device on a PCI bus never knows its system either:
 | Device | `emu_core::pci_device::PciDevice` | answers at the ports and the memory of its base address registers, tells which interrupt pins it holds up, and moves data to and from the memory of the machine |
 | System | the system crate | finds the device for an address (`Windows`), routes the pins to its interrupt controller, and implements `DeviceMemory` |
 
-A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`) and the RTL8029AS use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
+A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`), the RTL8029AS and the RTL8139 use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
 
 ## System Implementations (`crates/systems/`)
 
