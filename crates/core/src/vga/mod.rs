@@ -1326,7 +1326,7 @@ impl Vga {
         let cursor_start = self.crtc[0x0A] & 0x1F;
         let cursor_end = self.crtc[0x0B] & 0x1F;
         let cursor_disabled = self.crtc[0x0A] & 0x20 != 0;
-        // Character map select: map A (attr bit 3 = 0) and map B
+        // Character map select: set A is for attribute bit 3 = 1, and set B for 0
         let cms = self.seq[3];
         let map_a = ((cms >> 3) & 4) | ((cms >> 2) & 3);
         let map_b = ((cms >> 2) & 4) | (cms & 3);
@@ -1334,13 +1334,15 @@ impl Vga {
             let m = m as usize;
             (m & 3) * 0x4000 + (m >> 2) * 0x2000
         };
-        let colors = self.palette();
+        let plane_enable = self.attr[0x12] & 0x0F;
+        let palette = self.palette();
+        let colors: [u32; 16] = std::array::from_fn(|i| palette[i & plane_enable as usize]);
         for c in self.characters() {
             let char_addr = row.address.wrapping_add(c as u32);
             let mem = self.char_address(row.address, c as u32, row.scan);
             let ch = self.plane_byte(0, mem);
             let at = self.plane_byte(1, mem);
-            let map = if at & 0x08 != 0 { map_b } else { map_a };
+            let map = if at & 0x08 != 0 { map_a } else { map_b };
             let glyph = self.plane_byte(
                 2,
                 (map_offset(map) + ch as usize * 32 + row.scan as usize) & (PLANE_SIZE - 1),
@@ -1762,6 +1764,37 @@ mod tests {
         assert_eq!(v.render(&mut px), (720, 400));
         assert_eq!(red(px[0]), 0x3E); // fg 0xE -> palette 0x3E
         assert_eq!(red(px[1]), 0x01); // bg 1 -> palette 0x01
+    }
+
+    /// Two fonts at once make 512 characters. Attribute bit 3 chooses between them, and the
+    /// color planes can leave it out of the color. The text console of Linux does this.
+    #[test]
+    fn text_with_512_characters() {
+        let mut v = Vga::new();
+        v.load_registers(0x67, &MODE03_SEQ, &MODE03_CRTC, &MODE03_ATTR, &MODE03_GC);
+        for i in 0..64u8 {
+            v.set_dac_entry(i, i, 0, 0);
+        }
+        v.set_crtc(0x0A, 0x20);
+        // Row 0 of character 41h in the fonts at 0 and at 4000h
+        *v.plane_byte_mut(2, 0x41 * 32) = 0x80;
+        *v.plane_byte_mut(2, 0x4000 + 0x41 * 32) = 0x40;
+        for (at, attribute) in [(0xB8000, 0x07), (0xB8002, 0x0F)] {
+            v.mem_write(at, 0x41);
+            v.mem_write(at + 1, attribute);
+        }
+        let mut px = Vec::new();
+        let mut dots = |v: &Vga| {
+            v.render(&mut px);
+            [0, 1, 9, 10].map(|x| red(px[x]))
+        };
+        assert_eq!(dots(&v), [7, 0, 0x3F, 0], "one font: bit 3 is brightness");
+        // Set A, for bit 3 = 1, is the font at 4000h. Set B stays at 0.
+        v.io_write(0x3C4, 3);
+        v.io_write(0x3C5, 0x04);
+        assert_eq!(dots(&v), [7, 0, 0, 0x3F]);
+        v.attr[0x12] = 0x07;
+        assert_eq!(dots(&v), [7, 0, 0, 7]);
     }
 
     #[test]
