@@ -154,6 +154,11 @@ end
 
 -- Start the game on another page of the ROM.
 function play(page)
+  if page < 0 or page > 15 then fail("A game to play is a number from 0 to 15") end
+  -- Every page begins with the end of the RAM. The others are only seen from the first.
+  if page > 0 and peek16(PAGE) == 0 and peek32(page * 0x40000) ~= 0x1000000 then
+    fail("That game is not on this cartridge")
+  end
   poke16(PAGE, page)
   __restart()
 end
