@@ -58,9 +58,11 @@ impl std::error::Error for CompileError {}
 pub struct Names {
     waves: Vec<String>,
     maps: Vec<String>,
+    images: Vec<String>,
     tunes: Vec<String>,
     tune_labels: Vec<Label>,
     map_labels: Vec<Label>,
+    image_labels: Vec<Label>,
     /// Functions of the library in assembly
     assembly: Vec<&'static str>,
 }
@@ -75,6 +77,7 @@ impl Names {
                 let own = self.waves.iter().map(String::as_str);
                 WAVES.into_iter().chain(own).zip(0..).collect()
             }
+            Kind::Image => self.images.iter().map(String::as_str).zip(0..).collect(),
             _ => self.maps.iter().map(String::as_str).zip(0..).collect(),
         };
         if let ExprKind::Str(text) = &arg.kind {
@@ -87,6 +90,7 @@ impl Names {
             Kind::Button => "a button",
             Kind::Sound => "a sound",
             Kind::Wave => "a wave",
+            Kind::Image => "an image",
             _ => "a map",
         };
         Err(CompileError {
@@ -246,9 +250,11 @@ pub fn compile(text: &str) -> Result<Vec<u8>, CompileError> {
     let names = Names {
         waves: own_names(cartridge.waves.iter().map(|(name, _)| name).collect()),
         maps: own_names(cartridge.maps.iter().map(|map| &map.name).collect()),
+        images: own_names(cartridge.images.iter().map(|image| &image.name).collect()),
         tunes: own_names(cartridge.tunes.iter().map(|(name, _)| name).collect()),
         tune_labels: cartridge.tunes.iter().map(|_| asm.label()).collect(),
         map_labels: cartridge.maps.iter().map(|_| asm.label()).collect(),
+        image_labels: cartridge.images.iter().map(|_| asm.label()).collect(),
         assembly: Vec::new(),
     };
     let types = types::Types::check(&program, &names, false)?;
@@ -324,6 +330,8 @@ fn write_assets(asm: &mut Asm, cartridge: &Cartridge, names: &Names, labels: [La
         cart::sprite_words(picture).for_each(|word| asm.word(word));
         cart::tile_words(picture).for_each(|word| asm.word(word));
     }
+    asm.bytes(&cartridge.picture_rows);
+    asm.align();
     asm.bind(colors);
     for (number, rgb) in &cartridge.colors {
         asm.word(*number as u16);
@@ -339,6 +347,12 @@ fn write_assets(asm: &mut Asm, cartridge: &Cartridge, names: &Names, labels: [La
             asm.bytes(row);
             asm.bytes(&vec![0; map.width - row.len()]);
         }
+    }
+    for (image, label) in cartridge.images.iter().zip(&names.image_labels) {
+        asm.align();
+        asm.bind(*label);
+        let words = cart::image_words(image);
+        words.into_iter().for_each(|word| asm.word(word));
     }
     let address = names
         .map_labels

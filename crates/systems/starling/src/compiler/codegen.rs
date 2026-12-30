@@ -1044,10 +1044,13 @@ impl<'a> Codegen<'a> {
                     self.asm.mov(L, Imm(hertz.round() as i32), PUSH);
                 }
                 (Kind::Pitch, _) => self.push(arg, Type::Int)?,
-                (Kind::Map, _) => {
-                    let n = self.names.number(param.kind, arg)?;
-                    self.asm
-                        .mov(L, ImmLabel(self.names.map_labels[n as usize]), PUSH);
+                (Kind::Map | Kind::Image, _) => {
+                    let n = self.names.number(param.kind, arg)? as usize;
+                    let label = match param.kind {
+                        Kind::Map => self.names.map_labels[n],
+                        _ => self.names.image_labels[n],
+                    };
+                    self.asm.mov(L, ImmLabel(label), PUSH);
                 }
                 (kind, _) => {
                     let n = self.names.number(kind, arg)?;

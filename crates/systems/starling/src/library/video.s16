@@ -250,6 +250,44 @@ function textwidth(text, size)
   return __length(text) * size * 8
 end
 
+-- Images -----------------------------------------------------------------
+
+-- The interrupt of a strip can come between the two words, and chooses the register again.
+function __choose(chip, register)
+  poke16(CHOSEN, register)
+  poke16(chip, register)
+end
+
+-- An image has its size in cells, the row of colors of each cell, and the tiles.
+function image(from, x, y)
+  local width, height = peek16(from), peek16(from + 2)
+  local rows = from + 4
+  local tiles = rows + band(width * height + 1, 0xFFFFFFFE)
+  local chip = peek32(DRAW_CHIP)
+  x, y = x // 8, y // 8
+  for line = y, y + height - 1 do
+    for column = x, x + width - 1 do
+      if column >= 0 and column < 32 and line >= 0 and line < 28 then
+        local cell = line * 32 + column
+        local row = peek8(rows)
+        poke8(CELLS + cell, row + 0x80)
+        poke32(LETTERS + cell * 4, 0)
+        __copy(tiles, TILES + cell * 32, 16)
+        __choose(chip, 0)
+        poke16(chip + 2, cell)
+        __choose(chip, 2)
+        poke16(chip + 2, row * 4096 + FIRST_TILE + cell)
+        __choose(chip, 0)
+        poke16(chip + 2, (FIRST_TILE + cell) * 16)
+        __choose(chip, 2)
+        __video(tiles, chip + 2, 16)
+      end
+      rows += 1
+      tiles += 32
+    end
+  end
+end
+
 -- Layers -----------------------------------------------------------------
 
 local is_behind = 0
@@ -363,6 +401,8 @@ end
 local map_x, map_y, is_map = 0, 0, 0
 -- The first picture that is in view, and whether to look at all of them
 local first_x, first_y, look = 0, 0, 1
+-- The row of colors of each picture
+local picture_rows = 0
 
 function __load_pictures()
   local pictures = peek32(PICTURES)
@@ -387,6 +427,7 @@ function __load_pictures()
     __video(pictures + 128, chip + 2, 64)
     pictures += 256
   end
+  picture_rows = pictures
 end
 
 function map(x, y)
@@ -407,6 +448,7 @@ function __show_picture(x, y)
   poke8(shown, picture)
   local at = slot_y * 128 + slot_x * 2
   local tile = MAP_TILE + picture * 4
+  if picture_rows ~= 0 then tile += peek8(picture_rows + picture) * 4096 end
   local chip = peek32(MAP_CHIP)
   __vdc(chip, 0, at)
   poke16(chip, 2)

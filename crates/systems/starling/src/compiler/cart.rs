@@ -16,6 +16,21 @@ pub struct Map {
     pub rows: Vec<Vec<u8>>,
 }
 
+/// A big picture for the drawing layer, in cells of 8x8 dots
+#[derive(Debug, Default)]
+pub struct Image {
+    pub name: String,
+    /// In cells
+    pub width: usize,
+    /// The row of colors of each cell, line after line
+    pub rows: Vec<u8>,
+    /// The dots of each cell
+    pub cells: Vec<Cell>,
+}
+
+/// A cell of 8x8 dots
+pub type Cell = [[u8; 8]; 8];
+
 #[derive(Debug, Default)]
 pub struct Cartridge {
     pub title: String,
@@ -24,7 +39,10 @@ pub struct Cartridge {
     /// The first one is the empty picture 0.
     pub pictures: Vec<Picture>,
     pub colors: Vec<(u8, u32)>,
+    /// The row of colors that each picture has in a map
+    pub picture_rows: Vec<u8>,
     pub maps: Vec<Map>,
+    pub images: Vec<Image>,
     /// Name and notes
     pub tunes: Vec<(String, String)>,
     pub waves: Vec<(String, [u8; 32])>,
@@ -67,6 +85,8 @@ pub fn parse(text: &str) -> Result<Cartridge, CompileError> {
         }
     }
     reader.cartridge.code = code.join("\n");
+    let rows = &mut reader.cartridge.picture_rows;
+    rows.resize(reader.cartridge.pictures.len(), 0);
     Ok(reader.cartridge)
 }
 
@@ -79,7 +99,7 @@ impl<'a> Reader<'a> {
         })
     }
 
-    /// `@tile` can come after the map.
+    /// `@tile` can come after the map. The last number is the row of colors.
     fn find_letters(&mut self) -> Result<(), CompileError> {
         for n in 0..self.lines.len() {
             let Some(rest) = self.lines[n].trim().strip_prefix("@tile ") else {
@@ -92,9 +112,19 @@ impl<'a> Reader<'a> {
                 chars.next().filter(|_| chars.next().is_none())
             });
             let number = words.next().and_then(|word| word.parse().ok());
+            let row = words.next().map(|word| word.parse::<u8>());
             match (letter, number) {
                 (Some(letter), Some(number)) if number as usize <= MOST_PICTURES => {
                     self.letters.push((letter, number));
+                    match row {
+                        None => {}
+                        Some(Ok(row)) if row < 16 => {
+                            let rows = &mut self.cartridge.picture_rows;
+                            rows.resize(rows.len().max(number as usize + 1), 0);
+                            rows[number as usize] = row;
+                        }
+                        _ => return self.error("a row of colors is a number from 0 to 15"),
+                    }
                 }
                 _ => return self.error("write `@tile`, a letter and a picture: @tile # 3"),
             }
@@ -112,6 +142,7 @@ impl<'a> Reader<'a> {
             "palette" => self.palette(),
             "tile" => Ok(()),
             "map" => self.map(&words),
+            "image" => self.image(&words),
             "tune" => {
                 let name = self.name(&words, "tune")?;
                 let notes = self.rows().join(" ");
@@ -120,7 +151,7 @@ impl<'a> Reader<'a> {
             }
             "wave" => self.wave(&words),
             _ => self.error(format!(
-                "there is no `@{kind}`: use @sprite, @palette, @map, @tile, @tune or @wave"
+                "there is no `@{kind}`: use @sprite, @palette, @map, @tile, @image, @tune or @wave"
             )),
         }
     }
@@ -261,6 +292,56 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// Lines of dots. Behind the first one of every eight, there can be the rows of colors
+    /// of its cells.
+    fn image(&mut self, words: &[&str]) -> Result<(), CompileError> {
+        let name = self.name(words, "image")?;
+        let first = self.at;
+        let mut image = Image {
+            name,
+            ..Image::default()
+        };
+        for (y, line) in self.rows().into_iter().enumerate() {
+            let digits = |word: &str| -> Option<Vec<u8>> {
+                let digit = |c: char| if c == '.' { Some(0) } else { c.to_digit(16) };
+                word.chars().map(|c| Some(digit(c)? as u8)).collect()
+            };
+            let mut words = line.split_whitespace();
+            let dots = words.next().and_then(digits).unwrap_or_default();
+            let rows = words.next().map_or(Some(Vec::new()), digits);
+            if y == 0 {
+                image.width = dots.len() / 8;
+            }
+            self.at = first + y + 1;
+            if dots.is_empty() || dots.len() != image.width * 8 || image.width > 32 {
+                return self.error(
+                    "the lines of an image have the same number of dots: 8, 16, and so on up to 256",
+                );
+            }
+            if y == 224 {
+                return self.error("an image can be up to 224 lines high");
+            }
+            if y % 8 == 0 {
+                let Some(mut rows) = rows.filter(|rows| rows.len() <= image.width) else {
+                    return self.error("the rows of colors are one of 0 to f for every 8 dots");
+                };
+                rows.resize(image.width, 0);
+                image.rows.extend(rows);
+                image
+                    .cells
+                    .resize(image.cells.len() + image.width, Cell::default());
+            }
+            for (x, dots) in dots.chunks(8).enumerate() {
+                image.cells[y / 8 * image.width + x][y % 8].copy_from_slice(dots);
+            }
+        }
+        if image.width == 0 {
+            return self.error("an image needs lines of dots");
+        }
+        self.cartridge.images.push(image);
+        Ok(())
+    }
+
     fn wave(&mut self, words: &[&str]) -> Result<(), CompileError> {
         let name = self.name(words, "wave")?;
         let rows = self.rows();
@@ -292,17 +373,33 @@ pub fn sprite_words(picture: &Picture) -> impl Iterator<Item = u16> + '_ {
 pub fn tile_words(picture: &Picture) -> impl Iterator<Item = u16> + '_ {
     let parts = [(0, 0), (8, 0), (0, 8), (8, 8)];
     parts.into_iter().flat_map(move |(left, top)| {
-        [0u32, 2].into_iter().flat_map(move |bits| {
-            (0..8).map(move |y| {
-                let dots = &picture[top + y][left..left + 8];
-                let byte = |bit: u32| {
-                    dots.iter()
-                        .fold(0, |byte, dot| byte << 1 | (dot >> bit & 1) as u16)
-                };
-                byte(bits + 1) << 8 | byte(bits)
-            })
-        })
+        let row = |y: usize| std::array::from_fn(|x| picture[top + y][left + x]);
+        cell_words(&std::array::from_fn(row))
     })
+}
+
+/// One tile
+pub fn cell_words(cell: &Cell) -> [u16; 16] {
+    std::array::from_fn(|n| {
+        let dots = &cell[n % 8];
+        let byte = |bit: usize| {
+            dots.iter()
+                .fold(0, |byte, dot| byte << 1 | (dot >> bit & 1) as u16)
+        };
+        let bits = n / 8 * 2;
+        byte(bits + 1) << 8 | byte(bits)
+    })
+}
+
+/// An image as the library wants it: its size in cells, the row of colors of each cell, and
+/// the tiles
+pub fn image_words(image: &Image) -> Vec<u16> {
+    let height = image.rows.len() / image.width;
+    let mut words = vec![image.width as u16, height as u16];
+    let rows = image.rows.chunks(2);
+    words.extend(rows.map(|two| (two[0] as u16) << 8 | *two.get(1).unwrap_or(&0) as u16));
+    words.extend(image.cells.iter().flat_map(cell_words));
+    words
 }
 
 #[cfg(test)]
@@ -332,9 +429,28 @@ mod tests {
             ("@map\n..\n.Q\n", 3),
             ("@wave w\n1 2 3\n", 2),
             ("@nothing\n", 1),
+            ("\n@tile # 1 16\n", 2),
+            ("@image i\n", 1),
+            ("@image i\n1234567\n", 2),
+            ("@image i\n12345678\n1234567812345678\n", 3),
+            ("@image i\n12345678 12\n", 2),
         ] {
             assert_eq!(parse(text).unwrap_err().line, line, "{text}");
         }
+    }
+
+    #[test]
+    fn images_have_cells_with_rows() {
+        let text = "@tile # 1 5\n@sprite 1\n1\n@image i\n1.......2....... 3f\n........2.......\n";
+        let cartridge = parse(text).unwrap();
+        assert_eq!(cartridge.picture_rows, [0, 5]);
+        let image = &cartridge.images[0];
+        assert_eq!((image.width, &image.rows[..]), (2, &[3, 15][..]));
+        assert_eq!([image.cells[0][0][0], image.cells[1][1][0]], [1, 2]);
+        let words = image_words(image);
+        assert_eq!(words[..5], [2, 1, 0x030F, 0x0080, 0]);
+        assert_eq!(words[3 + 16..][..2], [0x8000, 0x8000]);
+        assert_eq!(words.len(), 3 + 32);
     }
 
     #[test]

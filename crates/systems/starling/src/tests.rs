@@ -764,3 +764,66 @@ fn drawings_can_be_behind_the_map() {
     let text = letters(&step(&mut sys, 40));
     assert!(text.contains("Behind"), "{text}");
 }
+
+/// An image has a row of colors for each cell, on both chips, also while strips move it.
+/// Drawings go on top of it.
+#[test]
+fn images_have_many_colors() {
+    let dots = "1111111122222222";
+    let program = |layers: &str| {
+        format!(
+            "function init() {layers} rectfill(0, 0, 40, 40, 5) image(\"two\", 10, 8)
+  image(\"two\", 248, 220) image(\"two\", -8, 100) pset(9, 9, 19) end
+function draw() for line = 60, 90 do strip(line, 0) end image(\"two\", 0, 160) end
+@image two
+{dots} 12
+{}@palette
+17 FF0000
+34 00FF00
+19 0000FF
+2 FFFFFF
+",
+            format!("{dots}\n").repeat(7)
+        )
+    };
+    for layers in ["", "behind()"] {
+        let mut sys = run(&program(layers), 60);
+        for _ in 0..20 {
+            let frame = step(&mut sys, 1);
+            let color = |x, y| dot(&frame, x, y) & 0xFF_FFFF;
+            for (x, y) in [(8, 8), (15, 15), (248, 216), (0, 160)] {
+                assert_eq!(color(x, y), 0xFF0000, "{x} {y} {layers}");
+            }
+            for (x, y) in [(16, 8), (23, 15), (0, 96), (15, 167)] {
+                assert_eq!(color(x, y), 0x00FF00, "{x} {y} {layers}");
+            }
+            assert_eq!(color(9, 9), 0x0000FF, "{layers}");
+            assert_eq!(color(7, 8), color(24, 8), "{layers}");
+        }
+    }
+}
+
+/// A picture has its row of colors in a map, also when the map scrolls.
+#[test]
+fn pictures_of_a_map_have_their_colors() {
+    let text = "function draw() camera(frame() // 4 % 16) map() end
+@tile # 1 3
+@tile + 2
+@map level
+########################
+++++++++++++++++++++++++
+@sprite 1
+1111111111111111
+@sprite 2
+1111111111111111
+@palette
+1 00FF00
+49 FF0000
+";
+    let mut sys = run(text, 30);
+    for _ in 0..100 {
+        let frame = step(&mut sys, 1);
+        assert_eq!(dot(&frame, 100, 0) & 0xFF_FFFF, 0xFF0000);
+        assert_eq!(dot(&frame, 100, 16) & 0xFF_FFFF, 0x00FF00);
+    }
+}

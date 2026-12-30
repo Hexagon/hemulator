@@ -141,7 +141,42 @@ bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 
 - `@sprite` has a number from 1 to 219, and up to 16 lines with up to 16 dots. A dot is `.` or a color from `1` to `f`.
 - Behind the number there can be a size: `32x16`, `16x32`, `32x32`, `16x64` or `32x64`. The next numbers belong to such a picture too. Its number has to be a multiple of 2 for `32x16`, of 4 for a height of 32 and of 8 for a height of 64.
-- `@palette` changes colors: a number and RRGGBB in each line.
+- `@palette` changes colors: a number and RRGGBB in each line. There are 256 colors, in 16 rows of 16. `row` of `spr` chooses the row, so each picture can have 15 colors of its own: with row 2, the dot `3` is color 2 × 16 + 3 = 35.
+
+## Images
+
+An image is a large picture for the drawings, such as a landscape. It is in the ROM and can have more than 15 colors.
+
+`image(name, [x], [y])` draws it. `x` and `y` are rounded down to a multiple of 8.
+
+```lua
+-- title: Image
+function init()
+  image("hills")
+  image("hills", 128, 64)
+end
+
+@image hills
+1111111111111111 01
+1111111111111111
+1111111111122111
+1111111111222211
+1111111112222221
+1112211122222222
+1122221222222222
+2222222222222222
+
+@palette
+1 4080FF
+2 40A040
+17 80C0FF
+18 206020
+```
+
+- `@image` has lines of dots, all of the same width: a multiple of 8, up to 256. There can be up to 224 lines.
+- In the lines 1, 9, 17 and so on, there can be a space and a letter or number for every 8 dots: the row of colors, from `0` to `f`, of that block of 8 x 8 dots.
+- An image takes the place of what was there, also where its dots are `.`. One for the whole screen takes several frames, so draw it in `init`.
+- A game in Lua has 192 KB for its program, pictures and images together. An image for the whole screen has 29 KB.
 
 ## Maps
 
@@ -187,7 +222,7 @@ aaaa
 aaaa
 ```
 
-`@tile` says which picture a letter of the map is. `.` is empty. Any letter will do, also one such as `Ö` or `→`. A row cannot begin with `--` or `@`.
+`@tile` says which picture a letter of the map is. `.` is empty. Any letter will do, also one such as `Ö` or `→`. Behind the picture there can be its row of colors in the map: `@tile # 1 3`. A row cannot begin with `--` or `@`.
 
 ## Layers and Strips
 

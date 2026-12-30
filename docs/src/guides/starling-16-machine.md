@@ -89,9 +89,10 @@ The functions are the same as in [Lua](starling-16-lua.md), with these differenc
 | `btn("a")` | `btn(BUTTON_A, 1)` |
 | `sfx("coin")` | `sfx(SOUND_COIN, 5);` |
 | `tone(0, "A4")` | `tone(0, 440, 10, SQUARE, FIXED(0.5));` |
+| `image("hills")` | `image(&hills, 0, 0);` |
 | `x = 1.5` | `fixed x = FIXED(1.5);` |
 | `x * y` with fractions | `fixed_mul(x, y)` |
 | `x / y` with fractions | `fixed_div(x, y)` |
 | `flr(rnd(6))` | `rnd(FIXED(6)) >> 16` |
 
-`fixed` is a number with 16 bits behind the point. Pictures, maps and tunes are in `art.s16`, written as in Lua. A map or tune has its name in C as well: `extern const char tune[];`.
+`fixed` is a number with 16 bits behind the point. Pictures, images, maps and tunes are in `art.s16`, written as in Lua. A map, image or tune has its name in C as well: `extern const char tune[];` and `extern const struct image hills;`.
