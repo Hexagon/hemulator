@@ -617,6 +617,7 @@ option pc network_local_network off
 option pc network_local_network on
 option pc processor_mode Emulated
 option pc processor_mode Virtual
+option pc sound_card AudioPci
 option pc sound_card None
 option pc sound_card SoundBlaster16
 option pc ultrasound off

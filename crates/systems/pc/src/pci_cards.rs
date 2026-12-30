@@ -17,6 +17,7 @@ pub enum Card {
     Ide,
     Network,
     FastNetwork,
+    Sound,
     #[cfg(test)]
     Test(usize),
 }
@@ -41,10 +42,12 @@ impl PcBus {
         let is_pci = self.network().card == NetworkCardType::Rtl8029;
         let has_network = has_pci && is_pci && self.network_card.is_some();
         let has_fast = has_pci && self.fast_network_card.is_some();
+        let has_sound = has_pci && self.pci_sound.is_some();
         let cards = [
             has_ide.then_some((0, places.ide, Card::Ide)),
             has_network.then_some((0, places.network, Card::Network)),
             has_fast.then_some((0, places.network, Card::FastNetwork)),
+            has_sound.then_some((0, places.sound, Card::Sound)),
         ];
         let cards = cards.into_iter().flatten();
         #[cfg(test)]
@@ -61,6 +64,7 @@ impl PcBus {
             Card::Ide => Some(&self.ide),
             Card::Network => self.network_card.as_deref().map(|card| card as _),
             Card::FastNetwork => self.fast_network_card.as_deref().map(|card| card as _),
+            Card::Sound => self.pci_sound.as_deref().map(|card| card as _),
             #[cfg(test)]
             Card::Test(i) => self.test_cards[i].device.as_deref().map(|card| card as _),
         }
@@ -98,6 +102,12 @@ impl PcBus {
                 let mut device = self.fast_network_card.take()?;
                 let result = call(&mut *device, is_master.then_some(&mut *self as _));
                 self.fast_network_card = Some(device);
+                Some(result)
+            }
+            Card::Sound => {
+                let mut device = self.pci_sound.take()?;
+                let result = call(&mut *device, is_master.then_some(&mut *self as _));
+                self.pci_sound = Some(device);
                 Some(result)
             }
             #[cfg(test)]
