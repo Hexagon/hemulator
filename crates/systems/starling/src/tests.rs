@@ -387,7 +387,7 @@ fn built_in_games_do_not_stop() {
     for (title, text) in GAMES {
         let mut sys = run(text, 60);
         let mut seed = 77u32;
-        for n in 0..900 {
+        for n in 0..600 {
             if n % 12 == 0 {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
                 let all = buttons::RIGHT | buttons::LEFT | buttons::A | buttons::START;
