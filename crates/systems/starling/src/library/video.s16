@@ -182,25 +182,45 @@ end
 
 -- Text: a letter has a cell of its own, 32 in a line ------------------------
 
-function __letter(x, y, letter, color)
-  if letter < 32 or letter > 126 then letter = 63 end
-  if x < 0 or x > 255 or y < 0 or y > 223 then return end
-  __glyph(shr(y, 3) * 32 + shr(x, 3), FONT + (letter - 32) * 8, color)
+-- Letters of the normal size. Those that are there already are not drawn again.
+function __letters(at, column, y, color, back)
+  if y < 0 or y > 223 then return end
+  local cell = y * 4 + column
+  local shown = LETTERS + cell * 4
+  local look = band(color, 0xFF) * 256
+  if back ~= NONE then look += band(back, 0xFF) * 65536 + 0x1000000 end
+  while column < 32 do
+    local letter = peek8(at)
+    if letter == 0 then return end
+    if column >= 0 then
+      if letter < 32 or letter > 126 then letter = 63 end
+      local before = peek32(shown)
+      if back == NONE then before = band(before, 0xFFFF) end
+      if before ~= look + letter then
+        if back ~= NONE then __fill(cell, 1, back) end
+        __glyph(cell, FONT - 256 + letter * 8, color)
+        poke32(shown, look + letter)
+      end
+    end
+    at += 1
+    column += 1
+    cell += 1
+    shown += 4
+  end
 end
 
 function print(text, x, y, color, size, back)
-  if size < 1 then size = 1 end
-  if back ~= NONE then
-    rectfill(band(x, 0xFFFFFFF8), band(y, 0xFFFFFFF8), textwidth(text, size), size * 8, back)
-  end
   x = band(x, 0xFFFFFFF8)
   y = band(y, 0xFFFFFFF8)
+  if size <= 1 then
+    __letters(text, x // 8, y, color, back)
+    return
+  end
+  if back ~= NONE then rectfill(x, y, textwidth(text, size), size * 8, back) end
   local at = text
   while peek8(at) ~= 0 do
     local letter = peek8(at)
-    if size == 1 then
-      __letter(x, y, letter, color)
-    elseif letter > 32 and letter < 127 then
+    if letter > 32 and letter < 127 then
       for row = 0, 7 do
         local bits = peek8(FONT + (letter - 32) * 8 + row)
         local dot = 0
@@ -348,6 +368,16 @@ end
 function __show_map()
   if is_map == 0 then return end
   local x, y = map_x // 16, map_y // 16
+  if look == 0 and x ~= first_x and y ~= first_y then
+    -- Across: first the columns that are new, and then the rows
+    __show_part(x, first_y)
+  end
+  __show_part(x, y)
+  poke16(SCROLL_B, band(map_x, 511))
+  poke16(SCROLL_B + 2, band(map_y, 255))
+end
+
+function __show_part(x, y)
   -- Only what is new, if it did not move far
   local from_x, to_x, from_y, to_y = x, x + 16, y, y + 14
   if look == 0 and y == first_y and __size(x - first_x) < 16 then
@@ -359,6 +389,11 @@ function __show_map()
   for row = from_y, to_y do
     for column = from_x, to_x do __show_picture(column, row) end
   end
-  poke16(SCROLL_B, band(map_x, 511))
-  poke16(SCROLL_B + 2, band(map_y, 255))
+end
+
+-- One letter, for messages
+function __letter(x, y, letter, color)
+  if x < 0 or x > 255 or y < 0 or y > 223 then return end
+  if letter < 32 or letter > 126 then letter = 63 end
+  __glyph(shr(y, 3) * 32 + shr(x, 3), FONT + (letter - 32) * 8, color)
 end

@@ -28,7 +28,7 @@ void update(void) {
         score++;
         star_x = rnd(FIXED(240)) >> 16;
         star_y = 40 + (rnd(FIXED(160)) >> 16);
-        sfx(COIN, 5);
+        sfx(SOUND_COIN, 5);
         show_score();
     }
 }

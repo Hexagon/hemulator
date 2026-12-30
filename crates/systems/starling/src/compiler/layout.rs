@@ -44,7 +44,10 @@ pub const OLD_A: u32 = 0xFF_A58C;
 pub const SCROLL_B: u32 = 0xFF_A590;
 pub const OLD_B: u32 = 0xFF_A594;
 pub const LIBRARY_GLOBALS: u32 = 0xFF_A600;
-pub const GAME_GLOBALS: u32 = 0xFF_A800;
+/// Four bytes for each cell of the drawing layer: the letter that was drawn there last, its
+/// color, and the color behind it with 256 added. 0 after any other drawing.
+pub const LETTERS: u32 = 0xFF_A800;
+pub const GAME_GLOBALS: u32 = 0xFF_B600;
 pub const GLOBALS_END: u32 = 0xFF_E000;
 
 /// Video memory of the first chip: sprite table, and tiles of the drawing layer
@@ -80,6 +83,7 @@ pub fn names() -> String {
         ("TILES", TILES),
         ("MAP", MAP),
         ("CELLS", CELLS),
+        ("LETTERS", LETTERS),
         ("SHOWN", SHOWN),
         ("SPRITES_A", SPRITES_A),
         ("SPRITES_B", SPRITES_B),

@@ -75,7 +75,7 @@ Functions inside of functions, functions as values, methods with `:`, `pairs`, `
 | Function | What it does |
 | --- | --- |
 | `cls([color])` | Erase all drawings, and give the background a color |
-| `print(text, x, y, [color], [size], [back])` | Write text. Letters have places 8 dots apart, so 32 fit in a line. `back` is the color behind them |
+| `print(text, x, y, [color], [size], [back])` | Write text. Letters have places 8 dots apart, so 32 fit in a line. `back` is the color behind them. A number that changes needs it, or the old one stays visible |
 | `textwidth(text, [size])` | How many dots wide a text is |
 | `pset(x, y, [color])` | Draw a dot |
 | `pget(x, y)` | The color of a dot that was drawn |
@@ -187,7 +187,7 @@ aaaa
 aaaa
 ```
 
-`@tile` says which picture a letter of the map is. `.` is empty.
+`@tile` says which picture a letter of the map is. `.` is empty. Any letter will do, also one such as `Ö` or `→`. A row cannot begin with `--` or `@`.
 
 ## Buttons
 
@@ -281,6 +281,26 @@ print("Played " .. best .. " times", 8, 8)
 ```
 
 Do not save in every frame: it takes time, and a real chip wears out.
+
+## If a Game Is Slow
+
+The processor has about 179,000 clocks for a frame. These are rough numbers:
+
+| What | Clocks |
+| --- | --- |
+| `a + b` | 50 |
+| `a * b` with fractions, if one of them is between -1 and 1 | 250 to 400 |
+| `a * b` with other fractions | 500 |
+| `a / b` with fractions | 1,100 |
+| `spr` | 1,100 |
+| `print` with 8 new letters | 22,000 to 29,000 |
+| `print` with 8 letters that are there already | 3,000 |
+
+What helps:
+
+- Draw only what changes. `rectfill` over a large part of the screen takes several frames.
+- Multiply by `0.1` instead of dividing by 10.
+- Copy a global variable to a `local` one before a long loop. The processor keeps those in its registers.
 
 ## Mistakes
 

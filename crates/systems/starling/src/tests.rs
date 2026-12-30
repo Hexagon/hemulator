@@ -412,17 +412,22 @@ fn programs_of(page: &str) -> Vec<&str> {
 /// Everything that the guides and the examples show really works.
 #[test]
 fn programs_of_the_guides_run() {
-    let first = include_str!("../../../../docs/src/guides/starling-16-first-game.md");
-    let lua = include_str!("../../../../docs/src/guides/starling-16-lua.md");
-    // Windows may have checked out the pages with other line ends.
-    let (first, lua) = (first.replace("\r\n", "\n"), lua.replace("\r\n", "\n"));
+    // Windows may have checked out the files with other line ends.
+    let read = |text: &str| text.replace("\r\n", "\n");
+    let first = read(include_str!(
+        "../../../../docs/src/guides/starling-16-first-game.md"
+    ));
+    let lua = read(include_str!(
+        "../../../../docs/src/guides/starling-16-lua.md"
+    ));
     let mut programs = programs_of(&first);
-    assert_eq!(
-        programs,
-        [
-            include_str!("../examples/hello.s16"),
-            include_str!("../examples/stars.s16")
-        ]
+    let examples = [
+        read(include_str!("../examples/hello.s16")),
+        read(include_str!("../examples/stars.s16")),
+    ];
+    assert!(
+        programs == examples,
+        "the examples are not those of the guide"
     );
     programs.extend(programs_of(&lua));
     assert!(programs.len() > 6);
@@ -457,5 +462,150 @@ fn the_reference_is_complete() {
             "{} is missing",
             builtin.name
         );
+    }
+}
+
+/// Call a function of the library. Gives its result and the clocks.
+fn call(sys: &mut StarlingSystem, function: &str, values: &[i32]) -> (i32, u64) {
+    use emu_core::cpu_68000::Bus68000;
+    const BACK: u32 = 0xFC_0000;
+    let cpu = &mut sys.cpu;
+    cpu.regs.a[7] = 0xFF_FF00;
+    let values = values.iter().map(|val| *val as u32);
+    for (n, val) in std::iter::once(BACK).chain(values).enumerate() {
+        let at = cpu.regs.a[7] + n as u32 * 4;
+        cpu.bus.write_word(at, (val >> 16) as u16, 5);
+        cpu.bus.write_word(at + 2, val as u16, 5);
+    }
+    let start = compiler::address_of(function);
+    cpu.regs.prefetch = [cpu.bus.peek(start), cpu.bus.peek(start + 2)];
+    cpu.regs.pc = start + 4;
+    let kept = (cpu.regs.d, cpu.regs.a);
+    let before = sys.get_total_cycles();
+    while sys.cpu.regs.instruction_address() != BACK {
+        sys.cpu.run_instruction();
+    }
+    let regs = &sys.cpu.regs;
+    assert_eq!((&regs.d[2..], &regs.a[2..7]), (&kept.0[2..], &kept.1[2..7]));
+    (regs.d[0] as i32, sys.get_total_cycles() - before)
+}
+
+/// Products and quotients with 16 bits behind the point are exact, for all sizes of
+/// numbers.
+#[test]
+fn arithmetic_with_a_point_is_exact() {
+    let mut sys = run("function update() end", 5);
+    let mut seed = 0x1234_5678_u32;
+    let mut random = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        // From 1 to 32 bits, or beside a border
+        let number = (seed as i32) >> (seed >> 5 & 31);
+        match seed >> 10 & 15 {
+            0 => number & !0xFFFF,
+            1 => number | 0xFFFF,
+            2 => 0x1_0000 - (number & 1),
+            3 => -0x1_0000 - (number & 1),
+            _ => number,
+        }
+    };
+    for _ in 0..20_000 {
+        let (x, y) = (random(), random());
+        let product = (x as i64 * y as i64) >> 16;
+        assert_eq!(
+            call(&mut sys, "__mulf_c", &[x, y]).0,
+            product as i32,
+            "{x} * {y}"
+        );
+        if y != 0 {
+            let quotient = ((x as i64) << 16) / y as i64;
+            assert_eq!(
+                call(&mut sys, "__divf_c", &[x, y]).0,
+                quotient as i32,
+                "{x} / {y}"
+            );
+        }
+    }
+}
+
+/// What the arithmetic costs, in clocks
+#[test]
+fn arithmetic_with_a_point_is_fast() {
+    let mut sys = run("function update() end", 5);
+    let one = 0x1_0000;
+    let mut clocks = |name, x, y| call(&mut sys, name, &[x, y]).1;
+    let small = clocks("__mulf_c", 100 * one, one / 3);
+    let below = clocks("__mulf_c", -one / 3, 100 * one);
+    let product = clocks("__mulf_c", 100 * one, 3 * one / 2);
+    let quotient = clocks("__divf_c", 100 * one, 3 * one / 2);
+    println!("{small} {below} {product} {quotient}");
+    assert!(small < 350 && below < 420 && product < 620 && quotient < 1300);
+}
+
+/// A map that moves across brings a column and a row into view at once.
+#[test]
+fn scrolling_across_loses_no_frame() {
+    let row = "#..#.##.".repeat(16);
+    let rows = format!("{row}\n").repeat(64);
+    // How many frames the game made in 160 frames, moving and standing still
+    let frames = |speed: i32| {
+        let mut sys = console(&format!(
+            "x = 0
+function update()
+  x += {speed}
+  if btnp(\"a\") then print(frame() .. \" \" .. mget((x + 32) // 16, 3), 0, 8) end
+end
+function draw() camera(x, x) map() end
+@tile # 1
+@map level
+{rows}
+@sprite 1
+8888
+8888"
+        ));
+        step(&mut sys, 160);
+        sys.set_buttons(0, buttons::A);
+        let text = letters(&step(&mut sys, 5));
+        text.split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<i32>()
+            .unwrap()
+    };
+    assert_eq!(frames(4), frames(0));
+}
+
+/// A letter that is there already costs little, and any other drawing makes `print` draw
+/// it again.
+#[test]
+fn text_is_only_drawn_where_it_changes() {
+    let mut sys = run("function update() end", 5);
+    const TEXT: u32 = 0xFC_1000;
+    use emu_core::cpu_68000::Bus68000;
+    for (at, word) in [(0, 0x4142), (2, 0x4344), (4, 0x4546), (6, 0x4748), (8, 0)] {
+        sys.cpu.bus.write_word(TEXT + at, word, 5);
+    }
+    let picture = |sys: &StarlingSystem| sys.video_memory(0).unwrap().0.to_vec();
+    for back in [i32::MIN, 1] {
+        let text = [TEXT as i32, 16, 16, 7, 1, back];
+        let first = call(&mut sys, "print", &text).1;
+        let shown = picture(&sys);
+        let again = call(&mut sys, "print", &text).1;
+        println!("{first} {again}");
+        assert!(again * 3 < first);
+        assert!(shown == picture(&sys));
+        for (function, values) in [
+            ("rectfill", &[18, 18, 3, 3, 8][..]),
+            ("rectfill", &[16, 16, 64, 8, 8]),
+            ("pset", &[33, 20, 0]),
+            ("cls", &[0]),
+        ] {
+            call(&mut sys, function, values);
+            assert!(shown != picture(&sys), "{function}");
+            call(&mut sys, "rectfill", &[16, 16, 64, 8, 0]);
+            call(&mut sys, "print", &text);
+            assert!(shown == picture(&sys), "{function}");
+        }
     }
 }

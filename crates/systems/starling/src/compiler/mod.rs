@@ -392,3 +392,9 @@ pub fn title(rom: &[u8]) -> String {
     let title = title.iter().take_while(|byte| **byte != 0);
     title.map(|byte| *byte as char).collect()
 }
+
+/// Where a function of the library is
+#[cfg(test)]
+pub fn address_of(function: &str) -> u32 {
+    library().symbols[function]
+}
