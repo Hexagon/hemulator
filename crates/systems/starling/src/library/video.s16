@@ -4,6 +4,8 @@
 
 local camera_x, camera_y = 0, 0
 local sprite_count = 0
+-- The first chip has 64 of them, and the second one as many unless there are layers.
+local most_sprites = 128
 
 -- Colors -----------------------------------------------------------------
 
@@ -291,10 +293,13 @@ end
 -- Layers -----------------------------------------------------------------
 
 local is_behind = 0
+-- The first free place for the pictures of layers, and the last piece of them in this frame
+local has_layers, layer_places, pieces = 0, 0, 0
 
 function behind(yes)
   if yes == is_behind then return end
   is_behind = yes
+  has_layers, most_sprites = 0, 128
   __clear()
   __start_layers(yes)
   __load_pictures()
@@ -363,36 +368,84 @@ function spr(picture, x, y, flip_x, flip_y, row, width, height)
   x -= camera_x
   y -= camera_y
   if x < -31 or x > 255 or y < -63 or y > 223 then return end
-  if picture < 1 or picture > MOST_PICTURES or sprite_count == 128 then return end
+  if picture < 1 or picture > MOST_PICTURES or sprite_count == most_sprites then return end
   -- The palette, and in front of the background of its own chip
   local look = band(row, 15)
   if flip_x ~= 0 then look += 0x800 end
   if flip_y ~= 0 then look += 0x8000 end
   if width == 2 then look += 0x100 end
-  if height == 2 then look += 0x1000 end
-  if height == 4 then look += 0x3000 end
-  local at = SPRITES + sprite_count * 8
-  poke16(at, y + 64)
-  poke16(at + 2, x + 32)
-  poke16(at + 4, picture * 2 + 512)
-  poke16(at + 6, look)
+  if height == 2 then look += 0x1000 elseif height == 4 then look += 0x3000 end
+  __sprite(sprite_count, y, x, picture, look)
   sprite_count += 1
 end
 
 function __end_sprites()
-  __sprites(sprite_count)
-  -- Those of the second chip are over its background, and with the map in front, the
-  -- others are as well.
-  __over_background(SPRITES_B)
-  if is_behind ~= 0 then __over_background(SPRITES_A) end
+  -- With the map in front, those of the first chip are over its background as well.
+  __sprites(sprite_count, is_behind * 0x80)
+  if has_layers ~= 0 then __show_layers() end
   sprite_count = 0
 end
 
-function __over_background(table)
-  for at = table + 6, table + 510, 8 do
-    if peek16(at - 6) == 0 then break end
-    poke16(at, bor(peek16(at), 0x80))
+-- Layers: between the drawings and the map. The chip with the drawings has their pictures
+-- instead of those of the game, and only their sprites.
+
+function __start_layers_of_sprites()
+  has_layers, most_sprites = 1, 64
+  layer_places, pieces = 0, SPRITES + 1024
+  for at = LAYERS, LAYERS + 63, 4 do poke32(at, 0) end
+  if sprite_count > 64 then sprite_count = 64 end
+  -- The first chip is over the second one, whatever it is.
+  poke8(VPC, 0x33)
+  poke8(VPC + 2, 0x33)
+end
+
+-- The place of the pictures of a layer
+function __layer_place(from)
+  local at = LAYERS
+  while at < LAYERS + 64 and peek32(at) ~= 0 do
+    if peek32(at) == from then return peek32(at + 4) end
+    at += 8
   end
+  local count = peek16(from) * peek16(from + 2)
+  if at == LAYERS + 64 or layer_places + count > MOST_PICTURES then
+    -- Full: begin again. Those that are still needed come back with their next call.
+    for each = LAYERS, LAYERS + 63, 4 do poke32(each, 0) end
+    at, layer_places, pieces = LAYERS, 0, SPRITES + 1024
+  end
+  local place = layer_places
+  poke32(at, from)
+  poke32(at + 4, place)
+  -- The large ones begin at a multiple of 8.
+  layer_places += band(count + 7, 0xF8)
+  local chip = peek32(DRAW_CHIP)
+  local pictures = from + 4 + peek16(from) * 2
+  for n = place, place + count - 1 do
+    __choose(chip, 0)
+    poke16(chip + 2, 0x4000 + n * 64)
+    __choose(chip, 2)
+    __video(pictures, chip + 2, 64)
+    pictures += 128
+  end
+  return place
+end
+
+function layer(from, x, y, row)
+  if is_behind == 0 or y < -63 or y > 223 then return end
+  if has_layers == 0 then __start_layers_of_sprites() end
+  local wide = peek16(from) * 32
+  if wide == 256 then x = band(x, 255) else x = x % wide end
+  -- In front of the drawings, and as high as its pictures
+  local look = band(row, 15) + 0x180
+  local parts = peek16(from + 2)
+  if parts == 4 then look += 0x1000 elseif parts == 8 then look += 0x3000 end
+  local place = __layer_place(from)
+  pieces = __pieces(pieces, from, place, x, y, look)
+end
+
+-- The last one is the first of the chip, so it is in front.
+function __show_layers()
+  __copy(pieces, SPRITES_B, (SPRITES + 1024 - pieces) // 2)
+  pieces = SPRITES + 1024
 end
 
 -- The map: 128x64 pictures. The chip has room for 32x16 of them, so what comes into

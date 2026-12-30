@@ -14,7 +14,7 @@ use crate::bus::RAM_START;
 const STACK_TOP: u32 = 0x100_0000;
 
 /// Functions that the rest of the library calls like its own
-pub const ASSEMBLY: [&str; 17] = [
+pub const ASSEMBLY: [&str; 19] = [
     "__span",
     "__glyph",
     "__fill",
@@ -22,6 +22,8 @@ pub const ASSEMBLY: [&str; 17] = [
     "__copy",
     "__video",
     "__sprites",
+    "__pieces",
+    "__sprite",
     "__mulf_c",
     "__divf_c",
     "__past_end",
@@ -732,16 +734,106 @@ impl Start<'_> {
         // copy(from, to, count of words)
         self.function("__copy");
         let a = &mut *self.asm;
-        let (next, test) = (a.label(), a.label());
+        let (next, test, done) = (a.label(), a.label(), a.label());
         a.mov(L, Off(4, SP), A(0));
         a.mov(L, Off(8, SP), A(1));
         a.mov(L, Off(12, SP), D(0));
         a.branch(Cond::Always, test);
         a.bind(next);
-        a.mov(W, Inc(0), Inc(1));
+        a.mov(L, Inc(0), Inc(1));
         a.bind(test);
-        a.op(Op::Sub, L, Imm(1), D(0));
+        a.op(Op::Sub, L, Imm(2), D(0));
         a.branch(Cond::Pl, next);
+        // An odd one is left.
+        a.btst(0, D(0));
+        a.branch(Cond::Eq, done);
+        a.mov(W, At(0), At(1));
+        a.bind(done);
+        a.rts();
+
+        // sprite(n, line, column, picture, look): a sprite in the list of this frame
+        self.function("__sprite");
+        let a = &mut *self.asm;
+        a.mov(W, Off(6, SP), D(0));
+        a.shift(Shift::Lsl, W, Imm(3), 0);
+        a.lea(Abs(SPRITES), 0);
+        a.op(Op::Add, W, D(0), A(0));
+        a.mov(W, Off(10, SP), D(0));
+        a.op(Op::Add, W, Imm(64), D(0));
+        a.mov(W, D(0), Inc(0));
+        a.mov(W, Off(14, SP), D(0));
+        a.op(Op::Add, W, Imm(32), D(0));
+        a.mov(W, D(0), Inc(0));
+        a.mov(W, Off(18, SP), D(0));
+        a.op(Op::Add, W, D(0), D(0));
+        a.op(Op::Add, W, Imm(512), D(0));
+        a.mov(W, D(0), Inc(0));
+        a.mov(W, Off(22, SP), Inc(0));
+        a.rts();
+
+        // pieces(to, layer, first picture, x, line, look): the pieces of a layer as sprites,
+        // from `to` down. x is less than the width. Gives where the last one is.
+        self.function("__pieces");
+        let a = &mut *self.asm;
+        let (next, empty, inside) = (a.label(), a.label(), a.label());
+        a.push_all(0x00FC);
+        a.mov(L, Off(28, SP), A(1));
+        a.mov(L, Off(32, SP), A(0));
+        // The bytes of the flags in D7, the sprite words of a piece in D3
+        a.mov(L, Imm(0), D(7));
+        a.mov(W, Inc(0), D(7));
+        a.mov(L, Imm(0), D(3));
+        a.mov(W, Inc(0), D(3));
+        a.op(Op::Add, W, D(3), D(3));
+        a.mov(L, D(3), D(4));
+        a.mulu(D(7), 4);
+        a.op(Op::Add, W, D(7), D(7));
+        a.mov(L, A(0), D(5));
+        a.op(Op::Add, L, D(7), D(5));
+        // The first piece, and how much of it is outside
+        a.mov(L, Off(40, SP), D(0));
+        a.mov(W, D(0), D(1));
+        a.shift(Shift::Lsr, W, Imm(5), 0);
+        a.mov(W, D(0), D(2));
+        a.mulu(D(3), 2);
+        a.op(Op::Add, W, D(0), D(0));
+        a.op(Op::Add, W, D(0), A(0));
+        a.op(Op::And, W, Imm(31), D(1));
+        a.mov(L, Off(44, SP), D(0));
+        a.op(Op::Add, W, Imm(64), D(0));
+        a.swap(0);
+        a.mov(W, Imm(32), D(0));
+        a.op(Op::Sub, W, D(1), D(0));
+        a.mov(L, D(0), D(1));
+        // Pictures are two words of a sprite, and those of sprites begin at 512.
+        a.mov(L, Off(36, SP), D(0));
+        a.op(Op::Add, W, D(0), D(0));
+        a.op(Op::Add, W, Imm(512), D(0));
+        a.op(Op::Add, W, D(0), D(2));
+        a.swap(2);
+        a.mov(W, Off(50, SP), D(2));
+        a.swap(3);
+        a.swap(4);
+        a.bind(next);
+        a.tst(W, Inc(0));
+        a.branch(Cond::Eq, empty);
+        // Half of the table is for layers.
+        a.op(Op::Cmp, L, Imm(SPRITES as i32 + 512), A(1));
+        a.branch(Cond::Ls, empty);
+        a.mov(L, D(2), Dec(1));
+        a.mov(L, D(1), Dec(1));
+        a.bind(empty);
+        a.op(Op::Add, L, D(3), D(2));
+        a.op(Op::Cmp, L, A(0), D(5));
+        a.branch(Cond::Ne, inside);
+        a.op(Op::Sub, L, D(7), A(0));
+        a.op(Op::Sub, L, D(4), D(2));
+        a.bind(inside);
+        a.op(Op::Add, W, Imm(32), D(1));
+        a.op(Op::Cmp, W, Imm(288), D(1));
+        a.branch(Cond::Cs, next);
+        a.mov(L, A(1), D(0));
+        a.pop_all(0x00FC);
         a.rts();
 
         // video(from, data port, count of words): the port stays the same
@@ -1045,12 +1137,14 @@ impl Start<'_> {
         a.bind(no);
         a.rts();
 
-        // sprites(count): the last 64 go to the first chip and those before them to the
-        // second one. The first sprite of a chip is over the others, so the order turns.
+        // sprites(count, bits for those of the first chip): the last 64 go to the first chip
+        // and those before them to the second one. The first sprite of a chip is over the
+        // others, so the order turns.
         self.function("__sprites");
         let a = &mut *self.asm;
-        a.push_all(0x000C);
-        a.mov(L, Off(12, SP), D(2));
+        a.push_all(0x001C);
+        a.mov(L, Off(16, SP), D(2));
+        a.mov(L, Off(20, SP), D(4));
         a.mov(L, D(2), D(0));
         a.shift(Shift::Lsl, L, Imm(3), 0);
         a.op(Op::Add, L, Imm(SPRITES as i32), D(0));
@@ -1064,20 +1158,27 @@ impl Start<'_> {
             a.branch(Cond::Eq, empty);
             a.op(Op::Sub, L, Imm(8), A(0));
             a.mov(L, At(0), Inc(1));
-            a.mov(L, Off(4, 0), Inc(1));
+            a.mov(L, Off(4, 0), D(0));
+            a.op(Op::Or, W, D(4), D(0));
+            a.mov(L, D(0), Inc(1));
             a.op(Op::Sub, L, Imm(1), D(2));
             a.op(Op::Sub, L, Imm(1), D(3));
             a.branch(Cond::Ne, next);
             a.branch(Cond::Always, done);
             a.bind(empty);
             a.bind(clear);
+            // Those after the last one of the frame before are empty already.
+            a.tst(W, At(1));
+            a.branch(Cond::Eq, done);
             a.clr(L, Inc(1));
             a.clr(L, Inc(1));
             a.op(Op::Sub, L, Imm(1), D(3));
             a.branch(Cond::Ne, clear);
             a.bind(done);
+            // Those of the second chip are over its background.
+            a.mov(L, Imm(0x80), D(4));
         }
-        a.pop_all(0x000C);
+        a.pop_all(0x001C);
         a.rts();
     }
 }
