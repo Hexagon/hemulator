@@ -32,7 +32,7 @@ impl PcPreset {
     }
 }
 
-pub const PC_PRESETS: [PcPreset; 7] = [
+pub const PC_PRESETS: [PcPreset; 9] = [
     PcPreset {
         name: "IBM XT",
         hardware: "8088, 640 KB, CGA, PC speaker",
@@ -182,6 +182,50 @@ pub const PC_PRESETS: [PcPreset; 7] = [
         hard_disk_mb: 250,
         has_cd_rom: false,
         first_step: "Install DOS from its first floppy. A folder with your games can be drive D:.",
+    },
+    PcPreset {
+        name: "Pentium II PC",
+        hardware: "Pentium II, 128 MB, SVGA, Sound Blaster 16, network card. \
+                   Needs a fast computer",
+        machine: &[
+            ("machine_type", "Pentium440Bx"),
+            ("cpu_model", "IntelPentiumII"),
+            ("cpu_speed", "Automatic"),
+            ("memory_kb", "131072"),
+            ("video_mode", "SVGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("ultrasound", "off"),
+            ("modem", "None"),
+            ("network_card", "Rtl8029"),
+            ("mouse", "Ps2"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 4 * 1024,
+        has_cd_rom: true,
+        first_step: "Start from the CD of the system, if it is a bootable one.",
+    },
+    PcPreset {
+        name: "Pentium III PC",
+        hardware: "Pentium III, 512 MB, SVGA, Sound Blaster 16, network card. \
+                   Needs a fast computer",
+        machine: &[
+            ("machine_type", "Pentium440Bx"),
+            ("cpu_model", "IntelPentiumIII"),
+            ("cpu_speed", "Automatic"),
+            ("memory_kb", "524288"),
+            ("video_mode", "SVGA"),
+            ("accelerator", "None"),
+            ("sound_card", "SoundBlaster16"),
+            ("ultrasound", "off"),
+            ("modem", "None"),
+            ("network_card", "Rtl8029"),
+            ("mouse", "Ps2"),
+        ],
+        filter: DisplayFilter::VgaMonitor,
+        hard_disk_mb: 16 * 1024,
+        has_cd_rom: true,
+        first_step: "Start from the CD of the system, if it is a bootable one.",
     },
 ];
 

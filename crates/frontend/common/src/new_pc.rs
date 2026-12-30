@@ -124,10 +124,15 @@ mod tests {
                 let option = options.iter().find(|option| option.id == id);
                 assert_eq!(option.unwrap().value, value, "{}: {id}", preset.name);
             }
-            // Only the boot order is not a part of the preset.
+            // The boot order is not a part of the preset, nor is what the network
+            // card is connected to.
+            let is_apart = |id| {
+                let network = ["network", "network_local_network", "network_address"];
+                id == "boot_priority" || network.contains(&id)
+            };
             let mut hardware = options.iter().filter(|option| option.restarts);
             let in_preset = |id| preset.machine.iter().any(|(other, _)| *other == id);
-            assert!(hardware.all(|o| in_preset(o.id) || o.id == "boot_priority"));
+            assert!(hardware.all(|o| in_preset(o.id) || is_apart(o.id)));
             assert_eq!(opened.runtime_state.display_filter, Some(preset.filter));
             assert!(opened.sys.is_mounted("HardDrive"));
         }

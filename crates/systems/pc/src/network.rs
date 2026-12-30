@@ -736,8 +736,9 @@ mod tests {
         }
         assert_eq!(table.iter().fold(0u8, |sum, b| sum.wrapping_add(*b)), 0);
         // The description for ACPI says the same
-        let plain = crate::acpi::description(0x0E00);
-        let changed = crate::acpi::description(0x0A00);
+        let hardware = sys.cpu.bus().hardware();
+        let plain = crate::acpi::description(hardware, 0x0E00);
+        let changed = crate::acpi::description(hardware, 0x0A00);
         let differing: Vec<usize> = (0..plain.len())
             .filter(|&i| plain[i] != changed[i])
             .collect();

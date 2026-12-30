@@ -43,6 +43,8 @@ TYPES = {
                              "the newest systems.",
     "440FX (external BIOS)": "Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice "
                              "for SeaBIOS instead of the built-in BIOS.",
+    "440BX (Pentium II and III, AGP)": "Pentium II or Pentium III and up to 1 GB of memory, as in "
+                                       "most PCs from 1998 to 2000.",
     "Generic (no limits)": "Any processor with any parts. Projects from before there was a "
                            "choice of motherboard open with it.",
 }

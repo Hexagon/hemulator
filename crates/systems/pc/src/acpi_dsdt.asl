@@ -1,7 +1,8 @@
 // The motherboard of the machine types with ACPI, for the operating system.
 //
 // Compile with `iasl -tc -p acpi_dsdt acpi_dsdt.asl` (ACPICA) after a change, and
-// commit acpi_dsdt.aml with it. Installed systems have seen this description: a
+// commit acpi_dsdt.aml with it. The same with `-D BOARD_440BX -p acpi_dsdt_440bx` makes
+// the one for the 440BX, which has an AGP slot and an SMBus. Installed systems have seen this description: a
 // change that they would notice belongs to a new machine type.
 //
 // The addresses are those of `acpi.rs`, `pci.rs` and `bus.rs`.
@@ -48,6 +49,12 @@ DefinitionBlock ("acpi_dsdt.aml", "DSDT", 1, "HEMU  ", "HEMUPC  ", 1)
             // As in the routing table of the BIOS
             Name (_PRT, Package ()
             {
+#ifdef BOARD_440BX
+                Package () { 0x0001FFFF, 0, LNKA, 0 },
+                Package () { 0x0001FFFF, 1, LNKB, 0 },
+                Package () { 0x0001FFFF, 2, LNKC, 0 },
+                Package () { 0x0001FFFF, 3, LNKD, 0 },
+#endif
                 Package () { 0x0007FFFF, 0, LNKA, 0 },
                 Package () { 0x0007FFFF, 1, LNKB, 0 },
                 Package () { 0x0007FFFF, 2, LNKC, 0 },
@@ -70,6 +77,21 @@ DefinitionBlock ("acpi_dsdt.aml", "DSDT", 1, "HEMU  ", "HEMUPC  ", 1)
                 Package () { 0x000BFFFF, 3, LNKC, 0 }
             })
 
+#ifdef BOARD_440BX
+            // The AGP slot, on a bus of its own
+            Device (AGP)
+            {
+                Name (_ADR, 0x00010000)
+                Name (_PRT, Package ()
+                {
+                    Package () { 0x0000FFFF, 0, LNKA, 0 },
+                    Package () { 0x0000FFFF, 1, LNKB, 0 },
+                    Package () { 0x0000FFFF, 2, LNKC, 0 },
+                    Package () { 0x0000FFFF, 3, LNKD, 0 }
+                })
+            }
+
+#endif
             Device (ISA)
             {
                 Name (_ADR, 0x00070000)
@@ -154,6 +176,9 @@ DefinitionBlock ("acpi_dsdt.aml", "DSDT", 1, "HEMU  ", "HEMUPC  ", 1)
                         IO (Decode16, 0xB2, 0xB2, 1, 2)
                         IO (Decode16, 0x04D0, 0x04D0, 1, 2)
                         IO (Decode16, 0x4000, 0x4000, 1, 0x40)
+#ifdef BOARD_440BX
+                        IO (Decode16, 0x5000, 0x5000, 1, 0x10)
+#endif
                     })
                 }
 

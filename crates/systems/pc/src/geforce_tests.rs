@@ -178,3 +178,36 @@ fn an_older_state_of_the_svga_adapter_keeps_its_linear_memory() {
     other.load_state(&state).unwrap();
     assert_eq!(other.cpu.bus().linear_display(), Some(address));
 }
+
+/// The 440BX has more memory than the others, and an aperture of its own. The card is
+/// in a slot of the first bus.
+#[test]
+fn it_fits_on_the_440bx_with_1_gb() {
+    let mut pc = PcSystem::with_machine(
+        MachineType::Pentium440Bx,
+        CpuModel::IntelPentiumIII,
+        1 << 20,
+        VideoAdapterType::GeForce3,
+    );
+    let display = 0x8000_0000 | (8 << 3) << 8;
+    let bus = pc.cpu.bus_mut();
+    bus.io_write(0x92, 0x02);
+    let [id, registers, memory] = [0, 0x10, 0x14].map(|register| {
+        bus.io_write_dword(CONFIG_ADDRESS, display | register);
+        bus.io_read_dword(CONFIG_DATA)
+    });
+    assert_eq!(id, 0x0200_10DE);
+    assert_eq!([registers, memory], [REGISTERS, MEMORY | 8]);
+    assert_eq!(read(&pc, REGISTERS), 0x0200_00A3);
+    // The last bytes of both memories
+    write(&mut pc, 0x3FFF_FFFC, 0x1234_5678);
+    write(&mut pc, MEMORY + 0x3FF_FFFC, 0x9ABC_DEF0);
+    assert_eq!(read(&pc, 0x3FFF_FFFC), 0x1234_5678);
+    assert_eq!(read(&pc, MEMORY + 0x3FF_FFFC), 0x9ABC_DEF0);
+
+    open_channel(&mut pc);
+    write(&mut pc, COMMANDS, 1 << 18 | 0x50);
+    write(&mut pc, COMMANDS + 4, 42);
+    register(&mut pc, 0x80_0040, COMMANDS + 8);
+    assert_eq!(read(&pc, REGISTERS + 0x80_0048), 42);
+}

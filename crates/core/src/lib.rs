@@ -81,6 +81,7 @@ pub mod parallel_port;
 pub mod pci;
 pub mod pic_8259;
 pub mod piix4_power;
+pub mod piix4_smbus;
 pub mod pit_8254;
 pub mod pixel_aspect;
 pub mod ppi_8255;

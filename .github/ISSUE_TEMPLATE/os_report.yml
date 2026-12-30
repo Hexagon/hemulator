@@ -34,6 +34,7 @@ body:
         - 430VX (Pentium)
         - 430TX (Pentium, ACPI)
         - 440FX (external BIOS)
+        - 440BX (Pentium II and III, AGP)
         - Generic (no limits)
     validations:
       required: true

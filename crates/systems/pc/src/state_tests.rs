@@ -79,6 +79,7 @@ fn every_kind_of_machine_goes_on_the_same() {
         (MachineType::PciPentium, CpuModel::IntelPentium),
         (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX),
         (MachineType::Pentium440Fx, CpuModel::IntelPentium),
+        (MachineType::Pentium440Bx, CpuModel::IntelPentiumIII),
     ] {
         let new = || {
             // Memory and video card as the type has them at first

@@ -492,3 +492,30 @@ fn packet_commands_read_with_dma() {
     assert_eq!(ram.0[0x1000..0x1800], [5; 2048]);
     assert_eq!(ram.0[0x4800..0x5000], [7; 2048]);
 }
+
+#[test]
+fn ultra_dma_takes_the_place_of_the_multiword_mode() {
+    let modes = |ata: &mut AtaChannel| {
+        ata.write(REG_STATUS, 0xEC);
+        let words: Vec<u16> = (0..256).map(|_| ata.read_data()).collect();
+        (words[53] & 4, words[63], words[88])
+    };
+    let (mut ata, mut host) = (disk_with_dma(), disks());
+    assert_eq!(modes(&mut ata), (0, 0x0407, 0));
+    ata.set_ultra_dma(true);
+    assert_eq!(modes(&mut ata), (4, 0x0007, 0x0407));
+    for (mode, expected) in [
+        (0x41, (4, 0x0007, 0x0207)),
+        (0x21, (4, 0x0207, 0x0007)),
+        (0x42, (4, 0x0007, 0x0407)),
+    ] {
+        ata.write(REG_ERROR, 0x03);
+        command(&mut ata, 0xE0, [0, 0, 0], mode, 0xEF);
+        assert_eq!(wait(&mut ata, &mut host) & 1, 0);
+        assert_eq!(modes(&mut ata), expected);
+    }
+    // The controller moves no more than 33 MB/s.
+    ata.write(REG_ERROR, 0x03);
+    command(&mut ata, 0xE0, [0, 0, 0], 0x44, 0xEF);
+    assert_eq!(wait(&mut ata, &mut host) & 1, 1);
+}

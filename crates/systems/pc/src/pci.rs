@@ -12,6 +12,12 @@
 //! The type with the 440FX has the 82441FX and the PIIX3, with the devices where
 //! open BIOSes such as SeaBIOS look for them.
 //!
+//! The type with the 440BX has the 82443BX and the PIIX4E. The host bridge has a
+//! second function, the bridge to the AGP slot, which is a bus of its own. No
+//! card for that slot is here yet, so the aperture for its textures is only an
+//! address: nothing translates it. The USB controller of the PIIX4E is left out,
+//! as in the type with the 430TX.
+//!
 //! The registers for shadow memory keep their values. They only have an effect
 //! with a BIOS from a file ([`crate::external_bios`]): the built-in one needs no
 //! shadow memory, and installed systems have never seen any with it. The
@@ -24,6 +30,7 @@
 //! - Intel 82437VX (290553) and 82371SB PIIX3 (290550) data sheets
 //! - Intel 82441FX PMC (290549) data sheet
 //! - Intel 82439TX (290559) and 82371AB PIIX4 (290562) data sheets
+//! - Intel 82443BX (290633) data sheet, and its specification update (290639)
 //! - Intel 82378ZB SIO (290571) data sheet
 //! - ASUS PCI/I-486SP3G: which slot has which interrupt line. The IDs of the
 //!   82424ZX and what its registers have after a reset are as other emulators have
@@ -33,6 +40,7 @@
 use crate::bus::{PcBus, VideoAdapterType};
 use crate::cpu::PcCpu;
 use crate::machine::Hardware;
+use crate::memory_modules::{Module, SLOTS};
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::vga::{gd5446, nv20};
 
@@ -51,6 +59,8 @@ pub struct Places {
     pub irq_slots: [u8; 4],
     /// The interrupt line that pin A of the first of them is connected to
     first_line: u8,
+    /// There is an AGP slot behind [`AGP_BRIDGE`]. Pin A has the first line.
+    pub has_agp: bool,
 }
 
 impl Places {
@@ -64,6 +74,19 @@ impl Places {
             network: function_number(first_slot + 2, 0),
             irq_slots: [first_slot, first_slot + 1, first_slot + 2, first_slot + 3],
             first_line,
+            has_agp: false,
+        }
+    }
+
+    /// The register of [`Self::irq_register`] for a device by its bus
+    fn irq_register_of(&self, bus: u8, device: u8, pin: u8) -> Option<u8> {
+        match bus {
+            0 => {
+                let slot = self.irq_slots.iter().position(|slot| *slot == device)?;
+                Some(self.irq_register(slot, pin))
+            }
+            AGP_BUS if self.has_agp && device == 0 => Some(0x60 + pin % 4),
+            _ => None,
         }
     }
 
@@ -76,6 +99,10 @@ impl Places {
 }
 
 pub const COMMON_PLACES: Places = Places::new(7, 8, 0);
+const PLACES_440BX: Places = Places {
+    has_agp: true,
+    ..COMMON_PLACES
+};
 /// The motherboard of the 440FX: device 1 to 5, wired the way that open BIOSes
 /// for this chipset expect
 const PLACES_440FX: Places = Places::new(1, 2, 1);
@@ -90,6 +117,7 @@ const PLACES_420ZX: Places = Places {
     network: function_number(4, 0),
     irq_slots: [6, 5, 4, 3],
     first_line: 0,
+    has_agp: false,
 };
 
 pub fn places(hardware: &Hardware) -> &'static Places {
@@ -97,6 +125,8 @@ pub fn places(hardware: &Hardware) -> &'static Places {
         &PLACES_440FX
     } else if hardware.is_420zx {
         &PLACES_420ZX
+    } else if hardware.is_440bx {
+        &PLACES_440BX
     } else {
         &COMMON_PLACES
     }
@@ -105,6 +135,23 @@ pub fn places(hardware: &Hardware) -> &'static Places {
 /// First of the seven registers of the host bridge for shadow memory. They are
 /// the same in the 420, 430 and 440 chipsets.
 const SHADOW: u8 = 0x59;
+
+/// The function of the 82443BX that is the bridge to the AGP slot, and the number
+/// that the BIOS gives the bus behind it
+pub const AGP_BRIDGE: u8 = function_number(1, 0);
+pub const AGP_BUS: u8 = 1;
+
+/// The aperture of the 82443BX as the BIOS leaves it, and the register for its size
+const APERTURE_ADDRESS: u32 = 0xD000_0000;
+const APERTURE_64_MB: u8 = 0x30;
+const APERTURE_SIZE: u8 = 0xB4;
+
+/// Registers of the PIIX4 for the SMBus: the address of the ports, and whether
+/// it is on
+const SMBUS_ADDRESS: u8 = 0x90;
+const SMBUS_ON: u8 = 0xD2;
+/// Where the BIOS puts the ports
+pub const SMBUS_PORT: u16 = 0x5000;
 
 /// Where the BIOS maps the display memory
 const DISPLAY_ADDRESS: u32 = 0xE000_0000;
@@ -141,6 +188,7 @@ pub fn devices(
     hardware: &Hardware,
     display_rom: Option<u32>,
     irq: u8,
+    modules: &[Module],
 ) -> PciBus {
     let places = places(hardware);
     let identity = |vendor, device, class| Identity {
@@ -152,7 +200,9 @@ pub fn devices(
     // The 82378ZB is older than the classes: it has zero there.
     let isa_class = if hardware.is_420zx { 0 } else { 0x06_0100 };
     // The machine types with ACPI have newer chips with the same registers.
-    let (host_id, isa_id, ide_id) = if hardware.acpi {
+    let (host_id, isa_id, ide_id) = if hardware.is_440bx {
+        (0x7190, 0x7110, 0x7111)
+    } else if hardware.acpi {
         (0x7100, 0x7110, 0x7111)
     } else if hardware.is_440fx {
         (0x1237, 0x7000, 0x7010)
@@ -162,16 +212,24 @@ pub fn devices(
     } else {
         (0x7030, 0x7000, 0x7010)
     };
+    // The PIIX4E is a later revision of the PIIX4.
+    let newer = |revision| if hardware.is_440bx { revision } else { 0 };
     let mut host = Function::new(Identity {
         // The 82424TX has revision 0.
-        revision: hardware.is_420zx as u8,
+        revision: hardware.is_420zx as u8 | newer(2),
         ..identity(INTEL, host_id, 0x06_0000)
     });
     host.set(0x04, &[0x06, 0x00, 0x00, 0x02]);
     // Shadow memory
     host.set_writable(SHADOW as usize, &[0xFF; 7]);
+    if hardware.is_440bx {
+        host = host_440bx(host, modules);
+    }
 
-    let mut isa = Function::new(identity(INTEL, isa_id, isa_class));
+    let mut isa = Function::new(Identity {
+        revision: newer(2),
+        ..identity(INTEL, isa_id, isa_class)
+    });
     if !hardware.is_420zx {
         isa = isa.multifunction();
     }
@@ -183,7 +241,11 @@ pub fn devices(
     // At the ISA addresses
     let mut ide = if hardware.ide_dma {
         let ports = Region::Io { size: 16 };
-        let mut ide = Function::new(identity(INTEL, ide_id, 0x01_0180)).with_bar(4, ports);
+        let mut ide = Function::new(Identity {
+            revision: newer(1),
+            ..identity(INTEL, ide_id, 0x01_0180)
+        })
+        .with_bar(4, ports);
         ide.set(0x20, &(IDE_DMA_PORT as u32 | 1).to_le_bytes());
         ide.set(0x04, &[0x05]);
         // Both channels on, with the timing of PIO mode 4 and DMA mode 2
@@ -199,18 +261,46 @@ pub fn devices(
     ide.set(0x06, &[0x80, 0x02]);
     ide.set_writable(0x04, &[0x05]);
     ide.set_writable(0x40, &[0xFF; 4]);
+    if hardware.is_440bx {
+        // On for all four drives, with the shortest time
+        ide.set(0x48, &[0x0F, 0x00, 0x22, 0x22]);
+        ide.set_writable(0x48, &[0x0F, 0x00, 0x33, 0x33]);
+    }
 
     let mut functions = vec![(HOST_BRIDGE, host), (places.isa_bridge, isa)];
     if !hardware.is_420zx {
         functions.push((places.ide, ide));
     }
     if hardware.acpi {
-        let mut power = Function::new(identity(INTEL, 0x7113, 0x06_8000));
+        let mut power = Function::new(Identity {
+            revision: newer(2),
+            ..identity(INTEL, 0x7113, 0x06_8000)
+        });
         power.set(0x04, &[0x01, 0x00, 0x80, 0x02]);
-        // The registers are on, at an address that cannot be changed. The SMBus is off.
+        // The registers are on, at an address that cannot be changed.
         power.set(0x40, &(crate::acpi::POWER_PORT as u32 | 1).to_le_bytes());
         power.set(0x80, &[0x01]);
+        if hardware.is_440bx {
+            // The SMBus is on, with IRQ 9. The others have none.
+            let at = SMBUS_ADDRESS as usize;
+            power.set(at, &(SMBUS_PORT as u32 | 1).to_le_bytes());
+            power.set_writable(at, &[0xF0, 0xFF]);
+            power.set(SMBUS_ON as usize, &[0x09]);
+            power.set_writable(SMBUS_ON as usize, &[0x0F]);
+        }
         functions.push((places.power, power));
+    }
+    if places.has_agp {
+        let mut bridge = Function::new(Identity {
+            revision: 2,
+            ..identity(INTEL, 0x7191, 0x06_0400)
+        })
+        .bridge();
+        bridge.set(0x06, &[0x20, 0x02]);
+        bridge.set(0x18, &[0, AGP_BUS, AGP_BUS]);
+        bridge.set(0x1E, &[0xA0, 0x02]);
+        bridge.set(0x3E, &[0x80]);
+        functions.push((AGP_BRIDGE, bridge));
     }
     if video == VideoAdapterType::Svga {
         let memory = Region::Memory {
@@ -270,6 +360,79 @@ pub fn devices(
         isa.set(usize::from(irq_link(places, place)), &[irq]);
     }
     PciBus::new(functions)
+}
+
+/// What the host bridge of the 440BX has besides the registers of the older ones
+fn host_440bx(host: Function, modules: &[Module]) -> Function {
+    let aperture = Region::Memory {
+        size: 64 << 20,
+        prefetchable: true,
+    };
+    // Access to memory and as bus master cannot be turned off.
+    let mut host = host.with_bar(0, aperture);
+    host.set_writable(0x04, &[0x40, 0x01]);
+    host.set(0x06, &[0x10, 0x02]);
+    host.set(0x10, &(APERTURE_ADDRESS | 8).to_le_bytes());
+    host.set(APERTURE_SIZE as usize, &[APERTURE_64_MB]);
+    host.set_writable(APERTURE_SIZE as usize, &[0x3F]);
+    // One processor with a deep queue at 100 MHz, memory without ECC, and the
+    // aperture closed until the operating system has a table for it
+    host.set(0x50, &[0x04, 0x80, 0x00, 0xFF]);
+    host.set_writable(0x50, &[0x68, 0xC6, 0x04, 0xFF]);
+    // SDRAM, refreshed every 15.6 us
+    host.set(0x57, &[0x09]);
+    host.set_writable(0x57, &[0x1F]);
+    // Where each of the eight rows ends, in units of 8 MB, and its page size. Two rows
+    // are for each slot.
+    let (mut end, mut pages) = (0, 0u16);
+    for slot in 0..SLOTS {
+        for side in 0..2 {
+            let row = slot * 2 + side;
+            if let Some(module) = modules.get(slot).filter(|m| side < m.rows as usize) {
+                end += module.row_mb / 8;
+                pages |= (module.page_size() as u16) << (row * 2);
+            }
+            host.set(0x60 + row, &[end as u8]);
+        }
+    }
+    host.set_writable(0x60, &[0xFF; 8]);
+    host.set(0x74, &pages.to_le_bytes());
+    host.set_writable(0x74, &[0xFF; 2]);
+    // The memory for system management: it is where the display memory is, and closed.
+    host.set(0x72, &[0x02, 0x38]);
+    // The capability AGP 1.0: 32 requests, side band addresses, 1x and 2x
+    host.set(0x34, &[0xA0]);
+    host.set(0xA0, &0x0010_0002u32.to_le_bytes());
+    host.set(0xA4, &0x1F00_0203u32.to_le_bytes());
+    host.set_writable(0xA8, &[0x03, 0x03]);
+    host.set_writable(0xB0, &[0x80, 0xA0]);
+    // The table of the aperture
+    host.set_writable(0xB8, &[0x00, 0xF0, 0xFF, 0xFF]);
+    // Notes of the BIOS
+    host.set_writable(0xD0, &[0xFF; 8]);
+    host
+}
+
+/// The size of the aperture decides which bits of its address there are. Call it after
+/// software changed registers.
+pub fn update_aperture(pci: &mut PciBus) {
+    let Some(host) = pci.function_mut(HOST_BRIDGE) else {
+        return;
+    };
+    let [_, _, middle, high] = host.read_dword(0x10).to_le_bytes();
+    // Bits 0 to 5 stand for address bits 22 to 27.
+    let size = host.read(APERTURE_SIZE);
+    let bits = [size << 6, 0xF0 | size >> 2 & 0x0F];
+    host.set_writable(0x12, &bits);
+    host.set(0x12, &[middle & bits[0], high & bits[1]]);
+}
+
+/// The first port of the SMBus if it is on, and whether it uses IRQ 9
+pub fn smbus(pci: &PciBus, places: &Places) -> Option<(u16, bool)> {
+    let power = pci.function(places.power)?;
+    let on = power.read(SMBUS_ON);
+    let port = power.read_dword(SMBUS_ADDRESS) as u16 & 0xFFF0;
+    (on & 1 != 0 && port != 0).then_some((port, on >> 1 == 4))
 }
 
 /// The register of the ISA bridge that chooses the interrupt of pin A of the
@@ -336,10 +499,10 @@ impl PcCpu {
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
-                // Mechanism 1, version 2.10, one bus
+                // Mechanism 1, version 2.10, and the last bus
                 self.cpu.ax = self.cpu.ax & !0xFF | 0x01;
                 self.cpu.bx = self.cpu.bx & 0xFFFF_0000 | 0x0210;
-                self.cpu.cx &= !0xFF;
+                self.cpu.cx = self.cpu.cx & !0xFF | pci.last_bus() as u32;
                 self.cpu.dx = u32::from_le_bytes(*b"PCI ");
             }
             0x02 | 0x03 => {
@@ -347,12 +510,12 @@ impl PcCpu {
                     0x02 => f.read_dword(0x00) == id,
                     _ => f.read_dword(0x08) >> 8 == class,
                 };
-                let (number, _) = pci
-                    .functions()
-                    .filter(|(_, f)| matches(f))
+                let (bus, number, _) = pci
+                    .all_functions()
+                    .filter(|(_, _, f)| matches(f))
                     .nth(index)
                     .ok_or(NOT_FOUND)?;
-                self.cpu.bx = self.cpu.bx & 0xFFFF_0000 | number as u32;
+                self.cpu.bx = self.cpu.bx & 0xFFFF_0000 | (bus as u32) << 8 | number as u32;
             }
             0x08..=0x0D => {
                 let size = 1 << ((function - 0x08) % 3);
@@ -395,17 +558,19 @@ impl PcCpu {
                 self.cpu.bx &= 0xFFFF_0000;
             }
             0x0F if modern => {
-                // CL = pin (0Ah for A), CH = interrupt, BL = device
+                // CL = pin (0Ah for A), CH = interrupt, BH = bus, BL = device. The
+                // motherboards with one bus never looked at that.
                 let [pin, irq, ..] = self.cpu.cx.to_le_bytes();
-                let device = self.cpu.bx as u8 >> 3;
-                let slot = places.irq_slots.iter().position(|&slot| slot == device);
-                let (Some(slot), 0x0A..=0x0D) = (slot, pin) else {
-                    return Err(SET_FAILED);
+                let [device, bus, ..] = self.cpu.bx.to_le_bytes();
+                let bus = if places.has_agp { bus } else { 0 };
+                let register = match pin {
+                    0x0A..=0x0D => places.irq_register_of(bus, device >> 3, pin - 0x0A),
+                    _ => None,
                 };
+                let register = register.ok_or(SET_FAILED)?;
                 if irq > 15 || irqs & 1 << irq == 0 {
                     return Err(SET_FAILED);
                 }
-                let register = places.irq_register(slot, pin - 0x0A);
                 pci.write_config(0, places.isa_bridge, register, irq);
             }
             _ => return Err(UNSUPPORTED),

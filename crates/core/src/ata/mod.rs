@@ -56,6 +56,8 @@ const DMA_BLOCK: u8 = 16;
 const DMA_CHUNK: usize = 0x8000;
 /// Multiword DMA mode after a reset, as the BIOS sets it
 const DMA_MODE: u8 = 2;
+/// Ultra DMA mode after a reset, if the drive has it: 33 MB/s
+const ULTRA_MODE: u8 = 2;
 
 const COMMAND_NS: u64 = 20_000;
 const SECTOR_NS: u64 = 40_000;
@@ -137,6 +139,12 @@ struct Drive {
     has_dma: bool,
     /// Multiword DMA mode
     dma_mode: u8,
+    /// It has Ultra DMA too
+    #[serde(default)]
+    has_ultra_dma: bool,
+    /// Ultra DMA mode, in place of the multiword mode
+    #[serde(default)]
+    ultra_mode: Option<u8>,
     /// The data of this command moves with DMA
     is_dma: bool,
     /// Heads and sectors of the CHS translation
@@ -152,6 +160,8 @@ pub struct AtaChannel {
     /// Device control: bit 1 = no interrupts, bit 2 = reset
     control: u8,
     has_dma: bool,
+    #[serde(default)]
+    has_ultra_dma: bool,
 }
 
 impl Drive {
@@ -181,6 +191,7 @@ impl Drive {
         self.irq = false;
         self.multiple = 0;
         self.dma_mode = DMA_MODE;
+        self.ultra_mode = self.has_ultra_dma.then_some(ULTRA_MODE);
         if let Kind::Disk(g) = self.kind {
             self.heads = g.heads;
             self.sectors = g.sectors;
@@ -379,6 +390,11 @@ impl Drive {
                 // Multiword DMA modes
                 (0x03, 0x20..=0x22) if self.has_dma => {
                     self.dma_mode = self.count & 7;
+                    self.ultra_mode = None;
+                    self.wait(Work::Complete, COMMAND_NS)
+                }
+                (0x03, 0x40..=0x42) if self.has_ultra_dma => {
+                    self.ultra_mode = Some(self.count & 7);
                     self.wait(Work::Complete, COMMAND_NS)
                 }
                 _ => self.fail(ABRT),
@@ -602,9 +618,18 @@ impl Drive {
             w[49] |= 0x0100;
             w[53] |= 0x0002;
             // Multiword modes 0 to 2, and the one that is set
-            w[63] = 0x0007 | 0x0100 << self.dma_mode;
+            w[63] = 0x0007;
+            if self.ultra_mode.is_none() {
+                w[63] |= 0x0100 << self.dma_mode;
+            }
             w[65] = 120;
             w[66] = 120;
+        }
+        if self.has_ultra_dma {
+            // ATA-4, which brought modes 0 to 2
+            w[53] |= 0x0004;
+            w[80] |= 0x0010;
+            w[88] = 0x0007 | self.ultra_mode.map_or(0, |mode| 0x0100 << mode);
         }
     }
 
@@ -652,6 +677,15 @@ impl AtaChannel {
         }
     }
 
+    /// Whether that controller has Ultra DMA. After [`Self::set_dma`]
+    pub fn set_ultra_dma(&mut self, has_ultra_dma: bool) {
+        self.has_ultra_dma = has_ultra_dma;
+        for drive in &mut self.drives {
+            drive.has_ultra_dma = has_ultra_dma;
+            drive.ultra_mode = has_ultra_dma.then_some(ULTRA_MODE);
+        }
+    }
+
     /// Whether the drive waits for the DMA controller: to move data to the memory
     /// (true) or from it
     pub fn dma_request(&self) -> Option<bool> {
@@ -681,6 +715,7 @@ impl AtaChannel {
         self.drives[drive] = Drive {
             kind: geometry.map_or(Kind::None, Kind::Disk),
             has_dma: self.has_dma,
+            has_ultra_dma: self.has_ultra_dma,
             ..Drive::default()
         };
         self.drives[drive].reset();
@@ -691,6 +726,7 @@ impl AtaChannel {
         self.drives[drive] = Drive {
             kind: Kind::Cdrom(Box::default()),
             has_dma: self.has_dma,
+            has_ultra_dma: self.has_ultra_dma,
             ..Drive::default()
         };
         self.drives[drive].reset();

@@ -23,7 +23,8 @@
 
 use crate::cpu::PcCpu;
 use crate::machine::Hardware;
-use crate::pci::{places, Places};
+use crate::memory_modules::{modules, LARGEST_MB, SLOTS};
+use crate::pci::{places, Places, AGP_BUS};
 use emu_core::cpu_8086::CpuModel;
 
 const ROM: u32 = 0xF_0000;
@@ -95,13 +96,16 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
     set_checksum(&mut directory, 10);
     put(SERVICE_DIRECTORY, &directory);
     if hardware.acpi {
-        put(ACPI_POINTER, &crate::acpi::root_pointer(memory_kb));
+        put(
+            ACPI_POINTER,
+            &crate::acpi::root_pointer(hardware.memory_end(memory_kb)),
+        );
     }
 
     if !hardware.has_smbios() {
         return;
     }
-    let (count, longest, tables) = smbios_tables(cpu, memory_kb);
+    let (count, longest, tables) = smbios_tables(hardware, cpu, memory_kb);
     put(SMBIOS_TABLES, &tables);
     let mut entry = b"_SM_\0\x1F\x02\x01".to_vec();
     entry.extend(longest.to_le_bytes());
@@ -119,7 +123,7 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
 
 /// The slots and the interrupts that the PIIX can give them, a set of bits
 pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
-    let entries = places
+    let mut table: Vec<u8> = places
         .irq_slots
         .iter()
         .enumerate()
@@ -134,8 +138,18 @@ pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
             // The first is on the motherboard
             entry.extend([slot as u8, 0]);
             entry
-        });
-    entries.collect()
+        })
+        .collect();
+    if places.has_agp {
+        // The slot on its own bus
+        table.extend([AGP_BUS, 0]);
+        for register in 0x60..0x64 {
+            table.push(register);
+            table.extend(pci_irqs.to_le_bytes());
+        }
+        table.extend([places.irq_slots.len() as u8, 0]);
+    }
+    table
 }
 
 fn routing_table(pci_irqs: u16, places: &Places) -> Vec<u8> {
@@ -152,7 +166,7 @@ fn routing_table(pci_irqs: u16, places: &Places) -> Vec<u8> {
 }
 
 /// How many tables there are, the size of the longest, and the tables
-fn smbios_tables(cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
+fn smbios_tables(hardware: &Hardware, cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
     const NAME: &str = "Hemulator";
     let version = env!("CARGO_PKG_VERSION");
     let (mut count, mut longest, mut tables) = (0u16, 0, Vec::new());
@@ -207,20 +221,35 @@ fn smbios_tables(cpu: CpuModel, memory_kb: u32) -> (u16, u16, Vec<u8>) {
     });
     processor.extend([0xFF; 6]);
     add(4, &processor, &["CPU", "Intel", cpu.name()]);
-    // Memory: the board, a module, and the addresses it is at
+    // Memory: the board, its modules, and the addresses they are at. The motherboards
+    // before the 440BX say that they have one slot, whatever is in it.
+    let (slots, most_mb) = match hardware.is_440bx {
+        true => (SLOTS, SLOTS as u32 * LARGEST_MB),
+        false => (1, 128),
+    };
     let mut array = vec![3, 3, 3];
-    array.extend((128u32 * 1024).to_le_bytes());
-    array.extend([0xFE, 0xFF, 1, 0]);
+    array.extend((most_mb * 1024).to_le_bytes());
+    array.extend([0xFE, 0xFF, slots as u8, 0]);
     let array_handle = 5u16.to_le_bytes();
     add(16, &array, &[]);
-    let mb = (memory_kb.div_ceil(1024) as u16).to_le_bytes();
-    let mut module = array_handle.to_vec();
-    module.extend([0xFE, 0xFF, 64, 0, 64, 0, mb[0], mb[1], 5, 0, 1, 0, 2, 2, 0]);
-    add(17, &module, &["DIMM 0"]);
+    let modules = modules(memory_kb);
+    for (slot, name) in ["DIMM 0", "DIMM 1", "DIMM 2", "DIMM 3"][..slots]
+        .iter()
+        .enumerate()
+    {
+        let mb = match hardware.is_440bx {
+            true => modules.get(slot).map_or(0, |module| module.mb()),
+            false => memory_kb.div_ceil(1024),
+        };
+        let mb = (mb as u16).to_le_bytes();
+        let mut module = array_handle.to_vec();
+        module.extend([0xFE, 0xFF, 64, 0, 64, 0, mb[0], mb[1], 5, 0, 1, 0, 2, 2, 0]);
+        add(17, &module, &[name]);
+    }
     let mut place = vec![0; 4];
     place.extend((memory_kb - 1).to_le_bytes());
     place.extend(array_handle);
-    place.push(1);
+    place.push(modules.len().clamp(1, slots) as u8);
     add(19, &place, &[]);
     add(32, &[0, 0, 0, 0, 0, 0, 0], &[]);
     add(127, &[], &[]);

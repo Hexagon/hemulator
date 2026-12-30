@@ -133,6 +133,12 @@
         "note": "Starts from a floppy, also with SeaBIOS",
         "reports": []
       },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.50",
+        "note": "Starts from a floppy",
+        "reports": []
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
