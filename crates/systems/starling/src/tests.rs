@@ -400,7 +400,6 @@ fn built_in_games_do_not_stop() {
     }
 }
 
-/// Scratch: run a file and save pictures. TEMPORARY
 /// The programs in a page of the documentation
 fn programs_of(page: &str) -> Vec<&str> {
     let blocks = page.split("```lua\n").skip(1);
@@ -580,7 +579,7 @@ function draw() camera(x, x) map() end
 /// it again.
 #[test]
 fn text_is_only_drawn_where_it_changes() {
-    let mut sys = run("function update() end", 5);
+    let mut sys = run("function update() end", 20);
     const TEXT: u32 = 0xFC_1000;
     use emu_core::cpu_68000::Bus68000;
     for (at, word) in [(0, 0x4142), (2, 0x4344), (4, 0x4546), (6, 0x4748), (8, 0)] {
@@ -602,10 +601,143 @@ fn text_is_only_drawn_where_it_changes() {
             ("cls", &[0]),
         ] {
             call(&mut sys, function, values);
-            assert!(shown != picture(&sys), "{function}");
+            assert!(shown != picture(&sys), "{function} {values:?} {back}");
             call(&mut sys, "rectfill", &[16, 16, 64, 8, 0]);
             call(&mut sys, "print", &text);
             assert!(shown == picture(&sys), "{function}");
         }
     }
+}
+
+fn dot(frame: &Frame, x: usize, y: usize) -> u32 {
+    frame.pixels[y * frame.width as usize + x]
+}
+
+/// A strip moves the drawings from its line on, and from no other. The program draws all
+/// the time and is often late, which must not disturb the strips, nor they the drawings.
+#[test]
+fn strips_begin_at_their_line() {
+    let program = |busy: &str, layers: &str| {
+        format!(
+            "function init() {layers} rectfill(100, 0, 1, 224, 7) rectfill(0, 90, 256, 1, 8) end
+function draw()
+  strip(200, 0)
+  for line = 1, 40 do strip(line, line % 8) end
+  strip(50, 10) strip(50, 20) strip(60, 0, 24) strip(0, -3)
+  {busy}
+end"
+        )
+    };
+    let busy = "for n = 1, 30 do rectfill(160 + n % 3, 104, 60, 40, n % 15 + 1) end";
+    for (text, frames) in [("", 1), (busy, 40)] {
+        for layers in ["", "behind()"] {
+            let text = program(text, layers);
+            let mut sys = run(&text, 120);
+            for _ in 0..frames {
+                let frame = step(&mut sys, 1);
+                let empty = dot(&frame, 10, 10);
+                for y in (0..224).filter(|y| ![66, 90].contains(y)) {
+                    let x = match y {
+                        0 => 103,
+                        1..=39 => 100 - y % 8,
+                        40..=49 => 100,
+                        50..=59 => 80,
+                        _ => 100,
+                    };
+                    let is_empty = |x| dot(&frame, x, y) == empty;
+                    assert!(
+                        is_empty(x - 1) && !is_empty(x) && is_empty(x + 1),
+                        "{y}: {text}"
+                    );
+                }
+                assert_ne!(dot(&frame, 10, 66), empty, "{text}");
+                assert_eq!(dot(&frame, 10, 90), empty, "{text}");
+            }
+        }
+    }
+}
+
+/// There can be a strip for each line. With one for every second line, there is time
+/// for a game as well.
+#[test]
+fn every_line_can_have_its_own_place() {
+    for (step_by, spare) in [(1, 0), (2, 300)] {
+        let mut sys = run(
+            &format!(
+                "function init() rectfill(100, 0, 1, 224, 7) end
+function draw()
+  for line = 0, 223, {step_by} do strip(line, line // {step_by} % 2) end
+  local sum = 0
+  for i = 1, {spare} do sum += i end
+end"
+            ),
+            60,
+        );
+        for _ in 0..20 {
+            let frame = step(&mut sys, 1);
+            for y in 0..224 {
+                let x = 100 - y / step_by % 2;
+                assert_ne!(dot(&frame, x, y), dot(&frame, 50, y), "{y}");
+            }
+            assert_eq!(sys.cpu.bus.peek(compiler::layout::LATE), 0);
+        }
+    }
+}
+
+const LAYERS: &str = "
+function update()
+  if btnp(\"a\") then behind() paint() end
+  if btnp(\"b\") then behind(false) paint() end
+  if btnp(\"x\") then fail(\"Behind\") end
+end
+function paint() rectfill(0, 0, 40, 40, 7) end
+function init() paint() end
+function draw()
+  map()
+  spr(2, 32, 0)
+  for n = 1, 70 do spr(2, 200, 100) end
+  spr(2, 24, 8)
+end
+@tile # 1
+@map level
+.##
+.#.
+@sprite 1
+8888888888888888
+8888888888888888
+8888888888888888
+8888888888888888
+@sprite 2
+aaaaaaaa
+aaaaaaaa";
+
+/// The drawings are in front of the map, or behind it.
+#[test]
+fn drawings_can_be_behind_the_map() {
+    let mut sys = run(LAYERS, 30);
+    let mut look = |button: Option<u16>| {
+        if let Some(button) = button {
+            sys.set_buttons(0, button);
+            step(&mut sys, 3);
+            sys.set_buttons(0, 0);
+            step(&mut sys, 40);
+        }
+        let frame = step(&mut sys, 1);
+        // Only a drawing, a drawing and the map, the map alone, the first and the last
+        // sprite over both, and one alone
+        [(5, 5), (20, 1), (45, 1), (34, 1), (26, 9), (203, 101)].map(|(x, y)| dot(&frame, x, y))
+    };
+    let [paper, both, ground, first, last, sprite] = look(None);
+    assert_eq!([both, first, last], [paper; 3]);
+    assert_ne!(ground, paper);
+    assert!(sprite != paper && sprite != ground);
+
+    let behind = look(Some(buttons::A));
+    assert_eq!(behind, [paper, ground, ground, sprite, sprite, sprite]);
+    let front = look(Some(buttons::B));
+    assert_eq!(front, [paper, paper, ground, paper, paper, sprite]);
+    look(Some(buttons::A));
+    sys.set_buttons(0, buttons::X);
+    let text = letters(&step(&mut sys, 40));
+    assert!(text.contains("Behind"), "{text}");
 }

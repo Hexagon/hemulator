@@ -117,6 +117,8 @@ builtins! {
     mset(need("x", Int), need("y", Int), need("picture", Int)) -> Nothing;
     loadmap(need("map", Map)) -> Nothing;
     camera(or("x", Int, 0), or("y", Int, 0)) -> Nothing;
+    behind(or("yes", Bool, 1)) -> Nothing;
+    strip(need("line", Int), need("x", Int), or("y", Int, 0)) -> Nothing;
     pal(need("color", Int), need("rgb", Int)) -> Nothing;
     btn(need("button", Button), or("player", Int, 1)) -> Bool;
     btnp(need("button", Button), or("player", Int, 1)) -> Bool;

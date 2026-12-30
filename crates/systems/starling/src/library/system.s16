@@ -22,15 +22,30 @@ function __vdc(chip, register, value)
   poke16(chip + 2, value)
 end
 
--- Both chips show 256x224 dots. The first one interrupts in every field.
+-- Both chips show 256x224 dots. The first one interrupts in every field, and the one with
+-- the drawings where a strip begins.
 function __start_video()
+  poke8(VCE, 0)
+  __start_colors()
+  __start_layers(0)
+end
+
+-- One chip has the drawings, and the other one the map: the first chip is in front.
+function __start_layers(is_behind)
+  poke16(READY, 0)
+  __no_strips()
+  -- Dark, but the interrupt in every field goes on.
+  __vdc(VDC_A, 5, 8)
+  __vdc(VDC_B, 5, 0)
+  local drawings = VDC_A + is_behind * 16
+  poke32(DRAW_CHIP, drawings)
+  poke32(MAP_CHIP, VDC_B - is_behind * 16)
   for n = 0, 1 do
     local chip = VDC_A + n * 16
-    __vdc(chip, 5, 0)
     __vdc(chip, 6, 0)
     __vdc(chip, 7, 0)
     __vdc(chip, 8, 0)
-    __vdc(chip, 9, n * 16)
+    __vdc(chip, 9, bxor(n, is_behind) * 16)
     __vdc(chip, 10, 0x0202)
     __vdc(chip, 11, 0x041F)
     __vdc(chip, 12, 0x1702)
@@ -38,6 +53,7 @@ function __start_video()
     __vdc(chip, 14, 12)
     -- Copy the sprites in every field
     __vdc(chip, 15, 0x10)
+    __vdc(chip, 0x13, SPRITE_TABLE)
     __vdc(chip, 0, 0)
     poke16(chip, 2)
     -- A long is two words for the chip.
@@ -49,18 +65,17 @@ function __start_video()
       poke32(data, 0)
     end
   end
-  -- The cells of the drawing layer are tiles in a row.
-  __vdc(VDC_A, 0, 0)
-  poke16(VDC_A, 2)
-  for cell = 0, 1023 do poke16(VDC_A + 2, FIRST_TILE + cell) end
-  __vdc(VDC_A, 0x13, SATB_A)
-  __vdc(VDC_B, 0x13, SATB_B)
-  poke8(VPC, 0x33)
-  poke8(VPC + 2, 0x33)
-  poke8(VCE, 0)
-  __start_colors()
-  __vdc(VDC_A, 5, 0xC8)
-  __vdc(VDC_B, 5, 0xC0)
+  -- The cells of the drawing layer are tiles in a row, and those below the screen empty.
+  __vdc(drawings, 0, 0)
+  poke16(drawings, 2)
+  for cell = 0, 895 do poke16(drawings + 2, FIRST_TILE + cell) end
+  for cell = 896, 1023 do poke16(drawings + 2, EMPTY_TILE) end
+  -- Drawings behind the map are behind the sprites of both chips as well.
+  poke8(VPC, 0x33 + is_behind * 0x44)
+  poke8(VPC + 2, 0x33 + is_behind * 0x44)
+  -- Which interrupts, and show the background and the sprites
+  __vdc(VDC_A, 5, 0xCC - is_behind * 4)
+  __vdc(VDC_B, 5, 0xC0 + is_behind * 4)
 end
 
 function __run()
@@ -91,10 +106,12 @@ end
 
 function __end_frame()
   __end_sprites()
+  __end_strips()
   __show_map()
   __collect_if_needed()
   poke16(READY, 1)
   __wait()
+  __start_strips()
   local field = peek32(FIELDS)
   __play_tunes(field - last_field)
   last_field = field
@@ -297,10 +314,14 @@ function __stop(text, line)
   if stopped ~= 0 then __halt() end
   stopped = 1
   __silence()
-  __vdc(VDC_A, 5, 0x88)
+  -- Only the drawings are left, and they do not move.
+  __no_strips()
+  __vdc(VDC_A, 5, 8)
   __vdc(VDC_B, 5, 0)
-  __vdc(VDC_A, 7, 0)
-  __vdc(VDC_A, 8, 0)
+  local drawings = peek32(DRAW_CHIP)
+  __vdc(drawings, 5, 0x88)
+  __vdc(drawings, 7, 0)
+  __vdc(drawings, 8, 0)
   cls(1)
   rectfill(0, 0, 256, 24, 8)
   print("Oops! The game stopped", 40, 8, 7, 1, NONE)
