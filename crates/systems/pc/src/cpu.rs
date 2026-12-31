@@ -927,6 +927,11 @@ impl PcCpu {
         self.set_interrupt_vector(0x1F, BIOS_SEG, FONT_8X8_OFFSET + 0x400);
         self.set_interrupt_vector(0x43, BIOS_SEG, FONT_8X8_OFFSET);
 
+        // A program that restarts the PC with a jump to the BIOS, as KEYB does for
+        // Ctrl+Alt+Delete, can leave the keyboard off with scan codes waiting.
+        self.cpu.memory.kbc.reset();
+        self.cpu.memory.update_irq_lines();
+
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
         // 6 enabled on the master, IRQ 8, 13 and 14 on the slave
         if at_chips {

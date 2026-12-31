@@ -130,6 +130,29 @@ fn the_xt_has_switches() {
     assert_eq!(bus.io_read(0x61), 0xB0);
 }
 
+/// KEYB jumps to the BIOS for Ctrl+Alt+Delete while it has the keyboard off. Scan codes
+/// that were left got mixed up with the answers to the next KEYB.
+#[test]
+fn a_restart_empties_the_keyboard_controller() {
+    let mut sys = PcSystem::new();
+    sys.cpu.bios_post();
+    let kbc = &mut sys.cpu.bus_mut().kbc;
+    kbc.host_key(0x53);
+    kbc.write_command(0xAD); // Keyboard off
+    for byte in [0xE0, 0xD3, 0xB8, 0x9D] {
+        kbc.host_key(byte);
+    }
+
+    sys.cpu.bios_post();
+    let kbc = &mut sys.cpu.bus_mut().kbc;
+    assert!(!kbc.output_full());
+    assert!(!kbc.keyboard.has_data());
+    // The keyboard is on again: the next key gets through.
+    kbc.host_key(0x1E);
+    assert!(kbc.irq1());
+    assert_eq!(kbc.read_data(), 0x1E);
+}
+
 /// What the self-test of a BIOS for the XT looks at
 #[test]
 fn the_xt_refreshes_memory_and_resets_the_keyboard() {
