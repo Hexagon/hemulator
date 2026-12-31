@@ -1060,7 +1060,7 @@ mod tests {
         gpu.write(0x500, 0); // BEGIN_VTXS: triangles
         gpu.write(0x48C, 0x0200_0100); // VTX_16: x = 256, y = 512
         gpu.write(0x48C, 0xFF00); // z = -256
-        // VTX_DIFF: maximum positive delta, maximum negative delta, -1
+                                  // VTX_DIFF: maximum positive delta, maximum negative delta, -1
         gpu.write(0x4A0, 0x1FF | 0x200 << 10 | 0x3FF << 20);
         assert_eq!(gpu.last, [767, 0, -257]);
         assert_eq!(gpu.vertices[1].clip, [767.0, 0.0, -257.0, 4096.0]);
