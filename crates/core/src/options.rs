@@ -296,6 +296,9 @@ pub enum OptionError {
     },
     /// This computer cannot do it. The text says what the user can do.
     NotHere(String),
+    /// It is set, but does nothing on this computer until the user has done what the
+    /// text says.
+    NotWorking(String),
     /// A part of a text with cheat codes is none.
     NotACode(String),
 }
@@ -308,7 +311,7 @@ impl fmt::Display for OptionError {
             Self::DoesNotFit { id, value } => {
                 write!(f, "{id} cannot be {value} in this type of machine")
             }
-            Self::NotHere(why) => f.write_str(why),
+            Self::NotHere(why) | Self::NotWorking(why) => f.write_str(why),
             Self::NotACode(code) => write!(f, "\"{code}\" is not a cheat code for this system"),
         }
     }

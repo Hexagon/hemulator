@@ -68,13 +68,17 @@ pub fn build(
     let mut sys = create_system(system, &settings);
     machine::model_of_project(&project, &sys)?;
     let mut values = machine::of_project(&project);
-    if path.is_some_and(|path| !settings.allows_local_network(path)) {
-        let closed = &mut runtime_state.closed_local_network;
-        problems.extend(machine::close_local_network(&mut values, closed));
+    if let Some(path) = path {
+        let closed = &mut runtime_state.closed_options;
+        let is_allowed = |permission| settings.allows(permission, path);
+        problems.extend(machine::close(&mut values, closed, is_allowed));
     }
     let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, &values);
     for (id, error) in errors {
-        problems.push(format!("Machine setting not used: {error}"));
+        problems.push(match &error {
+            OptionError::NotWorking(why) => why.clone(),
+            error => format!("Machine setting not used: {error}"),
+        });
         if let OptionError::NotHere(_) = error {
             let value = values[&id].clone();
             runtime_state.not_here.insert(id, value);
@@ -121,7 +125,7 @@ pub fn capture(
         }
     }
     let mut machine = machine::values(sys, runtime_state.c64_input);
-    machine::keep_closed(&mut machine, &runtime_state.closed_local_network);
+    machine::keep_closed(&mut machine, &runtime_state.closed_options);
     machine.extend(runtime_state.not_here.clone());
     let machine = machine.into_iter();
     project.machine = machine.map(|(id, value)| (id, value.into())).collect();
@@ -199,6 +203,7 @@ fn mount_order(id: &str) -> usize {
 mod tests {
     use super::*;
     use crate::display_filter::DisplayFilter;
+    use crate::machine::Permission;
     use crate::storage::test_dir;
     use crate::{media, Session};
     use std::fs;
@@ -249,7 +254,7 @@ mod tests {
         assert_eq!(fs::read(&file).unwrap(), saved);
         // Saved again it still has what it had, until the user chooses
         let mut state = RuntimeState::new();
-        state.closed_local_network = [("network_local_network", "on")]
+        state.closed_options = [("network_local_network", "on")]
             .map(|(id, value)| (id.to_string(), value.to_string()))
             .into();
         let again = capture(&opened.sys, &state, &Settings::default(), (800, 600), &dir);
@@ -258,20 +263,57 @@ mod tests {
 
         // The user turned it on for this project
         let mut settings = Settings::default();
-        settings.allow_local_network(&dir.join("other.hemu"));
-        assert!(!settings.allows_local_network(&file));
-        settings.allow_local_network(&dir.join(".").join("p.hemu"));
+        settings.allow(Permission::LocalNetwork, &dir.join("other.hemu"));
+        assert!(!settings.allows(Permission::LocalNetwork, &file));
+        settings.allow(Permission::LocalNetwork, &dir.join(".").join("p.hemu"));
         let opened = open(&file, &settings).unwrap();
         assert!(opened.problems.is_empty(), "{:?}", opened.problems);
         for id in ["network_local_network", "internet_local_network"] {
             assert_eq!(value(&opened.sys, id).as_deref(), Some("on"), "{id}");
         }
-        assert!(machine::reaches_local_network(&opened.sys));
+        assert!(!machine::used_permissions(&opened.sys).is_empty());
         // A copy elsewhere is another project
         let copy = dir.join("copy.hemu");
         fs::copy(&file, &copy).unwrap();
         let opened = open(&copy, &settings).unwrap();
-        assert!(!machine::reaches_local_network(&opened.sys));
+        assert!(machine::used_permissions(&opened.sys).is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The bridge has a permission of its own: it opens more than the router.
+    #[test]
+    fn a_project_cannot_turn_on_the_bridge_by_itself() {
+        let dir = test_dir("project-bridge");
+        let mut sys = create_system(SystemType::PC, &Settings::default());
+        sys.set_machine_option("network_card", "Ne2000").unwrap();
+        let state = RuntimeState::new();
+        let mut project = capture(&sys, &state, &Settings::default(), (800, 600), &dir);
+        // Also not with the name written in another way
+        project.machine.insert("network".into(), "bridge".into());
+        let file = dir.join("p.hemu");
+        project.save(&file).unwrap();
+
+        let mut settings = Settings::default();
+        settings.allow(Permission::LocalNetwork, &file);
+        let opened = open(&file, &settings).unwrap();
+        assert_eq!(value(&opened.sys, "network").as_deref(), Some("None"));
+        assert!(machine::used_permissions(&opened.sys).is_empty());
+        assert_eq!(opened.problems.len(), 1, "{:?}", opened.problems);
+        assert!(opened.problems[0].contains("View → Machine"));
+        // Saved again it is still for the bridge, and still without permission.
+        let state = &opened.runtime_state;
+        let again = capture(&opened.sys, state, &settings, (800, 600), &dir);
+        assert_eq!(again.machine["network"], "bridge");
+
+        settings.allow(Permission::Bridge, &file);
+        let opened = open(&file, &settings).unwrap();
+        // Also on a computer that has no bridge: then it says so.
+        assert_eq!(value(&opened.sys, "network").as_deref(), Some("Bridge"));
+        let used = machine::used_permissions(&opened.sys);
+        assert_eq!(used, [Permission::Bridge]);
+        for problem in opened.problems {
+            assert!(problem.contains("is not plugged in"), "{problem}");
+        }
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -288,7 +330,7 @@ mod tests {
         let state = RuntimeState::new();
         let mut project = capture(&sys, &state, &Settings::default(), (800, 600), &dir);
         assert_eq!(project.machine["network"], "Nat");
-        project.machine.insert("network".into(), "Bridge".into());
+        project.machine.insert("network".into(), "Satellite".into());
         let file = dir.join("p.hemu");
         project.save(&file).unwrap();
         let opened = open(&file, &Settings::default()).unwrap();
@@ -298,7 +340,7 @@ mod tests {
         );
         assert_eq!(value(&opened.sys, "network").as_deref(), Some("None"));
         assert_eq!(opened.problems.len(), 1, "{:?}", opened.problems);
-        assert!(opened.problems[0].contains("network cannot be Bridge"));
+        assert!(opened.problems[0].contains("network cannot be Satellite"));
         fs::remove_dir_all(dir).unwrap();
     }
 

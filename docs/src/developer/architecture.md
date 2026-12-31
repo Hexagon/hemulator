@@ -49,7 +49,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_msx` | MSX and MSX2 |
 | `emu_pc`, `emu_chip8`, `emu_starling` | PC, CHIP-8, Starling-16 |
 
-Two more crates carry the network of emulated computers: `emu_nat` is a router with address translation, and `emu_dialup` the internet provider that answers the modem.
+Three more crates carry the network of emulated computers: `emu_nat` is a router with address translation, `emu_bridge` connects to a network of the host, and `emu_dialup` the internet provider that answers the modem.
 
 What each one can do is described in [Supported Systems](../user/systems.md).
 

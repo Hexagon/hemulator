@@ -78,7 +78,7 @@ The profile `release-quick` builds fast after a change. Use `cargo build --relea
 | [`crates/systems`](crates/systems/) | One crate for each system |
 | [`crates/frontend/common`](crates/frontend/common/) | `emu_frontend`: opens games, and handles media, projects and saves, without a window |
 | [`crates/frontend/gui`](crates/frontend/gui/) | The program `hemu`: window, menus and debugging tools, with SDL2 and egui |
-| [`crates/nat`](crates/nat/), [`crates/dialup`](crates/dialup/) | Router and internet provider for the emulated computers |
+| [`crates/nat`](crates/nat/), [`crates/bridge`](crates/bridge/), [`crates/dialup`](crates/dialup/) | Router, bridge to the local network and internet provider for the emulated computers |
 | [`docs`](docs/) | Source of the documentation site |
 | [`test_roms`](test_roms/) | Free test programs, most with source |
 | [`packaging`](packaging/) | Windows installer, the built-in sounds for MIDI, and the licenses of what is built in |

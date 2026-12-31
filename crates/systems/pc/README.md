@@ -192,7 +192,8 @@ A network card (`emu_core::ne2000::Ne2000`) can be put in with the machine optio
 `network_card`. `network.rs` maps it to ports 300h-31Fh and IRQ 10, and plugs
 its cable into `emu_nat::Router` (option `network`), which gives the PC an
 address with DHCP and passes TCP, UDP, name lookups and ping on through ordinary
-sockets of the host. A machine without the card has nothing at these ports. With
+sockets of the host. The value `Bridge` plugs it into a network of the host
+instead (`emu_bridge`, only on Linux). A machine without the card has nothing at these ports. With
 the card in a machine with PCI, the BIOS takes IRQ 10 out of what the PCI slots
 can have: in the routing table, in INT 1Ah function B10Fh and in the DSDT. The
 address of the card is the option `network_address`, made when the first card is

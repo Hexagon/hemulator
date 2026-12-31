@@ -10,6 +10,7 @@ emu_core = { path = "../../core", features = ["x86-jit"] }
 chrono = "0.4"
 emu_dialup = { path = "../../dialup" }
 emu_nat = { path = "../../nat" }
+emu_bridge = { path = "../../bridge" }
 symphonia-codec-vorbis = "0.6"
 symphonia-core = "0.6"
 serde = { version = "1.0", features = ["derive"] }
