@@ -311,6 +311,14 @@
       "386 ISA"
     ],
     "types": {
+      "486 PCI": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1417
+        ]
+      },
       "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.49",
