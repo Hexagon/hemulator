@@ -110,6 +110,10 @@ impl Debugger for PcSystem {
         regions
     }
 
+    fn device_debug_summary(&self) -> Option<String> {
+        self.cpu.bus().vga.nv20_debug_summary()
+    }
+
     fn get_cpu_state(&self) -> CpuState {
         let regs = self.cpu.get_registers();
 

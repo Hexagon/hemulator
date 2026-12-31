@@ -73,6 +73,18 @@ fn open_channel(pc: &mut PcSystem) {
 }
 
 #[test]
+fn debug_dump_exposes_geforce_device_state() {
+    use emu_core::debug::Debugger;
+
+    let mut pc = machine();
+    register(&mut pc, 0x60_0800, 0x1000);
+    let summary = pc.device_debug_summary().unwrap();
+    assert!(summary.contains("GeForce 3 (NV20)"));
+    assert!(summary.contains("PCRTC_START: 0x00001000"));
+    assert!(PcSystem::new().device_debug_summary().is_none());
+}
+
+#[test]
 fn it_is_on_the_bus_with_its_registers_and_memory() {
     let mut pc = machine();
     assert_eq!(config(&mut pc, 0), 0x0200_10DE);
@@ -101,6 +113,41 @@ fn it_is_on_the_bus_with_its_registers_and_memory() {
     assert_eq!(read(&pc, MEMORY + 0x3FF_0000), 0x1234_5678);
     set_config(&mut pc, 4, 0);
     assert_eq!(read(&pc, MEMORY + 0x3FF_0000), !0);
+}
+
+#[test]
+fn the_expansion_rom_is_available_with_the_built_in_bios() {
+    const ROM: u32 = 0xD000_0000;
+    let mut pc = machine();
+    let size = crate::external_bios::VIDEO_ROM_SIZE as u32;
+    assert_eq!(config(&mut pc, 0x30), 0);
+    set_config(&mut pc, 0x30, !0);
+    assert_eq!(config(&mut pc, 0x30), !(size - 1) | 1);
+    set_config(&mut pc, 0x30, ROM | 1);
+    let bus = pc.cpu.bus();
+    let rom: Vec<u8> = (ROM..ROM + size).map(|at| bus.read(at)).collect();
+    let prom: Vec<u8> = (REGISTERS + 0x30_0000..REGISTERS + 0x30_0000 + size)
+        .map(|at| bus.read(at))
+        .collect();
+    assert_eq!(rom, prom);
+    assert_eq!(rom[..2], [0x55, 0xAA]);
+    let data = u16::from_le_bytes([rom[0x18], rom[0x19]]) as usize;
+    assert_eq!(&rom[data..data + 8], b"PCIR\xDE\x10\x00\x02");
+    assert_eq!(rom.iter().fold(0u8, |sum, v| sum.wrapping_add(*v)), 0);
+    assert_eq!(pc.cpu.bus().read(ROM + size), 0xFF);
+
+    // Writes do not change the ROM. Both address decoding enables are required.
+    write(&mut pc, ROM, 0);
+    assert_eq!(pc.cpu.bus().read(ROM), 0x55);
+    set_config(&mut pc, 4, 0x0005);
+    assert_eq!(pc.cpu.bus().read(ROM), 0xFF);
+    set_config(&mut pc, 4, 0x0007);
+    assert_eq!(pc.cpu.bus().read(ROM), 0x55);
+    set_config(&mut pc, 0x30, ROM);
+    assert_eq!(pc.cpu.bus().read(ROM), 0xFF);
+    set_config(&mut pc, 0x30, ROM + size + 1);
+    assert_eq!(pc.cpu.bus().read(ROM), 0xFF);
+    assert_eq!(pc.cpu.bus().read(ROM + size), 0x55);
 }
 
 #[test]
@@ -151,11 +198,13 @@ fn it_goes_on_the_same_from_a_save_state() {
     };
     let mut pc = new();
     write(&mut pc, MEMORY + 0x123_4560, 0xAABB_CCDD);
+    set_config(&mut pc, 0x30, 0xD000_0001);
     let mut other = new();
     let sound = |pc: &mut PcSystem, _| pc.get_audio_samples(735);
     check_save_state(&mut pc, &mut other, 2, sound).unwrap();
     assert_eq!(read(&other, MEMORY + 0x123_4560), 0xAABB_CCDD);
     assert_eq!(read(&other, REGISTERS + 0x30_0000) & 0xFFFF, 0xAA55);
+    assert_eq!(read(&other, 0xD000_0000) & 0xFFFF, 0xAA55);
 }
 
 /// Versions before this card did not save where the adapter is.

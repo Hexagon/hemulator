@@ -74,6 +74,64 @@ fn place(offset: u32) -> Place {
 }
 
 impl Vga {
+    /// Display and command engine state for diagnosing a blank screen.
+    /// Reads only the emulated state; does not change indexes or interrupt flags.
+    pub fn nv20_debug_summary(&self) -> Option<String> {
+        use std::fmt::Write as _;
+
+        let nv = self.nv.as_ref()?;
+        let (width, height) = self.resolution();
+        let mut summary = format!(
+            "GeForce 3 (NV20)\n\
+             Resolution: {width}x{height}\n\
+             Packed pixel depth: {}\n\
+             VGA sequencer SR01: {:#04X}\n\
+             VGA attribute index: {:#04X}\n\
+             VGA CRTC CR13: {:#04X}\n\
+             NV CRTC CR19: {:#04X}\n\
+             NV CRTC CR28: {:#04X}\n\
+             Scanout start (dwords in packed mode): {:#010X}\n\
+             Latched start (dwords in packed mode): {:#010X}\n\
+             Line offset (8-byte units in packed mode): {}\n\
+             Interrupt line: {}\n",
+            nv.regs.depth(),
+            self.seq[1],
+            self.attr_index,
+            self.crtc[0x13],
+            nv.regs.crtc[CR_OFFSET],
+            nv.regs.crtc[CR_PIXEL],
+            self.start_address(),
+            self.latched.0,
+            self.line_offset(),
+            self.nv_interrupt(),
+        );
+        for (name, register) in [
+            ("PCI command/status", PBUS_CONFIG + 4),
+            ("PCI BAR0", PBUS_CONFIG + 0x10),
+            ("PCI BAR1", PBUS_CONFIG + 0x14),
+            ("PCI expansion ROM", PBUS_CONFIG + 0x30),
+            ("PMC_INTERRUPT", PMC_INTERRUPT),
+            ("PMC_INTERRUPT_ENABLE", PMC_INTERRUPT_ENABLE),
+            ("PFIFO_INTERRUPT", 0x00_2100),
+            ("PFIFO_DMA_STATE", 0x00_3228),
+            ("PFIFO_DMA_PUT", 0x00_3240),
+            ("PFIFO_DMA_GET", 0x00_3244),
+            ("PGRAPH_INTERRUPT", 0x40_0100),
+            ("PCRTC_INTERRUPT", PCRTC_INTERRUPT),
+            ("PCRTC_ENABLE", PCRTC_ENABLE),
+            ("PCRTC_START", PCRTC_START),
+            ("PCRTC_CURSOR", PCRTC_CURSOR),
+            ("PRAMDAC_VPLL", PRAMDAC_VPLL),
+            ("PRAMDAC_SELECT", PRAMDAC_SELECT),
+            ("PRAMDAC_GENERAL", PRAMDAC_GENERAL),
+        ] {
+            let value =
+                u32::from_le_bytes([0, 1, 2, 3].map(|i| self.nv_register_read(register + i)));
+            writeln!(summary, "{name}: {value:#010X}").expect("writing to a String cannot fail");
+        }
+        Some(summary)
+    }
+
     /// Read a byte of the registers of a GeForce 3
     pub fn nv_register_read(&self, offset: u32) -> u8 {
         let Some(nv) = &self.nv else {
@@ -83,7 +141,7 @@ impl Vga {
         match place(offset) {
             Place::Port(port) => self.io_read(port),
             Place::Instance(at) => self.memory[instance_address(self.memory.len(), at)],
-            Place::Rom(at) => nv.rom.get(at).copied().unwrap_or(0xFF),
+            Place::Rom(at) => self.nv_rom_read(at).unwrap_or(0xFF),
             Place::Register => {
                 let v = nv.read(offset & !3, &self.memory);
                 v.to_le_bytes()[offset as usize & 3]
@@ -114,6 +172,11 @@ impl Vga {
                 }
             }
         }
+    }
+
+    /// Read a byte of the same ROM through the PCI expansion ROM or PROM registers.
+    pub fn nv_rom_read(&self, offset: usize) -> Option<u8> {
+        self.nv.as_ref()?.rom.get(offset).copied()
     }
 
     /// Read a byte of the memory of a GeForce 3
@@ -211,7 +274,7 @@ impl Nv20 {
                 self.plain.insert(register, v);
             }
             0x00_2000..0x00_4000 => {
-                self.fifo.write(register, v);
+                self.fifo.write(register, v, memory);
                 self.active = true;
             }
             0x40_0000..0x40_2000 => {

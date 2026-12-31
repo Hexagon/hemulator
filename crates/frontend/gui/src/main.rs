@@ -1020,6 +1020,13 @@ fn generate_debug_dump(
         }
         writeln!(file)?;
 
+        if let Some(summary) = debugger.device_debug_summary() {
+            writeln!(file, "===============================================")?;
+            writeln!(file, "       DEVICE STATE")?;
+            writeln!(file, "===============================================")?;
+            writeln!(file, "{summary}")?;
+        }
+
         // Disassembly around current PC
         writeln!(file, "===============================================")?;
         writeln!(file, "       DISASSEMBLY (±100 instructions from PC)")?;

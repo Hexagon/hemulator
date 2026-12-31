@@ -20,7 +20,7 @@ The card is `Vga::with_model(Model::Nv20)` in [`crates/core/src/vga/nv20/`](http
 | Everything the [VGA](vga.md) does | ✅ |
 | Packed pixels with 8, 15, 16 and 32 bits, pixel clock, palette with 8 bits for each color, gamma table | ✅ |
 | Hardware cursor, interrupt at the retrace, DDC lines with a monitor | ✅ |
-| Interrupts, timer with alarm, identification, ROM | ✅ |
+| Interrupts, timer with alarm, identification, ROM through PROM and PCI expansion ROM | ✅ |
 | Instance memory, command FIFO with 32 channels, software methods, semaphores | ✅ |
 | 2D objects: rectangles, lines, triangles, text as bitmaps, blits, pictures with scaling, patterns, raster operations, blending, color key, clipping, swizzled surfaces | ✅ |
 | Copies between memories, notifiers | ✅ |
@@ -37,9 +37,15 @@ The card is `Vga::with_model(Model::Nv20)` in [`crates/core/src/vga/nv20/`](http
 | AGP | ❌ It is a PCI card, and says so to drivers |
 | Time to draw | ❌ Drawing takes no time |
 
+The monitor answers on CRTC registers 3Eh/3Fh. The auxiliary bus on 36h/37h has no monitor. Its clock and data lines go high when released. During a Windows XP boot with the GeForce 3, the driver wrote 21h to 37h and repeatedly checked 36h while the screen was in text mode. Returning zero there made the clock appear stuck low.
+
+Writing the push buffer instance at 322Ch or switching channels loads the DMA control and limit registers at 3230h and 3234h. Bit 31 of the control register reports that the descriptor has been loaded. The Windows XP driver clears this bit on the idle channel and waits for it to come back before submitting a command. Hemulator reloads the descriptor immediately, even with the pusher disabled. Loading a descriptor does not fetch commands or bypass the range checks on DMA reads.
+
 **Checked with**: unit tests that set the card up as a driver does, and `nouveau` of Linux 3.2 on the emulated Pentium II. That driver finds the card, its memory, ROM and monitor, sets modes, and uses the FIFO, the interrupt and the 2D objects for its text console. With 8, 16 and 32 bits for each pixel, the picture is the same in every pixel as when the driver draws with the processor.
 
-The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game or driver by NVIDIA has been tried, nor Windows, and nothing has been compared with a real card.
+The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game or driver by NVIDIA has been verified, and nothing has been compared with a real card. The Windows XP in-box driver has been reported to leave a black screen ([#1381](https://github.com/Hexagon/hemulator/issues/1381)); the expansion ROM is now accessible on PCI with the built-in BIOS as well as an external BIOS, but a Windows XP retest still showed the black screen ([#1384](https://github.com/Hexagon/hemulator/issues/1384)). This is not a verified fix.
+
+For investigating a blank screen, a `--debug-dump-cycles` dump on a PC with the GeForce 3 includes a device-state section with the current display mode, blanking-related VGA registers, programmed and latched scanout starts, PCI configuration and selected interrupt and FIFO registers. This is a snapshot, not a trace of the driver.
 
 ## Address Ranges
 
@@ -47,6 +53,7 @@ The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. 
 |----------------------|----------|
 | First base address, 16 MB | Registers, 32 bits each |
 | Second base address, 64 MB | The memory |
+| Expansion ROM base address, 32 KB | Read-only video BIOS and driver tables (when enabled) |
 
 | Registers | Contents |
 |-----------|----------|

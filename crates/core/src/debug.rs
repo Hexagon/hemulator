@@ -458,6 +458,11 @@ pub trait Debugger {
     /// Get the current CPU state
     fn get_cpu_state(&self) -> CpuState;
 
+    /// Optional device state for a text debug dump, without changing guest state.
+    fn device_debug_summary(&self) -> Option<String> {
+        None
+    }
+
     /// Get execution history (if available)
     /// Returns the most recent executed instructions
     /// Default implementation returns empty vector (no history tracking)

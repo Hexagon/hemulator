@@ -192,6 +192,26 @@ fn set_through_ports(vga: &mut Vga, register: u32, v: u32) {
 }
 
 #[test]
+fn debug_summary_reports_packed_mode_and_blanking() {
+    assert!(Vga::new().nv20_debug_summary().is_none());
+    let mut card = Card::new();
+    card.vga.set_seq(1, 0x20);
+    crtc(&mut card.vga, 0x28, 3);
+    crtc(&mut card.vga, 0x13, 80);
+    card.write(0x60_0800, 0x1234);
+
+    let summary = card.vga.nv20_debug_summary().unwrap();
+    assert!(summary.contains("Packed pixel depth: 32"));
+    assert!(summary.contains("VGA sequencer SR01: 0x20"));
+    assert!(summary.contains("Scanout start (dwords in packed mode): 0x0000048D"));
+    assert!(summary.contains("Line offset (8-byte units in packed mode): 80"));
+    assert!(summary.contains("PCRTC_START: 0x00001234"));
+    // Repeated reads must not change the registers or interrupt state.
+    assert_eq!(card.vga.nv20_debug_summary().unwrap(), summary);
+    assert_eq!(card.read(0x60_0800), 0x1234);
+}
+
+#[test]
 fn a_packed_mode_is_shown_with_its_cursor() {
     let mut card = Card::new();
     // 1024x768 with 32 bits, as the timing of the VESA has it
@@ -626,6 +646,56 @@ fn a_program_waits_for_the_next_picture() {
     assert_eq!(card.read(0x80_0048), 0);
     card.write(0x40_071C, 2);
     assert_eq!(card.read(0x80_0048), 3);
+}
+
+#[test]
+fn dma_instance_loads_control_and_limit_before_the_first_command() {
+    let mut card = Card::new();
+    card.write(0x3220, 0);
+    card.write(0x3204, 31);
+    assert_eq!(card.read(0x3230), 0);
+    card.write(0x322C, 0);
+    assert_eq!(card.read(0x3230), 1 << 31);
+    card.write(0x3230, 0);
+    assert_eq!(card.read(0x3230), 1 << 31);
+    card.dma_object(SYSTEM, 2, 0x8_0ABC, 0x1234);
+    card.write(0x322C, SYSTEM);
+    assert_eq!(card.read(0x3230), 0x8002_3ABC);
+    assert_eq!(card.read(0x3234), 0x1234);
+    // Rewrite the same object. Invalidating the cached copy must reload
+    // the new fields, not just set VALID on the old control word.
+    card.dma_object(SYSTEM, 3, 0x100, 0x4567);
+    assert_eq!(card.read(0x3234), 0x1234);
+    card.write(0x3230, card.read(0x3230) & !(1 << 31));
+    assert_eq!(card.read(0x3230), 0x8003_3100);
+    assert_eq!(card.read(0x3234), 0x4567);
+    assert_eq!(card.read(0x3244), 0);
+    assert_eq!(card.read(0x2100), 0);
+}
+
+#[test]
+fn channel_switch_reloads_the_dma_descriptor() {
+    let mut card = Card::new();
+    card.dma_object(SYSTEM, 3, 0, 0x3_FFFF);
+    card.instance(RAMFC + 64 + 0xC, SYSTEM);
+    card.push(0, 0, 0x50, &[1]);
+    assert_eq!(card.read(0x3230), 0x8002_3000);
+    assert_eq!(card.read(0x3234), 0x7_FFFF);
+    card.push(1, 0, 0x50, &[2]);
+    assert_eq!(card.read(0x3230), 0x8003_3000);
+    assert_eq!(card.read(0x3234), 0x3_FFFF);
+}
+
+#[test]
+fn auxiliary_ddc_releases_the_clock_without_a_monitor() {
+    let mut card = Card::new();
+    for (drive, expected) in [(0x21, 4), (0x11, 8), (1, 0), (0x31, 12), (0, 12)] {
+        card.vga.nv_register_write(0x60_13D4, 0x37);
+        card.vga.nv_register_write(0x60_13D5, drive);
+        card.vga.nv_register_write(0x60_13D4, 0x36);
+        card.vga.nv_register_write(0x60_13D5, !expected);
+        assert_eq!(card.vga.nv_register_read(0x60_13D5), expected);
+    }
 }
 
 #[test]
