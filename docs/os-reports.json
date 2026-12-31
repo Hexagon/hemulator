@@ -33,6 +33,14 @@
           1411
         ]
       },
+      "386 ISA": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1413
+        ]
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",

@@ -22,7 +22,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | 440BX (Pentium II and III, AGP) | Generic (no limits) |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ✅ | ✅ | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ✅ | ✅ | ✅ | ? | ? | ? | ? | ? | ? | ✅ |
 | **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ |
 | **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
@@ -89,6 +89,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1413](https://github.com/Hexagon/hemulator/issues/1413)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Installs from its floppies and starts from the hard disk. Runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
@@ -96,7 +97,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
+**Not tested yet**: MS-DOS 3.3, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
 
 **Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
 
