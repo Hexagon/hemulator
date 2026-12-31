@@ -174,7 +174,7 @@ Documentation is changed in the same pull request as the code:
 | What | Where |
 |------|-------|
 | Controls, settings, file formats, what a system can do | [User Manual](../user/index.md), in `docs/src/user/` |
-| Status of a system | `README.md`, `docs/src/user/systems.md`, the page of the system in `docs/src/user/systems/` and its `README.md` |
+| Status of a system | `docs/src/user/systems.md`, the page of the system in `docs/src/user/systems/` and its `README.md` |
 | How a system works, how it was verified, its sources | `crates/systems/<system>/README.md`, with a "References" section |
 | Chips in `crates/core` | The table "Status in Hemulator" of the [reference page](../references/index.md) |
 | Design that concerns several crates | `ARCHITECTURE.md` and [Architecture Overview](architecture.md) |

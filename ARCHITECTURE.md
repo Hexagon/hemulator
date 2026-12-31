@@ -3,7 +3,7 @@
 This document describes the overall architecture of the Hemulator multi-system console emulator.
 
 **Related Documentation**:
-- **[README](README.md)**: Developer quick start, build instructions, project overview
+- **[README](README.md)**: List of systems, build instructions, repository layout
 - **[User Manual](https://hemulator.56k.guru/user/)**: End-user manual with controls, features, and system-specific information
 - **[Contributing](https://hemulator.56k.guru/developer/contributing/)**: Contribution workflow, pre-commit checks, coding standards
 - **[Agent Guidelines](AGENTS.md)**: Implementation guidelines for automated agents and CI
@@ -384,7 +384,7 @@ Each system crate combines core components with system-specific logic.
 
 ### Current Systems
 
-For the current system status and coverage, see the **[System Status table in README.md](README.md#system-status)**.
+For the current system status and coverage, see **[Supported Systems](https://hemulator.56k.guru/user/systems/)**.
 
 For detailed implementation information, see each system's README.md file.
 
