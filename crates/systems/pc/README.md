@@ -410,6 +410,11 @@ Bootable CDs (El Torito) start without emulation, or with the image of a floppy 
 
 **Full Passthrough**: All keys sent to emulated PC, by physical key position.
 
+The GUI's Send Ctrl+Alt+Delete command uses `PcSystem::send_ctrl_alt_delete`
+to enqueue the extended Delete make/break code between the Ctrl and Alt make
+and break codes on the same guest keyboard path as physical keys. Modifiers
+and Delete already held by the host are not released by the command.
+
 **National layouts** (Swedish, German, French, ...): as on a real PC, the
 BIOS only knows the US layout and the guest OS supplies the layout. Load
 KEYB in DOS, e.g. `KEYB SV` (MS-DOS 6.22: `KEYB SV,,C:\DOS\KEYBOARD.SYS`,

@@ -350,6 +350,7 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 ### Keyboard, Mouse and Ports
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
+- **Ctrl+Alt+Delete**: choose **Emulation → Send Ctrl+Alt+Delete** to send the combination to the PC even if the host OS intercepts the physical keys
 - **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 with the serial mouse, and COM2 for the modem

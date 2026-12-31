@@ -601,6 +601,12 @@ impl PcSystem {
         self.send_keyboard_bytes(&bytes);
     }
 
+    /// Send Ctrl+Alt+Delete through the guest keyboard, not the host OS.
+    pub fn send_ctrl_alt_delete(&mut self) {
+        let bytes = self.host_keyboard.ctrl_alt_delete();
+        self.send_keyboard_bytes(&bytes);
+    }
+
     /// Release every key that is down, for when the host window loses focus
     /// and will not report the releases
     pub fn release_all_keys(&mut self) {
@@ -3935,6 +3941,43 @@ mod boot_output_tests {
             ebda_size, 0x0001,
             "EBDA should contain size marker 0x0001 (1KB)"
         );
+    }
+
+    #[test]
+    fn guest_ctrl_alt_delete_reaches_the_keyboard_queue_before_boot() {
+        let mut sys = PcSystem::new();
+        sys.send_ctrl_alt_delete();
+        let keyboard = &mut sys.cpu.bus_mut().keyboard;
+        let bytes: Vec<u8> = std::iter::from_fn(|| keyboard.pop()).collect();
+        assert_eq!(bytes, [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D]);
+    }
+
+    #[test]
+    fn guest_ctrl_alt_delete_reaches_the_keyboard_controller_after_boot() {
+        // Boot an original test sector: STI; JMP $
+        let mut floppy = vec![0u8; 1_474_560];
+        floppy[..3].copy_from_slice(&[0xFB, 0xEB, 0xFE]);
+        floppy[510] = 0x55;
+        floppy[511] = 0xAA;
+        let mut sys = PcSystem::new();
+        sys.mount("FloppyA", &floppy).unwrap();
+        sys.boot_delay_frames = 1;
+        sys.boot_started = false;
+        let _ = sys.step_frame();
+        let _ = sys.step_frame();
+        assert!(sys.boot_started);
+
+        sys.send_ctrl_alt_delete();
+        let kbc = &mut sys.cpu.bus_mut().kbc;
+        for expected in [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D] {
+            kbc.advance(emu_core::kbc_8042::DEVICE_BYTE_NS);
+            kbc.refill();
+            assert!(kbc.output_full());
+            assert_eq!(kbc.read_data(), expected);
+        }
+        kbc.advance(emu_core::kbc_8042::DEVICE_BYTE_NS);
+        kbc.refill();
+        assert!(!kbc.output_full());
     }
 
     #[test]

@@ -108,6 +108,35 @@ impl HostKeyboard {
         }
     }
 
+    /// Send Ctrl+Alt+Delete to the guest, independently of the host OS.
+    /// Keep any modifiers or Delete that are already held by the host.
+    pub fn ctrl_alt_delete(&mut self) -> Vec<u8> {
+        let ctrl = PcKey::Set1(0x1D);
+        let alt = PcKey::Set1(0x38);
+        let delete = PcKey::Extended(0x53);
+        let add_ctrl = !self.ctrl_held();
+        let add_alt = !self.alt_held();
+        let add_delete = !self.is_held(delete);
+        let mut bytes = Vec::new();
+        if add_ctrl {
+            bytes.extend(self.press(ctrl));
+        }
+        if add_alt {
+            bytes.extend(self.press(alt));
+        }
+        bytes.extend(self.press(delete));
+        if add_delete {
+            bytes.extend(self.release(delete));
+        }
+        if add_alt {
+            bytes.extend(self.release(alt));
+        }
+        if add_ctrl {
+            bytes.extend(self.release(ctrl));
+        }
+        bytes
+    }
+
     /// Release the keys that are down here and not in `other`
     pub fn release_but(&mut self, other: &HostKeyboard) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -424,6 +453,34 @@ mod tests {
         assert!(hk.release(PcKey::Extended(0x48)).is_empty());
         assert_eq!(hk.press(PcKey::Pause), [0xE1, 0x1D, 0x45, 0xE1, 0x9D, 0xC5]);
         assert!(hk.release(PcKey::Pause).is_empty());
+    }
+
+    #[test]
+    fn guest_ctrl_alt_delete_has_make_and_break_codes() {
+        let mut hk = HostKeyboard::new();
+        assert_eq!(
+            hk.ctrl_alt_delete(),
+            [0x1D, 0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8, 0x9D]
+        );
+        assert!(hk.release_all().is_empty());
+    }
+
+    #[test]
+    fn guest_ctrl_alt_delete_preserves_held_keys() {
+        let mut hk = HostKeyboard::new();
+        let ctrl = PcKey::Extended(0x1D);
+        let alt = PcKey::Extended(0x38);
+        let delete = PcKey::Extended(0x53);
+        hk.press(ctrl);
+        assert_eq!(hk.ctrl_alt_delete(), [0x38, 0xE0, 0x53, 0xE0, 0xD3, 0xB8]);
+        hk.press(alt);
+        assert_eq!(hk.ctrl_alt_delete(), [0xE0, 0x53, 0xE0, 0xD3]);
+        hk.press(delete);
+        assert_eq!(hk.ctrl_alt_delete(), [0xE0, 0x53]);
+        assert_eq!(hk.release(delete), [0xE0, 0xD3]);
+        assert_eq!(hk.release(alt), [0xE0, 0xB8]);
+        assert_eq!(hk.release(ctrl), [0xE0, 0x9D]);
+        assert!(hk.release_all().is_empty());
     }
 
     #[test]
