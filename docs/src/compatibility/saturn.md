@@ -21,5 +21,6 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 |------|-------------|----------------|---------|
 | Bullet Symphony | Full speed | 0.0.43 | [#1019](https://github.com/Hexagon/hemulator/issues/1019) |
 | OUMF Shmup Demo | Full speed | 0.0.43 | [#1019](https://github.com/Hexagon/hemulator/issues/1019) |
+| WarCraft II: The Dark Saga | Full speed | 0.0.51 | [#1378](https://github.com/Hexagon/hemulator/issues/1378) |
 
 </div>

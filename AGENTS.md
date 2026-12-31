@@ -7,7 +7,7 @@
 **Code and data by others**: never from projects under the GPL or LGPL, not even rewritten. See [Sources and licenses](#sources-and-licenses).
 
 **Related Documentation**:
-- **[README.md](README.md)**: Brief project overview, quick start, and build instructions
+- **[README.md](README.md)**: The repository: list of systems, build instructions, layout and development
 - **[Documentation Site](https://hemulator.56k.guru)**: Complete user and developer documentation
 - **[ARCHITECTURE.md](ARCHITECTURE.md)**: Overall emulation system architecture and design patterns
 - **[TODO.md](TODO.md)**: Project todo list with prioritized tasks
@@ -72,7 +72,13 @@ Skip issues labelled `blocked`, and issues assigned to someone else. If an issue
 
 **Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else. Look at the open pull requests first: one may already solve it, or change the same code.
 
-The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
+### Game report review (Genomgång av spelrapporter)
+
+This routine is separate from the issue priority order. Review every open issue labelled `game report` using `game_reports.py list` and the compatibility list rules below.
+
+- Add reports without problems using `add`. For an existing system and game, update the row from the preferred report while retaining all previous issue links. Correct obvious spelling differences to match existing titles.
+- Leave reports with problems open; add the `bug` label and an appropriate priority label based on their severity. Run `sync` to hide games with newer open problem reports.
+- Run `check` and open one documentation pull request with `[ci none]` and `Closes #N` for each successful report. Leave the pull request open for review; the issues close when it is merged. Do not follow up CI for this routine.
 
 ### TODO Tracking
 
@@ -155,22 +161,22 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 - View output in `docs/_site/` (excluded from git)
 
 - **Keep system status up to date (REQUIRED)**: Whenever a change alters what a system can do (games or OSes that now run, test-ROM pass counts, a status level change, a limitation fixed or found), update the status in **all** of these places in the same PR:
-  1. `README.md` – the **System Status** table
+  1. `README.md` – only when a system is added, renamed or removed. It has one line for each system and links to the site, so status, features and limitations never go there
   2. `docs/src/user/systems/<system>.md` – `**Status**`, **What Works** and **Known Limitations**, and its files, BIOS and settings when they change. Then the system's row in the overview `docs/src/user/systems.md` (status, BIOS, main gaps) plus the "Status last reviewed" date, and **What Runs Today** in `docs/src/index.md` when the status level changes
   3. `crates/systems/<system>/README.md` – the **Current Status** section
   4. System-specific developer status pages where they exist (e.g. `docs/src/developer/n64-status.md`)
   5. For PC BIOS, DOS and mouse services (`crates/systems/pc/src/cpu.rs`, `vga_int10.rs`, `bios_keyboard.rs`): the **Hemulator** lines in `docs/src/references/pc-interrupts.md`. Check them against the code: a function that only returns success or "not supported" is not supported
   6. For the CPUs and chips that have a page in `docs/src/references/`: its **Status in Hemulator** section, and the overview in `docs/src/references/index.md`. The page is both documentation of the chip and a record of what is implemented, so a fixed or newly found deviation changes its table in the same PR. State only what was checked, and how: run the chip's SingleStepTests suite where there is one (see [Testing](https://hemulator.56k.guru/developer/contributing/#testing)). A trait or constructor that changes also changes the Rust example on the page. The pages are not specifications but the documentation of Hemulator and its degree of implementation: keep the notice **Not a specification** at the top of each, and give a new CPU or chip in `emu_core` a page of the same form
-  7. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the **Emulation Methods** table in `README.md` and `docs/src/user/systems/emulation-methods.md`. The GUI status bar shows `emulation_info()` for the running system.
+  7. When a change alters *how* a component is emulated (interpreter → JIT, HLE → LLE, a stub replaced, firmware handling), update the system's `emulation_info()` (`System` trait, `emu_core::emulation`) and the table in `docs/src/user/systems/emulation-methods.md`. The GUI status bar shows `emulation_info()` for the running system.
 
-  Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. In the README and on the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
+  Status levels: ✅ Fully Working (most games run correctly), ✅ Functional (playable, known gaps), 🚧 In Development (partial, runs some software), ⚠️ Experimental (early, little or nothing runs). Describe status as it is on `main`. On the site, say what works and what does not: known limitations that matter to the user, not which commercial games were tried in which system or which emulators the result was compared with. How it was verified belongs in the system's own README. Never leave a system described as broken after it has been fixed.
 
 - **System pages** (`docs/src/user/systems/`): the overview is for choosing a system, and the system's page is for using it. Keep them that way:
   - The overview has one short row per system. Details go on the system's page, never in the overview
   - A page is for players: what to open, which BIOS is needed, settings, what works and what does not. Say each thing once. Registers, opcodes, timing figures and test results go in the system's README, keys in `docs/src/user/controls.md`
   - Rewrite the text that a change makes wrong instead of adding a line about the change. No "recent improvements" lists; those belong in `CHANGELOG.md`
   - Use the same headings in all pages where they apply: Files, BIOS, What Works, Known Limitations, Controls
-  - **A new system is not finished without** its page (copy the frontmatter of another one), a row in the overview, a row in `emulation-methods.md`, its place in `README.md` and `docs/src/index.md`, and its name in the issue forms and in `SYSTEMS` in `.github/scripts/game_reports.py`. This also holds for systems in development
+  - **A new system is not finished without** its page (copy the frontmatter of another one), a row in the overview, a row in `emulation-methods.md`, a row in its group in `README.md` (PC and home computers, consoles or fictional consoles), its place in `docs/src/index.md`, and its name in the issue forms and in `SYSTEMS` in `.github/scripts/game_reports.py`. This also holds for systems in development
   - Do not rename pages or remove the `<a id>` anchors in the overview: other sites and older versions link to them
 
 - **Compatibility list** (`docs/src/compatibility/`): the games that players have reported with the issue form `game_report.yml`. This is the one place on the site for lists of games.
@@ -333,7 +339,7 @@ For system-specific implementation details, see each system's README:
 - Disks, tapes, CD images and file systems, shared by the systems
 - Traits: System, Cpu, Renderer, AudioChip, Debugger
 
-For current system status and coverage, see the **[System Status table in README.md](README.md#system-status)**.
+For current system status and coverage, see **[Supported Systems](https://hemulator.56k.guru/user/systems/)** (`docs/src/user/systems.md`).
 
 ## Implementation Guidelines
 

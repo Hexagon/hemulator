@@ -19,9 +19,11 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
+| ATV Racing | Full speed | 0.0.54 | [#1373](https://github.com/Hexagon/hemulator/issues/1373) |
 | Bart & the Beanstalk | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Castlevania II | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Donkey Kong | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
+| Donkey Kong Country | Full speed | 0.0.54 | [#1372](https://github.com/Hexagon/hemulator/issues/1372) |
 | Dr. Mario | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | DuckTales | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Kid Dracula | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
