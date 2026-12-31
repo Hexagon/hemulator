@@ -507,7 +507,9 @@ impl Gpu3d {
                 sext(p[0] >> 16, 16) as i32,
             ]),
             0x28 => {
-                let d = |shift: u32| (sext(p[0] >> shift, 10) as i32) >> 3;
+                // VTX_DIFF uses signed 10-bit deltas in 1/4096 units, the
+                // same fractional units as the stored VTX_16 coordinates.
+                let d = |shift: u32| sext(p[0] >> shift, 10) as i32;
                 self.vertex([
                     self.last[0] + d(0),
                     self.last[1] + d(10),
@@ -1050,6 +1052,59 @@ mod tests {
         assert_eq!(at(128, 96), 0x1F | 31 << 16, "red in the middle");
         assert_eq!(at(2, 2), 31 << 16, "the clear color");
         assert_eq!(at(128, 100), 0x1F | 31 << 16);
+    }
+
+    #[test]
+    fn relative_vertex_differences_keep_twelve_fractional_bits() {
+        let mut gpu = Gpu3d::default();
+        gpu.write(0x500, 0); // BEGIN_VTXS: triangles
+        gpu.write(0x48C, 0x0200_0100); // VTX_16: x = 256, y = 512
+        gpu.write(0x48C, 0xFF00); // z = -256
+        // VTX_DIFF: maximum positive delta, maximum negative delta, -1
+        gpu.write(0x4A0, 0x1FF | 0x200 << 10 | 0x3FF << 20);
+        assert_eq!(gpu.last, [767, 0, -257]);
+        assert_eq!(gpu.vertices[1].clip, [767.0, 0.0, -257.0, 4096.0]);
+
+        // Packed FIFO also uses these units, including a one-unit increment.
+        gpu.write(0x400, 0x28);
+        gpu.write(0x400, 1 | 1 << 10 | 1 << 20);
+        assert_eq!(gpu.last, [768, 1, -256]);
+    }
+
+    #[test]
+    fn relative_and_absolute_vertices_render_the_same_triangle() {
+        let triangle = |relative: bool| {
+            let mut gpu = Gpu3d::default();
+            let vram = Vram::default();
+            gpu.write(0x4A4, 0x1F_00C0); // POLYGON_ATTR: opaque, both faces
+            gpu.write(0x500, 0); // BEGIN_VTXS: triangles
+            gpu.write(0x480, 0x1F); // red
+            let absolute = |gpu: &mut Gpu3d, x: i16, y: i16| {
+                gpu.write(0x48C, u32::from(x as u16) | u32::from(y as u16) << 16);
+                gpu.write(0x48C, 0);
+            };
+            absolute(&mut gpu, -240, -240);
+            if relative {
+                gpu.write(0x4A0, 480); // (480, 0, 0)
+                gpu.write(0x4A0, 0x310 | 480 << 10); // (-240, 480, 0)
+            } else {
+                absolute(&mut gpu, 240, -240);
+                absolute(&mut gpu, 0, 240);
+            }
+            assert_eq!(gpu.read(0x604), Some(1 | 3 << 16));
+            gpu.write(0x540, 0);
+            gpu.render(&io(), &vram);
+            gpu.picture
+        };
+        let absolute = triangle(false);
+        let relative = triangle(true);
+        assert!(absolute.iter().any(|&pixel| pixel & 0x7FFF != 0));
+        let different = absolute
+            .iter()
+            .zip(relative)
+            .filter(|(a, b)| **a != *b)
+            .count();
+        assert_eq!(different, 0, "relative and absolute triangle pixels differ");
     }
 
     #[test]
