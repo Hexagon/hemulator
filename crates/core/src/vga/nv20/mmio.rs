@@ -83,7 +83,7 @@ impl Vga {
         match place(offset) {
             Place::Port(port) => self.io_read(port),
             Place::Instance(at) => self.memory[instance_address(self.memory.len(), at)],
-            Place::Rom(at) => nv.rom.get(at).copied().unwrap_or(0xFF),
+            Place::Rom(at) => self.nv_rom_read(at).unwrap_or(0xFF),
             Place::Register => {
                 let v = nv.read(offset & !3, &self.memory);
                 v.to_le_bytes()[offset as usize & 3]
@@ -114,6 +114,11 @@ impl Vga {
                 }
             }
         }
+    }
+
+    /// Read a byte of the same ROM through the PCI expansion ROM or PROM registers.
+    pub fn nv_rom_read(&self, offset: usize) -> Option<u8> {
+        self.nv.as_ref()?.rom.get(offset).copied()
     }
 
     /// Read a byte of the memory of a GeForce 3

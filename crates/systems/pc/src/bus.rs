@@ -979,8 +979,9 @@ impl PcBus {
         } else {
             crate::pci::NETWORK_IRQ
         };
-        let rom = self.external_bios.as_ref();
-        let rom = rom.map(|_| crate::external_bios::VIDEO_ROM_SIZE as u32);
+        // The GeForce has a PCI expansion ROM even with the built-in BIOS.
+        let rom = (self.external_bios.is_some() || self.has_geforce())
+            .then_some(crate::external_bios::VIDEO_ROM_SIZE as u32);
         let modules = modules(self.memory_kb());
         let video = self.video_adapter_type;
         let hardware = &self.hardware;
@@ -1134,7 +1135,17 @@ impl PcBus {
         (offset < size).then_some(offset)
     }
 
-    /// Read a card where there is neither RAM nor ROM
+    /// A byte of the GeForce's PCI expansion ROM, when address decoding is enabled.
+    fn geforce_rom_byte(&self, address: u32) -> Option<u8> {
+        if !self.has_geforce() {
+            return None;
+        }
+        let display = self.pci.as_ref()?.function(self.places().display)?;
+        let offset = address.checked_sub(display.rom()?)?;
+        self.vga.nv_rom_read(offset as usize)
+    }
+
+    /// Read a card where there is neither RAM nor system ROM
     fn read_card(&self, address: u32) -> u8 {
         if let Some(offset) = self.geforce_offset(address) {
             return self.vga.nv_register_read(offset);
@@ -1142,7 +1153,7 @@ impl PcBus {
         match self.linear_offset(address) {
             Some(offset) if self.has_geforce() => self.vga.nv_memory_read(offset),
             Some(offset) => self.vga.linear_read(offset),
-            None => 0xFF,
+            None => self.geforce_rom_byte(address).unwrap_or(0xFF),
         }
     }
 
