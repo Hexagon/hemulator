@@ -201,7 +201,9 @@ fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
     let mut settings = Settings::default();
     let mut session = Session::new();
     session.start_system(SystemType::PC, &settings);
-    let changed = session.set_options(vec![("processor_mode", "Virtual".into())], &mut settings);
+    let mut set = |id, value: &str| session.set_options(vec![(id, value.into())], &mut settings);
+    assert!(set("cpu_model", "IntelPentiumIII").errors.is_empty());
+    let changed = set("processor_mode", "Virtual");
     assert_eq!(changed.errors.len(), 1);
     assert!(!changed.restarted);
     let options = session.sys.machine_options();

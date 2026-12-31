@@ -26,6 +26,7 @@
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
 use crate::network::NetworkCardType;
+use crate::processor_mode::ProcessorMode;
 use emu_core::cpu_8086::CpuModel;
 use emu_core::options::OptionValue;
 
@@ -329,6 +330,13 @@ impl MachineType {
             }
     }
 
+    /// The processor of the host can only stand in for a Pentium or later.
+    pub fn fits_processor_mode(self, mode: ProcessorMode) -> bool {
+        let is_virtual =
+            |cpu: &CpuModel| cpu.supports_pentium_instructions() && self.fits_cpu(*cpu);
+        mode == ProcessorMode::Emulated || CpuModel::ALL.iter().any(is_virtual)
+    }
+
     /// Clocks that the processors for the motherboard had. `None` is the usual one of the
     /// processor.
     pub fn fits_clock(self, clock: Option<ClockSpeed>) -> bool {
@@ -446,6 +454,41 @@ fn fits_pci_board(cpu: CpuModel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_virtual_processor_stands_in_for_a_pentium() {
+        use emu_core::options::OptionError;
+        use emu_core::System;
+        for machine in MachineType::ALL {
+            let is_virtual = machine.fits_processor_mode(ProcessorMode::Virtual);
+            let is_new = !matches!(
+                machine,
+                MachineType::Xt
+                    | MachineType::At
+                    | MachineType::Isa386
+                    | MachineType::Intel420
+                    | MachineType::Pci486
+            );
+            assert_eq!(is_virtual, is_new, "{machine:?}");
+        }
+        let mut pc = crate::PcSystem::new();
+        let error = pc.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+        pc.set_machine_option("cpu_model", "IntelPentiumIII")
+            .unwrap();
+        // Not every computer has a virtual machine, but the PC could have one.
+        let result = pc.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(result, Ok(()) | Err(OptionError::NotHere(_))));
+        let clock = |pc: &crate::PcSystem| {
+            let mut options = pc.machine_options().into_iter();
+            options.find(|option| option.id == "cpu_speed").unwrap()
+        };
+        assert_eq!(clock(&pc).unused.is_empty(), result.is_err());
+        // An older processor is emulated again.
+        pc.set_machine_option("cpu_model", "Intel80486").unwrap();
+        assert_eq!(pc.processor_mode(), ProcessorMode::Emulated);
+        assert!(clock(&pc).unused.is_empty());
+    }
 
     /// Installed systems depend on this. A changed line breaks them.
     #[test]

@@ -429,6 +429,14 @@ impl Session {
             changed.restarted |= option.restarts;
             // The choice is the user's from now on.
             self.runtime.closed_local_network.remove(id);
+            // So is what depends on it.
+            self.runtime.not_here.retain(|other, _| {
+                let other = options.iter().find(|option| option.id == other);
+                let list = other.and_then(|other| other.joins.as_ref());
+                !option.defines_machine
+                    && other.is_some_and(|other| other.id != id)
+                    && list.is_none_or(|list| list.id != id)
+            });
             // The user opens the local network to this project.
             if machine::opens_local_network(id, &option.value) {
                 if let Some(project) = &self.runtime.current_project_path {

@@ -8,6 +8,7 @@ use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
 use crate::{create_system, machine, media, EmulatorSystem, RuntimeState};
+use emu_core::options::OptionError;
 use std::path::Path;
 
 /// Mount points for the game itself. Save states belong to the first of them
@@ -71,9 +72,14 @@ pub fn build(
         let closed = &mut runtime_state.closed_local_network;
         problems.extend(machine::close_local_network(&mut values, closed));
     }
-    let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, values);
-    let errors = errors.into_iter();
-    problems.extend(errors.map(|e| format!("Machine setting not used: {e}")));
+    let errors = machine::set_all(&mut sys, &mut runtime_state.c64_input, &values);
+    for (id, error) in errors {
+        problems.push(format!("Machine setting not used: {error}"));
+        if let OptionError::NotHere(_) = error {
+            let value = values[&id].clone();
+            runtime_state.not_here.insert(id, value);
+        }
+    }
 
     let rom_hash = mount_files(&project, dir, &mut sys, &mut runtime_state, &mut problems);
     sys.update_post_screen();
@@ -116,6 +122,7 @@ pub fn capture(
     }
     let mut machine = machine::values(sys, runtime_state.c64_input);
     machine::keep_closed(&mut machine, &runtime_state.closed_local_network);
+    machine.extend(runtime_state.not_here.clone());
     let machine = machine.into_iter();
     project.machine = machine.map(|(id, value)| (id, value.into())).collect();
     project
@@ -487,6 +494,43 @@ mod tests {
         let option = opened.sys.machine_options().into_iter();
         let standard = option.filter(|o| o.id == "standard").map(|o| o.value);
         assert_eq!(standard.collect::<String>(), "Pal");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Saved on a computer without virtual machines, it still has one on the others.
+    #[test]
+    fn a_project_keeps_what_this_computer_cannot_do() {
+        let dir = test_dir("project-not-here");
+        let file = dir.join("p.hemu");
+        let project = r#"{"version": 2, "system": "pc", "machine": {
+            "machine_type": "Pentium440Bx", "cpu_model": "IntelPentiumIII",
+            "cpu_speed": "300", "processor_mode": "Virtual"}}"#;
+        fs::write(&file, project).unwrap();
+        let mut settings = Settings::default();
+        let opened = open(&file, &settings).unwrap();
+        let is_here = value(&opened.sys, "processor_mode").as_deref() == Some("Virtual");
+        assert_eq!(opened.problems.is_empty(), is_here);
+        assert_eq!(opened.runtime_state.not_here.is_empty(), is_here);
+
+        let mut session = Session::new();
+        session.sys = opened.sys;
+        session.runtime = opened.runtime_state;
+        let saved = |session: &Session| {
+            let window = (800, 600);
+            let settings = Settings::default();
+            capture(&session.sys, &session.runtime, &settings, window, &dir).machine
+        };
+        assert_eq!(saved(&session)["processor_mode"], "Virtual");
+        assert_eq!(saved(&session)["cpu_speed"], "300");
+        session.set_options(vec![("memory_kb", "65536".into())], &mut settings);
+        assert_eq!(saved(&session)["processor_mode"], "Virtual");
+        // Another processor is a new choice.
+        let changes = vec![
+            ("cpu_model", "IntelPentiumII".into()),
+            ("processor_mode", "Emulated".into()),
+        ];
+        session.set_options(changes, &mut settings);
+        assert_eq!(saved(&session)["processor_mode"], "Emulated");
         fs::remove_dir_all(dir).unwrap();
     }
 
