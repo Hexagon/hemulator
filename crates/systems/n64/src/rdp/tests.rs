@@ -465,3 +465,61 @@ fn combined_is_previous_pixel_in_1cycle_mode() {
         assert_eq!(got >> 16, 0x80, "{x}: {got:06X}");
     }
 }
+
+/// A command can begin at the end of one buffer and go on in the next, at
+/// another address. Diddy Kong Racing and Doom 64 lost letters without this:
+/// they send commands from a ring in DMEM or RDRAM.
+#[test]
+fn a_command_goes_on_in_the_next_buffer() {
+    use crate::memory::Rdram;
+    // RGB and alpha = PRIMITIVE
+    let combine = (0x3C << 56)
+        | (8 << 37)
+        | (16 << 32)
+        | (8 << 24)
+        | (7 << 21)
+        | (7 << 18)
+        | (3 << 6)
+        | (7 << 3)
+        | 3;
+    let commands: [u64; 8] = [
+        set_color_image(3, 32),
+        scissor(32, 32),
+        other_modes(0, 0),
+        combine,
+        (0x3A << 56) | 0x80FF_40FF,
+        // TEXTURE_RECTANGLE from (2, 1) to (8, 4), in two parts
+        (0x24 << 56) | ((8 << 2) << 44) | ((4 << 2) << 32) | ((2 << 2) << 12) | (1 << 2),
+        0x0400_0400,
+        0x29 << 56,
+    ];
+    let (first, second) = (0xE10 - 6 * 8, 0xA10);
+    for (xbus, waiting) in [(false, false), (true, false), (true, true)] {
+        let mut rdp = Rdp::new();
+        let mut ram = Rdram::new(RDRAM, rdp.queue());
+        let mut dmem = [0u8; 4096];
+        let places = (first..).step_by(8).take(6).chain([second, second + 8]);
+        for (command, at) in commands.iter().zip(places) {
+            dmem[at..at + 8].copy_from_slice(&command.to_be_bytes());
+            ram.write_u32(at, (command >> 32) as u32);
+            ram.write_u32(at + 4, *command as u32);
+        }
+        rdp.write_register(0x0C, if xbus { 2 } else { 1 });
+        for (n, (start, end)) in [(first, 0xE10), (second, second + 16)]
+            .into_iter()
+            .enumerate()
+        {
+            rdp.write_register(0x00, start as u32);
+            let run = rdp.write_register(0x04, end as u32);
+            // Or the second buffer is there before the first one is read.
+            if run && !(waiting && n == 0) {
+                rdp.process_commands(&mut ram, &dmem);
+            }
+        }
+        rdp.process_commands(&mut ram, &dmem);
+        assert!(!rdp.cmd.has_more());
+        let px = |x: usize, y: usize| ram.read_u32(FB as usize + (y * 32 + x) * 4) >> 8;
+        assert_eq!(px(3, 2), 0x80_FF40, "xbus {xbus}, waiting {waiting}");
+        assert_eq!(px(10, 2), 0);
+    }
+}

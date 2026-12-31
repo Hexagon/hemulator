@@ -1183,8 +1183,8 @@ impl Rdp {
     }
 
     /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
-    /// A command that is not completely inside [current, end) waits for
-    /// more data. Stops when the RDP has enough to do for a while;
+    /// A command that goes on after the end of a buffer waits for the next
+    /// one. Stops when the RDP has enough to do for a while;
     /// [`Self::tick`] goes on and reports when a SYNC_FULL is reached.
     pub fn process_commands(&mut self, rdram: &mut Rdram, dmem: &[u8; 4096]) {
         loop {
@@ -1215,16 +1215,23 @@ impl Rdp {
                     rdram.read_u32((a & 0xFF_FFFF) as usize)
                 }
             };
-            let cmd_id = (fetch(rdram, addr) >> 24) & 0x3F;
-            let size = CommandInterface::command_size(cmd_id);
-            if addr + size > self.cmd.end {
-                self.cmd.wait_for_rest();
+            // The start of the command may have been in the buffer before.
+            let held = self.cmd.held().len();
+            words[..held].copy_from_slice(self.cmd.held());
+            if held == 0 {
+                words[0] = fetch(rdram, addr);
+            }
+            let cmd_id = (words[0] >> 24) & 0x3F;
+            let n = (CommandInterface::command_size(cmd_id) / 4) as usize;
+            let there = n.min(held + ((self.cmd.end - addr) / 4) as usize);
+            for (w, a) in words[held..there].iter_mut().zip((addr..).step_by(4)) {
+                *w = fetch(rdram, a);
+            }
+            if there < n {
+                self.cmd.hold(&words[..there]);
                 break;
             }
-            let n = (size / 4) as usize;
-            for (i, w) in words.iter_mut().enumerate().take(n) {
-                *w = fetch(rdram, addr + 4 * i as u32);
-            }
+            self.cmd.release();
             log(LogCategory::PPU, LogLevel::Trace, || {
                 format!(
                     "N64 RDP: Command 0x{:02X} at 0x{:06X}: {:08X} {:08X}",
@@ -1234,7 +1241,7 @@ impl Rdp {
             self.busy
                 .add_clocks(self.front.command_clocks(cmd_id, &words[..n]));
             self.run_command(cmd_id, &words[..n], rdram);
-            self.cmd.current = addr + size;
+            self.cmd.current = addr + 4 * (n - held) as u32;
             if cmd_id == 0x29 {
                 self.busy.add_sync();
             }

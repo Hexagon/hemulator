@@ -30,9 +30,10 @@ pub struct CommandInterface {
     /// END of the buffer waiting its turn (while `end_valid`).
     #[serde(default)]
     next_end: u32,
-    /// The rest of the buffer is only part of a command.
+    /// Words of a command that the last buffer ended in the middle of. The
+    /// rest is at the start of the next buffer, wherever that is.
     #[serde(default)]
-    partial: bool,
+    held: Vec<u32>,
 }
 
 impl Default for CommandInterface {
@@ -60,7 +61,7 @@ impl CommandInterface {
             start_gclk: false,
             ready: true,
             next_end: 0,
-            partial: false,
+            held: Vec::new(),
         }
     }
 
@@ -108,7 +109,7 @@ impl CommandInterface {
             }
             1 => {
                 let end = data & 0xFF_FFF8;
-                if self.start_valid && self.end > self.current && !self.partial {
+                if self.start_valid && self.end > self.current {
                     // The current buffer is still being read: the new one
                     // waits until it is done.
                     self.next_end = end;
@@ -116,7 +117,6 @@ impl CommandInterface {
                     return false;
                 }
                 self.end = end;
-                self.partial = false;
                 if self.start_valid {
                     self.current = self.start;
                     self.start_valid = false;
@@ -183,7 +183,7 @@ impl CommandInterface {
 
     /// Whether commands are waiting and the interface may run.
     pub fn pending(&self) -> bool {
-        !self.freeze && !self.partial && self.end > self.current
+        !self.freeze && self.end > self.current
     }
 
     /// Commands are waiting in this buffer or in the next one.
@@ -191,9 +191,21 @@ impl CommandInterface {
         self.pending() || self.end_valid && !self.freeze
     }
 
-    /// The buffer ends in the middle of a command: wait for more.
-    pub fn wait_for_rest(&mut self) {
-        self.partial = true;
+    /// The buffer ends in the middle of a command: keep its words, which have
+    /// been read, until the rest comes.
+    pub fn hold(&mut self, words: &[u32]) {
+        self.held = words.to_vec();
+        self.current = self.end;
+    }
+
+    /// The words kept by [`Self::hold`].
+    pub fn held(&self) -> &[u32] {
+        &self.held
+    }
+
+    /// The command that [`Self::hold`] kept words of is complete.
+    pub fn release(&mut self) {
+        self.held.clear();
     }
 
     /// Go on with the waiting buffer once the current one has been read.
@@ -206,7 +218,6 @@ impl CommandInterface {
         self.end = self.next_end;
         self.start_valid = false;
         self.end_valid = false;
-        self.partial = false;
         true
     }
 
