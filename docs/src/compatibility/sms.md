@@ -34,6 +34,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Power Strike II | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | R-Type | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Raposa do Sol | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
+| Road Rash | Full speed | 0.0.54 | [#1371](https://github.com/Hexagon/hemulator/issues/1371) |
 | Shinobi | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Sonic Chaos | Full speed | 0.0.43 | [#1008](https://github.com/Hexagon/hemulator/issues/1008) |
 | Sonic the Hedgehog | Full speed | 0.0.50 | [#1008](https://github.com/Hexagon/hemulator/issues/1008), [#1308](https://github.com/Hexagon/hemulator/issues/1308) |

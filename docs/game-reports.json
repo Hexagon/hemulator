@@ -166,9 +166,10 @@
     "system": "SNES",
     "title": "Donkey Kong Country",
     "speed": "Full speed",
-    "version": "0.0.43",
+    "version": "0.0.51",
     "reports": [
-      1007
+      1007,
+      1369
     ]
   },
   {
@@ -371,6 +372,15 @@
   },
   {
     "system": "Game Boy",
+    "title": "ATV Racing",
+    "speed": "Full speed",
+    "version": "0.0.54",
+    "reports": [
+      1373
+    ]
+  },
+  {
+    "system": "Game Boy",
     "title": "Bart & the Beanstalk",
     "speed": "Full speed",
     "version": "0.0.43",
@@ -394,6 +404,15 @@
     "version": "0.0.43",
     "reports": [
       1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Donkey Kong Country",
+    "speed": "Full speed",
+    "version": "0.0.54",
+    "reports": [
+      1372
     ]
   },
   {
@@ -583,6 +602,15 @@
     "version": "0.0.43",
     "reports": [
       1005
+    ]
+  },
+  {
+    "system": "Game Boy Color",
+    "title": "Grand Theft Auto",
+    "speed": "Full speed",
+    "version": "0.0.51",
+    "reports": [
+      1345
     ]
   },
   {
@@ -841,6 +869,15 @@
   },
   {
     "system": "Master System",
+    "title": "Road Rash",
+    "speed": "Full speed",
+    "version": "0.0.54",
+    "reports": [
+      1371
+    ]
+  },
+  {
+    "system": "Master System",
     "title": "Shinobi",
     "speed": "Full speed",
     "version": "0.0.43",
@@ -1055,6 +1092,15 @@
     "version": "0.0.43",
     "reports": [
       1019
+    ]
+  },
+  {
+    "system": "Saturn",
+    "title": "WarCraft II: The Dark Saga",
+    "speed": "Full speed",
+    "version": "0.0.51",
+    "reports": [
+      1378
     ]
   },
   {
@@ -2159,9 +2205,10 @@
     "system": "ColecoVision",
     "title": "Donkey Kong",
     "speed": "Full speed",
-    "version": "0.0.43",
+    "version": "0.0.54",
     "reports": [
-      1012
+      1012,
+      1376
     ]
   },
   {

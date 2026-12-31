@@ -19,7 +19,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
-| Donkey Kong | Full speed | 0.0.43 | [#1012](https://github.com/Hexagon/hemulator/issues/1012) |
+| Donkey Kong | Full speed | 0.0.54 | [#1012](https://github.com/Hexagon/hemulator/issues/1012), [#1376](https://github.com/Hexagon/hemulator/issues/1376) |
 | Royal Game of Ur | Full speed | 0.0.43 | [#1012](https://github.com/Hexagon/hemulator/issues/1012) |
 | Space Fury | Full speed | 0.0.43 | [#1012](https://github.com/Hexagon/hemulator/issues/1012) |
 

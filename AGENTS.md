@@ -72,7 +72,13 @@ Skip issues labelled `blocked`, and issues assigned to someone else. If an issue
 
 **Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else. Look at the open pull requests first: one may already solve it, or change the same code.
 
-The daily run that registers game reports (label `game report`) does not follow this order. It runs on its own schedule.
+### Game report review (Genomgång av spelrapporter)
+
+This routine is separate from the issue priority order. Review every open issue labelled `game report` using `game_reports.py list` and the compatibility list rules below.
+
+- Add reports without problems using `add`. For an existing system and game, update the row from the preferred report while retaining all previous issue links. Correct obvious spelling differences to match existing titles.
+- Leave reports with problems open; add the `bug` label and an appropriate priority label based on their severity. Run `sync` to hide games with newer open problem reports.
+- Run `check` and open one documentation pull request with `[ci none]` and `Closes #N` for each successful report. Leave the pull request open for review; the issues close when it is merged. Do not follow up CI for this routine.
 
 ### TODO Tracking
 
