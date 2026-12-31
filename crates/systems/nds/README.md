@@ -120,6 +120,15 @@ The ARM7 runs 560,190 cycles a frame (59.8261 Hz).
 Without a cartridge the screens are dark. Which engine is on which screen is
 POWCNT1 bit 15 (engine A on top after boot).
 
+## 3D geometry
+
+The relative vertex command (VTX_DIFF) adds signed 10-bit deltas directly to
+the stored vertex coordinates in 1/4096 units. Unit tests check the extreme
+signed values, single-unit differences, FIFO and direct command input, and
+pixel-identical rendering with equivalent absolute vertices. The character
+model corruption reported in [#1377](https://github.com/Hexagon/hemulator/issues/1377)
+still needs to be retested with the game; the tests use synthetic geometry.
+
 ## References
 
 - [GBATEK: Nintendo DS](https://problemkaputt.de/gbatek.htm) (memory map, I/O, CP15, VRAM, 2D engines, cartridge header)
