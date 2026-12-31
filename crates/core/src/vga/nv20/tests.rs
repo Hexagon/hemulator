@@ -649,6 +649,18 @@ fn a_program_waits_for_the_next_picture() {
 }
 
 #[test]
+fn auxiliary_ddc_releases_the_clock_without_a_monitor() {
+    let mut card = Card::new();
+    for (drive, expected) in [(0x21, 4), (0x11, 8), (1, 0), (0x31, 12), (0, 12)] {
+        card.vga.nv_register_write(0x60_13D4, 0x37);
+        card.vga.nv_register_write(0x60_13D5, drive);
+        card.vga.nv_register_write(0x60_13D4, 0x36);
+        card.vga.nv_register_write(0x60_13D5, !expected);
+        assert_eq!(card.vga.nv_register_read(0x60_13D5), expected);
+    }
+}
+
+#[test]
 fn the_monitor_answers_on_the_ddc_lines() {
     let mut card = Card::new();
     let mut lines = |clock: bool, data: bool| {

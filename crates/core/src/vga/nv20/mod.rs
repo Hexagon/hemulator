@@ -90,6 +90,10 @@ const CR_REGISTER_PORT: usize = 0x38;
 const CR_CURSOR_24: usize = 0x2F;
 const CR_CURSOR_17: usize = 0x30;
 const CR_CURSOR_11: usize = 0x31;
+// The XP driver probes CR37/CR36 before the monitor on CR3F/CR3E
+// (observed on the GeForce 3 in #1381).
+const CR_AUX_DDC_STATUS: usize = 0x36;
+const CR_AUX_DDC_WRITE: usize = 0x37;
 const CR_DDC_STATUS: usize = 0x3E;
 const CR_DDC_WRITE: usize = 0x3F;
 const CR_INTERLACE: usize = 0x39;
@@ -300,6 +304,16 @@ impl Vga {
             CR_LOCK => 0,
             CR_ATTRIBUTE_INDEX => (!self.attr_flip_flop.get() as u8) << 7 | self.attr_index & 0x3F,
             CR_CHIP => REVISION,
+            // No device pulls either line low on the auxiliary bus. When
+            // output is disabled both lines float high through the pull-ups.
+            CR_AUX_DDC_STATUS => {
+                let drive = crtc[CR_AUX_DDC_WRITE];
+                if drive & 1 == 0 {
+                    0x0C
+                } else {
+                    (drive & 0x20) >> 3 | (drive & 0x10) >> 1
+                }
+            }
             CR_DDC_STATUS => (nv.ddc.clock() as u8) << 2 | (nv.ddc.data() as u8) << 3,
             i => crtc.get(i).copied().unwrap_or(0),
         })
@@ -335,7 +349,7 @@ impl Vga {
             return false;
         }
         match self.crtc_index as usize {
-            CR_CHIP | CR_ATTRIBUTE_INDEX | CR_DDC_STATUS => {}
+            CR_CHIP | CR_ATTRIBUTE_INDEX | CR_DDC_STATUS | CR_AUX_DDC_STATUS => {}
             i => {
                 if let Some(register) = nv.regs.crtc.get_mut(i) {
                     *register = v;
