@@ -271,6 +271,7 @@ fn the_views_of_the_window_are_drawn() {
     check(&mut app, "Square pixels");
     app.tab_manager.show_tab(Tab::About);
     check(&mut app, "MIT License");
+    check(&mut app, "Documentation:\nhemulator.56k.guru\n");
     app.command_palette.toggle();
     check(&mut app, "Import Package...");
     app.set_system_loaded(true, "NES");

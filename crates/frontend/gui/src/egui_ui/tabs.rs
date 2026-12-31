@@ -3126,8 +3126,8 @@ impl TabManager {
                 ui.horizontal(|ui| {
                     ui.label("Documentation:");
                     ui.hyperlink_to(
-                        "README.md",
-                        "https://github.com/Hexagon/hemulator/blob/main/README.md",
+                        "hemulator.56k.guru",
+                        "https://hemulator.56k.guru/",
                     );
                 });
                 ui.horizontal(|ui| {
