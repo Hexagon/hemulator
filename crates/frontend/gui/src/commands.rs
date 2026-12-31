@@ -126,7 +126,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 39] = [
+pub static COMMANDS: [Entry; 40] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
