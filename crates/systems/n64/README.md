@@ -27,7 +27,7 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
   - Pipeline timing: load-use and vector stalls, branch penalty, SU/VU dual issue
   - SP DMA (pending/current registers, count/skip, transfer time), status/signals/semaphore, SP_PC
   - Passes all RSP and SP tests in n64-systemtest
-- ✅ **DP command interface** (`dpc.rs`) - DPC_START/END/CURRENT/STATUS/CLOCK semantics, XBUS (commands from DMEM), SYNC_FULL raises the DP interrupt
+- ✅ **DP command interface** (`dpc.rs`) - DPC_START/END/CURRENT/STATUS/CLOCK semantics, XBUS (commands from DMEM), SYNC_FULL raises the DP interrupt. A command may start in one buffer and end in the next: Nintendo's XBUS microcode cuts texture rectangles like that
 - ✅ **Test ROMs** - Multiple test ROMs for validation
 
 ### What's Missing for Full Compatibility

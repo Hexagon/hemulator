@@ -465,3 +465,59 @@ fn combined_is_previous_pixel_in_1cycle_mode() {
         assert_eq!(got >> 16, 0x80, "{x}: {got:06X}");
     }
 }
+
+/// Microcode may hand over a command in parts: more of the same buffer, or the
+/// next one when its ring of commands starts over. A texture rectangle that is
+/// cut like that was lost, and a letter of the text with it.
+#[test]
+fn a_command_goes_on_in_the_next_buffer() {
+    let white = 0xFFFF_FFFF;
+    let list: [u32; 14] = [
+        0xFF10_003F, // SET_COLOR_IMAGE: 16 bits, 64 pixels wide
+        0x0000_8000,
+        0xED00_0000, // SET_SCISSOR: 64x64
+        0x0010_0100,
+        0xEF00_0000, // SET_OTHER_MODES: 1-cycle, memory is overwritten
+        0x0000_0000,
+        0xFCFF_FFFF, // SET_COMBINE: the primitive color alone
+        0xFFFD_F6FB,
+        0xFA00_0000, // SET_PRIM_COLOR
+        white,
+        0xE400_0000 | 24 << 14 | 24 << 2, // TEXTURE_RECTANGLE: 8..24
+        8 << 14 | 8 << 2,
+        0, // Its texture coordinates
+        0x0400_0400,
+    ];
+    let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_be_bytes()).collect();
+    let draw = |xbus: bool, buffers: &[(u32, std::ops::Range<usize>)]| {
+        let mut rdp = Rdp::new();
+        rdp.set_threads(0);
+        let mut ram = Rdram::new(RDRAM, rdp.queue());
+        let mut dmem = [0; 4096];
+        rdp.write_register(0x0C, 1 + u32::from(xbus));
+        for (start, part) in buffers {
+            let (at, part) = (*start as usize, &bytes[part.clone()]);
+            if xbus {
+                dmem[at..at + part.len()].copy_from_slice(part);
+            } else {
+                ram.get_mut(at, part.len()).unwrap().copy_from_slice(part);
+            }
+            rdp.write_register(0x00, *start);
+            if rdp.write_register(0x04, start + part.len() as u32) {
+                rdp.process_commands(&mut ram, &dmem);
+            }
+            assert_eq!(rdp.read_register(0x08), start + part.len() as u32);
+            // A saved state has the part that was read
+            let state = serde_json::to_string(&rdp.save_state()).unwrap();
+            rdp.load_state(serde_json::from_str(&state).unwrap());
+        }
+        ram.get(0x8000, 64 * 64 * 2).unwrap().to_vec()
+    };
+    let whole = draw(false, &[(0x100, 0..56)]);
+    assert_eq!(rd16(&whole, (10 * 64 + 10) * 2), 0xFFFF);
+    assert_eq!(rd16(&whole, (30 * 64 + 10) * 2), 0);
+    for xbus in [false, true] {
+        assert!(whole == draw(xbus, &[(0x900, 0..48), (0x100, 48..56)]));
+        assert!(whole == draw(xbus, &[(0x900, 0..48), (0x930, 48..56)]));
+    }
+}

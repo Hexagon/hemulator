@@ -30,9 +30,11 @@ pub struct CommandInterface {
     /// END of the buffer waiting its turn (while `end_valid`).
     #[serde(default)]
     next_end: u32,
-    /// The rest of the buffer is only part of a command.
+    /// What the RDP has read of the command it is at. A buffer may end in the
+    /// middle of one. The rest then follows in the next buffer, wherever that
+    /// is, so this outlives START and END.
     #[serde(default)]
-    partial: bool,
+    pub unfinished: Vec<u32>,
 }
 
 impl Default for CommandInterface {
@@ -60,7 +62,7 @@ impl CommandInterface {
             start_gclk: false,
             ready: true,
             next_end: 0,
-            partial: false,
+            unfinished: Vec::new(),
         }
     }
 
@@ -108,7 +110,7 @@ impl CommandInterface {
             }
             1 => {
                 let end = data & 0xFF_FFF8;
-                if self.start_valid && self.end > self.current && !self.partial {
+                if self.start_valid && self.end > self.current {
                     // The current buffer is still being read: the new one
                     // waits until it is done.
                     self.next_end = end;
@@ -116,7 +118,6 @@ impl CommandInterface {
                     return false;
                 }
                 self.end = end;
-                self.partial = false;
                 if self.start_valid {
                     self.current = self.start;
                     self.start_valid = false;
@@ -183,7 +184,7 @@ impl CommandInterface {
 
     /// Whether commands are waiting and the interface may run.
     pub fn pending(&self) -> bool {
-        !self.freeze && !self.partial && self.end > self.current
+        !self.freeze && self.end > self.current
     }
 
     /// Commands are waiting in this buffer or in the next one.
@@ -191,9 +192,10 @@ impl CommandInterface {
         self.pending() || self.end_valid && !self.freeze
     }
 
-    /// The buffer ends in the middle of a command: wait for more.
-    pub fn wait_for_rest(&mut self) {
-        self.partial = true;
+    /// Whether `unfinished` is a whole command.
+    pub fn is_complete(&self) -> bool {
+        let id = self.unfinished.first().map(|word| word >> 24);
+        id.is_some_and(|id| self.unfinished.len() as u32 * 4 >= Self::command_size(id))
     }
 
     /// Go on with the waiting buffer once the current one has been read.
@@ -206,7 +208,6 @@ impl CommandInterface {
         self.end = self.next_end;
         self.start_valid = false;
         self.end_valid = false;
-        self.partial = false;
         true
     }
 
@@ -321,6 +322,19 @@ mod tests {
         assert!(is_busy(&c));
         c.current = 0xE40;
         assert!(!is_busy(&c));
+    }
+
+    /// The rest of a command can come later, and from another buffer.
+    #[test]
+    fn a_command_is_complete_with_its_last_word() {
+        let mut c = CommandInterface::new();
+        assert!(!c.is_complete());
+        c.unfinished = vec![0xE400_0000, 0];
+        assert!(!c.is_complete(), "half a texture rectangle");
+        c.unfinished.extend([0, 0]);
+        assert!(c.is_complete());
+        c.unfinished = vec![0xE700_0000, 0];
+        assert!(c.is_complete(), "SYNC_PIPE");
     }
 
     #[test]

@@ -1183,8 +1183,7 @@ impl Rdp {
     }
 
     /// Run queued commands from RDRAM or, in XBUS mode, from RSP DMEM.
-    /// A command that is not completely inside [current, end) waits for
-    /// more data. Stops when the RDP has enough to do for a while;
+    /// A command can go on in the next buffer. Stops when the RDP has enough to do for a while;
     /// [`Self::tick`] goes on and reports when a SYNC_FULL is reached.
     pub fn process_commands(&mut self, rdram: &mut Rdram, dmem: &[u8; 4096]) {
         loop {
@@ -1202,11 +1201,10 @@ impl Rdp {
         self.cmd.begin();
         let xbus = self.cmd.xbus;
         self.queue.set_memory(rdram.unfenced_mut());
-        let mut words = [0u32; MAX_CMD_WORDS];
         while self.cmd.pending() && !self.busy.full() {
             let addr = self.cmd.current;
             // Drawing may change the list itself: `read_u32` waits for that.
-            let fetch = |rdram: &Rdram, a: u32| -> u32 {
+            let fetch = |a: u32| -> u32 {
                 if xbus {
                     let o = (a & 0xFFF) as usize;
                     let b = |i: usize| dmem[(o + i) & 0xFFF];
@@ -1215,29 +1213,28 @@ impl Rdp {
                     rdram.read_u32((a & 0xFF_FFFF) as usize)
                 }
             };
-            let cmd_id = (fetch(rdram, addr) >> 24) & 0x3F;
-            let size = CommandInterface::command_size(cmd_id);
-            if addr + size > self.cmd.end {
-                self.cmd.wait_for_rest();
-                break;
+            self.cmd.unfinished.extend([fetch(addr), fetch(addr + 4)]);
+            self.cmd.current = addr + 8;
+            if !self.cmd.is_complete() {
+                continue;
             }
-            let n = (size / 4) as usize;
-            for (i, w) in words.iter_mut().enumerate().take(n) {
-                *w = fetch(rdram, addr + 4 * i as u32);
-            }
+            let mut words = std::mem::take(&mut self.cmd.unfinished);
+            let cmd_id = words[0] >> 24 & 0x3F;
             log(LogCategory::PPU, LogLevel::Trace, || {
                 format!(
-                    "N64 RDP: Command 0x{:02X} at 0x{:06X}: {:08X} {:08X}",
-                    cmd_id, addr, words[0], words[1]
+                    "N64 RDP: Command 0x{:02X} until 0x{:06X}: {:08X} {:08X}",
+                    cmd_id, self.cmd.current, words[0], words[1]
                 )
             });
             self.busy
-                .add_clocks(self.front.command_clocks(cmd_id, &words[..n]));
-            self.run_command(cmd_id, &words[..n], rdram);
-            self.cmd.current = addr + size;
+                .add_clocks(self.front.command_clocks(cmd_id, &words));
+            self.run_command(cmd_id, &words, rdram);
             if cmd_id == 0x29 {
                 self.busy.add_sync();
             }
+            // Keeps its memory for the next command
+            words.clear();
+            self.cmd.unfinished = words;
         }
         self.queue.publish();
         if !self.cmd.pending() {
