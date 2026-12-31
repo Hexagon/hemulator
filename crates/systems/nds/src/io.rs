@@ -677,8 +677,41 @@ pub fn bios_call<M: MemoryArm7>(cpu: &mut Arm7Tdmi<M>, number: u32) -> bool {
         0x09 => arm7_bios::call(cpu, 0x06),
         0x0D => arm7_bios::call(cpu, 0x08),
         0x0B | 0x0C | 0x10..=0x16 | 0x18 => arm7_bios::call(cpu, number),
+        // GetCRC16 of the bytes from r1, whose number is in r2
+        0x0E => {
+            let [start, from, length] = [cpu.gpr[0], cpu.gpr[1], cpu.gpr[2]];
+            let halfword = |i: u32| cpu.memory.read_halfword(from.wrapping_add(i * 2));
+            // More than the main RAM would only read the same bytes again
+            let halfwords = (length / 2).min(MAX_CRC_BYTES / 2);
+            let sum = (0..halfwords).fold(start as u16, |crc, i| {
+                crc16(crc, &halfword(i).to_le_bytes())
+            });
+            if halfwords > 0 {
+                cpu.gpr[3] = u32::from(halfword(halfwords - 1));
+            }
+            cpu.gpr[0] = u32::from(sum);
+            true
+        }
+        // IsDebugger: no, this is a console from the shop
+        0x0F => {
+            cpu.gpr[0] = 0;
+            true
+        }
         _ => false,
     }
+}
+
+/// GetCRC16 reads no more than this
+const MAX_CRC_BYTES: u32 = 4 * 1024 * 1024;
+
+/// The checksum of the BIOS (CRC-16 with the polynomial $A001), going on from
+/// `start`
+pub fn crc16(start: u16, bytes: &[u8]) -> u16 {
+    bytes.iter().fold(start, |crc, &byte| {
+        (0..8).fold(crc ^ u16::from(byte), |crc, _| {
+            crc >> 1 ^ if crc & 1 != 0 { 0xA001 } else { 0 }
+        })
+    })
 }
 
 /// Take the interrupts in `flags` out of those at `addr`, where the game's

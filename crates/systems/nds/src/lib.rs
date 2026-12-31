@@ -1152,6 +1152,33 @@ mod tests {
     }
 
     #[test]
+    fn bios_checksum_and_sound_tables() {
+        // The ARM7 checks the user settings as games do, and asks for a volume
+        let arm7 = [
+            0xE59F_0024, // ldr r0, [pc, #36]: $FFFF
+            0xE59F_1024, // ldr r1, [pc, #36]: the settings
+            0xE3A0_2070, // mov r2, #0x70
+            0xEF0E_0000, // swi GetCRC16
+            0xE3A0_4402, // mov r4, #0x02000000
+            0xE584_0000, // str r0, [r4]
+            0xE59F_0014, // ldr r0, [pc, #20]: 723
+            0xEF1C_0000, // swi GetVolumeTable
+            0xE584_0004, // str r0, [r4, #4]
+            0xEF06_0000, // swi Halt
+            0xEAFF_FFFD, // b the line above
+            0x0000_FFFF,
+            SETTINGS_COPY,
+            723,
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&[0xEAFF_FFFE], &arm7))
+            .unwrap();
+        sys.step_frame().unwrap();
+        let sum = io::crc16(0xFFFF, &spi::user_settings()).to_le_bytes();
+        assert_eq!(sys.main_ram()[..8], [sum[0], sum[1], 0, 0, 127, 0, 0, 0]);
+    }
+
+    #[test]
     fn bios_calls_have_the_numbers_of_the_ds() {
         let program = [
             0xE3A0_0064, // mov r0, #100
