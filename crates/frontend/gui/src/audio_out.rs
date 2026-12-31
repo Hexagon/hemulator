@@ -76,7 +76,7 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::ColecoVision => 1.1,
         SystemType::Atari5200 | SystemType::Atari800 | SystemType::GameAndWatch => 1.2,
         // For the games that were sold. Free homebrew is often much quieter
-        SystemType::GBA => 0.8,
+        SystemType::GBA => 1.2,
         SystemType::Atari2600 => 0.8,
         SystemType::GameBoy => 0.7,
         // The software decides how much of the full range it uses

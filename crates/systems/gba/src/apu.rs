@@ -43,19 +43,14 @@
 //! - Frame sequencer: 512 Hz (every 32,768 CPU cycles)
 //! - DMA sound: 1 sample per timer overflow (typically 16-65 kHz)
 
-use emu_core::apu::{
-    DcBlockFilter, Envelope, LengthCounter, NoiseChannel, PulseChannel, SweepUnit, WaveChannel,
-};
+use emu_core::apu::sampler::{Sampler, SAMPLE_HZ};
+use emu_core::apu::{LengthCounter, PulseChannel, SweepUnit};
 
 /// GBA CPU clock frequency
 const CPU_CLOCK: f64 = 16_777_216.0;
 
-/// GBA internal audio sample rate (DAC rate from SOUNDBIAS default).
-/// The hardware mixes and outputs at this rate; we resample to 44,100 Hz.
-const INTERNAL_SAMPLE_RATE: f64 = 32_768.0;
-
-/// CPU cycles per internal sample (2^24 / 2^15 = 512 exactly)
-const CYCLES_PER_SAMPLE: f64 = CPU_CLOCK / INTERNAL_SAMPLE_RATE;
+/// CPU cycles per output sample
+const CYCLES_PER_SAMPLE: f64 = CPU_CLOCK / SAMPLE_HZ;
 
 /// CPU cycles per frame sequencer step (512 Hz)
 const CYCLES_PER_FRAME_STEP: u32 = 32_768;
@@ -130,6 +125,160 @@ impl SoundFifo {
 }
 
 // =============================================================================
+// Wave and noise channels
+// =============================================================================
+
+/// Volume of the pulse and noise channels, which can rise or fall by itself
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Envelope {
+    /// Start volume (bits 4-7), direction (3) and time of a step (0-2)
+    register: u8,
+    volume: u8,
+    timer: u8,
+}
+
+impl Envelope {
+    fn trigger(&mut self) {
+        self.volume = self.register >> 4;
+        self.timer = self.register & 7;
+    }
+
+    /// At 64 Hz
+    fn clock(&mut self) {
+        let period = self.register & 7;
+        // The volume stays as it is
+        if period == 0 {
+            return;
+        }
+        self.timer = self.timer.saturating_sub(1);
+        if self.timer == 0 {
+            self.timer = period;
+            self.volume = if self.register & 8 != 0 {
+                (self.volume + 1).min(15)
+            } else {
+                self.volume.saturating_sub(1)
+            };
+        }
+    }
+}
+
+/// Channel 3: plays one bank of 32 samples of 4 bits, or both as 64 samples
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Wave {
+    enabled: bool,
+    ram: [[u8; 16]; 2],
+    /// SOUND3CNT_L bit 6: the bank that plays, or plays first
+    bank: u8,
+    /// SOUND3CNT_L bit 5
+    plays_both_banks: bool,
+    /// SOUND3CNT_H bits 13-15
+    volume: u8,
+    /// In clocks of the PSG, less one
+    reload: u16,
+    timer: u16,
+    position: u8,
+}
+
+impl Wave {
+    fn clock(&mut self) {
+        if self.timer > 0 {
+            self.timer -= 1;
+            return;
+        }
+        self.timer = self.reload;
+        let length = if self.plays_both_banks { 64 } else { 32 };
+        self.position = (self.position + 1) % length;
+    }
+
+    fn restart(&mut self) {
+        self.enabled = true;
+        self.timer = self.reload;
+        self.position = 0;
+    }
+
+    /// Around 0, so that a change of the volume makes no step
+    fn level(&self) -> i32 {
+        let bank = (self.bank ^ self.position >> 5) as usize & 1;
+        let byte = self.ram[bank][self.position as usize >> 1 & 15];
+        let sample = if self.position & 1 == 0 {
+            byte >> 4
+        } else {
+            byte & 15
+        };
+        let quarters = match self.volume {
+            0 => 0,
+            1 => 4,
+            2 => 2,
+            3 => 1,
+            _ => 3,
+        };
+        ((sample as i32 * 2 - 15) * quarters) << 8
+    }
+
+    /// The bank that the CPU sees is the one that does not play
+    fn cpu_bank(&self) -> usize {
+        self.bank as usize ^ 1
+    }
+}
+
+/// Channel 4: a shift register of 15 or 7 bits
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Noise {
+    enabled: bool,
+    /// Low byte of SOUND4CNT_H
+    register: u8,
+    timer: u32,
+    shift_register: u16,
+    envelope: u8,
+}
+
+impl Noise {
+    /// In clocks of the PSG: 524288 Hz / r / 2^(s+1), where r = 0 counts as 0.5
+    fn period(&self) -> u32 {
+        let divisor = match self.register as u32 & 7 {
+            0 => 8,
+            r => r * 16,
+        };
+        divisor << (self.register >> 4)
+    }
+
+    fn clock(&mut self) {
+        if self.timer > 1 {
+            self.timer -= 1;
+            return;
+        }
+        self.timer = self.period();
+        // The two largest shifts give no clock
+        if self.register >> 4 >= 14 {
+            return;
+        }
+        let feedback = (self.shift_register ^ self.shift_register >> 1) & 1;
+        self.shift_register = self.shift_register >> 1 | feedback << 14;
+        if self.register & 8 != 0 {
+            self.shift_register = self.shift_register & !0x40 | feedback << 6;
+        }
+    }
+
+    fn restart(&mut self) {
+        self.enabled = true;
+        self.timer = self.period();
+        self.shift_register = 0x7FFF;
+    }
+
+    fn level(&self) -> i32 {
+        let amplitude = (self.envelope as i32) << 9;
+        if self.shift_register & 1 == 0 {
+            amplitude
+        } else {
+            -amplitude
+        }
+    }
+}
+
+// =============================================================================
 // GBA APU
 // =============================================================================
 
@@ -152,17 +301,13 @@ pub struct GbaApu {
     pulse2_frequency: u16,
 
     // ---- PSG Channel 3: Wave ----
-    wave: WaveChannel,
+    wave: Wave,
     wave_length: LengthCounter,
     wave_frequency: u16,
     wave_dac_enabled: bool,
-    /// GBA wave RAM bank select (bit 6 of SOUND3CNT_L)
-    wave_bank_select: u8,
-    /// GBA wave RAM dimension (bit 5: 0=one bank, 1=two banks)
-    wave_bank_mode: bool,
 
     // ---- PSG Channel 4: Noise ----
-    noise: NoiseChannel,
+    noise: Noise,
     noise_envelope: Envelope,
     noise_length: LengthCounter,
 
@@ -211,19 +356,13 @@ pub struct GbaApu {
     // ---- SOUNDBIAS ----
     soundbias: u16,
 
-    // ---- Sample Generation State ----
-    cycle_accum: f64,
-    last_pulse1: i16,
-    last_pulse2: i16,
-    last_wave: i16,
-
-    // ---- Buffered Output Samples ----
-    /// Stereo samples (interleaved L, R) generated during step_frame.
-    sample_buffer: Vec<i16>,
-
-    // ---- Audio Filtering ----
-    dc_filter_l: DcBlockFilter,
-    dc_filter_r: DcBlockFilter,
+    // ---- Output ----
+    /// Left and right. The sound of each sample is the average of its time.
+    #[serde(default)]
+    output: [Sampler; 2],
+    /// The mix of all channels, until one of them changes
+    #[serde(skip)]
+    mix: Option<[f32; 2]>,
 }
 
 impl Default for GbaApu {
@@ -238,24 +377,22 @@ impl GbaApu {
         Self {
             pulse1: PulseChannel::new(),
             pulse1_sweep: SweepUnit::new(),
-            pulse1_envelope: Envelope::new(),
+            pulse1_envelope: Envelope::default(),
             pulse1_length: LengthCounter::new(),
             pulse1_frequency: 0,
 
             pulse2: PulseChannel::new(),
-            pulse2_envelope: Envelope::new(),
+            pulse2_envelope: Envelope::default(),
             pulse2_length: LengthCounter::new(),
             pulse2_frequency: 0,
 
-            wave: WaveChannel::new(),
+            wave: Wave::default(),
             wave_length: LengthCounter::new(),
             wave_frequency: 0,
             wave_dac_enabled: false,
-            wave_bank_select: 0,
-            wave_bank_mode: false,
 
-            noise: NoiseChannel::new(),
-            noise_envelope: Envelope::new(),
+            noise: Noise::default(),
+            noise_envelope: Envelope::default(),
             noise_length: LengthCounter::new(),
 
             fifo_a: SoundFifo::new(),
@@ -285,15 +422,8 @@ impl GbaApu {
 
             soundbias: 0x0200, // Default SOUNDBIAS = 0x200
 
-            cycle_accum: 0.0,
-            last_pulse1: 0,
-            last_pulse2: 0,
-            last_wave: 0,
-
-            sample_buffer: Vec::with_capacity(1600),
-
-            dc_filter_l: DcBlockFilter::new(0.995),
-            dc_filter_r: DcBlockFilter::new(0.995),
+            output: Default::default(),
+            mix: None,
         }
     }
 
@@ -306,31 +436,38 @@ impl GbaApu {
     // Clocking
     // =========================================================================
 
-    /// Clock the APU for one CPU cycle.
-    ///
-    /// The PSG channels run at CPU/4 (same rate as Game Boy).
-    /// The frame sequencer runs at 512 Hz.
-    pub fn clock(&mut self) {
-        if !self.power_on {
-            return;
-        }
-
-        // Frame sequencer at 512 Hz (every 32768 CPU cycles)
-        self.frame_sequencer_cycles += 1;
+    /// Run the PSG channels for a few CPU cycles, which must not go past their
+    /// next clock (CPU/4) or the next step of the frame sequencer (512 Hz).
+    fn run_psg(&mut self, cycles: u32) {
+        self.frame_sequencer_cycles += cycles;
         if self.frame_sequencer_cycles >= CYCLES_PER_FRAME_STEP {
             self.frame_sequencer_cycles = 0;
             self.clock_frame_sequencer();
+            self.mix = None;
         }
 
-        // PSG prescaler: tick channels at CPU/4
-        self.psg_prescaler += 1;
+        self.psg_prescaler += cycles;
         if self.psg_prescaler >= PSG_PRESCALER {
             self.psg_prescaler = 0;
-            self.last_pulse1 = self.pulse1.clock();
-            self.last_pulse2 = self.pulse2.clock();
-            self.last_wave = self.wave.clock();
-            let _ = self.noise.clock();
+            let before = self.psg_state();
+            self.pulse1.clock();
+            self.pulse2.clock();
+            self.wave.clock();
+            self.noise.clock();
+            if self.psg_state() != before {
+                self.mix = None;
+            }
         }
+    }
+
+    /// What can change the output of the PSG channels from one clock to the next
+    fn psg_state(&self) -> (bool, bool, u8, u16) {
+        (
+            self.pulse1.duty_output(),
+            self.pulse2.duty_output(),
+            self.wave.position,
+            self.noise.shift_register & 1,
+        )
     }
 
     /// Clock the 512 Hz frame sequencer.
@@ -363,7 +500,7 @@ impl GbaApu {
                 if self.frame_sequencer_step == 2 || self.frame_sequencer_step == 6 {
                     if let Some(new_freq) = self.pulse1_sweep.clock() {
                         self.pulse1_frequency = new_freq;
-                        self.pulse1.set_timer(gba_square_timer(new_freq));
+                        self.pulse1.timer_reload = gba_square_timer(new_freq);
                     }
                 }
             }
@@ -373,9 +510,9 @@ impl GbaApu {
                 self.pulse2_envelope.clock();
                 self.noise_envelope.clock();
 
-                self.pulse1.envelope = self.pulse1_envelope.volume();
-                self.pulse2.envelope = self.pulse2_envelope.volume();
-                self.noise.envelope = self.noise_envelope.volume();
+                self.pulse1.envelope = self.pulse1_envelope.volume;
+                self.pulse2.envelope = self.pulse2_envelope.volume;
+                self.noise.envelope = self.noise_envelope.volume;
             }
             _ => {}
         }
@@ -394,6 +531,7 @@ impl GbaApu {
     /// Returns a bitmask: bit 0 = FIFO A needs refill, bit 1 = FIFO B needs refill.
     pub fn on_timer_overflow(&mut self, timer_index: u8) -> u8 {
         let mut refill_request = 0u8;
+        self.mix = None;
 
         // FIFO A
         if (timer_index == 0 && !self.fifo_a_timer) || (timer_index == 1 && self.fifo_a_timer) {
@@ -418,70 +556,52 @@ impl GbaApu {
     // Real-time Sample Generation
     // =========================================================================
 
-    /// Advance the APU by `cpu_cycles` CPU cycles, generating internal
-    /// samples at the GBA hardware rate (32,768 Hz).
-    ///
-    /// Call this during step_frame AFTER timer ticks and FIFO pops so that
-    /// mix_channels reads the current FIFO sample at the right time.
-    pub fn tick(&mut self, cpu_cycles: u32) {
-        for _ in 0..cpu_cycles {
-            self.clock();
-            self.cycle_accum += 1.0;
+    /// Let the APU make sound for a number of CPU cycles.
+    pub fn tick(&mut self, mut cycles: u32) {
+        while cycles > 0 {
+            if self.output[0].clocks_left() == 0 {
+                for output in &mut self.output {
+                    output.finish_sample(CYCLES_PER_SAMPLE);
+                }
+            }
+            let mut part = cycles.min(self.output[0].clocks_left());
+            if self.power_on {
+                part = part
+                    .min(PSG_PRESCALER - self.psg_prescaler)
+                    .min(CYCLES_PER_FRAME_STEP - self.frame_sequencer_cycles);
+            }
+            cycles -= part;
 
-            if self.cycle_accum >= CYCLES_PER_SAMPLE {
-                self.cycle_accum -= CYCLES_PER_SAMPLE;
-                let (left, right) = self.mix_channels();
-                self.sample_buffer.push(left);
-                self.sample_buffer.push(right);
+            let mix = match self.mix {
+                Some(mix) => mix,
+                None => {
+                    let (left, right) = self.mix_channels();
+                    // For `Sampler`, a swing of 2 is the whole range
+                    *self.mix.insert([left, right].map(|v| v as f32 / 16384.0))
+                }
+            };
+            for (output, level) in self.output.iter_mut().zip(mix) {
+                output.add(level, part);
+            }
+            if self.power_on {
+                self.run_psg(part);
             }
         }
     }
 
-    /// Drain buffered stereo samples, resampling from 32,768 Hz to 44,100 Hz.
-    ///
-    /// Returns interleaved L, R, L, R, ... i16 samples at 44,100 Hz.
-    /// Uses linear interpolation for smooth upsampling.
-    pub fn drain_samples(&mut self, target_stereo_count: usize) -> Vec<i16> {
-        let target_mono = target_stereo_count / 2;
-        let internal_mono = self.sample_buffer.len() / 2;
-
-        if internal_mono < 2 || target_mono == 0 {
-            self.sample_buffer.clear();
-            return vec![0; target_stereo_count];
-        }
-
-        // Linear interpolation resampler: map target_mono output samples
-        // across internal_mono input samples.
-        let step = (internal_mono - 1) as f64 / (target_mono - 1).max(1) as f64;
-        let mut output = Vec::with_capacity(target_stereo_count);
-        let mut pos = 0.0f64;
-
-        for _ in 0..target_mono {
-            let idx = pos as usize;
-            let frac = (pos - idx as f64) as f32;
-
-            let i0 = idx.min(internal_mono - 1);
-            let i1 = (idx + 1).min(internal_mono - 1);
-
-            // Left channel
-            let l0 = self.sample_buffer[i0 * 2] as f32;
-            let l1 = self.sample_buffer[i1 * 2] as f32;
-            output.push((l0 + (l1 - l0) * frac) as i16);
-
-            // Right channel
-            let r0 = self.sample_buffer[i0 * 2 + 1] as f32;
-            let r1 = self.sample_buffer[i1 * 2 + 1] as f32;
-            output.push((r0 + (r1 - r0) * frac) as i16);
-
-            pos += step;
-        }
-
-        self.sample_buffer.clear();
-        output
+    /// Take `count` stereo samples (L, R, L, R, ...) at 44,100 Hz. What is over
+    /// stays for the next call, so the sound goes on without a seam.
+    pub fn take_samples(&mut self, count: usize) -> Vec<i16> {
+        let [left, right] = &mut self.output;
+        let (left, right) = (left.take_buffered(count), right.take_buffered(count));
+        left.into_iter()
+            .zip(right)
+            .flat_map(|(l, r)| [l, r])
+            .collect()
     }
 
     /// Mix all channels into a stereo sample pair.
-    fn mix_channels(&mut self) -> (i16, i16) {
+    fn mix_channels(&self) -> (i32, i32) {
         if !self.power_on {
             return (0, 0);
         }
@@ -498,7 +618,7 @@ impl GbaApu {
         if self.pulse1.enabled
             && (!self.pulse1_length.is_enabled() || self.pulse1_length.is_active())
         {
-            let sample = self.last_pulse1 as i32;
+            let sample = pulse_level(&self.pulse1);
             if pan & (1 << 4) != 0 {
                 psg_left += sample;
             }
@@ -511,7 +631,7 @@ impl GbaApu {
         if self.pulse2.enabled
             && (!self.pulse2_length.is_enabled() || self.pulse2_length.is_active())
         {
-            let sample = self.last_pulse2 as i32;
+            let sample = pulse_level(&self.pulse2);
             if pan & (1 << 5) != 0 {
                 psg_left += sample;
             }
@@ -521,13 +641,11 @@ impl GbaApu {
         }
 
         // Channel 3: Wave
-        // Wave output is unipolar (0 to max). Center it for proper mixing.
         if self.wave.enabled
             && (!self.wave_length.is_enabled() || self.wave_length.is_active())
             && self.wave_dac_enabled
         {
-            // last_wave ranges from 0 to (sample << 10). Center around 0.
-            let sample = (self.last_wave as i32) * 2 - 15360;
+            let sample = self.wave.level();
             if pan & (1 << 6) != 0 {
                 psg_left += sample;
             }
@@ -537,17 +655,9 @@ impl GbaApu {
         }
 
         // Channel 4: Noise
-        // Noise output: envelope volume when LFSR bit 0 is 0, else silent.
-        // Center around zero for proper AC-coupled output.
         if self.noise.enabled && (!self.noise_length.is_enabled() || self.noise_length.is_active())
         {
-            let raw = if self.noise.is_silenced() {
-                0i32
-            } else {
-                (self.noise.envelope as i32) << 10
-            };
-            // Center unipolar 0..15360 to bipolar -7680..+7680
-            let sample = raw - ((self.noise.envelope as i32) << 9);
+            let sample = self.noise.level();
             if pan & (1 << 7) != 0 {
                 psg_left += sample;
             }
@@ -605,11 +715,7 @@ impl GbaApu {
             right += fifo_b_scaled;
         }
 
-        // DC-blocking filter only (removes DC offset, preserves signal).
-        let left_out = dc_filter_sample(&mut self.dc_filter_l, left);
-        let right_out = dc_filter_sample(&mut self.dc_filter_r, right);
-
-        (left_out, right_out)
+        (left, right)
     }
 
     // =========================================================================
@@ -620,6 +726,7 @@ impl GbaApu {
     ///
     /// `addr` is the full I/O address (e.g. 0x04000060).
     pub fn write_register(&mut self, addr: u32, val: u8) {
+        self.mix = None;
         // Without power, the registers of the PSG channels ($060-$081) stay
         // cleared. SOUNDCNT_H, SOUNDBIAS and wave RAM can still be written, and
         // games set up the FIFOs in SOUNDCNT_H before they turn the sound on.
@@ -644,11 +751,7 @@ impl GbaApu {
                 self.pulse1.duty = (val >> 6) & 0x03;
             }
             0x04000063 => {
-                let initial_volume = (val >> 4) & 0x0F;
-                let add_mode = (val & 0x08) != 0;
-                let period = val & 0x07;
-                self.pulse1_envelope
-                    .set_params(initial_volume, add_mode, period);
+                self.pulse1_envelope.register = val;
                 if (val & 0xF8) == 0 {
                     self.pulse1.enabled = false;
                 }
@@ -657,10 +760,12 @@ impl GbaApu {
             // SOUND1CNT_X (0x064): Frequency/Control
             0x04000064 => {
                 self.pulse1_frequency = (self.pulse1_frequency & 0x0700) | (val as u16);
+                self.pulse1.timer_reload = gba_square_timer(self.pulse1_frequency);
             }
             0x04000065 => {
                 self.pulse1_frequency =
                     (self.pulse1_frequency & 0x00FF) | (((val & 0x07) as u16) << 8);
+                self.pulse1.timer_reload = gba_square_timer(self.pulse1_frequency);
                 let length_enable = (val & 0x40) != 0;
                 let trigger = (val & 0x80) != 0;
                 self.pulse1_length.set_enabled(length_enable);
@@ -670,6 +775,7 @@ impl GbaApu {
                     self.pulse1
                         .set_timer(gba_square_timer(self.pulse1_frequency));
                     self.pulse1_envelope.trigger();
+                    self.pulse1.envelope = self.pulse1_envelope.volume;
                     self.pulse1_sweep.trigger(self.pulse1_frequency);
                     if self.pulse1_length.value() == 0 {
                         self.pulse1_length.load_gb(0, 64);
@@ -685,11 +791,7 @@ impl GbaApu {
                 self.pulse2.duty = (val >> 6) & 0x03;
             }
             0x04000069 => {
-                let initial_volume = (val >> 4) & 0x0F;
-                let add_mode = (val & 0x08) != 0;
-                let period = val & 0x07;
-                self.pulse2_envelope
-                    .set_params(initial_volume, add_mode, period);
+                self.pulse2_envelope.register = val;
                 if (val & 0xF8) == 0 {
                     self.pulse2.enabled = false;
                 }
@@ -698,10 +800,12 @@ impl GbaApu {
             // SOUND2CNT_H (0x06C): Frequency/Control
             0x0400006C => {
                 self.pulse2_frequency = (self.pulse2_frequency & 0x0700) | (val as u16);
+                self.pulse2.timer_reload = gba_square_timer(self.pulse2_frequency);
             }
             0x0400006D => {
                 self.pulse2_frequency =
                     (self.pulse2_frequency & 0x00FF) | (((val & 0x07) as u16) << 8);
+                self.pulse2.timer_reload = gba_square_timer(self.pulse2_frequency);
                 let length_enable = (val & 0x40) != 0;
                 let trigger = (val & 0x80) != 0;
                 self.pulse2_length.set_enabled(length_enable);
@@ -711,6 +815,7 @@ impl GbaApu {
                     self.pulse2
                         .set_timer(gba_square_timer(self.pulse2_frequency));
                     self.pulse2_envelope.trigger();
+                    self.pulse2.envelope = self.pulse2_envelope.volume;
                     if self.pulse2_length.value() == 0 {
                         self.pulse2_length.load_gb(0, 64);
                     }
@@ -720,8 +825,8 @@ impl GbaApu {
             // ---- Channel 3: Wave ----
             // SOUND3CNT_L (0x070): Stop/Wave RAM bank
             0x04000070 => {
-                self.wave_bank_mode = (val & 0x20) != 0;
-                self.wave_bank_select = (val >> 6) & 1;
+                self.wave.plays_both_banks = (val & 0x20) != 0;
+                self.wave.bank = (val >> 6) & 1;
                 self.wave_dac_enabled = (val & 0x80) != 0;
                 if !self.wave_dac_enabled {
                     self.wave.enabled = false;
@@ -734,25 +839,23 @@ impl GbaApu {
                 self.wave_length.load_gb(val, 256);
             }
             0x04000073 => {
-                // Volume: bits 5-6 (GBA also has bit 7 for force 75%)
-                let vol_code = (val >> 5) & 0x03;
-                self.wave.volume_shift = vol_code;
+                // Mute, 100%, 50%, 25%, and bit 7 for 75%
+                self.wave.volume = val >> 5;
             }
 
             // SOUND3CNT_X (0x074): Frequency/Control
             0x04000074 => {
                 self.wave_frequency = (self.wave_frequency & 0x0700) | (val as u16);
+                self.wave.reload = gba_wave_timer(self.wave_frequency);
             }
             0x04000075 => {
                 self.wave_frequency = (self.wave_frequency & 0x00FF) | (((val & 0x07) as u16) << 8);
+                self.wave.reload = gba_wave_timer(self.wave_frequency);
                 let length_enable = (val & 0x40) != 0;
                 let trigger = (val & 0x80) != 0;
                 self.wave_length.set_enabled(length_enable);
                 if trigger && self.wave_dac_enabled {
-                    self.wave.enabled = true;
-                    self.wave.set_timer(gba_wave_timer(self.wave_frequency));
-                    self.wave.reset_timer();
-                    self.wave.reset_position();
+                    self.wave.restart();
                     if self.wave_length.value() == 0 {
                         self.wave_length.load_gb(0, 256);
                     }
@@ -766,11 +869,7 @@ impl GbaApu {
                 self.noise_length.load_gb(length_load, 64);
             }
             0x04000079 => {
-                let initial_volume = (val >> 4) & 0x0F;
-                let add_mode = (val & 0x08) != 0;
-                let period = val & 0x07;
-                self.noise_envelope
-                    .set_params(initial_volume, add_mode, period);
+                self.noise_envelope.register = val;
                 if (val & 0xF8) == 0 {
                     self.noise.enabled = false;
                 }
@@ -778,19 +877,16 @@ impl GbaApu {
 
             // SOUND4CNT_H (0x07C): Frequency/Control
             0x0400007C => {
-                let width = (val & 0x08) != 0;
-                self.noise.mode = width;
-                self.noise.set_period(gba_noise_period_index(val));
+                self.noise.register = val;
             }
             0x0400007D => {
                 let length_enable = (val & 0x40) != 0;
                 let trigger = (val & 0x80) != 0;
                 self.noise_length.set_enabled(length_enable);
                 if trigger {
-                    self.noise.enabled = true;
-                    self.noise.length_counter = 64; // Keep internal counter non-zero; GBA uses external LengthCounter
+                    self.noise.restart();
                     self.noise_envelope.trigger();
-                    self.noise.reset_shift_register();
+                    self.noise.envelope = self.noise_envelope.volume;
                     if self.noise_length.value() == 0 {
                         self.noise_length.load_gb(0, 64);
                     }
@@ -847,16 +943,8 @@ impl GbaApu {
 
             // ---- Wave RAM (0x090-0x09F) ----
             0x04000090..=0x0400009F => {
-                let offset = (addr - 0x04000090) as usize;
-                // On GBA, wave RAM access goes to the bank NOT currently being played
-                let bank_offset = if self.wave_bank_select == 0 { 0 } else { 16 };
-                // Write to the opposite bank from the one being played
-                let write_bank_offset = if bank_offset == 0 { 16 } else { 0 };
-                let _ = write_bank_offset;
-                // For simplicity, write directly (like GB behavior)
-                if offset < 16 {
-                    self.wave.write_wave_ram_byte(offset, val);
-                }
+                let bank = self.wave.cpu_bank();
+                self.wave.ram[bank][addr as usize & 15] = val;
             }
 
             // ---- FIFO A (0x0A0-0x0A3) ----
@@ -909,16 +997,7 @@ impl GbaApu {
 
             // SOUND1CNT_H
             0x04000062 => (self.pulse1.duty << 6) | 0x3F,
-            0x04000063 => {
-                let volume = self.pulse1_envelope.initial_volume() & 0x0F;
-                let add_mode = if self.pulse1_envelope.add_mode() {
-                    0x08
-                } else {
-                    0x00
-                };
-                let period = self.pulse1_envelope.period() & 0x07;
-                (volume << 4) | add_mode | period
-            }
+            0x04000063 => self.pulse1_envelope.register,
 
             // SOUND1CNT_X
             0x04000064 => 0, // Write-only frequency low
@@ -933,16 +1012,7 @@ impl GbaApu {
 
             // SOUND2CNT_L
             0x04000068 => (self.pulse2.duty << 6) | 0x3F,
-            0x04000069 => {
-                let volume = self.pulse2_envelope.initial_volume() & 0x0F;
-                let add_mode = if self.pulse2_envelope.add_mode() {
-                    0x08
-                } else {
-                    0x00
-                };
-                let period = self.pulse2_envelope.period() & 0x07;
-                (volume << 4) | add_mode | period
-            }
+            0x04000069 => self.pulse2_envelope.register,
 
             // SOUND2CNT_H
             0x0400006C => 0,
@@ -957,8 +1027,12 @@ impl GbaApu {
 
             // SOUND3CNT_L
             0x04000070 => {
-                let bank_mode = if self.wave_bank_mode { 0x20 } else { 0x00 };
-                let bank_sel = self.wave_bank_select << 6;
+                let bank_mode = if self.wave.plays_both_banks {
+                    0x20
+                } else {
+                    0x00
+                };
+                let bank_sel = self.wave.bank << 6;
                 let dac = if self.wave_dac_enabled { 0x80 } else { 0x00 };
                 bank_mode | bank_sel | dac
             }
@@ -966,7 +1040,7 @@ impl GbaApu {
 
             // SOUND3CNT_H
             0x04000072 => 0, // Length write-only
-            0x04000073 => ((self.wave.volume_shift & 0x03) << 5) | 0x1F,
+            0x04000073 => (self.wave.volume << 5) | 0x1F,
 
             // SOUND3CNT_X
             0x04000074 => 0,
@@ -981,24 +1055,10 @@ impl GbaApu {
 
             // SOUND4CNT_L
             0x04000078 => 0,
-            0x04000079 => {
-                let volume = self.noise_envelope.initial_volume() & 0x0F;
-                let add_mode = if self.noise_envelope.add_mode() {
-                    0x08
-                } else {
-                    0x00
-                };
-                let period = self.noise_envelope.period() & 0x07;
-                (volume << 4) | add_mode | period
-            }
+            0x04000079 => self.noise_envelope.register,
 
             // SOUND4CNT_H
-            0x0400007C => {
-                let shift = (self.noise.period_index >> 4) & 0x0F;
-                let width = if self.noise.mode { 0x08 } else { 0x00 };
-                let divisor = self.noise.period_index & 0x07;
-                (shift << 4) | width | divisor
-            }
+            0x0400007C => self.noise.register,
             0x0400007D => {
                 let length_enable = if self.noise_length.is_enabled() {
                     0x40
@@ -1066,14 +1126,7 @@ impl GbaApu {
             }
 
             // Wave RAM
-            0x04000090..=0x0400009F => {
-                let offset = (addr - 0x04000090) as usize;
-                if offset < 16 {
-                    self.wave.read_wave_ram_byte(offset)
-                } else {
-                    0
-                }
-            }
+            0x04000090..=0x0400009F => self.wave.ram[self.wave.cpu_bank()][addr as usize & 15],
 
             // FIFOs are write-only
             0x040000A0..=0x040000A7 => 0,
@@ -1086,15 +1139,18 @@ impl GbaApu {
     fn power_off(&mut self) {
         self.pulse1 = PulseChannel::new();
         self.pulse1_sweep = SweepUnit::new();
-        self.pulse1_envelope = Envelope::new();
+        self.pulse1_envelope = Envelope::default();
         self.pulse1_length = LengthCounter::new();
         self.pulse2 = PulseChannel::new();
-        self.pulse2_envelope = Envelope::new();
+        self.pulse2_envelope = Envelope::default();
         self.pulse2_length = LengthCounter::new();
-        self.wave = WaveChannel::new();
+        self.wave = Wave {
+            ram: self.wave.ram, // Wave RAM keeps its contents
+            ..Wave::default()
+        };
         self.wave_length = LengthCounter::new();
-        self.noise = NoiseChannel::new();
-        self.noise_envelope = Envelope::new();
+        self.noise = Noise::default();
+        self.noise_envelope = Envelope::default();
         self.noise_length = LengthCounter::new();
         self.frame_sequencer_cycles = 0;
         self.frame_sequencer_step = 0;
@@ -1105,13 +1161,6 @@ impl GbaApu {
         self.pulse2_frequency = 0;
         self.wave_frequency = 0;
         self.wave_dac_enabled = false;
-        // Clear cached PSG outputs so stale values don't bleed into mix
-        self.last_pulse1 = 0;
-        self.last_pulse2 = 0;
-        self.last_wave = 0;
-        // Reset DC blocking filter state to avoid transient clicks
-        self.dc_filter_l.reset();
-        self.dc_filter_r.reset();
         self.psg_prescaler = 0;
         // Note: FIFOs and DMA sound settings are NOT cleared by power off
     }
@@ -1139,40 +1188,14 @@ fn gba_wave_timer(freq: u16) -> u16 {
     period.saturating_sub(1) as u16
 }
 
-/// GBA noise channel - GB-compatible divisor/shift to period index mapping.
-const GBA_NOISE_DIVISOR_TABLE: [u16; 8] = [8, 16, 32, 48, 64, 80, 96, 112];
-const GBA_NOISE_PERIOD_TABLE: [u16; 16] = [
-    4, 8, 16, 32, 64, 96, 128, 160, 202, 254, 380, 508, 762, 1016, 2034, 4068,
-];
-
-/// Map GBA noise register value to a period table index.
-fn gba_noise_period_index(val: u8) -> u8 {
-    let shift = (val >> 4) & 0x0F;
-    let divisor_code = val & 0x07;
-    let divisor = GBA_NOISE_DIVISOR_TABLE[divisor_code as usize] as u32;
-    let target_cycles = divisor << shift;
-
-    let mut best_idx = 0u8;
-    let mut best_diff = u32::MAX;
-    for (idx, &period) in GBA_NOISE_PERIOD_TABLE.iter().enumerate() {
-        let diff = period.abs_diff(target_cycles as u16) as u32;
-        if diff < best_diff {
-            best_diff = diff;
-            best_idx = idx as u8;
-        }
+/// Output of a pulse channel
+fn pulse_level(pulse: &PulseChannel) -> i32 {
+    let amplitude = (pulse.envelope as i32) << 10;
+    if pulse.duty_output() {
+        amplitude
+    } else {
+        -amplitude
     }
-    best_idx
-}
-
-// =============================================================================
-// Audio helpers
-// =============================================================================
-
-/// Apply a DC-blocking filter to `input` and clamp the result to i16 range.
-fn dc_filter_sample(filter: &mut DcBlockFilter, input: i32) -> i16 {
-    filter
-        .process(input as f32)
-        .clamp(i16::MIN as f32, i16::MAX as f32) as i16
 }
 
 // =============================================================================
@@ -1330,7 +1353,7 @@ mod tests {
         let mut apu = GbaApu::new();
         apu.power_on = false;
         apu.tick(1000);
-        let samples = apu.drain_samples(2000);
+        let samples = apu.take_samples(1000);
         // All samples should be 0 (silence)
         assert!(samples.iter().all(|&s| s == 0));
     }
@@ -1347,5 +1370,114 @@ mod tests {
     fn test_wave_timer_calc() {
         assert_eq!(gba_wave_timer(0), 4095);
         assert_eq!(gba_wave_timer(2048), 0);
+    }
+
+    /// Sound on, all channels on both sides at full volume
+    fn apu_on() -> GbaApu {
+        let mut apu = GbaApu::new();
+        apu.write_register(0x0400_0084, 0x80);
+        apu.write_register(0x0400_0080, 0x77);
+        apu.write_register(0x0400_0081, 0xFF);
+        apu.write_register(0x0400_0082, 0x02);
+        apu
+    }
+
+    #[test]
+    fn a_volume_without_a_step_time_stays() {
+        // Games start the channels at volume 0 with the direction up
+        for (register, volume) in [(0x08, 0), (0xF0, 15), (0x70, 7)] {
+            let mut apu = apu_on();
+            for (envelope, control) in [(0x63, 0x65), (0x69, 0x6D), (0x79, 0x7D)] {
+                apu.write_register(0x0400_0000 + envelope, register);
+                apu.write_register(0x0400_0000 + control, 0x80);
+            }
+            apu.tick(CPU_CLOCK as u32);
+            assert_eq!(apu.pulse1.envelope, volume);
+            assert_eq!(apu.pulse2.envelope, volume);
+            assert_eq!(apu.noise.envelope, volume);
+            if volume == 0 {
+                assert!(apu.take_samples(8000).iter().all(|&s| s == 0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_volume_changes_in_steps_of_its_time() {
+        let mut apu = apu_on();
+        apu.write_register(0x0400_0063, 0xA3); // 10, down, 3/64 s
+        apu.write_register(0x0400_0065, 0x80);
+        assert_eq!(apu.pulse1.envelope, 10);
+        let step = CPU_CLOCK as u32 / 64 * 3;
+        for volume in [9, 8, 7] {
+            apu.tick(step);
+            assert_eq!(apu.pulse1.envelope, volume);
+        }
+    }
+
+    #[test]
+    fn noise_has_the_frequency_of_the_register() {
+        // 524288 Hz / r / 2^(s+1) in clocks of 4194304 Hz
+        for (register, period) in [(0x00, 8), (0x01, 16), (0x17, 224), (0xD7, 917_504)] {
+            let noise = Noise {
+                register,
+                ..Noise::default()
+            };
+            assert_eq!(noise.period(), period);
+        }
+        // The shift register repeats after 2^15 - 1 or 2^7 - 1 steps
+        for (register, length) in [(0x00, 32767), (0x08, 127)] {
+            let mut noise = Noise {
+                register,
+                ..Noise::default()
+            };
+            noise.restart();
+            let mut steps = || {
+                for _ in 0..8 {
+                    noise.clock();
+                }
+                noise.shift_register & 0x7F
+            };
+            let output: Vec<u16> = (0..length * 3).map(|_| steps()).collect();
+            assert_eq!(output[length..length * 2], output[length * 2..]);
+            assert_ne!(
+                output[length..length * 2 - 1],
+                output[length + 1..length * 2]
+            );
+        }
+    }
+
+    #[test]
+    fn the_cpu_writes_the_wave_bank_that_does_not_play() {
+        let mut apu = apu_on();
+        apu.write_register(0x0400_0070, 0x40); // Bank 1 plays
+        apu.write_register(0x0400_0090, 0xF0);
+        apu.write_register(0x0400_0070, 0x80); // Bank 0 plays
+        assert_eq!(apu.read_register(0x0400_0090), 0);
+        apu.write_register(0x0400_0090, 0x12);
+        apu.write_register(0x0400_0073, 0x20);
+        apu.write_register(0x0400_0075, 0x80);
+        assert_eq!(apu.wave.level(), 15 * 1024);
+        // The other half follows with 64 samples
+        apu.wave.plays_both_banks = true;
+        apu.wave.position = 32;
+        assert_eq!(apu.wave.level(), (2 - 15) * 1024);
+    }
+
+    #[test]
+    fn the_sound_has_no_seam_between_two_frames() {
+        // 738 samples and a part of one in every frame of 280896 cycles
+        let play = |frames: u32, times: usize| -> Vec<i16> {
+            let mut apu = apu_on();
+            apu.write_register(0x0400_0063, 0xF0);
+            apu.write_register(0x0400_0065, 0x86);
+            let mut take = |_| {
+                apu.tick(280_896 * frames);
+                apu.take_samples(738 * frames as usize)
+            };
+            (0..times).flat_map(&mut take).collect()
+        };
+        let whole = play(4, 1);
+        assert!(whole.iter().any(|&s| s != 0));
+        assert!(play(1, 4) == whole);
     }
 }

@@ -1112,11 +1112,8 @@ impl GbaSystem {
     /// Generate audio samples for the last frame.
     ///
     /// Returns interleaved stereo i16 samples at 44,100 Hz.
-    /// Samples were generated in real-time during step_frame;
-    /// this method drains the buffer and pads/truncates to fit `count`.
     pub fn get_audio_samples(&mut self, count: usize) -> Vec<i16> {
-        let stereo_count = count * 2;
-        self.cpu.memory.apu.drain_samples(stereo_count)
+        self.cpu.memory.apu.take_samples(count)
     }
 
     /// Get tile viewer data for debugging PPU graphics.
@@ -1210,6 +1207,49 @@ impl GbaSystem {
         }
 
         cycles
+    }
+
+    /// Let time pass for everything beside the CPU: the picture, the timers and
+    /// the sound. All of them go on while a DMA transfer stops the CPU.
+    ///
+    /// Games restart the sound DMA after a fixed number of frames, and count on
+    /// the timer having asked for exactly one buffer of samples by then.
+    fn advance(&mut self, cycles: u64) {
+        let mut left = cycles;
+        let mut sound_dma_cycles = 0;
+        while left > 0 {
+            // Up to the next sample of the FIFOs, which is due at that moment
+            let part = match self.cpu.memory.timers.cycles_until_overflow() {
+                0 => left,
+                until_overflow => left.min(until_overflow),
+            };
+            left -= part;
+            self.total_cycles += part;
+            self.scanline_cycles += part;
+            self.cpu.memory.apu.tick(part as u32);
+
+            let timer_irqs = self.cpu.memory.timers.tick(part as u32);
+            if timer_irqs != 0 {
+                self.cpu.memory.request_interrupt(timer_irqs);
+            }
+
+            let mut refill = 0;
+            for timer in 0..2u8 {
+                for _ in 0..self.cpu.memory.timers.last_overflows[timer as usize] {
+                    refill |= self.cpu.memory.apu.on_timer_overflow(timer);
+                }
+            }
+            if refill != 0 {
+                self.cpu.memory.dma.request_fifo_refill(refill);
+                // A timer can ask faster than the DMA delivers. The rest waits then,
+                // so that the CPU gets its turn.
+                if sound_dma_cycles < CYCLES_PER_SCANLINE {
+                    let dma_cycles = self.execute_dma();
+                    sound_dma_cycles += dma_cycles;
+                    left += dma_cycles;
+                }
+            }
+        }
     }
 
     /// Update DISPSTAT and VCOUNT I/O registers for current scanline and dot position.
@@ -1334,9 +1374,6 @@ impl System for GbaSystem {
                 cycles = batch.max(1);
             }
 
-            self.total_cycles += cycles;
-            self.scanline_cycles += cycles;
-
             // Record instruction if tracing is enabled
             if self.instruction_tracer.is_enabled() {
                 if let Some(instr) = self.disassemble_instruction(pc_before) {
@@ -1352,51 +1389,12 @@ impl System for GbaSystem {
                 }
             }
 
-            // Tick hardware timers
-            let timer_irqs = self.cpu.memory.timers.tick(cycles as u32);
-            if timer_irqs != 0 {
-                self.cpu.memory.request_interrupt(timer_irqs);
-            }
-
-            // Feed APU FIFOs from timer overflows (Timer 0 and Timer 1 drive DMA sound)
-            let mut sound_dma_requested = false;
-            for timer_idx in 0..2u8 {
-                let overflows = self.cpu.memory.timers.last_overflows[timer_idx as usize];
-                for _ in 0..overflows {
-                    let refill = self.cpu.memory.apu.on_timer_overflow(timer_idx);
-                    if refill != 0 {
-                        // Request DMA refill for the FIFOs that are running low
-                        self.cpu.memory.dma.request_fifo_refill(refill);
-                        sound_dma_requested = true;
-                    }
-                }
-            }
-
-            // Execute sound DMA immediately so FIFO has fresh samples.
-            // On real hardware, sound DMA fires as soon as the timer overflows
-            // and the FIFO requests a refill — not at the next HBlank/VBlank.
-            // Without this, the FIFO runs dry during VBlank (68 scanlines with
-            // no HBlank DMA), causing audio freezes every frame.
-            if sound_dma_requested {
-                let dma_cycles = self.execute_dma();
-                self.total_cycles += dma_cycles;
-                self.scanline_cycles += dma_cycles;
-                // APU continues running during DMA (hardware doesn't halt audio)
-                self.cpu.memory.apu.tick(dma_cycles as u32);
-            }
-
-            // Clock APU and generate output samples in real-time.
-            // Must happen AFTER timer ticks, FIFO pops, AND sound DMA refills
-            // so mix_channels reads the current FIFO sample.
-            self.cpu.memory.apu.tick(cycles as u32);
+            self.advance(cycles);
 
             // Execute any other pending DMA transfers (immediate or queued)
             if self.cpu.memory.dma.is_transferring() {
                 let dma_cycles = self.execute_dma();
-                self.total_cycles += dma_cycles;
-                self.scanline_cycles += dma_cycles;
-                // APU continues running during non-sound DMA too
-                self.cpu.memory.apu.tick(dma_cycles as u32);
+                self.advance(dma_cycles);
             }
 
             // Update DISPSTAT flags after every CPU step so polling games
@@ -1437,8 +1435,7 @@ impl System for GbaSystem {
                         .dma
                         .notify_timing(dma::DmaStartTiming::HBlank);
                     let dma_cycles = self.execute_dma();
-                    self.total_cycles += dma_cycles;
-                    self.scanline_cycles += dma_cycles;
+                    self.advance(dma_cycles);
                 }
             }
 
@@ -1467,8 +1464,7 @@ impl System for GbaSystem {
                         .dma
                         .notify_timing(dma::DmaStartTiming::VBlank);
                     let dma_cycles = self.execute_dma();
-                    self.total_cycles += dma_cycles;
-                    self.scanline_cycles += dma_cycles;
+                    self.advance(dma_cycles);
                 }
 
                 // Frame wrap
@@ -1820,5 +1816,38 @@ mod tests {
         assert_eq!(sys.execute_dma(), 30);
         sys.cpu.memory.dma.request_fifo_refill(0b11);
         assert_eq!(sys.execute_dma(), 60);
+    }
+
+    #[test]
+    fn the_sound_timer_goes_on_while_dma_stops_the_cpu() {
+        let mut sys = GbaSystem::new();
+        let mut rom = vec![0u8; 0x400];
+        rom[..4].copy_from_slice(&0xEAFF_FFFEu32.to_le_bytes()); // b .
+        sys.mount("Cartridge", &rom).unwrap();
+        let bus = &mut sys.cpu.memory;
+        // Timer 0 asks for a sample every 1254 cycles, which is 224 in a frame.
+        // DMA1 brings them to FIFO A.
+        bus.write_halfword(0x0400_0084, 0x80);
+        bus.write_halfword(0x0400_0082, 0x0B04);
+        bus.write_word(0x0400_00BC, 0x0200_0000);
+        bus.write_word(0x0400_00C0, 0x0400_00A0);
+        bus.write_halfword(0x0400_00C6, 0xB600);
+        bus.write_halfword(0x0400_0100, 0u16.wrapping_sub(1254));
+        bus.write_halfword(0x0400_0102, 0x80);
+        // DMA0 copies at every HBlank, and DMA3 a lot at every VBlank
+        for (base, words, control) in [(0x0400_00B0u32, 32, 0xA640u16), (0x0400_00D4, 8192, 0x9640)]
+        {
+            bus.write_word(base, 0x0202_0000);
+            bus.write_word(base + 4, 0x0300_0000);
+            bus.write_halfword(base + 8, words);
+            bus.write_halfword(base + 10, control);
+        }
+
+        for _ in 0..7 {
+            sys.step_frame().unwrap();
+        }
+        // The samples of seven frames, and at most what the FIFO holds
+        let read = sys.cpu.memory.dma.channel(1).unwrap().src_addr - 0x0200_0000;
+        assert!((1568..=1568 + 32).contains(&read), "{read}");
     }
 }
