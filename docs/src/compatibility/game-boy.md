@@ -19,6 +19,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
+| Alfred's Adventure | Full speed | 0.0.51 | [#1400](https://github.com/Hexagon/hemulator/issues/1400) |
 | ATV Racing | Full speed | 0.0.54 | [#1373](https://github.com/Hexagon/hemulator/issues/1373) |
 | Bart & the Beanstalk | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Castlevania II | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
@@ -39,9 +40,11 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Super Mario Land | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Super Mario Land 2 | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Tetris | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
+| The Emperor's New Groove | Full speed | 0.0.51 | [#1399](https://github.com/Hexagon/hemulator/issues/1399) |
 | The Legend of Zelda: Link's Awakening | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Tobu Tobu Girl | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 | Wario Land | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
+| Wario Land 3 | Full speed | 0.0.51 | [#1401](https://github.com/Hexagon/hemulator/issues/1401) |
 | Wave Race | Full speed | 0.0.43 | [#1004](https://github.com/Hexagon/hemulator/issues/1004) |
 
 </div>
