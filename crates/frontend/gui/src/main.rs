@@ -2181,6 +2181,7 @@ fn main() {
         }
         // Update menu bar system loaded state before rendering UI
         egui_app.set_system_loaded(session.loaded, session.sys.display_name());
+        egui_app.menu_bar.is_pc = session.loaded && matches!(&session.sys, EmulatorSystem::PC(_));
 
         // Render egui UI
         egui_app.set_square_pixels(settings.square_pixels);
@@ -2416,6 +2417,14 @@ fn main() {
                         egui_app.status_bar.set_message("System reset".to_string());
                     } else {
                         egui_app.status_bar.set_message("No ROM loaded".to_string());
+                    }
+                }
+                Command::SendCtrlAltDelete => {
+                    if let (true, EmulatorSystem::PC(pc)) = (session.loaded, &mut session.sys) {
+                        pc.send_ctrl_alt_delete();
+                        egui_app
+                            .status_bar
+                            .set_message("Ctrl+Alt+Delete sent to the PC".to_string());
                     }
                 }
                 Command::Pause | Command::Resume | Command::PauseResume => {

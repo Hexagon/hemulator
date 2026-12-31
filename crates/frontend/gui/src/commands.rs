@@ -41,6 +41,7 @@ pub enum Command {
     ToggleRunHidden,
 
     Reset,
+    SendCtrlAltDelete,
     Pause,
     Resume,
     /// Pause, or resume if paused
@@ -95,6 +96,8 @@ pub enum Needs {
     Nothing,
     /// A machine, running or paused
     Machine,
+    /// An emulated PC, running or paused
+    Pc,
     /// A machine whose game or disks can have save states
     SaveStates,
     /// A game that can be taken out
@@ -232,6 +235,12 @@ pub static COMMANDS: [Entry; 39] = [
         Needs::Machine,
         "Reset",
         "Reset the emulated system",
+    ),
+    entry(
+        Command::SendCtrlAltDelete,
+        Needs::Pc,
+        "Send Ctrl+Alt+Delete",
+        "Send the key combination directly to the emulated PC",
     ),
     entry(Command::Pause, Needs::Machine, "Pause", "Pause emulation"),
     entry(

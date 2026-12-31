@@ -125,6 +125,8 @@ In the input configuration dialog the face buttons use SNES names: B = Cross, A 
 
 When running PC/DOS programs, the emulator provides full keyboard passthrough by default. This means all keyboard keys are sent directly to the emulated PC, allowing you to type and use DOS programs naturally.
 
+To send **Ctrl+Alt+Delete** without the host operating system intercepting it, choose **Emulation → Send Ctrl+Alt+Delete**, or find the same command in the command palette. It sends a press and release of the keys to the active PC; the guest operating system decides what to do. If the machine is paused, resume it to process the input.
+
 #### Host Modifier Key (Computers)
 
 <a id="host-modifier-key-pc-system-only"></a>
@@ -360,6 +362,7 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 
 **Emulation Menu:**
 - Reset (Ctrl+R) - Reset the emulated system
+- Send Ctrl+Alt+Delete (PC only) - Send the combination straight to the guest keyboard
 - Pause / Resume (Ctrl+P)
 - Step - Run one frame while paused
 - Eject Cartridge - For systems with a single slot

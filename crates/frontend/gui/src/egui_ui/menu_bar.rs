@@ -35,6 +35,8 @@ pub struct MenuBar {
     pub pending_action: Option<Command>,
     pub recent_files: Vec<String>, // List of recent files to display
     pub system_loaded: bool,       // Whether a system is currently loaded
+    /// Whether the active machine is a PC
+    pub is_pc: bool,
     pub rom_loaded: bool,          // Whether a ROM is mounted
     pub current_speed: i32,        // Current emulation speed percentage
     pub volume: u8,                // In percent
@@ -66,6 +68,7 @@ impl MenuBar {
             pending_action: None,
             recent_files: Vec::new(),
             system_loaded: false,
+            is_pc: false,
             rom_loaded: false,
             current_speed: 100,
             volume: 100,
@@ -110,6 +113,7 @@ impl MenuBar {
         match command.needs() {
             Needs::Nothing => true,
             Needs::Machine => self.system_loaded,
+            Needs::Pc => self.system_loaded && self.is_pc,
             Needs::SaveStates => self.save_slots.is_some(),
             Needs::Cartridge => self.rom_loaded && self.single_mount_system,
         }
@@ -323,6 +327,9 @@ impl MenuBar {
             ui.add_enabled_ui(self.system_loaded, |ui| {
                 ui.menu_button("Emulation", |ui| {
                     self.entry_named(ui, "Reset", Command::Reset);
+                    if self.is_pc {
+                        self.entry(ui, Command::SendCtrlAltDelete);
+                    }
                     self.entry_named(ui, "Pause", Command::Pause);
                     self.entry_named(ui, "Resume", Command::Resume);
                     self.entry_named(ui, "Step", Command::Step);
@@ -506,5 +513,35 @@ impl MenuBar {
 impl Default for MenuBar {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ctrl_alt_delete_is_only_available_for_a_loaded_pc() {
+        let mut menu = MenuBar::new();
+        let available = |menu: &MenuBar| {
+            menu.palette_items()
+                .iter()
+                .any(|item| item.command == Command::SendCtrlAltDelete)
+        };
+        assert!(!available(&menu));
+        menu.set_system_loaded(true);
+        assert!(!available(&menu));
+        menu.run(Command::SendCtrlAltDelete);
+        assert_eq!(menu.take_action(), None);
+
+        menu.is_pc = true;
+        assert!(available(&menu));
+        menu.run(Command::SendCtrlAltDelete);
+        assert_eq!(menu.take_action(), Some(Command::SendCtrlAltDelete));
+
+        menu.set_system_loaded(false);
+        assert!(!available(&menu));
+        menu.run(Command::SendCtrlAltDelete);
+        assert_eq!(menu.take_action(), None);
     }
 }
