@@ -372,6 +372,15 @@
   },
   {
     "system": "Game Boy",
+    "title": "Alfred's Adventure",
+    "speed": "Full speed",
+    "version": "0.0.51",
+    "reports": [
+      1400
+    ]
+  },
+  {
+    "system": "Game Boy",
     "title": "ATV Racing",
     "speed": "Full speed",
     "version": "0.0.54",
@@ -552,6 +561,15 @@
   },
   {
     "system": "Game Boy",
+    "title": "The Emperor's New Groove",
+    "speed": "Full speed",
+    "version": "0.0.51",
+    "reports": [
+      1399
+    ]
+  },
+  {
+    "system": "Game Boy",
     "title": "The Legend of Zelda: Link's Awakening",
     "speed": "Full speed",
     "version": "0.0.43",
@@ -575,6 +593,15 @@
     "version": "0.0.43",
     "reports": [
       1004
+    ]
+  },
+  {
+    "system": "Game Boy",
+    "title": "Wario Land 3",
+    "speed": "Full speed",
+    "version": "0.0.51",
+    "reports": [
+      1401
     ]
   },
   {
