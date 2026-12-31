@@ -311,6 +311,12 @@
       "386 ISA"
     ],
     "types": {
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Runs from the hard disk",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.51",
