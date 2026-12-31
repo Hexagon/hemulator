@@ -15,9 +15,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           # Test the source commit of PR #1387, not the lab branch's source tree.
-          ref: cf62762ea5b706e458a7131877c2ac3aa33909cb
+          ref: 72cacc65565ac9f1021d8a4ded1a31be4096a08b
       - name: Verify the source commit
-        run: test "$(git rev-parse HEAD)" = "cf62762ea5b706e458a7131877c2ac3aa33909cb"
+        run: test "$(git rev-parse HEAD)" = "72cacc65565ac9f1021d8a4ded1a31be4096a08b"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
