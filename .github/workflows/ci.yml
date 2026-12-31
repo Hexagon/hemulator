@@ -15,6 +15,7 @@ on:
 
 jobs:
   test:
+    needs: licenses
     if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     strategy:
       matrix:
@@ -98,6 +99,28 @@ jobs:
         if: ${{ !steps.scope.outputs.packages }}
         run: cargo build --workspace --profile release-quick
 
+      - uses: actions/download-artifact@v8
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: third-party-licenses
+          path: portable
+
+      - name: Prepare the portable Windows test build
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        shell: pwsh
+        run: |
+          Copy-Item target/release-quick/hemu.exe, target/release-quick/SDL2.dll, LICENSE, README.md portable/
+          foreach ($file in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'README.md') {
+            if (!(Get-Item "portable/$file").Length) { throw "Missing or empty $file" }
+          }
+
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Windows' && github.event_name == 'pull_request'
+        with:
+          name: hemu-windows-x86_64-pr-${{ github.event.number }}
+          path: portable/
+          if-no-files-found: error
+
       - name: Run tests
         if: ${{ !steps.scope.outputs.packages }}
         run: cargo test --workspace
@@ -141,3 +164,10 @@ jobs:
       # Fails if a library has a license that is not accepted
       - name: Collect the licenses
         run: python3 packaging/licenses/make.py THIRD-PARTY-LICENSES.txt
+
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'pull_request' && !contains(github.event.pull_request.title, '[ci ')
+        with:
+          name: third-party-licenses
+          path: THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error

@@ -444,7 +444,7 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 
 ### The virtual machine
 
-With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows only). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it.
+With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows only). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it. If the hypervisor is unavailable, changing to Virtual returns the reason and leaves the emulator selected; the GUI displays the warning when applying settings or opening a saved machine.
 
 - `PcCpu` stays in charge. `Cpu8086::state` and `set_state` (`cpu_8086/outside.rs`) hand the registers over, for a millisecond at a time. The RAM (`ram.rs`) is the same memory for both, so save states and changing between the two need nothing special
 - Ports are answered at once in `Vm::run_until_stop`. For the display memory, CPUID, the model-specific registers and the calls into the built-in BIOS (F1), the state comes back and the emulator executes the instruction. After an access to display memory it goes on for a while, since more of them often follow: how long adapts

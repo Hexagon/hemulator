@@ -53,6 +53,8 @@ pub struct EguiApp {
     menu_called: bool,
     /// Text on the picture when there is no status bar, and the time it ends
     notice: Option<(String, f64)>,
+    /// Warnings that need to be read even if another status message arrives.
+    machine_warnings: Vec<String>,
     /// The panel beside a machine
     side_panel: SidePanel,
     /// The user has opened it beside the library or another tab without a machine, which
@@ -89,6 +91,7 @@ impl EguiApp {
             no_gui: false,
             menu_called: false,
             notice: None,
+            machine_warnings: Vec::new(),
             side_panel: SidePanel::Hidden,
             panel_beside: false,
             panel_called: false,
@@ -102,6 +105,56 @@ impl EguiApp {
     /// Show a text on the picture for some seconds, as long as there is no status bar
     pub fn show_notice(&mut self, ctx: &Context, text: impl Into<String>) {
         self.notice = Some((text.into(), ctx.input(|input| input.time) + NOTICE_TIME));
+    }
+
+    /// Show failed machine settings and project warnings where they can be read in full.
+    /// Keep them in the log and status bar, too, including when there is no GUI.
+    pub fn report_machine_warnings(&mut self, warnings: Vec<String>) {
+        if warnings.is_empty() {
+            return;
+        }
+        for warning in &warnings {
+            self.tab_manager.add_log(warning.clone());
+        }
+        self.status_bar.set_warning(warnings.join(" | "));
+        if !self.no_gui {
+            self.machine_warnings.extend(warnings);
+        }
+    }
+
+    fn show_machine_warnings(&mut self, ctx: &Context) {
+        if self.no_gui || self.machine_warnings.is_empty() {
+            return;
+        }
+        let mut open = true;
+        let mut dismiss = false;
+        egui::Window::new("Machine warnings")
+            .open(&mut open)
+            .collapsible(false)
+            .default_width(480.0)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, true])
+                    .max_height((ctx.content_rect().height() - 150.0).max(100.0))
+                    .show(ui, |ui| {
+                        for warning in &self.machine_warnings {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("{}  {warning}", theme::icons::WARNING))
+                                        .color(theme::AMBER),
+                                )
+                                .wrap(),
+                            );
+                            ui.separator();
+                        }
+                    });
+                dismiss = ui.button("OK").clicked();
+            });
+        if !open || dismiss {
+            self.machine_warnings.clear();
+        }
     }
 
     /// The machine that gets the input. There always is one, which can be an empty tab.
@@ -503,6 +556,7 @@ impl EguiApp {
                 self.menu_bar.run(command);
             }
         });
+        self.show_machine_warnings(ctx);
         focus_ring(ctx);
     }
 }

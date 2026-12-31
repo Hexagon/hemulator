@@ -178,7 +178,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **Emulator** is the usual one. It has the speed of the processor you chose, works on every computer, and is the right choice for DOS games
 - **Virtual machine** lets the processor of your own computer run the programs. That is much faster, and good for Windows 98, Windows XP and Linux. Everything else, such as the video adapter, the sound card and the disks, stays as it is
 
-The virtual machine needs 64-bit Windows, and a Pentium or later as the processor of the PC. If Hemulator says that something is missing:
+The virtual machine needs 64-bit Windows, and a Pentium or later as the processor of the PC. If virtualization is unavailable, the machine stays in the emulator and Hemulator opens a warning with the reason. On Windows:
 
 1. Open **Turn Windows features on or off** from the Start menu.
 2. Select **Windows Hypervisor Platform**, and press **OK**.
