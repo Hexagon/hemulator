@@ -31,25 +31,24 @@ Fork the repository, make a branch from `main`, and send a pull request. CI buil
 
 ## Pre-Commit Checks (REQUIRED)
 
-Before committing any code, run these checks in order and ensure they all pass:
+Before committing any code, run this and make sure that it passes:
 
-1. **Formatting**: `cargo fmt --all -- --check`
-   - Must pass with no diff
-   - If it fails, run `cargo fmt --all` to auto-format the code
+```bash
+python3 .github/scripts/check.py
+```
 
-2. **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings`
-   - Must pass with no warnings
-   - Fix all clippy warnings before committing
+It runs rustfmt, Clippy and the tests of what your change affects: the crates with changed files and, for a chip in `emu_core`, the systems that use it. It needs Python 3.11 or later. To check everything, as CI does:
 
-3. **Build**: `cargo build --workspace`
-   - Must compile successfully
-   - Fix any compilation errors before committing
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo build --workspace
+cargo test --workspace
+```
 
-4. **Tests**: `cargo test --workspace`
-   - All tests must pass
-   - Add tests for new features and fix any failing tests
+Add tests for new features.
 
-The same checks run in CI. The first build takes several minutes, since SDL2 is compiled from source. See [Single-System Builds](#single-system-builds-fast-development-workflow) for a faster way to work.
+CI runs all of these. The first build of everything takes several minutes, since SDL2 is compiled from source. See [Single-System Builds](#single-system-builds-fast-development-workflow) for a faster way to work.
 
 ## Build Dependencies
 
@@ -115,6 +114,21 @@ cargo test -p emu_nes
 cargo test -p emu_snes
 cargo test -p hemu_gba      # The only one with another prefix
 ```
+
+### Test a Single Module
+
+```bash
+# A chip in emu_core, alone
+python3 .github/scripts/check.py --own core/cpu_6502
+
+# The chip and all systems that use it
+python3 .github/scripts/check.py core/cpu_6502
+
+# A module of a system
+python3 .github/scripts/check.py --own pc/disk_image
+```
+
+`--list` shows the commands without running them. The recompilers of `emu_core` are only built with the features `x86-jit` and `vr4300-jit`, which the script adds.
 
 These commands compile only `emu_core` and the target system. [Architecture Overview](architecture.md#crates) lists the crates.
 

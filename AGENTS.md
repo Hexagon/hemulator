@@ -51,7 +51,7 @@ The full CI takes about 15 minutes, most of it on Windows. **Always choose the C
 - Clippy still checks the whole workspace, so a change that breaks the GUI is found. A change in `emu_core` can affect every system: use `[ci linux]`.
 - A new mount point or machine option in a system needs a line in `crates/frontend/gui/tests/packages/names.txt`, and the test for it is in the GUI: use `[ci linux]`, not the word of the system.
 - The title is read when a commit is pushed. Set the word when you open the pull request. If you change it later, it applies from the next push. Remove the word before you push something it does not fit.
-- Skipped jobs count as passed. Run the pre-commit checks locally all the same.
+- Skipped jobs count as passed. Run the [pre-commit checks](#agent-guidelines) locally all the same: they test what the change affects.
 - Pushes to `main` always run everything. After a merge with a word in the title, check that run and fix what fails.
 - The site build and the Windows installer test start by themselves when their files change, whatever the title says.
 - The release workflow removes the words from the release notes.
@@ -210,12 +210,21 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   - **Debug tab**: CPU state, memory viewer, disassembly (comprehensive 3-panel view)
   - **System-specific tabs**: Each system gets appropriate debugging tools based on its architecture
 
-- **Fast single-system builds (for development/debugging)**:
-  Each system crate compiles independently in ~12s vs ~2.5min for the full workspace binary. Use these commands when working on a specific system:
-  - **Build one system**: `cargo build -p emu_nes` (or `emu_gb`, `emu_snes`, `emu_pc`, `hemu_gba`, etc.)
-  - **Test one system**: `cargo test -p emu_nes`
-  - **Run only that system's benchmarks**: `cargo bench -p emu_nes`
-  - This compiles `emu_core` + the target system only — skipping egui, SDL2, and all other systems.
+- **Work with one module at a time**: the whole workspace takes long to build and test, so do not do that while you work. `.github/scripts/check.py` runs rustfmt, Clippy and the tests for what a change can affect, and nothing else:
+  ```bash
+  python3 .github/scripts/check.py                    # what differs from origin/main, also uncommitted
+  python3 .github/scripts/check.py --own core/gte     # one chip, seconds once it is built
+  python3 .github/scripts/check.py core/gte           # the chip and all that uses it: here the CPU of the PS1 and the PS1
+  python3 .github/scripts/check.py nes                # one system
+  python3 .github/scripts/check.py --own pc/disk_image # one module of a system
+  python3 .github/scripts/check.py --list core/gte    # only show the commands
+  ```
+  - **While you work**: name the module, with `--own`. **Before a commit**: run it without arguments
+  - It searches the code for who uses a module of `emu_core`, so a new chip or system needs no entry anywhere. A chip that everything uses, `emu_core/src/lib.rs` or `Cargo.toml` still means the whole workspace
+  - **Keep modules testable on their own**: the tests of a module are in the same file or folder, use no other system, and need no window. Something that many files need goes in a module of its own, not in `lib.rs`
+  - By hand: `cargo test -p emu_nes` for a system, and `cargo test -p emu_nes --lib -- apu::` for a module. The recompilers in `emu_core` are only built and tested with `--features x86-jit,vr4300-jit`, which the script adds
+  - Reuse the `target` folder and the working copy for the next task: the first build takes minutes, the next ones seconds
+  - After an error, run only what failed again
 
   When you need a running window (visual output), build and run the full binary with `--no-gui` to see only the picture:
   ```bash
@@ -225,15 +234,11 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   The `--no-gui` flag hides the menus and panels. It is the same window and main loop as with the GUI, so filters, shortcuts, mouse and saves work, and messages go to the terminal. The program ends with exit code 1 if there is nothing to run or the emulation stops with an error.
 
 - **Pre-commit checks** (REQUIRED before committing any code):
-  1. **Formatting**: `cargo fmt --all -- --check` - Must pass with no diff
-  2. **Clippy**: `cargo clippy --workspace --all-targets -- -D warnings` - Must pass with no warnings
-  3. **Build**: `cargo build --profile release-quick` - Must compile successfully
-  4. **Tests**: `cargo test --workspace` - All tests must pass
-  - Run these checks in order and fix any issues before committing
+  1. `python3 .github/scripts/check.py` must pass: rustfmt, Clippy and the tests of all that the change affects
+  2. For a change in the GUI, dependencies or build scripts also `cargo build --profile release-quick`
+  - The whole workspace is tested by CI, so it is not needed locally: `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace`
   - When you then open a pull request, always [choose its CI with a word in the title](#choosing-the-ci-for-a-pull-request), such as `[ci nes]`
-  - If any check fails, fix the issues and re-run all checks
-  - These same checks run in CI, so ensuring they pass locally prevents CI failures
-  - **Build Performance**: Always use `--profile release-quick` for development builds (18x faster incremental builds than `--release`, optimized for fast iteration)
+  - **Build Performance**: Always use `--profile release-quick` for development builds of the program (18x faster incremental builds than `--release`)
 
 - **Implementation philosophy**:
   - **Always prefer full, tested implementations** of each module/component, even if all parts aren't immediately used
@@ -270,7 +275,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 ## Smoke tests and the level of testing
 
-Every system is tested about equally much in CI. `cargo test --workspace` runs all of it.
+Every system is tested about equally much in CI. `cargo test --workspace` runs all of it, and `check.py` the part that a change affects (see [Agent Guidelines](#agent-guidelines)).
 
 **Required**: three smoke tests with these names, anywhere in the system crate. `crates/core/tests/smoke_tests.rs` fails when a system lacks one.
 
@@ -290,7 +295,7 @@ Every system is tested about equally much in CI. `cargo test --workspace` runs a
 
 **Free accuracy suites** (such as Acid800) run in CI when the license allows it and they are fast enough. Suites that need files from outside the repository are `#[ignore]` with the reason.
 
-**Time**: at most 3 seconds for a smoke test and 10 seconds for any other test, in a debug build on one core. Run fewer frames before you leave out a check.
+**Time**: at most 3 seconds for a smoke test and 10 seconds for any other test, in a debug build on one core. Run fewer frames before you leave out a check. Tests run at the same time, but a loop in one test does not: make one test for each machine or file, as in `state_tests.rs` of the PC. To find the slow ones: `RUSTC_BOOTSTRAP=1 cargo test -p emu_pc --lib -- -Z unstable-options --report-time`.
 
 There is no target for code coverage. Look at it to find untested parts: `cargo llvm-cov -p emu_nes`.
 
