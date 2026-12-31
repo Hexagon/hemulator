@@ -31,6 +31,8 @@ const DMA_PUSH: usize = 0x1220;
 const DMA_FETCH: usize = 0x1224;
 const DMA_STATE: usize = 0x1228;
 const DMA_INSTANCE: usize = 0x122C;
+const DMA_CTL: usize = 0x1230;
+const DMA_LIMIT: usize = 0x1234;
 const DMA_PUT: usize = 0x1240;
 const DMA_GET: usize = 0x1244;
 const REFERENCE: usize = 0x1248;
@@ -163,11 +165,27 @@ impl Fifo {
         }
     }
 
-    pub(super) fn write(&mut self, register: u32, v: u32) {
+    // CACHE1_DMA_CTL fields: envytools rnndb/fifo/nv4_pfifo.xml.
+    // The XP driver waits for VALID even when loading instance zero on
+    // the idle channel, before it enables the pusher or submits commands.
+    fn load_instance(&mut self, instance: u32, card: &[u8]) {
+        let instance = instance & 0xFFFF;
+        let address = instance << 4;
+        let flags = instance_read(card, address);
+        let adjust = (flags >> 20) & 0xFFC;
+        let target_and_paging = flags & 0x3_3000;
+        *self.at(DMA_INSTANCE) = instance;
+        *self.at(DMA_CTL) = (1 << 31) | target_and_paging | adjust;
+        *self.at(DMA_LIMIT) = instance_read(card, address + 4);
+        self.push_buffer = None;
+    }
+
+    pub(super) fn write(&mut self, register: u32, v: u32, card: &[u8]) {
         let register = (register & 0x1FFC) as usize;
         self.push_buffer = None;
         match register {
             INTERRUPT => *self.at(INTERRUPT) &= !v,
+            DMA_INSTANCE => self.load_instance(v, card),
             PUT | GET => *self.at(register) = v & (ENTRIES * 4 - 1) & !3,
             _ => *self.at(register) = v,
         }
@@ -259,13 +277,12 @@ impl Fifo {
             *self.at(register) = instance_read(card, context + offset);
         }
         let buffer = instance_read(card, context + 0x0C);
-        *self.at(DMA_INSTANCE) = buffer & 0xFFFF;
+        self.load_instance(buffer, card);
         *self.at(DATA_COUNT) = buffer >> 16;
         let is_dma = self.get(MODE) >> channel & 1;
         *self.at(PUSH1) = channel | is_dma << 8;
         // Drivers turn this off and rely on the switch to turn it on again.
         *self.at(DMA_PUSH) = is_dma;
-        self.push_buffer = None;
     }
 
     /// Another channel with commands, if there is one

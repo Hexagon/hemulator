@@ -274,7 +274,7 @@ impl Nv20 {
                 self.plain.insert(register, v);
             }
             0x00_2000..0x00_4000 => {
-                self.fifo.write(register, v);
+                self.fifo.write(register, v, memory);
                 self.active = true;
             }
             0x40_0000..0x40_2000 => {

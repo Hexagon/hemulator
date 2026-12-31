@@ -649,6 +649,35 @@ fn a_program_waits_for_the_next_picture() {
 }
 
 #[test]
+fn dma_instance_loads_control_and_limit_before_the_first_command() {
+    let mut card = Card::new();
+    card.write(0x3220, 0);
+    card.write(0x3204, 31);
+    assert_eq!(card.read(0x3230), 0);
+    card.write(0x322C, 0);
+    assert_eq!(card.read(0x3230), 1 << 31);
+    card.dma_object(SYSTEM, 2, 0x8_0ABC, 0x1234);
+    card.write(0x322C, SYSTEM);
+    assert_eq!(card.read(0x3230), 0x8002_3ABC);
+    assert_eq!(card.read(0x3234), 0x1234);
+    assert_eq!(card.read(0x3244), 0);
+    assert_eq!(card.read(0x2100), 0);
+}
+
+#[test]
+fn channel_switch_reloads_the_dma_descriptor() {
+    let mut card = Card::new();
+    card.dma_object(SYSTEM, 3, 0, 0x3_FFFF);
+    card.instance(RAMFC + 64 + 0xC, SYSTEM);
+    card.push(0, 0, 0x50, &[1]);
+    assert_eq!(card.read(0x3230), 0x8002_3000);
+    assert_eq!(card.read(0x3234), 0x7_FFFF);
+    card.push(1, 0, 0x50, &[2]);
+    assert_eq!(card.read(0x3230), 0x8003_3000);
+    assert_eq!(card.read(0x3234), 0x3_FFFF);
+}
+
+#[test]
 fn auxiliary_ddc_releases_the_clock_without_a_monitor() {
     let mut card = Card::new();
     for (drive, expected) in [(0x21, 4), (0x11, 8), (1, 0), (0x31, 12), (0, 12)] {
