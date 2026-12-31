@@ -37,11 +37,13 @@ jobs:
         run: |
           cargo test --locked --profile release-quick -p emu_pc geforce_tests --lib | tee results.txt
           grep -F 'the_expansion_rom_is_available_with_the_built_in_bios ... ok' results.txt
+      - name: Run the PC test suite
+        run: cargo test --locked --profile release-quick -p emu_pc
       - name: Start the PC with its built-in BIOS
         run: |
           cargo build --locked --profile release-quick --bin hemu
+          # The bundled SDL2 shared library lives in Cargo's profile output.
+          export LD_LIBRARY_PATH="$PWD/target/release-quick:$PWD/target/release-quick/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           timeout 90 target/release-quick/hemu --system pc --debug-dump-cycles 100000 --debug-dump-file pc.txt
           test -s pc.txt
           head -c 1000 pc.txt
-      - name: Run the PC test suite
-        run: cargo test --locked --profile release-quick -p emu_pc
