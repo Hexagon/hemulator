@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Test the source commit of PR #1383, not the lab branch's source tree.
-          ref: ae177b2aa9f720b017605d62318188ea1cda1459
+          # Test the source commit of PR #1387, not the lab branch's source tree.
+          ref: cf62762ea5b706e458a7131877c2ac3aa33909cb
       - name: Verify the source commit
-        run: test "$(git rev-parse HEAD)" = "ae177b2aa9f720b017605d62318188ea1cda1459"
+        run: test "$(git rev-parse HEAD)" = "cf62762ea5b706e458a7131877c2ac3aa33909cb"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,35 +40,17 @@ jobs:
           save-always: true
       - name: Prepare Cargo's profile output
         run: mkdir -p target/release-quick/deps
-      - name: Run GeForce regression tests
+      - name: Run Nintendo DS 3D regression tests
         run: |
           set -o pipefail
-          cargo test --locked --profile release-quick -p emu_core debug_summary_reports_packed_mode_and_blanking --lib | tee core-results.txt
-          grep -F 'debug_summary_reports_packed_mode_and_blanking ... ok' core-results.txt
-          cargo test --locked --profile release-quick -p emu_pc geforce_tests --lib | tee results.txt
-          grep -F 'the_expansion_rom_is_available_with_the_built_in_bios ... ok' results.txt
-          grep -F 'debug_dump_exposes_geforce_device_state ... ok' results.txt
+          cargo test --locked --profile release-quick -p emu_nds gpu3d::tests --lib | tee nds3d-results.txt
+          grep -F 'relative_vertex_differences_keep_twelve_fractional_bits ... ok' nds3d-results.txt
+          grep -F 'relative_and_absolute_vertices_render_the_same_triangle ... ok' nds3d-results.txt
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
-      - name: Boot the test floppy on the GeForce 3
-        run: |
-          cargo build --locked --profile release-quick --bin hemu
-          export LD_LIBRARY_PATH="$PWD/target/release-quick:$PWD/target/release-quick/deps"
-          cat > boot.hemu <<'JSON'
-          {
-            "version": 2, "system": "pc",
-            "mounts": {"FloppyA": "test_roms/pc/basic_boot/test_floppy.img"},
-            "machine": {"machine_type": "AcpiPentium", "cpu_model": "IntelPentiumMMX",
-              "memory_kb": "262144", "video_mode": "GeForce 3", "boot_priority": "FloppyFirst"}
-          }
-          JSON
-          timeout 90 target/release-quick/hemu boot.hemu --debug-dump-cycles 50000000 --debug-dump-file pc.txt > boot.log 2>&1 || { tail boot.log; exit 1; }
-          if grep -F 'Machine setting not used' boot.log; then exit 1; fi
-          grep -F 'Program Counter: $7C66' pc.txt
-          grep -F 'DEVICE STATE' pc.txt
-          grep -F 'GeForce 3 (NV20)' pc.txt
-          grep -F 'PCRTC_START:' pc.txt
-      - name: Run PC tests
-        run: cargo test --locked --profile release-quick -p emu_pc
+      - name: Build
+        run: cargo build --locked --profile release-quick --bin hemu
+      - name: Run Nintendo DS tests
+        run: cargo test --locked --profile release-quick -p emu_nds
