@@ -957,6 +957,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu_bridge"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "emu_c64"
 version = "0.1.0"
 dependencies = [
@@ -1200,6 +1209,7 @@ name = "emu_pc"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "emu_bridge",
  "emu_core",
  "emu_dialup",
  "emu_nat",

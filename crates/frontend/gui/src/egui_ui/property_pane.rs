@@ -7,6 +7,7 @@ use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
 use emu_core::options::{machine_model, MachineOption};
+use emu_frontend::machine::{permission_for, Permission};
 use emu_frontend::media;
 use emu_pc::FloppyFormat;
 use std::collections::BTreeMap;
@@ -150,6 +151,8 @@ pub struct PropertyPane {
 
     /// Settings of the running machine
     pub machine_options: Vec<MachineOption>,
+    /// The option that turns on the bridge, until the user has agreed
+    bridge_question: Option<(&'static str, String)>,
     /// Values picked for options that restart the machine, not yet applied
     machine_choices: BTreeMap<&'static str, String>,
     machine_drafts: BTreeMap<&'static str, Draft>,
@@ -370,6 +373,40 @@ fn fit_to_joined(
     }
 }
 
+/// Say what a bridge does before it is turned on. Returns the answer, once there is
+/// one.
+fn ask_bridge(ctx: &egui::Context) -> Option<bool> {
+    let mut open = true;
+    let mut answer = None;
+    egui::Window::new("Connect to your local network?")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(420.0)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            for text in [
+                "With a bridge the machine is a computer of its own on your network. It \
+                 reaches all other computers there, and they reach it.",
+                "Old systems have known security holes. Only connect one that you trust, \
+                 and only to a network that you trust.",
+            ] {
+                ui.label(text);
+                ui.add_space(3.0);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Connect").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    answer.or((!open).then_some(false))
+}
+
 impl PropertyPane {
     pub fn new() -> Self {
         Self {
@@ -392,6 +429,7 @@ impl PropertyPane {
             num_gamepads_detected: 0,
             num_joysticks_detected: 0,
             machine_options: Vec::new(),
+            bridge_question: None,
             machine_choices: BTreeMap::new(),
             machine_drafts: BTreeMap::new(),
             presets: &[],
@@ -608,6 +646,7 @@ impl PropertyPane {
         self.machine_choices.clear();
         self.machine_drafts.clear();
         self.preset_filter = None;
+        self.bridge_question = None;
     }
 
     /// What was picked for the option, or else what the machine has
@@ -755,7 +794,9 @@ impl PropertyPane {
             let in_list = joined.as_mut().map(|(other, value)| (*other, value));
             render_option(ui, option, &mut value, in_list, model.as_deref());
             if value != before {
-                if !option.restarts {
+                if permission_for(option.id, &value) == Some(Permission::Bridge) {
+                    self.bridge_question = Some((option.id, value));
+                } else if !option.restarts {
                     changed.push((option.id, value));
                 } else if value == option.value {
                     self.machine_choices.remove(option.id);
@@ -779,6 +820,13 @@ impl PropertyPane {
                     changed.push((other.id, value));
                 }
             }
+        }
+        if let Some(is_agreed) = self
+            .bridge_question
+            .as_ref()
+            .and_then(|_| ask_bridge(ui.ctx()))
+        {
+            changed.extend(self.bridge_question.take().filter(|_| is_agreed));
         }
         if self.chosen_model() != model {
             self.fit_choices();
@@ -1253,6 +1301,21 @@ mod tests {
         pane.machine_options = vec![text("SXIOPO")];
         assert_eq!(frame(&mut pane, vec![]), None);
         assert_eq!(pane.machine_drafts["cheats"].text, "SXIOPO");
+    }
+
+    #[test]
+    fn the_bridge_waits_for_an_answer() {
+        let mut pc = emu_pc::PcSystem::new();
+        pc.set_machine_option("network_card", "Ne2000").unwrap();
+        let mut pane = PropertyPane::new();
+        pane.machine_options = pc.machine_options();
+        pane.bridge_question = Some(("network", "Bridge".into()));
+        for _ in 0..3 {
+            assert_eq!(frame(&mut pane), None);
+        }
+        assert!(pane.bridge_question.is_some());
+        pane.reset_choices();
+        assert!(pane.bridge_question.is_none());
     }
 
     #[test]

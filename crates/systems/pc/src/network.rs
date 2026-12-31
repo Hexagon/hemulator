@@ -9,8 +9,8 @@
 //! the interrupt lines, as before the card existed.
 //!
 //! The cable goes to a router with address translation inside this program
-//! (`emu_nat::Router`), or nowhere. The router needs no rights or drivers on
-//! the host.
+//! (`emu_nat::Router`), to a network of the host (`emu_bridge`), or nowhere. The
+//! router needs no rights or drivers on the host, the bridge does.
 
 use crate::bus::PcBus;
 use emu_core::ne2000::Ne2000;
@@ -62,17 +62,20 @@ pub enum NetworkType {
     /// A router with address translation in this program
     #[default]
     Nat,
+    /// A network of the host, where the machine is a computer of its own
+    Bridge,
 }
 
 impl OptionValue for NetworkType {
     fn choices() -> Vec<Self> {
-        vec![Self::None, Self::Nat]
+        vec![Self::None, Self::Nat, Self::Bridge]
     }
 
     fn label(self) -> String {
         match self {
             Self::None => "Not connected",
             Self::Nat => "Internet through this computer (NAT)",
+            Self::Bridge => "Straight to your local network (bridge)",
         }
         .into()
     }
@@ -88,6 +91,9 @@ pub struct NetworkSettings {
     /// The address of the card. It is made when the first card is put in, and
     /// stays the same after that: systems remember the card by it.
     pub address: Option<MacAddress>,
+    /// Why the cable is not plugged in although it should be, and what the user can
+    /// do about it
+    pub problem: Option<String>,
 }
 
 /// An address that no other card has got, as far as chance goes
@@ -175,13 +181,32 @@ impl PcBus {
     /// Plug the cable into something else. The machine keeps running.
     pub fn connect_network(&mut self, connection: NetworkType) {
         self.network.connection = connection;
+        self.network.problem = None;
         if !self.has_network_card() {
             return;
         }
+        // A bridge is free for the new link only when the old one is gone.
+        self.unplug_network();
         let link: Box<dyn NetworkLink> = match connection {
             NetworkType::None => Box::new(Unplugged),
             NetworkType::Nat => Box::new(Router::new(self.network.access.clone())),
+            NetworkType::Bridge => emu_bridge::open().unwrap_or_else(|problem| {
+                self.network.problem = Some(format!(
+                    "{problem}. The cable of the network card is not plugged in"
+                ));
+                Box::new(Unplugged)
+            }),
         };
+        self.plug_in(link);
+    }
+
+    /// Take the cable out, before another machine takes the place of this one. The
+    /// setting stays.
+    pub(crate) fn unplug_network(&mut self) {
+        self.plug_in(Box::new(Unplugged));
+    }
+
+    fn plug_in(&mut self, link: Box<dyn NetworkLink>) {
         if let Some(card) = &mut self.fast_network_card {
             card.connect(link);
         } else if let Some(card) = &mut self.network_card {
@@ -390,6 +415,26 @@ mod tests {
         assert_eq!(sys.cpu.bus_mut().io_read(0x300), 0xFF);
         sys.set_machine_option("network_card", "Ne2000").unwrap();
         assert_eq!(sys.network_address(), Some(address));
+    }
+
+    /// Without a bridge on this computer the setting stays and says what is wrong, and
+    /// the cable is not in the router instead.
+    #[test]
+    fn the_bridge_works_or_says_why_not() {
+        let mut sys = with_card();
+        let is_up = |sys: &PcSystem| sys.cpu.bus().network_card.as_ref().unwrap().link().is_up();
+        for (id, value) in [("network", "Bridge"), ("memory_kb", "512")] {
+            let result = sys.set_machine_option(id, value);
+            assert_eq!(option(&sys, "network").as_deref(), Some("Bridge"));
+            assert_eq!(option(&sys, id).as_deref(), Some(value));
+            let problem = sys.cpu.bus().network().problem.clone();
+            assert_eq!(is_up(&sys), problem.is_none());
+            // Said once: other changes do not bring it up again.
+            let expected = problem.filter(|_| id == "network");
+            assert_eq!(result.err().map(|e| e.to_string()), expected);
+        }
+        sys.set_machine_option("network", "Nat").unwrap();
+        assert!(is_up(&sys) && sys.cpu.bus().network().problem.is_none());
     }
 
     #[test]
@@ -629,7 +674,7 @@ mod tests {
         assert_eq!(sys.network(), NetworkType::Nat);
         assert!(sys.cpu.bus().network_card.as_ref().unwrap().link().is_up());
         // As a later version may write it
-        assert!(sys.set_machine_option("network", "Bridge").is_err());
+        assert!(sys.set_machine_option("network", "Satellite").is_err());
         assert_eq!(sys.network(), NetworkType::None);
         assert!(!sys.cpu.bus().network_card.as_ref().unwrap().link().is_up());
         assert_eq!(option(&sys, "network").as_deref(), Some("None"));
@@ -640,7 +685,7 @@ mod tests {
 
         // Whatever the order in which a project names its settings
         let mut sys = PcSystem::new();
-        assert!(sys.set_machine_option("network", "Bridge").is_err());
+        assert!(sys.set_machine_option("network", "Satellite").is_err());
         sys.set_machine_option("network_card", "Ne2000").unwrap();
         assert_eq!(sys.network(), NetworkType::None);
     }

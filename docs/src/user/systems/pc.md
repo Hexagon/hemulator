@@ -289,10 +289,10 @@ Choose a card under **View → Machine → Network card**:
 | Router and DNS server | `10.56.1.1`, assigned by DHCP |
 | Subnet mask | `255.255.255.0` |
 
-The cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
+Unless you choose something else, the cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
 
-- **Network card: network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, or **Not connected**. It changes at once, without a restart
-- **Network card: reach local network** lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
+- **Network card: network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, **Straight to your local network (bridge)**, see [Bridge](#bridge), or **Not connected**. It changes at once, without a restart
+- **Network card: reach local network** is for the router, and has no effect on the bridge. It lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
 - **Network card: address** is the hardware (MAC) address of the card. It is made when the card is added, and saved in the project. Two copies of a project have the same address, which does not matter behind this router. **Make a new address** gives the card another one
 - **A project cannot open your network by itself.** When you open a project that someone else made, or that you moved or unpacked from a package, and it wants to reach the local network, that is turned off and the status bar says so. Turn it on under **View → Machine** to allow it. Hemulator remembers that for this project file. The project file keeps what it asked for, also when you save it again without allowing it. The same holds for **Modem: reach local network**. Projects in **File → Recent** that had it on in an earlier version, before this permission existed, keep it on
 - The settings of the modem (**Modem: …**) do not apply to the card, also in a PC that has both
@@ -324,7 +324,7 @@ The Realtek RTL8139:
 | Windows XP | Has a driver, and sets it up by itself at the first start | Windows XP SP3: 20 MB from the internet in 2 seconds, against 18 with the RTL8029AS |
 | Windows 95 to 2000, DOS | Take one from Realtek if the system has none for it | Not yet |
 
-What a router with NAT cannot carry:
+What a router with NAT cannot carry goes over the [bridge](#bridge) on Linux. Without it:
 
 | | Instead |
 |---|---|
@@ -337,6 +337,38 @@ What a router with NAT cannot carry:
 - **Ping** of other computers works on Windows, macOS and most Linux distributions. On the others, only the router answers
 - **Internet Explorer in Windows 98** starts the sign-up for MSN in place of the first page, each time until it is done. A network card needs no sign-up. To skip it, open `regedit` and give `HKEY_CURRENT_USER\Software\Microsoft\Internet Connection Wizard` the binary value `Completed` with `01 00 00 00`
 - **Names** are looked up by the DNS server that your computer uses, whatever a program asks for
+
+#### Bridge
+
+With a bridge, the PC is a computer of its own on your local network, beside your real ones. It gets its address from your own router, other computers can connect to it, and everything that Ethernet carries goes through: shared folders and printers, servers, IPX and NetBEUI.
+
+**It opens your network and the PC to each other.** Old systems have known security holes, so only connect one that you trust, to a network that you trust. Hemulator asks before it connects. A project cannot turn the bridge on by itself: when you open one that wants it for the first time, the cable is not plugged in until you choose the bridge under **View → Machine**.
+
+The bridge is only there on Linux so far. It needs two things that an administrator makes once: a network bridge that your network adapter is in, and a TAP device in it that belongs to you. Hemulator never changes the network of your computer, and needs no administrator rights itself.
+
+These commands make them until the next restart. Put in the name of your network adapter (`ip link` lists them) for `enp3s0`. **The network of your computer is interrupted**, since its address moves from the adapter to the bridge, so do not do this over a remote connection:
+
+```bash
+sudo ip link add br0 type bridge
+sudo ip link set br0 up
+sudo ip tuntap add dev hemu0 mode tap user $USER
+sudo ip link set hemu0 master br0 up
+sudo ip addr flush dev enp3s0
+sudo ip link set enp3s0 master br0
+sudo dhclient br0        # or another DHCP client
+```
+
+To keep it after a restart, make the same bridge and TAP device in the network settings of your distribution, such as NetworkManager or systemd-networkd.
+
+- Hemulator takes the first TAP device that is free and in a bridge. Every PC that runs at the same time needs one: `hemu0`, `hemu1` and so on
+- Your computer and the PC reach each other too
+- Use an adapter with a cable. A Wi-Fi adapter can normally only send with its own address, so it cannot be in a bridge
+- Two copies of a project have the same hardware address, and cannot be on one network. Choose **Make a new address** under **Network card: address** in one of them
+- If the PC gets no address, look at the firewall of your computer. Docker, for example, can block what passes through a bridge
+
+If the bridge cannot be used, a message says why, and the cable is not plugged in. Hemulator never uses the router in its place.
+
+Tested with FreeDOS and mTCP: an address from a DHCP server on the network, connections to the host and another computer, and a connection from the other computer to the PC.
 
 ### PCI Bus
 
@@ -409,7 +441,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
-| `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
+| `network` | `Nat` | `None`, `Nat`, `Bridge`. The bridge is only used after you have allowed it for the project, see [Bridge](#bridge). An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
 | `mouse` | `Serial` | `Serial`, `Ps2` |

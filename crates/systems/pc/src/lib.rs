@@ -487,6 +487,7 @@ impl PcSystem {
         next.set_modem(self.modem());
         next.set_mouse_type(self.mouse_type());
         next.set_phosphor(self.phosphor());
+        self.cpu.bus_mut().unplug_network();
         next.set_network(self.cpu.bus().network().clone());
         next.clock = self.clock;
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -732,6 +733,12 @@ impl PcSystem {
     /// The address of the network card, once there has been one
     pub fn network_address(&self) -> Option<MacAddress> {
         self.cpu.bus().network().address
+    }
+
+    /// An error if the cable of the network card should be plugged in and is not
+    fn network_works(&self) -> Result<(), OptionError> {
+        let problem = self.cpu.bus().network().problem.clone();
+        problem.map_or(Ok(()), |problem| Err(OptionError::NotWorking(problem)))
     }
 
     /// Put in another network card with its settings, or none, as when the
@@ -1244,6 +1251,10 @@ impl System for PcSystem {
             let note = match self.network() {
                 NetworkType::None => "its cable is not plugged in",
                 NetworkType::Nat => "behind a built-in router with address translation",
+                NetworkType::Bridge if self.cpu.bus().network().problem.is_some() => {
+                    "its cable is not plugged in, as the bridge does not work"
+                }
+                NetworkType::Bridge => "on a network of this computer",
             };
             let chip = match self.network_card() {
                 NetworkCardType::Rtl8029 => "Realtek RTL8029AS (PCI)",
@@ -1728,7 +1739,8 @@ impl System for PcSystem {
                 self.cpu
                     .bus_mut()
                     .connect_network(known.clone().unwrap_or(NetworkType::None));
-                return known.map(|_| ());
+                known?;
+                return self.network_works();
             }
             "network_local_network" => {
                 // Without a restart: it is the router that follows it
@@ -1801,7 +1813,11 @@ impl System for PcSystem {
             self.set_modem(modem);
             self.set_mouse_type(mouse);
             self.cpu.bus_mut().network = network;
+            let problem = self.cpu.bus().network().problem.clone();
             self.rebuild(machine, cpu_model, memory.0, video);
+            if self.cpu.bus().network().problem != problem {
+                return self.network_works();
+            }
         }
         Ok(())
     }

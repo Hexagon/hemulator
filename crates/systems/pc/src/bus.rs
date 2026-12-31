@@ -2107,6 +2107,7 @@ impl PcBus {
             }
         }
         self.take_printed_from(running);
+        running.unplug_network();
         self.network = running.network.clone();
         self.connect_network(self.network.connection);
         self.place_network_card();

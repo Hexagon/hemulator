@@ -10,7 +10,7 @@ that are not committed. A module is named like its place in the repository:
     pc/disk_image      a module in a system
     core/cpu_6502     a module in emu_core
     core/apu/pokey    a module in a group of emu_core
-    frontend, gui, nat, dialup, core      the other crates
+    frontend, gui, nat, bridge, dialup, core   the other crates
 
 It runs rustfmt, Clippy and the tests of the modules. For a module in emu_core
 that also means the modules and systems that use it. The code is searched for
@@ -33,6 +33,7 @@ FOLDERS = {
     "core": "crates/core",
     "dialup": "crates/dialup",
     "nat": "crates/nat",
+    "bridge": "crates/bridge",
     "frontend": "crates/frontend/common",
     "gui": "crates/frontend/gui",
 }
@@ -182,7 +183,7 @@ def add_users(plan: Plan, crates: dict[str, str], core: Core):
             # The frontend uses nearly everything, and CI tests it
             if crate not in ("frontend", "gui") and any(core.uses(c, m, "emu_core") for c in code for m in modules):
                 plan.add(crate)
-    for crate, users in {"nat": ["dialup", "pc"], "dialup": ["pc"], "frontend": ["gui"]}.items():
+    for crate, users in {"nat": ["dialup", "pc"], "bridge": ["pc"], "dialup": ["pc"], "frontend": ["gui"]}.items():
         if crate in plan.crates:
             for user in users:
                 plan.add(user)
