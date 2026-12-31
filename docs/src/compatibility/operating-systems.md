@@ -22,7 +22,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | 440BX (Pentium II and III, AGP) | Generic (no limits) |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ✅ | ✅ | ? | ? | ? | ? | ? | ? | ? | ✅ |
 | **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ |
 | **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
@@ -52,12 +52,13 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1406](https://github.com/Hexagon/hemulator/issues/1406)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Installs from its floppies and starts from the hard disk |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21.
+**Not tested yet**: MS-DOS 3.3.
 
 **Needs a newer PC**: Windows 3.1 (a 286), Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 
@@ -69,13 +70,14 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1411](https://github.com/Hexagon/hemulator/issues/1411)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.48 | Starts from the hard disk and runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.48 | Standard mode, to the Program Manager |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21.
+**Not tested yet**: MS-DOS 3.3.
 
 **Needs a newer PC**: Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 

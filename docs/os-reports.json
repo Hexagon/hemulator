@@ -17,6 +17,22 @@
     "needs": "",
     "unfit": [],
     "types": {
+      "IBM XT (8088)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1406
+        ]
+      },
+      "IBM AT (80286)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1411
+        ]
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
