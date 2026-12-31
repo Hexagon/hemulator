@@ -51,6 +51,7 @@ mod state; // Save states
 #[cfg(test)]
 mod state_tests;
 mod svga_bios; // Extended modes of the SVGA adapter
+mod usb; // USB controller with the USB mouse
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
@@ -242,10 +243,11 @@ impl PcSystem {
         cpu: CpuModel,
         memory_kb: u32,
         pci_irqs: u16,
+        has_usb: bool,
         video_adapter: VideoAdapterType,
     ) -> Vec<u8> {
         let mut bios = generate_minimal_bios(hardware);
-        bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs);
+        bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs, has_usb);
         if hardware.modern_bios {
             bios_mouse::write(&mut bios);
         }
@@ -265,7 +267,8 @@ impl PcSystem {
         let bus = self.cpu.bus();
         let (cpu, memory_kb, video) =
             (self.cpu_model(), self.memory_kb(), bus.video_adapter_type());
-        Self::built_in_bios(bus.hardware(), cpu, memory_kb, bus.pci_irqs(), video)
+        let (irqs, has_usb) = (bus.pci_irqs(), bus.has_usb());
+        Self::built_in_bios(bus.hardware(), cpu, memory_kb, irqs, has_usb, video)
     }
 
     /// What the printer on LPT1 has printed since the last call. A document ends
@@ -303,6 +306,7 @@ impl PcSystem {
             cpu_model,
             memory_kb,
             pci::PCI_IRQS,
+            false,
             video_adapter,
         );
         bus.load_bios(&bios);
@@ -552,6 +556,9 @@ impl PcSystem {
         if let Some(m) = bus.kbc.aux_mut() {
             m.motion(dx, dy);
         }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.motion(dx, dy);
+        }
         bus.mouse
             .update_position_delta(dx.clamp(-4096, 4096) as i16, dy.clamp(-4096, 4096) as i16);
     }
@@ -565,6 +572,9 @@ impl PcSystem {
         if let Some(m) = bus.kbc.aux_mut() {
             m.buttons(left, right, middle);
         }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.buttons(left, right, middle);
+        }
         bus.mouse.update_buttons(mouse::MouseButtons {
             left,
             right,
@@ -573,10 +583,14 @@ impl PcSystem {
     }
 
     /// Steps of the wheel of the host mouse, positive towards the user. Only a PS/2
-    /// mouse has one.
+    /// mouse and a USB mouse have one.
     pub fn mouse_wheel(&mut self, steps: i32) {
-        if let Some(m) = self.cpu.bus_mut().kbc.aux_mut() {
+        let bus = self.cpu.bus_mut();
+        if let Some(m) = bus.kbc.aux_mut() {
             m.wheel(steps);
+        }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.wheel(steps);
         }
     }
 
@@ -702,7 +716,13 @@ impl PcSystem {
 
     /// Connect another mouse
     pub fn set_mouse_type(&mut self, mouse: MouseType) {
+        let had_usb = self.cpu.bus().has_usb();
         self.cpu.bus_mut().set_mouse_type(mouse);
+        // The BIOS tells of the interrupt of the USB controller.
+        if self.custom_bios.is_none() && self.cpu.bus().has_usb() != had_usb {
+            let bios = self.own_bios();
+            self.cpu.bus_mut().load_bios(&bios);
+        }
     }
 
     /// The modem on COM2

@@ -74,7 +74,15 @@ pub fn set_checksum(table: &mut [u8], at: usize) {
 
 /// Add the tables of the machine to its ROM of 64 KB.
 /// `pci_irqs` are the interrupts that the PCI slots can have, as a set of bits.
-pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32, pci_irqs: u16) {
+/// `has_usb` tells whether there is a USB controller.
+pub fn write(
+    bios: &mut [u8],
+    hardware: &Hardware,
+    cpu: CpuModel,
+    memory_kb: u32,
+    pci_irqs: u16,
+    has_usb: bool,
+) {
     if !hardware.modern_bios {
         return;
     }
@@ -87,7 +95,10 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
         debug_assert!(place.iter().all(|byte| *byte == 0));
         place.copy_from_slice(table);
     };
-    put(ROUTING_TABLE, &routing_table(pci_irqs, places(hardware)));
+    put(
+        ROUTING_TABLE,
+        &routing_table(pci_irqs, places(hardware), has_usb),
+    );
 
     let mut directory = b"_32_".to_vec();
     directory.extend((ROM + DIRECTORY_ENTRY as u32).to_le_bytes());
@@ -122,7 +133,7 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
 }
 
 /// The slots and the interrupts that the PIIX can give them, a set of bits
-pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
+pub fn routing_entries(pci_irqs: u16, places: &Places, has_usb: bool) -> Vec<u8> {
     let mut table: Vec<u8> = places
         .irq_slots
         .iter()
@@ -149,11 +160,20 @@ pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
         }
         table.extend([places.irq_slots.len() as u8, 0]);
     }
+    if let Some(usb) = places.usb.filter(|_| has_usb) {
+        // On the motherboard: the chip leads its own pins to the four lines.
+        table.extend([0, usb & !7]);
+        for register in 0x60..0x64 {
+            table.push(register);
+            table.extend(pci_irqs.to_le_bytes());
+        }
+        table.extend([0, 0]);
+    }
     table
 }
 
-fn routing_table(pci_irqs: u16, places: &Places) -> Vec<u8> {
-    let entries = routing_entries(pci_irqs, places);
+fn routing_table(pci_irqs: u16, places: &Places, has_usb: bool) -> Vec<u8> {
+    let entries = routing_entries(pci_irqs, places, has_usb);
     let mut table = b"$PIR\x00\x01".to_vec();
     table.extend((32 + entries.len() as u16).to_le_bytes());
     // Bus and function of the interrupt router, no interrupts for PCI alone, and

@@ -24,6 +24,7 @@ use crate::ram::Ram;
 use crate::serial::SerialPort;
 use crate::shared_folder::{SharedFolder, SyncReport};
 use crate::sound_bank;
+use crate::usb::Usb;
 use crate::xms::XmsDriver;
 use emu_core::ata::bus_master::{BusMaster, IdeController};
 use emu_core::ata::{self, atapi::Cdrom, AtaChannel, AtaHost, DiskGeometry};
@@ -344,10 +345,13 @@ pub enum MouseType {
     Serial,
     /// On the PS/2 port of the keyboard controller, with a wheel
     Ps2,
+    /// On the USB controller of the chipset, with a wheel. The controller is only there
+    /// with it.
+    Usb,
 }
 
 impl MouseType {
-    pub const ALL: [Self; 2] = [Self::Serial, Self::Ps2];
+    pub const ALL: [Self; 3] = [Self::Serial, Self::Ps2, Self::Usb];
 }
 
 impl emu_core::options::OptionValue for MouseType {
@@ -359,6 +363,7 @@ impl emu_core::options::OptionValue for MouseType {
         match self {
             Self::Serial => "Serial (COM1)",
             Self::Ps2 => "PS/2",
+            Self::Usb => "USB",
         }
         .into()
     }
@@ -614,6 +619,9 @@ pub struct PcBus {
     /// The sound card, if it is one for PCI
     #[serde(default)]
     pub(crate) pci_sound: Option<Box<Es1371>>,
+    /// The USB controller with what is plugged in
+    #[serde(default)]
+    pub(crate) usb: Option<Box<Usb>>,
     /// Accesses to the ports of both that the processor has not waited for yet
     sound_accesses: u32,
     /// Game port (201h)
@@ -816,6 +824,7 @@ impl PcBus {
             sound: None,
             ultrasound: None,
             pci_sound: None,
+            usb: None,
             sound_accesses: 0,
             game_port: GamePort::default(),
             pci: None,
@@ -967,7 +976,7 @@ impl PcBus {
             .pci_sound
             .is_some()
             .then(emu_core::es1371::pci_function);
-        let has_irq = network.is_some() || sound.is_some() || self.has_geforce();
+        let has_irq = network.is_some() || sound.is_some() || self.has_geforce() || self.has_usb();
         let cards = crate::pci::Cards {
             accelerator: card,
             network,
@@ -984,8 +993,9 @@ impl PcBus {
             .then_some(crate::external_bios::VIDEO_ROM_SIZE as u32);
         let modules = modules(self.memory_kb());
         let video = self.video_adapter_type;
+        let has_usb = self.has_usb();
         let hardware = &self.hardware;
-        let devices = || crate::pci::devices(video, cards, hardware, rom, irq, &modules);
+        let devices = || crate::pci::devices(video, cards, hardware, rom, irq, has_usb, &modules);
         self.pci = present.then(devices);
         for (channel, dma) in self.ide.channels.iter_mut().zip(&mut self.ide.masters) {
             channel.set_dma(self.hardware.ide_dma);
@@ -1536,15 +1546,28 @@ impl PcBus {
     pub fn set_mouse_type(&mut self, mouse: MouseType) {
         self.kbc.detach_aux();
         self.serial[0].detach();
+        let is_usb = mouse == MouseType::Usb;
+        if is_usb != self.has_usb() {
+            self.usb = is_usb.then(Box::default);
+            // The controller is one of the devices on the bus.
+            self.set_pci(self.pci.is_some());
+        }
         match mouse {
             // Windows 3.1 Setup expects this one.
             MouseType::Serial => self.serial[0].attach_mouse(SerialMouseModel::Microsoft),
             MouseType::Ps2 => self.kbc.attach_aux(Box::new(Ps2Mouse::new())),
+            MouseType::Usb => {}
         }
     }
 
+    pub fn has_usb(&self) -> bool {
+        self.usb.is_some()
+    }
+
     pub fn mouse_type(&self) -> MouseType {
-        if self.kbc.has_aux() {
+        if self.has_usb() {
+            MouseType::Usb
+        } else if self.kbc.has_aux() {
             MouseType::Ps2
         } else {
             MouseType::Serial
@@ -1741,6 +1764,9 @@ impl PcBus {
         self.disk_controller.reset();
         for channel in &mut self.ide.channels {
             channel.reset();
+        }
+        if let Some(usb) = &mut self.usb {
+            usb.reset();
         }
         // Also resets the PCI devices
         self.set_accelerator(self.accelerator());
@@ -2026,6 +2052,8 @@ impl PcBus {
             && self.ultrasound.iter().all(|card| card.is_valid())
             && self.pci_sound.is_some() == running.pci_sound.is_some()
             && self.pci_sound.iter().all(|card| card.is_valid())
+            && self.usb.is_some() == running.usb.is_some()
+            && self.usb.iter().all(|usb| usb.is_valid())
             && self.voodoo.as_ref().map(|card| card.model())
                 == running.voodoo.as_ref().map(|card| card.model())
             && self.vga.model() == running.vga.model()

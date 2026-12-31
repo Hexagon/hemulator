@@ -607,6 +607,7 @@ option pc monitor_color Green
 option pc monitor_color White
 option pc mouse Ps2
 option pc mouse Serial
+option pc mouse Usb
 option pc network Bridge
 option pc network Nat
 option pc network None

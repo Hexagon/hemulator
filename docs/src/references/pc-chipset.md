@@ -23,6 +23,7 @@ The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, seri
 | MC146818A clock with CMOS RAM | [`Mc146818`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_mc146818.rs) | 70h-71h | ✅ 128 registers |
 | 82077AA floppy controller | [`Fdc82077`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/fdc_82077.rs) | 3F0h-3F5h, 3F7h | ✅ But sectors always have 512 bytes, and times are fixed values |
 | ATA channel with hard disks and ATAPI CD-ROM drives | [`AtaChannel`, `Cdrom`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/mod.rs) | 1F0h-1F7h and 3F6h, 170h-177h and 376h | ✅ PIO commands, and DMA with [`BusMaster`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ata/bus_master.rs). Times are fixed values |
+| UHCI, the USB 1.1 controller of the PIIX3 and PIIX4 | [`Uhci`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/usb/uhci.rs) | C800h-C81Fh, with a USB mouse | ✅ But no stepping through transfers, no waking by a device, and no traps for the keyboard ports |
 | 8255 parallel ports | [`Ppi8255`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/ppi_8255.rs) | Not in the PC; SC-3000 and MSX | ✅ Modes 0, 1 and 2 |
 | RP5C01 clock | [`Rp5c01`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/rtc_rp5c01.rs) | Not in the PC; MSX2 | ✅ With the output pin for the alarm and the pulses of 16 Hz and 1 Hz |
 
@@ -68,6 +69,10 @@ A read or write that reaches the last sector before the DMA controller has count
 
 A channel has two drives, and every drive sees the writes to its registers. Hard disks have the PIO commands of ATA-3, with addresses as cylinder, head and sector or LBA. Their sectors come from the system through `AtaHost`. With a `BusMaster`, which is the DMA controller of a PCI chipset, both kinds of drive move their data to and from the memory without the CPU, along a table that software makes. CD-ROM drives take packets: read data and raw sectors, table of contents, play audio tracks, eject. `advance` lets time pass, since commands end with an interrupt after a short delay. The PC has two hard disks on the first channel (IRQ 14) and a CD-ROM drive on the second (IRQ 15), from the 80286 on.
 
+## UHCI
+
+The controller reads lists of transfers from the memory, one for each millisecond, and writes the results there. `advance` does the work of a frame at its start, and counts how much fits in it. It takes queues first in depth or first in breadth, stops one after a short packet or an error, and tries again when a device is not ready or silent. Devices implement `UsbDevice` and answer at once: "not yet" is an answer too. `Peripheral` has what all emulated devices share, the requests on the control pipe, and `usb::mouse` is one with three buttons and a wheel.
+
 ## 8255
 
 Three ports of 8 bits, where C can be split in two halves. The control register sets the directions, which clears the outputs, or changes a single bit of port C. The owner passes the levels on the pins when a port is read. In modes 1 and 2 the device calls `strobe` to give a byte and `acknowledge` to take one. Port C then shows if the buffers are full, and `interrupt` tells if the CPU should read or write. The MSX and the SC-3000 only use mode 0.
@@ -112,6 +117,7 @@ fn main() {
 - Intel data sheets: 8259A (231468), 8254 (231164), 8237A, 8255A and 82077AA
 - National Semiconductor PC16550D data sheet
 - T10/X3T10 2008D, ATA-3, and SFF-8020i, ATA Packet Interface for CD-ROMs
+- Intel Universal Host Controller Interface Design Guide 1.1, Universal Serial Bus Specification 1.1, and Device Class Definition for Human Interface Devices 1.11
 - Motorola MC146818A data sheet
 - Ricoh RP5C01 data sheet
 - IBM PC/AT Technical Reference, and PS/2 Hardware Interface Technical Reference

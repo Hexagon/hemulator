@@ -74,6 +74,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. The machine types with PCI and a PIIX have its bus master at port F000h, with multiword DMA mode 2. The others, the 420ZX and `Unrestricted` too, only have PIO
 - ✅ **Parallel**: LPT1 (`emu_core::parallel_port`) at 378h with IRQ 7 and INT 17h, and a printer (`emu_core::printer`) whose documents the frontend saves as text or PostScript
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
+- ✅ **USB**: the value `Usb` of `mouse` adds the USB controller of the PIIX3 or PIIX4 (`emu_core::usb::uhci`), function 2 of the chip with ports C800h and interrupt pin D, and a mouse in its first socket (`emu_core::usb::mouse`). The second socket is empty. Verified in Linux 3.16 and 5.15 on all four motherboards that have it. No BIOS functions and no other devices yet
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
 - ✅ **Network card**: the `network_card` option puts an NE2000 compatible card (`emu_core::ne2000`, DP8390) at ports 300h-31Fh with IRQ 10, behind a router with address translation (`emu_nat::Router`). Verified with the Crynwr packet driver and mTCP in FreeDOS, and with the `ne` driver of Linux. The value `Rtl8029` puts a Realtek RTL8029AS (`emu_core::rtl8029`) on the PCI bus instead, as device 10 with ports C000h and IRQ 11 from the BIOS; its interrupt follows the routing registers of the PIIX (60h-63h) and the register for level triggered lines (4D0h, 4D1h). Verified with `ne2k-pci` of Linux, with and without ACPI, and with the packet driver of Realtek in FreeDOS. Both cards work in Windows 95 OSR2 (the NE2000 with the driver of Windows, the RTL8029AS with the one of Realtek) and in Windows 98 SE with its own drivers; Windows for Workgroups 3.11 is not tried yet. The value `Rtl8139` puts a Realtek RTL8139 (`emu_core::rtl8139`) with 100 Mbit/s in the same place. It is a `PciDevice` that moves frames itself, with its registers at ports C000h and in memory at E3000000h. Verified with the drivers in Windows XP SP3 (90 Mbit/s by the clock of the PC, 9.3 with the RTL8029AS) and in Linux (`8139too`)
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
@@ -178,6 +179,11 @@ CTMOUSE expect. Host input goes through `PcSystem::mouse_motion` and
 The machine types with PCI can have a PS/2 mouse (`emu_core::ps2_mouse::Ps2Mouse`)
 on the second port of the keyboard controller instead, with IRQ 12. `bios_mouse.rs`
 has its BIOS functions (INT 15h, AH=C2h). `PcSystem::mouse_wheel` turns its wheel.
+
+A USB mouse needs a chipset with a USB controller. `usb.rs` joins the two and is a
+device on the PCI bus. Without the mouse there is no controller, and the routing table
+of the BIOS has no entry for it, so systems that were installed before it existed see
+the same hardware as always.
 
 A modem (`emu_core::modem::Modem`) can be plugged into COM2. Its sound is mixed
 with the other sound sources in `PcBus::audio_samples`. What answers its calls
@@ -587,6 +593,7 @@ When adding PC features:
 - **U.S. Robotics Sportster 28,800 and 56K user's guides** (commands, S-registers, result codes), **ITU-T V.8, V.34 and V.90** for the order of the sounds, **RFC 1661, 1332, 1334, 1877 and 1994** for PPP
 - **IBM PC/AT Technical Reference**, Serial/Parallel Adapter (OUT2 interrupt gating) and BIOS listing (INT 14h)
 - **Microsoft Mouse Programmer's Reference**: serial mouse protocol (power from DTR/RTS, `M` identification, 3-byte packets)
+- **Intel Universal Host Controller Interface Design Guide 1.1**, **USB 1.1 Specification** and **HID 1.11**: USB controller and mouse
 - **Intel 80386 Programmer's Reference Manual** (1986), chapter 15 (virtual-8086 mode: entering/leaving V86, IOPL-sensitive instructions, interrupt frame) and chapter 8.3 (I/O permission bitmap)
 - **Microsoft Windows 3.1 DDK**, virtual display devices (VDD): a VDD traps the VGA ports of a virtual machine and calls INT 10h inside it to learn mode register values, so BIOS video services must use real port I/O
 - **IBM VGA Technical Reference**, BIOS mode set order (sequencer reset, misc output, CRTC unlock, attribute controller via the input status flip-flop) and font loading through plane 2 at A0000h
