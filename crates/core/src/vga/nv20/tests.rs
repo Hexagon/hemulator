@@ -656,10 +656,19 @@ fn dma_instance_loads_control_and_limit_before_the_first_command() {
     assert_eq!(card.read(0x3230), 0);
     card.write(0x322C, 0);
     assert_eq!(card.read(0x3230), 1 << 31);
+    card.write(0x3230, 0);
+    assert_eq!(card.read(0x3230), 1 << 31);
     card.dma_object(SYSTEM, 2, 0x8_0ABC, 0x1234);
     card.write(0x322C, SYSTEM);
     assert_eq!(card.read(0x3230), 0x8002_3ABC);
     assert_eq!(card.read(0x3234), 0x1234);
+    // Rewrite the same object. Invalidating the cached copy must reload
+    // the new fields, not just set VALID on the old control word.
+    card.dma_object(SYSTEM, 3, 0x100, 0x4567);
+    assert_eq!(card.read(0x3234), 0x1234);
+    card.write(0x3230, card.read(0x3230) & !(1 << 31));
+    assert_eq!(card.read(0x3230), 0x8003_3100);
+    assert_eq!(card.read(0x3234), 0x4567);
     assert_eq!(card.read(0x3244), 0);
     assert_eq!(card.read(0x2100), 0);
 }

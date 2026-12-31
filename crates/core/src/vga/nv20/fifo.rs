@@ -186,6 +186,9 @@ impl Fifo {
         match register {
             INTERRUPT => *self.at(INTERRUPT) &= !v,
             DMA_INSTANCE => self.load_instance(v, card),
+            // Clearing VALID requests a fresh copy. The XP driver does
+            // this with DMA_PUSH off and polls for completion immediately.
+            DMA_CTL if v & (1 << 31) == 0 => self.load_instance(self.get(DMA_INSTANCE), card),
             PUT | GET => *self.at(register) = v & (ENTRIES * 4 - 1) & !3,
             _ => *self.at(register) = v,
         }

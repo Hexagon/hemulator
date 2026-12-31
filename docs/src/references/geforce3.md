@@ -39,7 +39,7 @@ The card is `Vga::with_model(Model::Nv20)` in [`crates/core/src/vga/nv20/`](http
 
 The monitor answers on CRTC registers 3Eh/3Fh. The auxiliary bus on 36h/37h has no monitor. Its clock and data lines go high when released. During a Windows XP boot with the GeForce 3, the driver wrote 21h to 37h and repeatedly checked 36h while the screen was in text mode. Returning zero there made the clock appear stuck low.
 
-Writing the push buffer instance at 322Ch or switching channels loads the DMA control and limit registers at 3230h and 3234h. Bit 31 of the control register reports that the descriptor has been loaded. The Windows XP driver polls this bit on the idle channel before submitting a command. Loading a descriptor does not fetch commands or bypass the range checks on DMA reads.
+Writing the push buffer instance at 322Ch or switching channels loads the DMA control and limit registers at 3230h and 3234h. Bit 31 of the control register reports that the descriptor has been loaded. The Windows XP driver clears this bit on the idle channel and waits for it to come back before submitting a command. Hemulator reloads the descriptor immediately, even with the pusher disabled. Loading a descriptor does not fetch commands or bypass the range checks on DMA reads.
 
 **Checked with**: unit tests that set the card up as a driver does, and `nouveau` of Linux 3.2 on the emulated Pentium II. That driver finds the card, its memory, ROM and monitor, sets modes, and uses the FIFO, the interrupt and the 2D objects for its text console. With 8, 16 and 32 bits for each pixel, the picture is the same in every pixel as when the driver draws with the processor.
 
