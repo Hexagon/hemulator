@@ -38,9 +38,9 @@ TYPES = {
                    "Windows 95 use it.",
     "486 PCI": "486 and up to 64 MB of memory. Only projects from v0.0.48 and earlier have it: "
                "**420ZX (486)** took its place.",
-    "430VX (Pentium)": "Pentium or Pentium MMX and up to 128 MB of memory.",
-    "430TX (Pentium, ACPI)": "Pentium or Pentium MMX and up to 256 MB of memory. The choice for "
-                             "the newest systems.",
+    "430VX (Pentium)": "Pentium, Pentium MMX or AMD K6-2 and up to 128 MB of memory.",
+    "430TX (Pentium, ACPI)": "Pentium, Pentium MMX or AMD K6-2 and up to 256 MB of memory. The "
+                             "choice for the newest systems.",
     "440FX (external BIOS)": "Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice "
                              "for SeaBIOS instead of the built-in BIOS.",
     "440BX (Pentium II and III, AGP)": "Pentium II or Pentium III and up to 1 GB of memory, as in "

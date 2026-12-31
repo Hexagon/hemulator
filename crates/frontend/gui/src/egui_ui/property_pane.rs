@@ -327,6 +327,8 @@ fn render_option(
         .height(400.0)
         .selected_text(selected);
     let show = |ui: &mut Ui| {
+        // A list cannot be higher than that, so the lines are close together.
+        ui.spacing_mut().item_spacing.y = 1.0;
         for choice in option.choices.iter().filter(|c| c.fits(machine)) {
             let is_selected = !is_changed && *value == choice.value;
             if ui.selectable_label(is_selected, &choice.label).clicked() {

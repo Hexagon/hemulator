@@ -199,7 +199,8 @@ impl<M: Memory8086> Cpu8086<M> {
                 .exec_386_0f()
                 .or_else(|| self.exec_486_0f())
                 .or_else(|| self.exec_p6_0f())
-                .or_else(|| self.exec_p3_0f());
+                .or_else(|| self.exec_p3_0f())
+                .or_else(|| self.exec_k6_0f());
         }
         if opcode == 0x8C {
             // MOV r/m, Sreg including FS/GS; a 32-bit register destination

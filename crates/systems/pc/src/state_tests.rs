@@ -90,6 +90,7 @@ mod every_kind_of_machine_goes_on_the_same {
         pci_486: Pci486, Intel80486DX2, (300, 200);
         pci_pentium: PciPentium, IntelPentium, (200, 150);
         acpi_pentium: AcpiPentium, IntelPentiumMMX, (130, 40);
+        acpi_k6: AcpiPentium, AmdK62, (100, 30);
         pentium_440fx: Pentium440Fx, IntelPentium, (200, 150);
         pentium_440bx: Pentium440Bx, IntelPentiumIII, (80, 20);
     }

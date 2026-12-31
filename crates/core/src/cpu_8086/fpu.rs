@@ -242,17 +242,22 @@ impl<M: Memory8086> Cpu8086<M> {
             | 0xF1..=0xF3 | 0xF5 | 0xF8..=0xFA | 0xFC..=0xFE)
     }
 
-    /// Execute an MMX instruction; `op` is the byte after 0Fh
-    pub(crate) fn exec_mmx(&mut self, op: u8) -> u32 {
+    /// Whether instructions on MMX registers can be executed
+    pub(super) fn mmx_ready(&mut self) -> bool {
         if self.protected_mode.msw & CR0_EM != 0 {
             self.raise_ud();
-            return 1;
+            return false;
         }
         if self.protected_mode.msw & CR0_TS != 0 {
             self.raise(pmode::EXC_NM, None);
-            return 1;
+            return false;
         }
-        if !self.fpu_ready() {
+        self.fpu_ready()
+    }
+
+    /// Execute an MMX instruction; `op` is the byte after 0Fh
+    pub(crate) fn exec_mmx(&mut self, op: u8) -> u32 {
+        if !self.mmx_ready() {
             return 1;
         }
         if op == 0x77 {

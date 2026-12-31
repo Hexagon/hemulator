@@ -111,8 +111,8 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
 | **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430VX (Pentium)** | Pentium, Pentium MMX, AMD K6-2 | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX, AMD K6-2 | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **Generic (no limits)** | All | All | All | ✅ | All | All | Serial |
@@ -161,13 +161,14 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 ### Processor
 
-8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX, Pentium II and Pentium III. Windows 95 needs at least a 386.
+8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX, Pentium II, Pentium III and AMD K6-2. Windows 95 needs at least a 386.
 
-- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
+- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and the AMD K6-2, and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
 - The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
 - The 486 DX and Pentium models have a floating point unit (x87), and those from the Pentium MMX on have MMX
 - **Pentium II** is for the **440BX** and **Generic** motherboards, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
 - **Pentium III** adds SSE, for calculations with several numbers at once in games and video players. It is for the **440BX** and **Generic** motherboards. Windows 98 and later use it. If your computer cannot keep up with 450 MHz, choose a lower **CPU speed**
+- **AMD K6-2** is a Pentium MMX with **3DNow!**, for the 3D of games from 1998 to 2001. It is for the **430VX**, **430TX** and **Generic** motherboards
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
@@ -178,7 +179,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 **Virtual CPU**, last in the list of processors, lets the processor of your own computer run the programs. That is much faster, and good for Windows 98, Windows XP and Linux. The other processors in the list are emulated: they have the speed that you choose, work on every computer, and are the right choice for DOS games.
 
 - It is in the list for the motherboards that take a Pentium or later
-- Programs see the Pentium model that you had, such as **Virtual CPU (Intel Pentium III)**. If you had an older processor, they see the newest that fits the motherboard. Choose the model first if you want another one: an installed system then finds the same processor whether it is emulated or not
+- Programs see the Pentium model that you had, such as **Virtual CPU (Intel Pentium III)**. If you had an older processor, or the AMD K6-2, they see the newest that fits the motherboard. Choose the model first if you want another one: an installed system then finds the same processor whether it is emulated or not
 - You can change between the two at any time, also while the PC runs. Nothing restarts, unless the model becomes another one
 - The motherboard, memory, video adapter, 3D card, sound card and everything else work as with an emulated processor, and are chosen in the same way
 - **CPU speed** is **Set by this computer**: programs see a processor that is about as fast as yours. The speed that you chose is back with an emulated processor. Old games can run too fast, so use an emulated one for them
@@ -429,9 +430,9 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | Setting | Default | Values |
 |---------|---------|--------|
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
-| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII` |
+| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII`, `AmdK62` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
-| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
+| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
