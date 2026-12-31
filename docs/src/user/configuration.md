@@ -239,8 +239,11 @@ The files can be anywhere when you export. They are together in the new folder a
 | The folder that is drive D: of a PC | If you tick it |
 | The PS1 memory card and the PC Engine Memory Base 128 that all games share | If you tick it |
 | [Save states](save-states.md) | No |
-| Disks that are not in a drive, such as disk 2 of a game | No |
+| Disks that are not in a drive, but in the same zip archive as one that is, such as disk 2 of a game | Yes with up to 12 disks in the archive, and if you tick them with up to 101. No with more |
+| Other disks that are not in a drive | No |
 
+- Tick **Only the machine** to export the settings of the machine without its disks, discs, tapes, cartridges and saved games
+- The other disks of a game are in a folder beside the project after the import. Insert them from there when the game asks for them
 - A file marked **Missing** has to be found or unticked before you can export
 - Shut down Windows or DOS programs in the machine first. A PC in a package is turned off, and a disk that was in use is like one after a power cut
 - Most systems, games and BIOS files are protected by copyright, so do not share them. A disk can also hold product keys, passwords and your own files
