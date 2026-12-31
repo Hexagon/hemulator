@@ -94,13 +94,10 @@ One system builds and tests without the rest, which is much faster:
 cargo test -p emu_nes
 ```
 
-These checks must pass before a commit, and also run in CI:
+This checks what your changes affect, and must pass before a commit. CI checks the rest:
 
 ```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --profile release-quick
-cargo test --workspace
+python3 .github/scripts/check.py
 ```
 
 - **[Contributing Guide](https://hemulator.56k.guru/developer/contributing/)**: workflow, build profiles, tests and debugging

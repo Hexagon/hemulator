@@ -50,6 +50,9 @@ panic = "unwind"
 # Use optimization level 1 for dev builds to improve performance
 # This makes debug builds usable (~60fps) while keeping compile times fast
 opt-level = 1
+# Backtraces have line numbers. Without the rest, `target` is 40 % smaller. To
+# look at variables in a debugger: CARGO_PROFILE_DEV_DEBUG=full cargo build
+debug = "line-tables-only"
 
 # Fast iteration profile - balances compile time and runtime performance
 # Use with: cargo build --profile release-quick

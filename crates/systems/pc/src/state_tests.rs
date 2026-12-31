@@ -68,51 +68,76 @@ fn a_pc_that_starts_goes_on_the_same() {
     }
 }
 
-#[test]
-fn every_kind_of_machine_goes_on_the_same() {
-    for (machine, cpu) in [
-        (MachineType::Xt, CpuModel::Intel8088),
-        (MachineType::At, CpuModel::Intel80286),
-        (MachineType::Isa386, CpuModel::Intel80386),
-        (MachineType::Intel420, CpuModel::Intel80486DX2),
-        (MachineType::Pci486, CpuModel::Intel80486DX2),
-        (MachineType::PciPentium, CpuModel::IntelPentium),
-        (MachineType::AcpiPentium, CpuModel::IntelPentiumMMX),
-        (MachineType::Pentium440Fx, CpuModel::IntelPentium),
-        (MachineType::Pentium440Bx, CpuModel::IntelPentiumIII),
-    ] {
-        let new = || {
-            // Memory and video card as the type has them at first
-            let mut pc = PcSystem::new();
-            let name = |value: &dyn std::fmt::Debug| format!("{value:?}");
-            pc.set_machine_option("machine_type", &name(&machine))
-                .unwrap();
-            pc.set_machine_option("cpu_model", &name(&cpu)).unwrap();
-            for id in ["accelerator", "sound_card", "network_card", "mouse"] {
-                // The most that fits the machine
-                let options = pc.machine_options();
-                let option = options.iter().find(|option| option.id == id).unwrap();
-                let mut choices = option.choices.iter().rev();
-                let fits = choices.any(|choice| pc.set_machine_option(id, &choice.value).is_ok());
-                assert!(fits, "{machine:?} {id}");
+/// One test for each type, so that they run at the same time and one of them can
+/// run alone.
+mod every_kind_of_machine_goes_on_the_same {
+    use super::*;
+
+    macro_rules! kinds {
+        ($($name:ident: $machine:ident, $cpu:ident, $frames:expr;)*) => {$(
+            #[test]
+            fn $name() {
+                a_machine_goes_on_the_same(MachineType::$machine, CpuModel::$cpu, $frames);
             }
-            if pc.network_address().is_some() {
-                let address = "02:48:4D:00:00:01";
-                pc.set_machine_option("network_address", address).unwrap();
-            }
-            pc.mount("FloppyA", &freedos()).unwrap();
-            pc.mount("HardDrive", &hard_disk()).unwrap();
-            pc.boot_delay_frames = 0;
-            pc
-        };
-        let mut pc = new();
-        run(&mut pc, 300);
-        let mut other = new();
-        run(&mut other, 7);
-        let sound = |pc: &mut PcSystem, _| pc.get_audio_samples(735);
-        let result = check_save_state(&mut pc, &mut other, 200, sound);
-        assert_eq!(result, Ok(()), "{machine:?}");
+        )*};
     }
+
+    kinds! {
+        xt: Xt, Intel8088, (300, 200);
+        at: At, Intel80286, (300, 200);
+        isa_386: Isa386, Intel80386, (300, 200);
+        intel_420: Intel420, Intel80486DX2, (300, 200);
+        pci_486: Pci486, Intel80486DX2, (300, 200);
+        pci_pentium: PciPentium, IntelPentium, (200, 150);
+        acpi_pentium: AcpiPentium, IntelPentiumMMX, (130, 40);
+        pentium_440fx: Pentium440Fx, IntelPentium, (200, 150);
+        pentium_440bx: Pentium440Bx, IntelPentiumIII, (80, 20);
+    }
+}
+
+/// `before` and `after` are the frames up to the state and from it on. A fast
+/// processor gets as far in fewer of them, and each takes longer to emulate.
+fn a_machine_goes_on_the_same(
+    machine: MachineType,
+    cpu: CpuModel,
+    (before, after): (usize, usize),
+) {
+    let new = || {
+        // Memory and video card as the type has them at first
+        let mut pc = PcSystem::new();
+        let name = |value: &dyn std::fmt::Debug| format!("{value:?}");
+        pc.set_machine_option("machine_type", &name(&machine))
+            .unwrap();
+        pc.set_machine_option("cpu_model", &name(&cpu)).unwrap();
+        for id in ["accelerator", "sound_card", "network_card", "mouse"] {
+            // The most that fits the machine
+            let options = pc.machine_options();
+            let option = options.iter().find(|option| option.id == id).unwrap();
+            let mut choices = option.choices.iter().rev();
+            let fits = choices.any(|choice| pc.set_machine_option(id, &choice.value).is_ok());
+            assert!(fits, "{machine:?} {id}");
+        }
+        if pc.network_address().is_some() {
+            let address = "02:48:4D:00:00:01";
+            pc.set_machine_option("network_address", address).unwrap();
+        }
+        pc.mount("FloppyA", &freedos()).unwrap();
+        pc.mount("HardDrive", &hard_disk()).unwrap();
+        pc.boot_delay_frames = 0;
+        pc
+    };
+    let mut pc = new();
+    run(&mut pc, before);
+    let bus = pc.cpu.bus();
+    let screen: String = (0..2000)
+        .map(|i| char::from(bus.read(0xB8000 + i * 2)))
+        .collect();
+    assert!(screen.contains("FreeDOS"), "{machine:?} is not in DOS yet");
+    let mut other = new();
+    run(&mut other, 7);
+    let sound = |pc: &mut PcSystem, _| pc.get_audio_samples(735);
+    let result = check_save_state(&mut pc, &mut other, after, sound);
+    assert_eq!(result, Ok(()), "{machine:?}");
 }
 
 /// Also: DOS starts with a monochrome adapter
