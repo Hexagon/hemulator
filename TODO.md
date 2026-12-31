@@ -258,10 +258,6 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 - [ ] **PC save states with large hard disks**: hard disks of 2 GB or more, which are used from their file, have no save states. A print of the whole disk takes too long to make; the changed blocks of `DiskFile` could be kept instead. — `crates/systems/pc/src/state.rs`
 - [ ] **Save states in packages**: they stay in the data folder, by the hash of the game. `saves/` is reserved in the format for them; see "Project and Package Format" in `AGENTS.md`. — `crates/frontend/common/src/package.rs`
 
-### Low
-- [ ] **Other disks of a game in packages**: only disks that are in a drive are packed, not disk 2 in the same zip archive. — `crates/frontend/common/src/package.rs`
-- [ ] **Export only the machine**: a package without media, for sharing a setup. — `crates/frontend/gui/src/egui_ui/package_dialog.rs`
-
 ## Debugger
 
 ### Low

@@ -54,6 +54,11 @@ fn split(path: &Path) -> Option<(&Path, String)> {
     is_archive(archive).then(|| (archive, name.join("/")))
 }
 
+/// The archive that a file is in
+pub fn archive_of(path: &Path) -> Option<&Path> {
+    split(path).map(|(archive, _)| archive)
+}
+
 /// The folder that a file is in. For a file in an archive, that of the archive.
 pub fn folder(path: &Path) -> &Path {
     let file = split(path).map_or(path, |(archive, _)| archive);

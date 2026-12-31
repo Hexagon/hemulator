@@ -59,7 +59,7 @@ Names in `requires`:
 
 | Name | Meaning |
 | --- | --- |
-| `chd` | A disc is a CHD file. A reader that does not know them would take it for an ISO |
+| `chd` | A disc is a CHD file, also one that is not in a drive. A reader that does not know them would take it for an ISO |
 | `machine-type` | The machine is of a type that decides its hardware, such as `machine_type` of the PC. A reader that does not know the setting would build another machine |
 | `pc-engine-disc` | A PC Engine with a disc or a system card. A reader that does not know them has no place for the files |
 | `pc-monochrome-video` | A PC whose `video_mode` is `MDA` or `Hercules`. A reader that does not know them would put in a CGA |
@@ -76,7 +76,7 @@ Names in `requires`:
 - A mount leads to a file in the package. Two mounts can lead to the same file
 - The second hard disk of the PC can also lead to a folder, whose files are then all part of the package
 - A mount for a CUE sheet also brings the files that the sheet names. They are in the same folder as the sheet
-- A file in a folder brings everything in the outermost folder, so that nothing is lost if the reader does not know which files belong together
+- A file in a folder brings everything in the outermost folder, so that nothing is lost if the reader does not know which files belong together. Hemulator uses this for the other disks of a game: they are in one folder with the disk that is in the drive
 - A file can be missing if `left_out` names it. Hemulator does that with the ROMs of a machine, such as a BIOS. The mount then says which name the user should give the file
 
 ## Reading a Package

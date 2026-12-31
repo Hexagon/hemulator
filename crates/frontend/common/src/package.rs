@@ -40,7 +40,25 @@ pub struct PackageItem {
     pub included: bool,
     /// Why it is not included unless the user wants it
     pub note: Option<&'static str>,
+    /// The other disks in the same archive
+    pub others: Option<OtherDisks>,
 }
+
+/// Disks that are not in a drive, but in the same archive as one that is: a game
+/// can ask for them later.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OtherDisks {
+    pub archive: PathBuf,
+    pub paths: Vec<PathBuf>,
+    pub size: u64,
+    pub included: bool,
+}
+
+/// An archive with more disks than this is probably a collection of games, whose
+/// other disks only come along if the user wants them.
+const MOST_DISKS_OF_A_GAME: usize = 12;
+/// With more than this it certainly is.
+const MOST_OTHER_DISKS: usize = 100;
 
 /// Extension of the files
 pub const EXTENSION: &str = "hemupack";
@@ -124,6 +142,7 @@ pub fn contents(sys: &EmulatorSystem, runtime_state: &RuntimeState) -> Vec<Packa
         } else {
             None
         };
+        let others = other_disks(sys, &point.id, point.kind, &path);
         items.push(PackageItem {
             mount_id: point.id,
             mount: point.name,
@@ -132,9 +151,43 @@ pub fn contents(sys: &EmulatorSystem, runtime_state: &RuntimeState) -> Vec<Packa
             size,
             included: note.is_none(),
             note,
+            others,
         });
     }
     items
+}
+
+/// Choose the settings of the machine alone, or everything that is suggested.
+pub fn include_media(items: &mut [PackageItem], yes: bool) {
+    for item in items {
+        if item.kind != MountKind::Firmware {
+            item.included = yes && item.note.is_none();
+        }
+    }
+}
+
+fn other_disks(
+    sys: &EmulatorSystem,
+    mount_id: &str,
+    kind: MountKind,
+    path: &Path,
+) -> Option<OtherDisks> {
+    if !matches!(kind, MountKind::Disk | MountKind::Disc) {
+        return None;
+    }
+    let archive = archive::archive_of(path)?;
+    let mut paths = media::choices(sys, mount_id, archive).ok()?;
+    paths.retain(|other| other != path);
+    if paths.is_empty() || paths.len() > MOST_OTHER_DISKS {
+        return None;
+    }
+    let sizes = paths.iter().map(|path| size(path).ok());
+    Some(OtherDisks {
+        archive: archive.to_path_buf(),
+        size: sizes.sum::<Option<u64>>()?,
+        included: paths.len() < MOST_DISKS_OF_A_GAME,
+        paths,
+    })
 }
 
 fn is_cue_sheet(path: &Path) -> bool {
@@ -234,6 +287,10 @@ pub fn prepare(
         has_chd |= item.kind == MountKind::Disc && archive::is_chd(&path);
         let name = match packed.get(&path) {
             Some(name) => name.clone(),
+            None if item.others.as_ref().is_some_and(|others| others.included) => {
+                has_chd |= add_archive(sys, item, items, &mut names, &mut files, &mut packed)?;
+                packed[&path].clone()
+            }
             None => {
                 let name = add_file(sys, item, &file_name, &mut names, &mut files)
                     .map_err(|e| format!("{}: {e}", item.path.display()))?;
@@ -257,6 +314,55 @@ pub fn prepare(
     })
 }
 
+/// Add a disk and the others in its archive, in a folder of their own. A reader
+/// unpacks the whole folder. Returns whether one of the others is a CHD.
+fn add_archive(
+    sys: &EmulatorSystem,
+    item: &PackageItem,
+    items: &[PackageItem],
+    names: &mut Names,
+    files: &mut Vec<(String, Source)>,
+    packed: &mut HashMap<PathBuf, String>,
+) -> Result<bool, String> {
+    let Some(others) = &item.others else {
+        return Ok(false);
+    };
+    let folder = names.add(
+        &others
+            .archive
+            .file_stem()
+            .unwrap_or_default()
+            .to_string_lossy(),
+    );
+    let mut disk_names = Names::default();
+    let mut has_chd = false;
+    // This one first, so that it keeps its name
+    for path in std::iter::once(&item.path).chain(&others.paths) {
+        let key = absolute(path);
+        // One that is in another drive can have changes, or was left out there.
+        let in_drive = items.iter().find(|item| absolute(&item.path) == key);
+        if packed.contains_key(&key) || in_drive.is_some_and(|item| !item.included) {
+            continue;
+        }
+        let failed = |e: String| format!("{}: {e}", path.display());
+        let file_name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name = if is_cue_sheet(path) {
+            add_disc(path, &file_name, &folder, &mut disk_names, files).map_err(failed)?
+        } else {
+            let source = match in_drive {
+                Some(item) => source_of(sys, item).map_err(failed)?,
+                None => Source::File(path.clone()),
+            };
+            let name = format!("{folder}/{}", disk_names.add(&file_name));
+            files.push((name.clone(), source));
+            name
+        };
+        has_chd |= item.kind == MountKind::Disc && archive::is_chd(path);
+        packed.insert(key, name);
+    }
+    Ok(has_chd)
+}
+
 /// Add the file or folder of an item, and return its name in the package.
 fn add_file(
     sys: &EmulatorSystem,
@@ -266,7 +372,9 @@ fn add_file(
     files: &mut Vec<(String, Source)>,
 ) -> Result<String, String> {
     if is_cue_sheet(&item.path) {
-        return add_disc(&item.path, file_name, names, files);
+        let stem = Path::new(file_name).file_stem().unwrap_or_default();
+        let folder = names.add(&stem.to_string_lossy());
+        return add_disc(&item.path, file_name, &folder, &mut Names::default(), files);
     }
     let name = names.add(file_name);
     if item.path.is_dir() {
@@ -282,35 +390,36 @@ fn add_file(
         files.append(&mut found);
         return Ok(name);
     }
-    if media::has_unsaved_file(sys, &item.mount_id) {
-        return Err("what the PC has written could not be saved".into());
-    }
-    let source = if let Some(data) = sys.modified_media(&item.mount_id) {
-        // It could not be saved to its file.
-        Source::Data(data.into_owned())
-    } else {
-        match archive::size(&item.path) {
-            Ok(_) => Source::File(item.path.clone()),
-            Err(_) if item.size == Some(0) => Source::Data(Vec::new()),
-            Err(e) => return Err(e.to_string()),
-        }
-    };
-    files.push((name.clone(), source));
+    files.push((name.clone(), source_of(sys, item)?));
     Ok(name)
 }
 
-/// Add a CUE sheet and its tracks, in a folder of their own. The sheet is only
-/// changed if a track cannot keep its name.
+/// The contents of a file that is in the system
+fn source_of(sys: &EmulatorSystem, item: &PackageItem) -> Result<Source, String> {
+    if media::has_unsaved_file(sys, &item.mount_id) {
+        return Err("what the PC has written could not be saved".into());
+    }
+    if let Some(data) = sys.modified_media(&item.mount_id) {
+        // It could not be saved to its file.
+        return Ok(Source::Data(data.into_owned()));
+    }
+    match archive::size(&item.path) {
+        Ok(_) => Ok(Source::File(item.path.clone())),
+        Err(_) if item.size == Some(0) => Ok(Source::Data(Vec::new())),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+/// Add a CUE sheet and its tracks to `folder`, which has the files
+/// `disc_names`. The sheet is only changed if a track cannot keep its name.
 fn add_disc(
     path: &Path,
     file_name: &str,
-    names: &mut Names,
+    folder: &str,
+    disc_names: &mut Names,
     files: &mut Vec<(String, Source)>,
 ) -> Result<String, String> {
     let mut sheet = archive::read(path).map_err(|e| e.to_string())?;
-    let stem = Path::new(file_name).file_stem().unwrap_or_default();
-    let folder = names.add(&stem.to_string_lossy());
-    let mut disc_names = Names::default();
     let sheet_name = disc_names.add(file_name);
     for (track, track_path) in archive::tracks(path, &sheet)? {
         archive::size(&track_path).map_err(|e| format!("{track}: {e}"))?;
@@ -880,6 +989,156 @@ mod tests {
         fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A game asks for its second disk later, so it comes along with its changes.
+    #[test]
+    fn the_other_disks_of_an_archive_come_along() {
+        let dir = test_dir("package-other-disks");
+        // Of its own, so that no other run has saved to it
+        let second = format!("{:?}", std::time::SystemTime::now());
+        write_zip(
+            &dir.join("My Game.zip"),
+            &[
+                ("disk 1.d64", b"one"),
+                ("side b/disk 2.d64", second.as_bytes()),
+                ("side c/disk 2.d64", b"three"),
+                ("readme.txt", b"text"),
+            ],
+        );
+        let archive = dir.join("My Game.zip");
+        let sys = create_system(SystemType::C64, &Settings::default());
+        let drive = sys
+            .mount_points()
+            .into_iter()
+            .find(|point| point.extensions.iter().any(|extension| extension == "d64"))
+            .unwrap();
+        let mut state = RuntimeState::new();
+        mount(&mut state, &drive.id, &archive.join("disk 1.d64"));
+        let copy = archive::save_path(&archive.join("side b/disk 2.d64")).unwrap();
+        storage::write_atomic(&copy, b"two, changed").unwrap();
+
+        let mut items = contents(&sys, &state);
+        let others = items[0].others.clone().unwrap();
+        assert!(others.included);
+        assert_eq!((others.paths.len(), others.size), (2, 12 + 5));
+        let package = export(&sys, &state, &items, &dir, "all").unwrap();
+        let path = unpack(&package, &dir).unwrap();
+        let project = HemuProject::load(&path).unwrap();
+        assert_eq!(project.mounts[&drive.id], "My Game/disk 1.d64");
+        let expected = [
+            ("disk 1.d64", "one"),
+            ("disk 2 2.d64", "three"),
+            ("disk 2.d64", "two, changed"),
+        ];
+        let expected = expected.map(|(name, text)| (name.to_string(), text.into()));
+        assert_eq!(files_in(&path.with_file_name("My Game")), expected);
+
+        // Only the one in the drive, where it was before there was a choice
+        items[0].others.as_mut().unwrap().included = false;
+        let package = export(&sys, &state, &items, &dir, "one").unwrap();
+        let path = unpack(&package, &dir).unwrap();
+        let project = HemuProject::load(&path).unwrap();
+        assert_eq!(project.mounts[&drive.id], "disk 1.d64");
+        assert_eq!(files_in(path.parent().unwrap()).len(), 2);
+        fs::remove_file(copy).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Two drives with disks of one archive share its folder. A disk that the
+    /// user leaves out does not come along with the other one.
+    #[test]
+    fn two_drives_share_an_archive() {
+        let dir = test_dir("package-two-drives");
+        let names = ["a.img", "b.img", "c.img"];
+        let archive = dir.join("disks.zip");
+        write_zip(&archive, &names.map(|name| (name, name.as_bytes())));
+        let sys = create_system(SystemType::PC, &Settings::default());
+        let mut state = RuntimeState::new();
+        mount(&mut state, "FloppyA", &archive.join("a.img"));
+        mount(&mut state, "FloppyB", &archive.join("b.img"));
+        let mut items = contents(&sys, &state);
+        for (name, included, expected) in [("both", true, 3), ("one", false, 2)] {
+            let second = items.iter_mut().find(|item| item.mount_id == "FloppyB");
+            second.unwrap().included = included;
+            let package = export(&sys, &state, &items, &dir, name).unwrap();
+            let path = unpack(&package, &dir).unwrap();
+            let project = HemuProject::load(&path).unwrap();
+            assert_eq!(project.mounts["FloppyA"], "disks/a.img");
+            let second = project.mounts.get("FloppyB").map(String::as_str);
+            assert_eq!(second, included.then_some("disks/b.img"));
+            assert_eq!(files_in(&path.with_file_name("disks")).len(), expected);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Discs with tracks of the same name stay apart in the one folder.
+    #[test]
+    fn all_discs_of_a_game_come_along() {
+        let dir = test_dir("package-discs");
+        let sheet = b"FILE \"track.bin\" BINARY\n TRACK 01 MODE1/2048\n INDEX 01 00:00:00\n";
+        let archive = dir.join("Game.zip");
+        write_zip(
+            &archive,
+            &[
+                ("1/disc 1.cue", sheet),
+                ("1/track.bin", &[1; 2048 * 4]),
+                ("2/disc 2.cue", sheet),
+                ("2/track.bin", &[2; 2048 * 4]),
+            ],
+        );
+        let sys = create_system(SystemType::PC, &Settings::default());
+        let mut state = RuntimeState::new();
+        mount(&mut state, "CDROM", &archive.join("1/disc 1.cue"));
+        let items = contents(&sys, &state);
+        let package = export(&sys, &state, &items, &dir, "game").unwrap();
+        let path = unpack(&package, &dir).unwrap();
+        for number in [1, 2] {
+            let sheet = path.with_file_name(format!("Game/disc {number}.cue"));
+            let disc = Disc::open(&sheet).unwrap();
+            assert_eq!(disc.read_data(0).unwrap(), [number; 2048]);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_collection_of_games_stays_out() {
+        let dir = test_dir("package-collection");
+        let sys = create_system(SystemType::PC, &Settings::default());
+        for (count, expected) in [(1, None), (3, Some(true)), (40, Some(false)), (200, None)] {
+            let names: Vec<_> = (0..count).map(|n| format!("game {n}.img")).collect();
+            let files: Vec<_> = names.iter().map(|name| (&**name, &b"x"[..])).collect();
+            write_zip(&dir.join("games.zip"), &files);
+            let mut state = RuntimeState::new();
+            mount(&mut state, "FloppyA", &dir.join("games.zip/game 0.img"));
+            let others = contents(&sys, &state)[0].others.clone();
+            assert_eq!(others.map(|others| others.included), expected, "{count}");
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_machine_can_go_without_its_media() {
+        let dir = test_dir("package-machine");
+        let sys = create_system(SystemType::PC, &Settings::default());
+        let mut state = RuntimeState::new();
+        for (id, name) in [("BIOS", "bios.bin"), ("HardDrive", "c.img")] {
+            fs::write(dir.join(name), name).unwrap();
+            mount(&mut state, id, &dir.join(name));
+        }
+        let suggested = contents(&sys, &state);
+        let mut items = suggested.clone();
+        include_media(&mut items, false);
+        assert!(items.iter().all(|item| !item.included));
+        let package = export(&sys, &state, &items, &dir, "machine").unwrap();
+        let project = HemuProject::load(&unpack(&package, &dir).unwrap()).unwrap();
+        // Its own BIOS is a part of the machine, and is named.
+        assert_eq!(project.mounts.keys().collect::<Vec<_>>(), ["BIOS"]);
+        let before = project::capture(&sys, &state, &Settings::default(), (800, 600), &dir);
+        assert_eq!(project.machine, before.machine);
+        include_media(&mut items, true);
+        assert_eq!(items, suggested);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Without a file of its own, the unpacked game would save to that of the
     /// first one.
     #[test]
@@ -1104,10 +1363,13 @@ mod tests {
         write_zip(&dir.join("a.zip"), &[("a.chd", chd), ("a.iso", iso)]);
         // The name does not tell.
         fs::write(dir.join("a.bin"), chd).unwrap();
+        fs::write(dir.join("b.iso"), iso).unwrap();
         for (file, requires) in [
             ("a.zip/a.chd", vec![CHD]),
             ("a.bin", vec![CHD]),
-            ("a.zip/a.iso", vec![]),
+            // The other disc in the archive comes along.
+            ("a.zip/a.iso", vec![CHD]),
+            ("b.iso", vec![]),
         ] {
             let sys = create_system(SystemType::Saturn, &Settings::default());
             let mut state = RuntimeState::new();
