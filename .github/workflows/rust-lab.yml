@@ -1,0 +1,47 @@
+name: Rust lab
+on:
+  push:
+    branches: [cloud/rust-lab]
+permissions:
+  contents: read
+concurrency:
+  group: rust-lab
+  cancel-in-progress: false
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Install and verify development tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git python3 cmake pkg-config libasound2-dev libwayland-dev
+          for tool in rustc cargo rustfmt cargo-clippy git python3 cmake pkg-config; do "$tool" --version; done
+          pkg-config --modversion alsa wayland-client
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target/release-quick
+          key: rust-lab-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-${{ github.sha }}
+          restore-keys: |
+            rust-lab-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
+            rust-lab-${{ runner.arch }}-
+          save-always: true
+      - name: Run GeForce regression tests
+        run: |
+          cargo test --locked --profile release-quick -p emu_pc geforce_tests --lib | tee results.txt
+          grep -F 'the_expansion_rom_is_available_with_the_built_in_bios ... ok' results.txt
+      - name: Start the PC with its built-in BIOS
+        run: |
+          cargo build --locked --profile release-quick --bin hemu
+          timeout 90 target/release-quick/hemu --system pc --debug-dump-cycles 100000 --debug-dump-file pc.txt
+          test -s pc.txt
+          head -c 1000 pc.txt
+      - name: Run the PC test suite
+        run: cargo test --locked --profile release-quick -p emu_pc
