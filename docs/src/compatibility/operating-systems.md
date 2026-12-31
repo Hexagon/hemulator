@@ -28,7 +28,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
 | **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ? | ✅ |
 | **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
-| **Windows 98 SE** | – | – | – | ? | ? | ✅ | 🟡 | ? | ? | 🟡 |
+| **Windows 98 SE** | – | – | – | ? | ✅ | ✅ | 🟡 | ? | ? | 🟡 |
 | **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? | ? |
 | **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ? | ✅ |
@@ -134,13 +134,14 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
 | Windows for Workgroups 3.11 | ✅ Works | 0.0.48-1 | Installed on MS-DOS 6.22, with VGA. In 0.0.48-1 and earlier it stops with an error about the video if `CONFIG.SYS` loads `DISPLAY.SYS` (code pages): take that line out |
 | Windows 95 OSR2 | ✅ Works | 0.0.48-1 | Installs and runs, with SVGA, Sound Blaster 16 and modem |
+| Windows 98 SE | ✅ Works | 0.0.51 | Installed on the hard disk ([#1417](https://github.com/Hexagon/hemulator/issues/1417)) |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows 98 SE, Small Linux 0.8.1.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Small Linux 0.8.1.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 
