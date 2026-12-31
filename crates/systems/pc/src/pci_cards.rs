@@ -18,6 +18,7 @@ pub enum Card {
     Network,
     FastNetwork,
     Sound,
+    Usb,
     #[cfg(test)]
     Test(usize),
 }
@@ -43,11 +44,13 @@ impl PcBus {
         let has_network = has_pci && is_pci && self.network_card.is_some();
         let has_fast = has_pci && self.fast_network_card.is_some();
         let has_sound = has_pci && self.pci_sound.is_some();
+        let usb = places.usb.filter(|_| has_pci && self.usb.is_some());
         let cards = [
             has_ide.then_some((0, places.ide, Card::Ide)),
             has_network.then_some((0, places.network, Card::Network)),
             has_fast.then_some((0, places.network, Card::FastNetwork)),
             has_sound.then_some((0, places.sound, Card::Sound)),
+            usb.map(|number| (0, number, Card::Usb)),
         ];
         let cards = cards.into_iter().flatten();
         #[cfg(test)]
@@ -65,6 +68,7 @@ impl PcBus {
             Card::Network => self.network_card.as_deref().map(|card| card as _),
             Card::FastNetwork => self.fast_network_card.as_deref().map(|card| card as _),
             Card::Sound => self.pci_sound.as_deref().map(|card| card as _),
+            Card::Usb => self.usb.as_deref().map(|card| card as _),
             #[cfg(test)]
             Card::Test(i) => self.test_cards[i].device.as_deref().map(|card| card as _),
         }
@@ -108,6 +112,12 @@ impl PcBus {
                 let mut device = self.pci_sound.take()?;
                 let result = call(&mut *device, is_master.then_some(&mut *self as _));
                 self.pci_sound = Some(device);
+                Some(result)
+            }
+            Card::Usb => {
+                let mut device = self.usb.take()?;
+                let result = call(&mut *device, is_master.then_some(&mut *self as _));
+                self.usb = Some(device);
                 Some(result)
             }
             #[cfg(test)]
@@ -205,7 +215,7 @@ impl PcBus {
         if self.pci.is_none() {
             return;
         }
-        let cards: [Option<Card>; 4] = {
+        let cards: [Option<Card>; 5] = {
             let mut cards = self.cards().map(|(_, _, card)| card);
             std::array::from_fn(|_| cards.next())
         };

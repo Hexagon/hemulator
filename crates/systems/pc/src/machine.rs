@@ -405,12 +405,19 @@ impl MachineType {
     }
 
     pub fn fits_mouse(self, mouse: MouseType) -> bool {
-        // The BIOS functions for a PS/2 mouse need the extended data area.
-        mouse == MouseType::Serial
-            || !matches!(
+        match mouse {
+            MouseType::Serial => true,
+            // The BIOS functions for a PS/2 mouse need the extended data area.
+            MouseType::Ps2 => !matches!(
                 self,
                 Self::Unrestricted | Self::Xt | Self::At | Self::Isa386
-            )
+            ),
+            // The chipsets with a PIIX3 or PIIX4
+            MouseType::Usb => matches!(
+                self,
+                Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx | Self::Pentium440Bx
+            ),
+        }
     }
 
     pub fn fits_network_card(self, card: NetworkCardType) -> bool {

@@ -244,6 +244,7 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **Parallel port**: LPT1 has a printer that saves text and PostScript. Missing: Epson graphics (as pictures or PDF), sound devices for the port such as the Covox Speech Thing and the Disney Sound Source, and the modes PS/2, EPP and ECP. — `crates/core/src/parallel_port.rs`, `crates/core/src/printer.rs`
+- [ ] **USB**: the PC has a UHCI controller with a mouse. Missing: devices of the host, a keyboard, hubs, waking a suspended controller, the traps for the keyboard ports, and USB 2.0. — `crates/core/src/usb/`, `crates/systems/pc/src/usb.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 
 ## Frontend input

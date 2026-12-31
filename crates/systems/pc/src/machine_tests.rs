@@ -1325,3 +1325,75 @@ fn the_audio_pci_plays_beside_a_network_card() {
     // The nearest card that fits
     assert_eq!(sys.sound_card(), SoundCardType::SoundBlaster16);
 }
+
+/// The USB controller asks the mouse in the memory of the machine and has an interrupt
+/// that the BIOS tells of. Without the mouse there is no controller.
+#[test]
+fn a_usb_mouse_reaches_its_driver() {
+    const PLACE: u8 = emu_core::pci::function_number(7, 2);
+    let config = |bus: &mut PcBus, register: u32| {
+        bus.io_write_dword(0xCF8, 0x8000_0000 | (PLACE as u32) << 8 | register);
+        bus.io_read_dword(0xCFC)
+    };
+    // How many devices the routing table has: 7 to 11, or the slots only
+    let routes = |sys: &PcSystem| {
+        let bus = sys.cpu.bus();
+        let table = (0xF_0000..0x10_0000)
+            .step_by(16)
+            .find(|at| (0..4).all(|i| bus.read(at + i) == b"$PIR"[i as usize]));
+        let table = table.unwrap();
+        let sum = (0..bus.read(table + 6) as u32)
+            .fold(0u8, |sum, i| sum.wrapping_add(bus.read(table + i)));
+        assert_eq!(sum, 0);
+        (bus.read(table + 6) - 32) / 16
+    };
+    let mut sys = PcSystem::new();
+    sys.set_machine_option("machine_type", "Pci486").unwrap();
+    assert!(sys.set_machine_option("mouse", "Usb").is_err());
+    sys.set_machine_option("machine_type", "PciPentium")
+        .unwrap();
+    assert_eq!(config(sys.cpu.bus_mut(), 0), u32::MAX);
+    assert_eq!(routes(&sys), 4);
+    sys.set_machine_option("mouse", "Usb").unwrap();
+    assert_eq!(sys.mouse_type(), MouseType::Usb);
+    assert_eq!(routes(&sys), 5);
+
+    let bus = sys.cpu.bus_mut();
+    assert_eq!(config(bus, 0x00), 0x7020_8086);
+    assert_eq!(config(bus, 0x08) >> 8, 0x0C_0300);
+    assert_eq!(config(bus, 0x3C) & 0xFFFF, 0x040B);
+    let ports = config(bus, 0x20) & !1;
+    // The device is not configured, so its endpoint 1 stalls.
+    let dword = |bus: &mut PcBus, at: usize, value: u32| bus.write_ram(at, &value.to_le_bytes());
+    for frame in 0..1024 {
+        dword(bus, 0x8000 + frame * 4, 0x9000);
+    }
+    dword(bus, 0x9000, 1);
+    dword(bus, 0x9004, 1 << 26 | 1 << 24 | 1 << 23);
+    dword(bus, 0x9008, 7 << 21 | 1 << 15 | 0x69);
+    bus.io_write_word((ports + 0x10) as u16, 4);
+    bus.io_write_dword(ports as u16 + 8, 0x8000);
+    bus.io_write_word(ports as u16 + 4, 0x0F);
+    bus.io_write_word(ports as u16, 1);
+    let requests = |bus: &mut PcBus| {
+        bus.io_write(0xA0, 0x0A);
+        bus.io_read(0xA0)
+    };
+    assert_eq!(requests(bus), 0);
+    bus.tick(2000, 1_000_000);
+    assert_eq!(requests(bus), 1 << 3);
+    assert_eq!(bus.read(0x9006) & 0xC0, 0x40);
+    // A save state has the controller too.
+    let state = sys.save_state();
+    let bus = sys.cpu.bus_mut();
+    bus.io_write_word(ports as u16 + 2, 0x3F);
+    assert_eq!(requests(bus), 0);
+    sys.load_state(&state).unwrap();
+    let bus = sys.cpu.bus_mut();
+    assert_eq!(bus.io_read_word(ports as u16 + 2), 0x03);
+    assert_eq!(requests(bus), 1 << 3);
+
+    // An older type takes the serial mouse.
+    sys.set_machine_option("machine_type", "At").unwrap();
+    assert_eq!(sys.mouse_type(), MouseType::Serial);
+}

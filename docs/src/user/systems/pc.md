@@ -111,10 +111,10 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
 | **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **Generic (no limits)** | All | All | All | ✅ | All | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -388,7 +388,7 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
 - **Ctrl+Alt+Delete**: choose **Emulation → Send Ctrl+Alt+Delete** to send the combination to the PC even if the host OS intercepts the physical keys
-- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
+- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. The motherboards for a Pentium or later can have a **USB mouse**, also with a wheel, for systems that have drivers for USB 1.1 (UHCI), such as Linux. The USB controller is only in the PC together with this mouse. The BIOS does not use it, so a system without drivers has no mouse, except programs that use the built-in driver for DOS. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 with the serial mouse, and COM2 for the modem
 - **Printer**: a printer is always connected to LPT1, see [Printing](#printing)
@@ -444,7 +444,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `network` | `Nat` | `None`, `Nat`, `Bridge`. The bridge is only used after you have allowed it for the project, see [Bridge](#bridge). An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
-| `mouse` | `Serial` | `Serial`, `Ps2` |
+| `mouse` | `Serial` | `Serial`, `Ps2`, `Usb` |
 | `internet_safe_mode` | `on` | `on`, `off` |
 | `internet_https_helper` | `on` | `on`, `off` |
 | `internet_small_pictures` | `on` | `on`, `off` |
