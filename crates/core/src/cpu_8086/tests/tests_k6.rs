@@ -142,9 +142,9 @@ fn integers_are_cut_down() {
 #[test]
 fn estimates_are_refined() {
     let mut exact = [0; 2];
-    let count = 100_000;
+    let count = 100_000u32;
     for i in 0..count {
-        let bits = 0x2000_0000 + i * 0x2_9A57 % 0x4000_0000;
+        let bits = 0x2000_0000 + i.wrapping_mul(0x2_9A57) % 0x4000_0000;
         let x = f32::from_bits(bits);
         let both = pair(x, x);
         let near = |v: u32, right: f64, bits: i32| {
