@@ -10,7 +10,7 @@
 //!
 //! [`bus`] has the memory map. A game is a ROM of up to 4 MB, or a text file (`.s16`) in a
 //! small language in the style of Lua, which [`compiler`] makes a ROM of. Without a game
-//! the console runs a ROM with a menu and the games in [`GAMES`].
+//! the console shows a start screen.
 
 pub mod bus;
 pub mod compiler;
@@ -20,7 +20,7 @@ mod system;
 mod tests;
 mod video;
 
-pub use system::{built_in_rom, StarlingError, StarlingSystem, CARTRIDGE, SAVES};
+pub use system::{start_rom, StarlingError, StarlingSystem, CARTRIDGE, SAVES};
 
 /// Bits of the buttons, for [`StarlingSystem::set_buttons`]
 pub mod buttons {
@@ -41,11 +41,3 @@ pub mod buttons {
 /// Size of the picture that the library shows. A program can choose another one.
 pub const WIDTH: u32 = 256;
 pub const HEIGHT: u32 = 224;
-
-/// The games built into the console: title and program
-pub const GAMES: [(&str, &str); 4] = [
-    ("Star Blaster", include_str!("games/blaster.s16")),
-    ("Brick Bounce", include_str!("games/bricks.s16")),
-    ("Pip's Big Jump", include_str!("games/jump.s16")),
-    ("Night Torque", include_str!("games/torque.s16")),
-];

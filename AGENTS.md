@@ -324,7 +324,7 @@ For system-specific implementation details, see each system's README:
 - **[Atari 7800](crates/systems/atari7800/README.md)** - 6502C CPU, MARIA, TIA sound, RIOT, cartridges
 - **[C64](crates/systems/c64/README.md)** - 6510 CPU, VIC-II, SID, CIA
 - **[CHIP-8](crates/systems/chip8/README.md)** - VM architecture, display modes
-- **[Starling-16](crates/systems/starling/README.md)** - Made-up console: its hardware, the compiler for its games, built-in games
+- **[Starling-16](crates/systems/starling/README.md)** - Made-up console: its hardware and the compiler for its games. The games and guides are in [Oliodh/Starling](https://github.com/Oliodh/Starling)
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette

@@ -1,0 +1,18 @@
+-- title: The Sea
+wave = {}
+
+function init()
+  cls(1)
+  behind()
+  rectfill(0, 80, 256, 40, 2)
+  circfill(128, 100, 45, 10)
+  rectfill(0, 144, 256, 5, 12)
+  for n = 1, 32 do wave[n] = flr(sin(n * pi / 16) * 4) end
+end
+
+function draw()
+  -- Every second line of the sea shows a line from above it
+  for line = 150, 222, 2 do
+    strip(line, wave[(line + frame() // 2) % 32 + 1], 298 - 2 * line)
+  end
+end

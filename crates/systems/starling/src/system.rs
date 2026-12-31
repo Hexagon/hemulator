@@ -1,8 +1,7 @@
 //! The console as a whole
 
-use crate::bus::{Hardware, CPU_CLOCKS, CPU_HZ, PAGE_SIZE, ROM_SIZE};
+use crate::bus::{Hardware, CPU_CLOCKS, CPU_HZ, ROM_SIZE};
 use crate::compiler::{self, CompileError};
-use crate::GAMES;
 use emu_core::apu::TimingMode;
 use emu_core::cpu_68000::{Cpu68000, Registers};
 use emu_core::debug::Debugger;
@@ -20,7 +19,7 @@ use thiserror::Error;
 pub const CARTRIDGE: &str = "Cartridge";
 pub const SAVES: &str = "Saves";
 
-const MENU: &str = include_str!("games/menu.s16");
+const START: &str = include_str!("start.s16");
 const STATE_SYSTEM: &str = "starling";
 const STATE_VERSION: u32 = 1;
 
@@ -60,30 +59,11 @@ pub struct StarlingSystem {
     pub(crate) breakpoint_manager: emu_core::breakpoints::BreakpointManager,
 }
 
-/// The ROM in the console: the menu, and a game on each page after it
-pub fn built_in_rom() -> Arc<[u8]> {
+/// The ROM in the console, which asks for a cartridge
+pub fn start_rom() -> Arc<[u8]> {
     static ROM: OnceLock<Arc<[u8]>> = OnceLock::new();
-    let build = || add_games(compile_built_in("the menu", MENU)).into();
-    ROM.get_or_init(build).clone()
-}
-
-fn compile_built_in(title: &str, text: &str) -> Vec<u8> {
-    compiler::compile(text).unwrap_or_else(|error| {
-        log(LogCategory::Bus, LogLevel::Error, || {
-            format!("Starling-16: {title}: {error}")
-        });
-        compiler::error_rom(&error)
-    })
-}
-
-/// Put the built-in games on the pages after a menu.
-fn add_games(menu: Vec<u8>) -> Vec<u8> {
-    let mut rom = menu;
-    for (n, (title, text)) in GAMES.into_iter().enumerate() {
-        rom.resize((n + 1) * PAGE_SIZE, 0xFF);
-        rom.extend(compile_built_in(title, text));
-    }
-    rom
+    let build = || compiler::compile(START).unwrap_or_else(|error| compiler::error_rom(&error));
+    ROM.get_or_init(|| build().into()).clone()
 }
 
 impl Default for StarlingSystem {
@@ -94,7 +74,7 @@ impl Default for StarlingSystem {
 
 impl StarlingSystem {
     pub fn new() -> Self {
-        let mut hardware = Hardware::new(built_in_rom());
+        let mut hardware = Hardware::new(start_rom());
         let saved = hardware.eeprom.data_mut().to_vec();
         let mut system = Self {
             cpu: Cpu68000::new(hardware),
@@ -289,11 +269,6 @@ impl System for StarlingSystem {
                 } else {
                     let text = std::str::from_utf8(data).map_err(|_| StarlingError::NotAGame)?;
                     match compiler::compile(text) {
-                        // The console's own menu, perhaps with changes, is nothing
-                        // without its games.
-                        Ok(rom) if compiler::title(&rom) == compiler::title(&built_in_rom()) => {
-                            add_games(rom)
-                        }
                         Ok(rom) => rom,
                         Err(found) => {
                             let rom = compiler::error_rom(&found);
@@ -324,7 +299,7 @@ impl System for StarlingSystem {
             CARTRIDGE => {
                 self.has_cartridge = false;
                 self.error = None;
-                self.insert(built_in_rom());
+                self.insert(start_rom());
             }
             SAVES => self.has_save_file = false,
             other => return Err(StarlingError::InvalidMountPoint(other.to_string())),
