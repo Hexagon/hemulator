@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Test the source commit of PR #1385, not the lab branch's source tree.
-          ref: db9f909fdc6d95a1d1d3833ce16cc31fb575de9c
+          # Test the source commit of PR #1383, not the lab branch's source tree.
+          ref: 83d016e2ca307229535e647453449fb924d37438
       - name: Verify the source commit
-        run: test "$(git rev-parse HEAD)" = "db9f909fdc6d95a1d1d3833ce16cc31fb575de9c"
+        run: test "$(git rev-parse HEAD)" = "83d016e2ca307229535e647453449fb924d37438"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,9 +40,24 @@ jobs:
           save-always: true
       - name: Prepare Cargo's profile output
         run: mkdir -p target/release-quick/deps
-      - name: Run machine warning regression tests
+      - name: Run GeForce regression tests
         run: |
-          cargo test --locked --profile release-quick -p emu_gui --test window machine_warnings_stay_visible_after_another_status_message
-          cargo test --locked --profile release-quick -p emu_gui --test window asking_for_an_unavailable_virtual_machine_shows_a_warning
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+          cargo test --locked --profile release-quick -p emu_pc geforce_tests --lib | tee results.txt
+          grep -F 'the_expansion_rom_is_available_with_the_built_in_bios ... ok' results.txt
+      - name: Boot the test floppy on the GeForce 3
+        run: |
+          cargo build --locked --profile release-quick --bin hemu
+          export LD_LIBRARY_PATH="$PWD/target/release-quick:$PWD/target/release-quick/deps"
+          cat > boot.hemu <<'JSON'
+          {
+            "version": 2, "system": "pc",
+            "mounts": {"FloppyA": "test_roms/pc/basic_boot/test_floppy.img"},
+            "machine": {"machine_type": "AcpiPentium", "cpu_model": "IntelPentiumMMX",
+              "memory_kb": "262144", "video_mode": "GeForce 3", "boot_priority": "FloppyFirst"}
+          }
+          JSON
+          timeout 90 target/release-quick/hemu boot.hemu --debug-dump-cycles 50000000 --debug-dump-file pc.txt > boot.log 2>&1 || { tail boot.log; exit 1; }
+          if grep -F 'Machine setting not used' boot.log; then exit 1; fi
+          grep -F 'Program Counter: $7C66' pc.txt
+      - name: Run PC tests
+        run: cargo test --locked --profile release-quick -p emu_pc
