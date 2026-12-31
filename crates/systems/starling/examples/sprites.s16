@@ -1,0 +1,21 @@
+-- title: Sprites
+function draw()
+  spr(1, 20, 20)
+  spr(1, 50, 20, true)
+  spr(1, 80, 20, false, false, 2)
+  spr(2, 120, 20, false, false, 0, 2, 1)
+end
+
+@sprite 1
+..88..
+.8888.
+888888
+9.99.9
+
+@sprite 2 32x16
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+b..............................b
+bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+
+@palette
+11 40C0FF

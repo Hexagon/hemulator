@@ -152,7 +152,7 @@ impl SystemType {
             Self::PS1 => "Sony PlayStation",
             Self::PC => "IBM PC/XT Compatible",
             Self::NDS => "Nintendo DS",
-            Self::Starling => "Made-up console with games of its own, and a language for yours",
+            Self::Starling => "Made-up console, with a language for your own games",
         }
     }
 

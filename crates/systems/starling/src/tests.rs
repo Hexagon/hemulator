@@ -341,7 +341,7 @@ fn drawing_can_be_read() {
     );
 }
 
-// --- The games ---
+// --- Games and the start screen ---
 
 /// Stars can be over a letter for a moment.
 fn wait_for(sys: &mut StarlingSystem, text: &str) {
@@ -356,42 +356,15 @@ fn wait_for(sys: &mut StarlingSystem, text: &str) {
 }
 
 #[test]
-fn built_in_games_start_from_the_menu() {
-    for (title, text) in GAMES {
-        compile(text).unwrap_or_else(|error| panic!("{title}: {error}"));
-    }
-    // The menu takes any button: which one is called A differs between controllers.
-    let any = [buttons::A, buttons::B, buttons::X, buttons::Y];
-    for (n, button) in (0..GAMES.len()).zip(any.into_iter().cycle()) {
-        let mut sys = StarlingSystem::new();
-        wait_for(&mut sys, "Star Blaster");
-        for _ in 0..n {
-            sys.set_buttons(0, buttons::DOWN);
-            step(&mut sys, 3);
-            sys.set_buttons(0, 0);
-            step(&mut sys, 3);
-        }
-        sys.set_buttons(0, button);
-        step(&mut sys, 5);
-        sys.set_buttons(0, 0);
-        wait_for(&mut sys, "PRESS START");
-        // And back
-        sys.set_buttons(0, buttons::START | buttons::SELECT);
-        step(&mut sys, 5);
-        sys.set_buttons(0, 0);
-        wait_for(&mut sys, "Star Blaster");
-    }
-}
-
-/// Somebody opens the file of the menu, as an example of a program.
-#[test]
-fn the_menu_as_a_cartridge_has_the_games() {
-    let mut sys = console(include_str!("games/menu.s16"));
-    wait_for(&mut sys, "Star Blaster");
-    sys.set_buttons(0, buttons::A);
-    step(&mut sys, 5);
-    sys.set_buttons(0, 0);
-    wait_for(&mut sys, "PRESS START");
+fn without_a_cartridge_there_is_a_start_screen() {
+    let mut sys = StarlingSystem::new();
+    wait_for(&mut sys, "Put in a cartridge");
+    // A game replaces it, and it is back without the game.
+    sys.mount(CARTRIDGE, include_bytes!("../examples/saves.s16"))
+        .unwrap();
+    wait_for(&mut sys, "Played 1 times");
+    sys.unmount(CARTRIDGE).unwrap();
+    wait_for(&mut sys, "Put in a cartridge");
 }
 
 #[test]
@@ -404,56 +377,23 @@ fn a_game_that_is_not_there_is_a_mistake() {
     }
 }
 
-/// Somebody presses all kinds of buttons for a while.
+/// The programs of the guides at starling.56k.guru
 #[test]
-fn built_in_games_do_not_stop() {
-    for (title, text) in GAMES {
-        let mut sys = run(text, 60);
-        let mut seed = 77u32;
-        for n in 0..600 {
-            if n % 12 == 0 {
-                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-                let all = buttons::RIGHT | buttons::LEFT | buttons::A | buttons::START;
-                sys.set_buttons(0, (seed >> 8) as u16 & all);
-            }
-            sys.step_frame().unwrap();
-        }
-        let screen = letters(&step(&mut sys, 1));
-        assert!(!screen.contains("Oops"), "{title}\n{screen}");
-    }
-}
-
-/// The programs in a page of the documentation
-fn programs_of(page: &str) -> Vec<&str> {
-    let blocks = page.split("```lua\n").skip(1);
-    blocks
-        .map(|block| block.split("```").next().unwrap())
-        .collect()
-}
-
-/// Everything that the guides and the examples show really works.
-#[test]
-fn programs_of_the_guides_run() {
-    // Windows may have checked out the files with other line ends.
-    let read = |text: &str| text.replace("\r\n", "\n");
-    let first = read(include_str!(
-        "../../../../docs/src/guides/starling-16-first-game.md"
-    ));
-    let lua = read(include_str!(
-        "../../../../docs/src/guides/starling-16-lua.md"
-    ));
-    let mut programs = programs_of(&first);
+fn the_examples_run() {
     let examples = [
-        read(include_str!("../examples/hello.s16")),
-        read(include_str!("../examples/stars.s16")),
+        include_str!("../examples/hello.s16"),
+        include_str!("../examples/stars.s16"),
+        include_str!("../examples/language.s16"),
+        include_str!("../examples/sprites.s16"),
+        include_str!("../examples/image.s16"),
+        include_str!("../examples/map.s16"),
+        include_str!("../examples/sea.s16"),
+        include_str!("../examples/hills.s16"),
+        include_str!("../examples/sound.s16"),
+        include_str!("../examples/lists.s16"),
+        include_str!("../examples/saves.s16"),
     ];
-    assert!(
-        programs == examples,
-        "the examples are not those of the guide"
-    );
-    programs.extend(programs_of(&lua));
-    assert!(programs.len() > 6);
-    for program in programs {
+    for program in examples {
         let mut sys = console(program);
         for frame in 0..300 {
             sys.set_buttons(
@@ -467,23 +407,8 @@ fn programs_of_the_guides_run() {
             sys.step_frame().unwrap();
             assert_eq!(sys.error(), None, "{program}");
         }
-    }
-}
-
-/// The reference has every function of the language.
-#[test]
-fn the_reference_is_complete() {
-    let lua = include_str!("../../../../docs/src/guides/starling-16-lua.md");
-    // `play` is only for the menu.
-    for builtin in compiler::builtins::BUILTINS
-        .iter()
-        .filter(|b| b.name != "play")
-    {
-        assert!(
-            lua.contains(&format!("{}(", builtin.name)),
-            "{} is missing",
-            builtin.name
-        );
+        let screen = letters(&step(&mut sys, 1));
+        assert!(!screen.contains("Oops"), "{program}\n{screen}");
     }
 }
 

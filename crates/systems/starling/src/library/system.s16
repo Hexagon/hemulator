@@ -93,7 +93,7 @@ function __run()
   if peek32(MAIN) ~= 0 then call(peek32(MAIN)) end
   if peek32(INIT) ~= 0 then call(peek32(INIT)) end
   __end_frame()
-  -- A button that is still held from the menu is not a new one.
+  -- A button that is still held from the game before is not a new one.
   held1, held2 = peek16(PADS), peek16(PADS + 2)
   while true do
     __read_pads()
@@ -134,7 +134,7 @@ function __read_pads()
   old1, old2 = held1, held2
   held1, held2 = peek16(PADS), peek16(PADS + 2)
   __stir(held1 * 7 + held2)
-  -- Start and Select go back to the menu, if there is one.
+  -- Start and Select go back to the first game of the cartridge, such as a menu.
   if band(held1, 0x3000) == 0x3000 and band(old1, 0x3000) ~= 0x3000 then
     if peek16(PAGE) ~= 0 then play(0) end
   end

@@ -1,0 +1,31 @@
+-- title: The language
+-- This is a comment.
+local speed = 2.5          -- a variable for this block or file
+score = 0                  -- without `local`, the whole program sees it
+score += 10                -- the same as score = score + 10
+name = "Pip " .. score     -- text; .. joins it
+
+if score > 100 then
+  score = 0
+elseif score == 10 and speed ~= 0 then
+  score = 20
+else
+  score = 30
+end
+
+for i = 1, 10 do score += i end        -- 1, 2, 3 ... 10
+for i = 10, 1, -2 do score += i end    -- 10, 8 ... 2
+while score > 50 do score -= 7 end
+repeat score += 1 until score > 60
+
+function double(number)
+  return number * 2
+end
+
+enemies = {}
+add(enemies, {x = 10, y = 20})
+add(enemies, {x = 30, y = 20})
+for i, enemy in ipairs(enemies) do
+  enemy.x += double(i)
+end
+print(enemies[2].x .. " " .. #enemies, 8, 8)
