@@ -13,6 +13,11 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+        with:
+          # Test the source commit of PR #1385, not the lab branch's source tree.
+          ref: db9f909fdc6d95a1d1d3833ce16cc31fb575de9c
+      - name: Verify the source commit
+        run: test "$(git rev-parse HEAD)" = "db9f909fdc6d95a1d1d3833ce16cc31fb575de9c"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -33,17 +38,11 @@ jobs:
             rust-lab-${{ runner.arch }}-${{ hashFiles('Cargo.lock') }}-
             rust-lab-${{ runner.arch }}-
           save-always: true
-      - name: Run GeForce regression tests
+      - name: Prepare Cargo's profile output
+        run: mkdir -p target/release-quick/deps
+      - name: Run machine warning regression tests
         run: |
-          cargo test --locked --profile release-quick -p emu_pc geforce_tests --lib | tee results.txt
-          grep -F 'the_expansion_rom_is_available_with_the_built_in_bios ... ok' results.txt
-      - name: Run the PC test suite
-        run: cargo test --locked --profile release-quick -p emu_pc
-      - name: Start the PC with its built-in BIOS
-        run: |
-          cargo build --locked --profile release-quick --bin hemu
-          # The bundled SDL2 shared library lives in Cargo's profile output.
-          export LD_LIBRARY_PATH="$PWD/target/release-quick:$PWD/target/release-quick/deps${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-          timeout 90 target/release-quick/hemu --system pc --debug-dump-cycles 100000 --debug-dump-file pc.txt
-          test -s pc.txt
-          head -c 1000 pc.txt
+          cargo test --locked --profile release-quick -p emu_gui --test window machine_warnings_stay_visible_after_another_status_message
+          cargo test --locked --profile release-quick -p emu_gui --test window asking_for_an_unavailable_virtual_machine_shows_a_warning
+      - name: Check formatting
+        run: cargo fmt --all -- --check
