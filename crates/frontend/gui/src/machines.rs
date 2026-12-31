@@ -208,10 +208,12 @@ pub fn reopen_tabs(app: &mut EguiApp, settings: &Settings, audio: &AudioQueue) -
         view.mounts = snapshot::mounts(&session);
         view.is_computer = session.sys.has_keyboard();
         view.runs_hidden = tab.runs_hidden;
-        for problem in problems {
-            app.tab_manager
-                .add_log(format!("{}: {problem}", view.name()));
-        }
+        app.report_machine_warnings(
+            problems
+                .into_iter()
+                .map(|problem| format!("{}: {problem}", view.name()))
+                .collect(),
+        );
         match Machine::start(tab.id, session, audio) {
             Ok(mut machine) => {
                 machine.waits = true;

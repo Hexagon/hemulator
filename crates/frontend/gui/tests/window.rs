@@ -176,6 +176,46 @@ fn a_notice_is_on_the_picture_only_without_a_status_bar() {
 }
 
 #[test]
+fn machine_warnings_stay_visible_after_another_status_message() {
+    let ctx = context();
+    let mut app = EguiApp::new();
+    app.report_machine_warnings(vec![
+        "Virtualization is unavailable. Turn on Windows Hypervisor Platform.".into(),
+        "Another setting was not applied.".into(),
+    ]);
+    app.status_bar.set_message("Started".into());
+    let texts = draw(&ctx, &mut app);
+    for text in [
+        "Machine warnings",
+        "Turn on Windows Hypervisor Platform.",
+        "Another setting was not applied.",
+        "OK",
+    ] {
+        assert!(texts.contains(text), "{text}: {texts}");
+    }
+}
+
+#[cfg(not(all(windows, target_arch = "x86_64")))]
+#[test]
+fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
+    let mut settings = Settings::default();
+    let mut session = Session::new();
+    session.start_system(SystemType::PC, &settings);
+    let changed = session.set_options(vec![("processor_mode", "Virtual".into())], &mut settings);
+    assert_eq!(changed.errors.len(), 1);
+    assert!(!changed.restarted);
+    let options = session.sys.machine_options();
+    let mode = options.iter().find(|o| o.id == "processor_mode").unwrap();
+    assert_eq!(mode.value, "Emulated");
+
+    let mut app = EguiApp::new();
+    app.report_machine_warnings(changed.errors);
+    let texts = draw(&context(), &mut app);
+    assert!(texts.contains("Machine warnings"), "{texts}");
+    assert!(texts.contains("only there on 64-bit Windows"), "{texts}");
+}
+
+#[test]
 fn every_inspector_tab_of_every_system_is_drawn() {
     let settings = Settings::default();
     for system in SystemType::ALL {

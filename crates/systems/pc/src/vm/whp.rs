@@ -98,8 +98,9 @@ pub fn available() -> Result<(), String> {
         return Ok(());
     }
     Err(
-        "Turn on \"Windows Hypervisor Platform\" under \"Turn Windows features on or off\", \
-         and restart the computer. Virtualization must be on in its BIOS too."
+        "Windows virtualization is unavailable. Turn on \"Windows Hypervisor Platform\" under \
+         \"Turn Windows features on or off\", and restart the computer. Virtualization must be \
+         on in its BIOS too."
             .into(),
     )
 }

@@ -147,12 +147,12 @@ fn report_project_loaded(egui_app: &mut EguiApp, path: &Path, problems: &[String
             .set_message(format!("Project loaded: {name}"));
         return;
     }
-    for problem in problems {
-        egui_app.tab_manager.add_log(problem.clone());
-    }
-    egui_app
-        .status_bar
-        .set_warning(format!("{name}: {}", problems.join(". ")));
+    egui_app.report_machine_warnings(
+        problems
+            .iter()
+            .map(|problem| format!("{name}: {problem}"))
+            .collect(),
+    );
 }
 
 /// Create a file dialog with individual filters for each file type plus an "All Files" option
@@ -2972,9 +2972,6 @@ fn main() {
                     for line in changed.log {
                         egui_app.tab_manager.add_log(line);
                     }
-                    for e in changed.errors {
-                        egui_app.status_bar.set_message(format!("Not changed: {e}"));
-                    }
                     if let Err(e) = settings.save() {
                         eprintln!("Warning: Failed to save config.json: {e}");
                     }
@@ -2992,6 +2989,13 @@ fn main() {
                             .set_message("Restarted with the new settings".to_string());
                         update_tab_mount_info(&mut egui_app, session);
                     }
+                    egui_app.report_machine_warnings(
+                        changed
+                            .errors
+                            .into_iter()
+                            .map(|e| format!("Not changed: {e}"))
+                            .collect(),
+                    );
                 }
                 PropertyAction::PressFreeze => {
                     if let EmulatorSystem::C64(s) = &mut session.sys {
