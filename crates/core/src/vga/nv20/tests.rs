@@ -192,6 +192,26 @@ fn set_through_ports(vga: &mut Vga, register: u32, v: u32) {
 }
 
 #[test]
+fn debug_summary_reports_packed_mode_and_blanking() {
+    assert!(Vga::new().nv20_debug_summary().is_none());
+    let mut card = Card::new();
+    card.vga.set_seq(1, 0x20);
+    crtc(&mut card.vga, 0x28, 3);
+    crtc(&mut card.vga, 0x13, 80);
+    card.write(0x60_0800, 0x1234);
+
+    let summary = card.vga.nv20_debug_summary().unwrap();
+    assert!(summary.contains("Packed pixel depth: 32"));
+    assert!(summary.contains("VGA sequencer SR01: 0x20"));
+    assert!(summary.contains("Scanout start (dwords in packed mode): 0x0000048D"));
+    assert!(summary.contains("Line offset (8-byte units in packed mode): 80"));
+    assert!(summary.contains("PCRTC_START: 0x00001234"));
+    // Repeated reads must not change the registers or interrupt state.
+    assert_eq!(card.vga.nv20_debug_summary().unwrap(), summary);
+    assert_eq!(card.read(0x60_0800), 0x1234);
+}
+
+#[test]
 fn a_packed_mode_is_shown_with_its_cursor() {
     let mut card = Card::new();
     // 1024x768 with 32 bits, as the timing of the VESA has it

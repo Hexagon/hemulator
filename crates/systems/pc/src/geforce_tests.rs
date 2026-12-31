@@ -73,6 +73,18 @@ fn open_channel(pc: &mut PcSystem) {
 }
 
 #[test]
+fn debug_dump_exposes_geforce_device_state() {
+    use emu_core::debug::Debugger;
+
+    let mut pc = machine();
+    register(&mut pc, 0x60_0800, 0x1000);
+    let summary = pc.device_debug_summary().unwrap();
+    assert!(summary.contains("GeForce 3 (NV20)"));
+    assert!(summary.contains("PCRTC_START: 0x00001000"));
+    assert!(PcSystem::new().device_debug_summary().is_none());
+}
+
+#[test]
 fn it_is_on_the_bus_with_its_registers_and_memory() {
     let mut pc = machine();
     assert_eq!(config(&mut pc, 0), 0x0200_10DE);
