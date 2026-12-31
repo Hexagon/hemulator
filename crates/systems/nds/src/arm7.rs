@@ -191,7 +191,16 @@ impl Arm7Bus {
 impl MemoryArm7 for Arm7Bus {
     // There is no DS BIOS yet
     fn software_interrupt(cpu: &mut Arm7Tdmi<Self>, number: u32) -> bool {
-        io::bios_call(cpu, number)
+        // The tables that Nintendo's sound library, which most games have, reads
+        let index = cpu.gpr[0];
+        let entry = match number {
+            0x1A => sound::sine(index),
+            0x1B => sound::pitch(index),
+            0x1C => sound::volume(index),
+            _ => return io::bios_call(cpu, number),
+        };
+        cpu.gpr[0] = u32::from(entry);
+        true
     }
 
     fn take_awaited_interrupts(&mut self, flags: u16) -> bool {

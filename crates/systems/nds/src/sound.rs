@@ -300,6 +300,34 @@ impl Sound {
     }
 }
 
+/// GetSineTable of the BIOS: a quarter of a wave in 64 steps
+pub fn sine(index: u32) -> u16 {
+    let angle = f64::from(index & 0x3F) * std::f64::consts::FRAC_PI_2 / 64.0;
+    (angle.sin() * 32767.0) as u16
+}
+
+/// GetPitchTable: how much faster a tone is that is `index` steps higher, of
+/// 768 in an octave, in 65536ths
+pub fn pitch(index: u32) -> u16 {
+    let ratio = 2f64.powf(f64::from(index.min(767)) / 768.0);
+    ((ratio - 1.0) * 65536.0).round() as u16
+}
+
+/// GetVolumeTable: the volume (0 to 127) of a channel for a level in tenths of
+/// a decibel, where 723 is full. The games set the channel's divider for low
+/// levels, which the table makes up for: 2 below -6 dB, 4 below -12 dB and 16
+/// below -24 dB (measured in what games write to SOUNDxCNT for each level).
+pub fn volume(index: u32) -> u16 {
+    let below = 723 - index.min(723);
+    let divider = match below {
+        0..=60 => 1.0,
+        61..=120 => 2.0,
+        121..=240 => 4.0,
+        _ => 16.0,
+    };
+    (127.0 * divider * 10f64.powf(f64::from(below) / -200.0)).round() as u16
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -409,5 +437,22 @@ mod tests {
         assert_eq!(left(0x907F), 0);
         assert_eq!(left(0x917F), 0x1000);
         assert_eq!(left(0x007F), 0);
+    }
+
+    #[test]
+    fn bios_tables() {
+        assert_eq!([0, 1, 63].map(sine), [0, 0x324, 0x7FF5]);
+        // Half an octave is the square root of 2
+        assert_eq!([0, 384, 767].map(pitch), [0, 0x6A0A, 0xFF8A]);
+        // The loudest, and each side of the steps of the divider
+        assert_eq!(
+            [723, 663, 662, 603, 602].map(volume),
+            [127, 64, 126, 64, 126]
+        );
+        assert_eq!([483, 482, 0].map(volume), [32, 127, 0]);
+        // Any number is safe
+        for table in [sine, pitch, volume] {
+            table(u32::MAX);
+        }
     }
 }

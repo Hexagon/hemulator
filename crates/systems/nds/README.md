@@ -29,7 +29,11 @@ BIOS calls are carried out by the code that the GBA uses too
 (`emu_core::arm7_bios`), under the DS's call numbers (Halt is 6 on the DS, Div 9, Sqrt 13). The interrupt vector calls the
 game's handler at the end of DTCM (ARM9) or at $0380FFFC (ARM7), and IntrWait
 looks for the handler's flags just below it. WaitByLoop (3) runs as the real
-loop in the small BIOS, as games time hardware with it.
+loop in the small BIOS, as games time hardware with it. GetCRC16 (14) is needed
+for the touch screen: games check the user settings with it, and without the
+right sum they take the pen to be in a corner. The ARM7's GetPitchTable (27) and
+GetVolumeTable (28) give the sound library its pitches and volumes. They are
+worked out in `sound.rs`, not copied from a BIOS.
 
 ## Boot
 
@@ -131,4 +135,4 @@ still needs to be retested with the game; the tests use synthetic geometry.
 
 ## References
 
-- [GBATEK: Nintendo DS](https://problemkaputt.de/gbatek.htm) (memory map, I/O, CP15, VRAM, 2D engines, cartridge header)
+- [GBATEK: Nintendo DS](https://problemkaputt.de/gbatek.htm) (memory map, I/O, CP15, VRAM, 2D engines, cartridge header, BIOS calls)
