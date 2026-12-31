@@ -221,7 +221,9 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   ```
   - **While you work**: name the module, with `--own`. **Before a commit**: run it without arguments
   - It searches the code for who uses a module of `emu_core`, so a new chip or system needs no entry anywhere. A chip that everything uses, `emu_core/src/lib.rs` or `Cargo.toml` still means the whole workspace
-  - **Keep modules testable on their own**: the tests of a module are in the same file or folder, use no other system, and need no window. Something that many files need goes in a module of its own, not in `lib.rs`
+  - **Keep modules testable on their own**, as far as it goes: the tests of a module are in the same file or folder, use no other system, no file from outside the repository and no window. Test a chip through its registers and memory, not by starting a whole machine. A few tests with the machine then show that it is connected. Something that many files need goes in a module of its own, not in `lib.rs`
+  - **Keep modules easy to add and remove**: a chip or card is a folder or file of its own, with its state, its registers and its tests. It does not know the system that uses it, and other chips do not know it: what it needs, such as memory or an interrupt line, it gets through a trait or an argument. The system connects it in as few places as possible, such as an entry in a list and a value of an option, not with special cases spread over the code. A test of a good split: removing the module only breaks the lines that connect it
+  - A module that has been in a release can be removed from the code, but its names in projects stay: see [Project and Package Format](#project-and-package-format)
   - By hand: `cargo test -p emu_nes` for a system, and `cargo test -p emu_nes --lib -- apu::` for a module. The recompilers in `emu_core` are only built and tested with `--features x86-jit,vr4300-jit`, which the script adds
   - Reuse the `target` folder and the working copy for the next task: the first build takes minutes, the next ones seconds
   - After an error, run only what failed again
