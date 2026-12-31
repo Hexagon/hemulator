@@ -37,9 +37,9 @@ pub struct MenuBar {
     pub system_loaded: bool,       // Whether a system is currently loaded
     /// Whether the active machine is a PC
     pub is_pc: bool,
-    pub rom_loaded: bool,          // Whether a ROM is mounted
-    pub current_speed: i32,        // Current emulation speed percentage
-    pub volume: u8,                // In percent
+    pub rom_loaded: bool,   // Whether a ROM is mounted
+    pub current_speed: i32, // Current emulation speed percentage
+    pub volume: u8,         // In percent
     pub muted: bool,
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
