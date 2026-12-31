@@ -48,6 +48,8 @@ pub enum Execution {
     Interpreter,
     /// Hot code is recompiled to native host code (dynamic recompiler).
     Jit,
+    /// The processor of the host runs the code, in a virtual machine.
+    Virtual,
 }
 
 impl Execution {
@@ -56,6 +58,7 @@ impl Execution {
         match self {
             Execution::Interpreter => "Interpreter",
             Execution::Jit => "JIT",
+            Execution::Virtual => "Virtual machine",
         }
     }
 }

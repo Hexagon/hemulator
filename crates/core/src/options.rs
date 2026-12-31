@@ -36,6 +36,21 @@ pub struct MachineOption {
     /// be. It is set before them, and a file with a value that is not known is
     /// not opened: the machine would be another one.
     pub defines_machine: bool,
+    /// It has no line of its own: its choices after the first are at the end of the list
+    /// of another option. It is stored like any other.
+    pub joins: Option<Joined>,
+    /// What to show in place of the value while the option has no effect, or empty. The
+    /// value stays, and is stored.
+    pub unused: &'static str,
+}
+
+/// The list that shows an option which [`joins`](MachineOption::joins) it
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Joined {
+    /// The option with the list
+    pub id: &'static str,
+    /// The values of that option that it needs, the most suitable last
+    pub values: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -128,6 +143,8 @@ impl MachineOption {
             restarts: false,
             per_game: false,
             defines_machine: false,
+            joins: None,
+            unused: "",
         }
     }
 
@@ -144,6 +161,8 @@ impl MachineOption {
             restarts: false,
             per_game: false,
             defines_machine: false,
+            joins: None,
+            unused: "",
         }
     }
 
@@ -162,6 +181,27 @@ impl MachineOption {
             defines_machine: true,
             ..self
         }
+    }
+
+    /// Show its choices after the first in the list of the option `id`, for the values
+    /// that it works with, the most suitable last.
+    pub fn joins<T: OptionValue>(self, id: &'static str, fits: impl Fn(T) -> bool) -> Self {
+        let values = T::choices().into_iter().filter(|value| fits(*value));
+        let values = values.map(T::value).collect();
+        Self {
+            joins: Some(Joined { id, values }),
+            ..self
+        }
+    }
+
+    /// Whether another choice than the first is made
+    pub fn is_changed(&self, value: &str) -> bool {
+        self.choices.first().is_some_and(|c| c.value != value)
+    }
+
+    /// It has no effect now, for this reason.
+    pub fn unused(self, unused: &'static str) -> Self {
+        Self { unused, ..self }
     }
 
     /// Only offer what the machine can have. `M` is the option that

@@ -102,22 +102,23 @@ pub fn keep_closed(values: &mut Values, closed: &Values) {
 
 /// Set several options, the model of the machine first: it decides what the
 /// others can be. Those that the machine does not have yet come last, as another part
-/// brings them: a coprocessor needs the processor. Returns what could not be set.
+/// brings them: a coprocessor needs the processor. Returns the ids of what could not be
+/// set, and why.
 pub fn set_all(
     sys: &mut EmulatorSystem,
     c64_input: &mut c64::InputConfig,
-    values: Values,
-) -> Vec<OptionError> {
+    values: &Values,
+) -> Vec<(String, OptionError)> {
     let options = sys.machine_options();
     let model = machine_model(&options).map(|option| option.id);
-    let mut values: Vec<_> = values.into_iter().collect();
+    let mut values: Vec<_> = values.iter().collect();
     values.sort_by_key(|(id, _)| {
-        let is_listed = options.iter().any(|option| option.id == id);
+        let is_listed = options.iter().any(|option| option.id == *id);
         (model != Some(id.as_str()), !is_listed)
     });
     values
         .into_iter()
-        .filter_map(|(id, value)| set(sys, c64_input, &id, &value).err())
+        .filter_map(|(id, value)| Some((id.clone(), set(sys, c64_input, id, value).err()?)))
         .collect()
 }
 
@@ -246,6 +247,10 @@ mod tests {
                         sys = start();
                         set(&mut sys, &mut input, "machine_type", model).unwrap();
                     }
+                    if let Some(list) = &option.joins {
+                        let suitable = list.values.last().unwrap();
+                        set(&mut sys, &mut input, list.id, suitable).unwrap();
+                    }
                     let before = values(&sys, input);
                     match set(&mut sys, &mut input, id, &choice.value) {
                         // Not every computer has a virtual machine.
@@ -309,7 +314,7 @@ mod tests {
             }
             let saved = values(&sys, config);
             let mut opened = start();
-            assert_eq!(set_all(&mut opened, &mut config.clone(), saved.clone()), []);
+            assert_eq!(set_all(&mut opened, &mut config.clone(), &saved), []);
             assert_eq!(values(&opened, config), saved, "{machine}");
         }
     }

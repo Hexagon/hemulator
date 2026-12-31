@@ -455,6 +455,8 @@ With the option `processor_mode` at `Virtual`, the processor of the host runs th
 - Ports are answered at once in `Vm::run_until_stop`. For the display memory, CPUID, the model-specific registers and the calls into the built-in BIOS (F1), the state comes back and the emulator executes the instruction. After an access to display memory it goes on for a while, since more of them often follow: how long adapts
 - Real mode is always emulated: the BIOS answers software interrupts itself there. So are processors before the Pentium, and everything while the debugger has breakpoints
 - Time is that of the host. The time stamp counter runs outside too, so the clock speed that programs see is that of the host divided by `HEAD_START`
+- In the list of processors it is one more choice, "Virtual CPU", but it is stored in an option of its own (`MachineOption::joins`). `cpu_model` stays what CPUID tells the programs, and what runs them on a computer without virtual machines and in versions before there was one. `cpu_speed` has no effect meanwhile (`MachineOption::unused`)
+- There is one processor, so there is no setting for cores. None of the motherboards has local APICs, an I/O APIC or tables for several processors, and the emulator has one core too. That comes with a motherboard of its own (issue #1277), since the hardware that an installed system sees must not change
 - When the processor of the host refuses to go on, the emulator does, and the log says why
 
 Tried with Windows XP SP3, Windows 98 SE, MS-DOS 6.22 with HIMEM and Lubuntu 18.04 (PAE). Windows XP reaches its desktop in 50 seconds, on a Core i7 of 2018.

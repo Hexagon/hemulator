@@ -383,7 +383,7 @@ impl PcSystem {
         match mode {
             ProcessorMode::Emulated => Ok(()),
             ProcessorMode::Virtual => {
-                Err("The virtual machine is only there on 64-bit Windows.".into())
+                Err("The virtual CPU is only there on 64-bit Windows.".into())
             }
         }
     }
@@ -1174,9 +1174,16 @@ impl System for PcSystem {
             {
                 let model = self.cpu.model();
                 let recompiles = self.cpu.recompiles();
-                let execution = if recompiles { Jit } else { Interpreter };
+                let is_virtual = self.processor_mode() == ProcessorMode::Virtual;
+                let execution = match recompiles {
+                    _ if is_virtual => Virtual,
+                    true => Jit,
+                    false => Interpreter,
+                };
                 let cpu = C::processor("CPU", model.name(), execution);
-                if recompiles {
+                if is_virtual {
+                    cpu.with_note("the processor of this computer; real mode is emulated")
+                } else if recompiles {
                     cpu.with_note(
                         "keeps decoded instructions, hot blocks of common instructions \
                          recompiled with Cranelift",
@@ -1509,10 +1516,20 @@ impl System for PcSystem {
             // Without a restart, like the turbo button of a real PC
             MachineOption::new("cpu_speed", "CPU speed", self.clock)
                 .limited(MachineType::fits_clock)
+                .unused(match self.processor_mode() {
+                    ProcessorMode::Emulated => "",
+                    ProcessorMode::Virtual => "Set by this computer",
+                })
                 .per_game(),
-            // On every host, since projects go from one to another. Where there is no
-            // virtual machine, the answer to that choice says so.
+            // One more choice in the list of processors. It is stored beside the model,
+            // which the programs still see, and which runs them where there is no virtual
+            // machine. It is there on every host, since projects go from one to another;
+            // the answer to the choice says why it does not work.
             MachineOption::new("processor_mode", "Run programs with", self.processor_mode())
+                .limited(MachineType::fits_processor_mode)
+                .joins("cpu_model", |cpu: CpuModel| {
+                    cpu.supports_pentium_instructions()
+                })
                 .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
                 .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
@@ -1634,6 +1651,8 @@ impl System for PcSystem {
                 restarts: true,
                 per_game: true,
                 defines_machine: false,
+                joins: None,
+                unused: "",
             });
         }
         options
@@ -1677,6 +1696,12 @@ impl System for PcSystem {
             "cpu_speed" => clock = parse(id, value)?,
             "processor_mode" => {
                 let mode = parse(id, value)?;
+                if mode == ProcessorMode::Virtual && !cpu_model.supports_pentium_instructions() {
+                    return Err(OptionError::DoesNotFit {
+                        id: id.into(),
+                        value: value.into(),
+                    });
+                }
                 return self.set_processor_mode(mode).map_err(OptionError::NotHere);
             }
             // Nothing to do for a processor that has no socket for it
@@ -1749,6 +1774,10 @@ impl System for PcSystem {
         }
         self.set_internet(internet);
         self.clock = clock;
+        if !cpu_model.supports_pentium_instructions() {
+            let emulated = self.set_processor_mode(ProcessorMode::Emulated);
+            emulated.map_err(OptionError::NotHere)?;
+        }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
             || machine != self.machine_type()

@@ -18,7 +18,7 @@ impl OptionValue for ProcessorMode {
     fn label(self) -> String {
         match self {
             Self::Emulated => "Emulator",
-            Self::Virtual => "Virtual machine (Pentium and later)",
+            Self::Virtual => "Virtual CPU",
         }
         .into()
     }
