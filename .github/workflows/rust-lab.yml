@@ -14,10 +14,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          # Test the source commit of PR #1387, not the lab branch's source tree.
-          ref: 72cacc65565ac9f1021d8a4ded1a31be4096a08b
+          # Test the source commit of PR #1389, not the lab branch's source tree.
+          ref: 48cff8de91127acae45d5e9032035e1604877f27
       - name: Verify the source commit
-        run: test "$(git rev-parse HEAD)" = "72cacc65565ac9f1021d8a4ded1a31be4096a08b"
+        run: test "$(git rev-parse HEAD)" = "48cff8de91127acae45d5e9032035e1604877f27"
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -40,17 +40,21 @@ jobs:
           save-always: true
       - name: Prepare Cargo's profile output
         run: mkdir -p target/release-quick/deps
-      - name: Run Nintendo DS 3D regression tests
+      - name: Run the Ctrl+Alt+Delete regression tests
         run: |
           set -o pipefail
-          cargo test --locked --profile release-quick -p emu_nds gpu3d::tests --lib | tee nds3d-results.txt
-          grep -F 'relative_vertex_differences_keep_twelve_fractional_bits ... ok' nds3d-results.txt
-          grep -F 'relative_and_absolute_vertices_render_the_same_triangle ... ok' nds3d-results.txt
+          cargo test --locked --profile release-quick -p emu_pc guest_ctrl_alt_delete --lib | tee pc-keys.txt
+          grep -F 'guest_ctrl_alt_delete_has_make_and_break_codes ... ok' pc-keys.txt
+          grep -F 'guest_ctrl_alt_delete_preserves_held_keys ... ok' pc-keys.txt
+          grep -F 'guest_ctrl_alt_delete_reaches_the_keyboard_queue_before_boot ... ok' pc-keys.txt
+          grep -F 'guest_ctrl_alt_delete_reaches_the_keyboard_controller_after_boot ... ok' pc-keys.txt
+          cargo test --locked --profile release-quick -p emu_gui --bin hemu ctrl_alt_delete_is_only_available_for_a_loaded_pc | tee menu-keys.txt
+          grep -F 'ctrl_alt_delete_is_only_available_for_a_loaded_pc ... ok' menu-keys.txt
       - name: Check formatting
         run: cargo fmt --all -- --check
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Build
         run: cargo build --locked --profile release-quick --bin hemu
-      - name: Run Nintendo DS tests
-        run: cargo test --locked --profile release-quick -p emu_nds
+      - name: Run PC and GUI tests
+        run: cargo test --locked --profile release-quick -p emu_pc -p emu_gui
