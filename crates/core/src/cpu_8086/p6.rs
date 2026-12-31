@@ -130,6 +130,8 @@ impl<M: Memory8086> Cpu8086<M> {
             CR4_P6 | p3::CR4_OSXMMEXCPT
         } else if self.model.supports_p6_instructions() {
             CR4_P6
+        } else if self.model.supports_3dnow_instructions() {
+            CR4_PENTIUM | paging::CR4_PGE
         } else {
             CR4_PENTIUM
         }
@@ -203,7 +205,7 @@ impl<M: Memory8086> Cpu8086<M> {
     }
 
     /// CS and SS with 32-bit segments of 4 GB. No descriptor is read.
-    fn flat_code_and_stack(&mut self, cs: u16, ss: u16, ring: u8) {
+    pub(super) fn flat_code_and_stack(&mut self, cs: u16, ss: u16, ring: u8) {
         for (index, selector, access) in [(SEG_CS, cs, 0x9B), (SEG_SS, ss, 0x93)] {
             let selector = selector | ring as u16;
             self.set_seg_value(index, selector);

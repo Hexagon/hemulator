@@ -521,6 +521,7 @@ option pc boot_priority HardDriveFirst
 option pc boot_priority HardDriveOnly
 option pc coprocessor off
 option pc coprocessor on
+option pc cpu_model AmdK62
 option pc cpu_model Intel80186
 option pc cpu_model Intel80188
 option pc cpu_model Intel80286

@@ -131,19 +131,7 @@ impl Debugger for PcSystem {
         // - 80286: 16-bit general-purpose registers
         // - 80386+: 32-bit general-purpose registers (EAX, EBX, etc.)
         // We report registers with their architectural width based on the CPU model.
-        let is_32bit = matches!(
-            regs.model,
-            emu_core::cpu_8086::CpuModel::Intel80386
-                | emu_core::cpu_8086::CpuModel::Intel80486
-                | emu_core::cpu_8086::CpuModel::Intel80486SX
-                | emu_core::cpu_8086::CpuModel::Intel80486DX2
-                | emu_core::cpu_8086::CpuModel::Intel80486SX2
-                | emu_core::cpu_8086::CpuModel::Intel80486DX4
-                | emu_core::cpu_8086::CpuModel::IntelPentium
-                | emu_core::cpu_8086::CpuModel::IntelPentiumMMX
-                | emu_core::cpu_8086::CpuModel::IntelPentiumII
-                | emu_core::cpu_8086::CpuModel::IntelPentiumIII
-        );
+        let is_32bit = regs.model.supports_80386_instructions();
 
         if is_32bit {
             // 32-bit registers (80386+)

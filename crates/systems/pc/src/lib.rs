@@ -393,11 +393,11 @@ impl PcSystem {
     }
 
     /// Whether the processor of the host runs the programs now. The debugger needs the
-    /// emulator, and so do processors before the Pentium.
+    /// emulator, and so do some processors.
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn uses_vm(&self) -> bool {
         self.vm.is_some()
-            && self.cpu.model().supports_pentium_instructions()
+            && ProcessorMode::Virtual.fits_cpu(self.cpu.model())
             && !self.breakpoint_manager.is_armed()
             && !self.instruction_tracer.is_enabled()
     }
@@ -449,6 +449,7 @@ impl PcSystem {
             CpuModel::IntelPentium => 60.0,     // Pentium 60 MHz (first generation)
             CpuModel::IntelPentiumMMX => 166.0, // Pentium MMX 166 MHz (common)
             CpuModel::IntelPentiumII => 300.0,  // Pentium II 300 MHz
+            CpuModel::AmdK62 => 300.0,          // K6-2 300 MHz (the first ones)
             CpuModel::IntelPentiumIII => 450.0, // Pentium III 450 MHz (first generation)
         }
     }
@@ -1558,9 +1559,7 @@ impl System for PcSystem {
             // the answer to the choice says why it does not work.
             MachineOption::new("processor_mode", "Run programs with", self.processor_mode())
                 .limited(MachineType::fits_processor_mode)
-                .joins("cpu_model", |cpu: CpuModel| {
-                    cpu.supports_pentium_instructions()
-                })
+                .joins("cpu_model", |cpu| ProcessorMode::Virtual.fits_cpu(cpu))
                 .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
                 .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
@@ -1726,8 +1725,8 @@ impl System for PcSystem {
             "cpu_model" => cpu_model = parse(id, value)?,
             "cpu_speed" => clock = parse(id, value)?,
             "processor_mode" => {
-                let mode = parse(id, value)?;
-                if mode == ProcessorMode::Virtual && !cpu_model.supports_pentium_instructions() {
+                let mode: ProcessorMode = parse(id, value)?;
+                if !mode.fits_cpu(cpu_model) {
                     return Err(OptionError::DoesNotFit {
                         id: id.into(),
                         value: value.into(),
@@ -1806,7 +1805,7 @@ impl System for PcSystem {
         }
         self.set_internet(internet);
         self.clock = clock;
-        if !cpu_model.supports_pentium_instructions() {
+        if !self.processor_mode().fits_cpu(cpu_model) {
             let emulated = self.set_processor_mode(ProcessorMode::Emulated);
             emulated.map_err(OptionError::NotHere)?;
         }

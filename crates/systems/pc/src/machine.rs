@@ -313,8 +313,10 @@ impl MachineType {
             Self::PciPentium | Self::AcpiPentium => is_pentium && !cpu.supports_p6_instructions(),
             // Made for the Pentium Pro and the Pentium II. The Pentium has no place in
             // it, but was the only choice here at first. The Pentium III is too fast
-            // for its bus.
-            Self::Pentium440Fx => is_pentium && !cpu.supports_sse_instructions(),
+            // for its bus, and the K6-2 has another socket.
+            Self::Pentium440Fx => {
+                is_pentium && !cpu.supports_sse_instructions() && !cpu.supports_3dnow_instructions()
+            }
             Self::Pentium440Bx => cpu.supports_p6_instructions(),
         }
     }
@@ -330,11 +332,10 @@ impl MachineType {
             }
     }
 
-    /// The processor of the host can only stand in for a Pentium or later.
+    /// Whether a processor for the motherboard can run programs that way
     pub fn fits_processor_mode(self, mode: ProcessorMode) -> bool {
-        let is_virtual =
-            |cpu: &CpuModel| cpu.supports_pentium_instructions() && self.fits_cpu(*cpu);
-        mode == ProcessorMode::Emulated || CpuModel::ALL.iter().any(is_virtual)
+        let mut models = CpuModel::ALL.into_iter();
+        models.any(|cpu| mode.fits_cpu(cpu) && self.fits_cpu(cpu))
     }
 
     /// Clocks that the processors for the motherboard had. `None` is the usual one of the
@@ -491,6 +492,11 @@ mod tests {
             options.find(|option| option.id == "cpu_speed").unwrap()
         };
         assert_eq!(clock(&pc).unused.is_empty(), result.is_err());
+        // No host has the 3DNow! of the K6-2.
+        let mut amd = crate::PcSystem::new();
+        amd.set_machine_option("cpu_model", "AmdK62").unwrap();
+        let error = amd.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
         // An older processor is emulated again.
         pc.set_machine_option("cpu_model", "Intel80486").unwrap();
         assert_eq!(pc.processor_mode(), ProcessorMode::Emulated);
@@ -543,7 +549,7 @@ mod tests {
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
                 CpuModel::IntelPentiumIII => 1,
-                CpuModel::IntelPentiumII => 2,
+                CpuModel::IntelPentiumII | CpuModel::AmdK62 => 2,
                 _ if cpu.supports_pentium_instructions() => 3,
                 _ => 1,
             };
@@ -556,7 +562,8 @@ mod tests {
     #[test]
     fn released_machines_keep_their_parts() {
         use MachineType::*;
-        for cpu in CpuModel::ALL {
+        let later = CpuModel::AmdK62;
+        for cpu in CpuModel::ALL.into_iter().filter(|cpu| *cpu != later) {
             // The Pentium II came later.
             let is_pentium = matches!(cpu, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX);
             let is_486 = fits_pci_board(cpu) && !cpu.supports_pentium_instructions();

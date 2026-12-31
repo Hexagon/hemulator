@@ -224,9 +224,11 @@ fn smbios_tables(hardware: &Hardware, cpu: CpuModel, memory_kb: u32) -> (u16, u1
     let mhz = (crate::PcSystem::cpu_speed_for_model(cpu) as u16).to_le_bytes();
     let pentium = cpu.supports_pentium_instructions();
     let p6 = cpu.supports_p6_instructions();
+    let is_amd = cpu.supports_3dnow_instructions();
     let family = match pentium {
         _ if cpu.supports_sse_instructions() => 0x11,
         _ if p6 => 0x0D,
+        _ if is_amd => 0x1B,
         true => 0x0B,
         false => 0x06,
     };
@@ -240,7 +242,11 @@ fn smbios_tables(hardware: &Hardware, cpu: CpuModel, memory_kb: u32) -> (u16, u1
         false => 0x03,
     });
     processor.extend([0xFF; 6]);
-    add(4, &processor, &["CPU", "Intel", cpu.name()]);
+    add(
+        4,
+        &processor,
+        &["CPU", if is_amd { "AMD" } else { "Intel" }, cpu.name()],
+    );
     // Memory: the board, its modules, and the addresses they are at. The motherboards
     // before the 440BX say that they have one slot, whatever is in it.
     let (slots, most_mb) = match hardware.is_440bx {

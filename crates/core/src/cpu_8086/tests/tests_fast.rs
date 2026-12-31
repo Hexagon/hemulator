@@ -2,7 +2,7 @@
 //! same registers, flags and memory
 
 use crate::code_watch::CodeWatch;
-use crate::cpu_8086::{Cpu8086, CpuModel, Memory8086};
+use crate::cpu_8086::{k6, Cpu8086, CpuModel, Memory8086};
 use crate::x87::{Layout, MAX_OPERAND, X87};
 
 const SIZE: usize = 1 << 20;
@@ -411,6 +411,29 @@ fn float(random: &mut Random) -> f64 {
     }
 }
 
+/// Machine code of a random instruction of the K6-2
+fn now_instruction(random: &mut Random) -> Vec<u8> {
+    let reg = random.next() as u8 & 0x38;
+    let operand = if random.next() & 1 == 0 {
+        vec![0xC0 | reg | (random.next() as u8 % 8)]
+    } else {
+        vec![0x43 | reg, random.next() as u8]
+    };
+    match random.next() % 32 {
+        0 => return vec![0x0F, 0x0E],
+        1 => return [&[0x0F, 0x0D][..], &operand].concat(),
+        _ => {}
+    }
+    let op = loop {
+        let op = random.next() as u8;
+        // Sometimes one that is not there
+        if k6::is_operation(op) || random.next().is_multiple_of(512) {
+            break op;
+        }
+    };
+    [&[0x0F, 0x0F][..], &operand, &[op]].concat()
+}
+
 fn compare(seed: u64, model: CpuModel, mode: u32, rounds: u32) {
     compare_with(seed, model, mode, rounds, false);
 }
@@ -421,6 +444,7 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
     let mut fast = cpu(true, model);
     let code32 = mode >= 2;
     let sse = floats && model.supports_sse_instructions();
+    let now = floats && model.supports_3dnow_instructions();
     for i in 0x20000..0x40000 {
         let v = random.next() as u8;
         slow.memory.data[i] = v;
@@ -469,6 +493,8 @@ fn compare_with(seed: u64, model: CpuModel, mode: u32, rounds: u32, floats: bool
         let start = 0x100 + (round % 64) * 0x40;
         let mut code = if sse && random.next() & 3 != 0 {
             sse_instruction(&mut random)
+        } else if now && random.next() & 1 == 0 {
+            now_instruction(&mut random)
         } else if floats {
             float_instruction(&mut random, code32)
         } else {
@@ -616,6 +642,11 @@ fn run_is_step_floating_point_and_mmx() {
 #[test]
 fn run_is_step_sse() {
     compare_with(10, CpuModel::IntelPentiumIII, 2, 150_000, true);
+}
+
+#[test]
+fn run_is_step_3dnow() {
+    compare_with(11, CpuModel::AmdK62, 2, 100_000, true);
 }
 
 #[test]

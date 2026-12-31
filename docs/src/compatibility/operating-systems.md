@@ -146,7 +146,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 ## 430VX (Pentium)
 
-Pentium or Pentium MMX and up to 128 MB of memory.
+Pentium, Pentium MMX or AMD K6-2 and up to 128 MB of memory.
 
 <div class="os-list">
 
@@ -168,7 +168,7 @@ Pentium or Pentium MMX and up to 128 MB of memory.
 
 ## 430TX (Pentium, ACPI)
 
-Pentium or Pentium MMX and up to 256 MB of memory. The choice for the newest systems.
+Pentium, Pentium MMX or AMD K6-2 and up to 256 MB of memory. The choice for the newest systems.
 
 <div class="os-list">
 

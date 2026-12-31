@@ -1265,6 +1265,19 @@ impl<M: Memory8086> Cpu8086<M> {
                 alone(Self::bswap, 1)
             }
             0x77 if self.model.supports_mmx_instructions() => alone(Self::emms, 1),
+            // PREFETCH, FEMMS and 3DNow!
+            0x0D if self.model.supports_3dnow_instructions() => match self.mod_rm(code, op, p)? {
+                true => self.by_step(false),
+                false => alone(Self::nop, 1),
+            },
+            0x0E if self.model.supports_3dnow_instructions() => alone(Self::emms, 1),
+            0x0F if self.model.supports_3dnow_instructions() => {
+                let register = self.mod_rm(code, op, p)?;
+                match Self::now_handler(code.u8()?, register) {
+                    Some(handler) => alone(handler, 1),
+                    None => self.by_step(false),
+                }
+            }
             0x71..=0x73 if self.model.supports_mmx_instructions() => {
                 let register = self.mod_rm(code, op, p)?;
                 op.imm = code.u8()? as u32;
