@@ -12,6 +12,9 @@ set +eu
 source ./emsdk_env.sh > /dev/null
 set -eu
 
+# CMake hides what is wrong if the compiler does not start
+emcc -v > /dev/null 2>&1 || { emcc -v; exit 1; }
+
 build=$here/build
 emcmake cmake -S "$here" -B "$build/native"
 cmake --build "$build/native" --parallel

@@ -45,7 +45,8 @@ jobs:
           python3 clients/core/tests/with_server.py target/debug/examples/pattern build/clients/hemu-client
 
   tizen:
-    runs-on: ubuntu-latest
+    # Samsung's Emscripten needs libxml2.so.2, which later versions do not have
+    runs-on: ubuntu-24.04
     env:
       SDK_URL: https://developer.samsung.com/smarttv/file/a5013a65-af11-4b59-844f-2d34f14d19a9
       SDK_SHA256: 448c61e0ffdcc013536600eeb2e764abfa4ec49177489a563be27e3d2a5d8f4e
