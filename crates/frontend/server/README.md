@@ -52,7 +52,7 @@ One machine runs at a time. It pauses when the client leaves, and goes on when i
 ## What is missing
 
 - Covers, light guns and pens (#1484). The mouse only works for the PC.
-- An app for Android TV (#1485). A WebView wrapper is in [clients/android-tv](../../../clients/android-tv/README.md), using the same page as the [app for Samsung TVs](../../../clients/tizen/README.md). It still needs a real TV or emulator test, a real gamepad and a delay measurement.
+- An app for Android and Android TV (#1485). A shared WebView wrapper is in [clients/android-tv](../../../clients/android-tv/README.md), using the same page as the [app for Samsung TVs](../../../clients/tizen/README.md). It still needs a real phone, TV, gamepad and delay measurement.
 
 ## References
 
