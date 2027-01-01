@@ -4,17 +4,29 @@
 const KEY = { enter: 13, escape: 27, left: 37, up: 38, right: 39, down: 40, back: 10009 };
 // The colored buttons of a remote are keys that most systems use: X, Z, Shift and Enter
 const REMOTE = { 403: 0x58, 404: 0x5a, 405: 0x10, 406: 0x0d };
-// Some browsers have numbers of their own for these
-const OTHER_NUMBERS = { 59: 186, 61: 187, 173: 189, 224: 91, 93: 93 };
+// The keys by their place, with the numbers that they have on a US keyboard in Windows. A
+// computer that is played on has a layout of its own.
+const PLACES = {
+  Backspace: 8, Tab: 9, Enter: 13, NumpadEnter: 13, ShiftLeft: 0x10, ControlLeft: 0x11, AltLeft: 0x12,
+  Pause: 0x13, CapsLock: 0x14, Escape: 0x1b, Space: 0x20, PageUp: 0x21, PageDown: 0x22, End: 0x23, Home: 0x24,
+  ArrowLeft: 0x25, ArrowUp: 0x26, ArrowRight: 0x27, ArrowDown: 0x28, PrintScreen: 0x2c, Insert: 0x2d, Delete: 0x2e,
+  MetaLeft: 0x5b, MetaRight: 0x5c, ContextMenu: 0x5d, NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d,
+  NumpadDecimal: 0x6e, NumpadDivide: 0x6f, NumLock: 0x90, ScrollLock: 0x91, ShiftRight: 0xa1, ControlRight: 0xa3,
+  AltRight: 0xa5, Semicolon: 0xba, Equal: 0xbb, Comma: 0xbc, Minus: 0xbd, Period: 0xbe, Slash: 0xbf, Backquote: 0xc0,
+  BracketLeft: 0xdb, Backslash: 0xdc, BracketRight: 0xdd, Quote: 0xde, IntlBackslash: 0xe2,
+};
+for (let i = 0; i < 26; ++i) PLACES[`Key${String.fromCharCode(65 + i)}`] = 65 + i;
+for (let i = 0; i < 10; ++i) {
+  PLACES[`Digit${i}`] = 48 + i;
+  PLACES[`Numpad${i}`] = 0x60 + i;
+}
+for (let i = 0; i < 12; ++i) PLACES[`F${i + 1}`] = 0x70 + i;
 // The bit of each button of a standard gamepad. The triggers are sent as values.
 const PAD_BUTTONS = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 0x20, 0x10, 0x40, 0x80, 1, 2, 4, 8, 0x400];
 const PAD = { up: 1, down: 2, start: 0x10, back: 0x20, a: 0x1000, b: 0x2000 };
 
-// The number of a key as Windows has it, with left and right apart
-function key_number(event) {
-  const sides = { ShiftRight: 0xa1, ControlRight: 0xa3, AltRight: 0xa5, MetaRight: 0x5c };
-  return sides[event.code] || REMOTE[event.keyCode] || OTHER_NUMBERS[event.keyCode] || event.keyCode;
-}
+// A remote control has no places, only numbers
+const key_number = (event) => REMOTE[event.keyCode] || PLACES[event.code] || event.keyCode;
 
 // What the server can read
 const limit = (value) => Math.max(-32768, Math.min(32767, value));
@@ -32,6 +44,7 @@ class Controls {
   }
 
   key(event, down) {
+    if (event.code) this.release_lost(event);
     const code = key_number(event);
     if (!(code > 0 && code < 256)) return false;
     // Also when it repeats, as the keyboard of a PC does
@@ -39,6 +52,18 @@ class Controls {
     else if (!this.held.delete(code)) return false;
     this.send({ kind: 'key', code, down });
     return true;
+  }
+
+  // The browser keeps some keys, such as Tab with Ctrl, and then does not tell when Ctrl is
+  // released. Every event says which of these are down.
+  release_lost(event) {
+    const alt = event.altKey || event.getModifierState('AltGraph');
+    const down = [[event.shiftKey, 0x10, 0xa1], [event.ctrlKey, 0x11, 0xa3], [alt, 0x12, 0xa5], [event.metaKey, 0x5b, 0x5c]];
+    for (const [is_down, ...codes] of down) {
+      for (const code of codes) {
+        if (!is_down && this.held.delete(code)) this.send({ kind: 'key', code, down: false });
+      }
+    }
   }
 
   mouse_button(number, down) {

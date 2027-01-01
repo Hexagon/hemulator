@@ -1,4 +1,4 @@
-//! What the web client makes of the pictures. It runs in Node.js, which the test needs.
+//! Parts of the web client, in Node.js, which the tests need
 
 use emu_stream::Encoder;
 use std::io::Write;
@@ -48,8 +48,18 @@ fn the_web_client_shows_the_same() {
         data.extend((scene.len() as u32).to_le_bytes());
         data.extend(scene.iter().flat_map(|pixel| pixel.to_le_bytes()));
     }
+    run("picture.js", &data);
+}
+
+#[test]
+fn keys_are_sent_by_their_place() {
+    run("controls.js", &[]);
+}
+
+/// Run a file beside this one
+fn run(script: &str, input: &[u8]) {
     let node = Command::new("node")
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/web.js"))
+        .arg(format!("{}/tests/{script}", env!("CARGO_MANIFEST_DIR")))
         .stdin(Stdio::piped())
         .spawn();
     let mut node = match node {
@@ -60,6 +70,6 @@ fn the_web_client_shows_the_same() {
         }
         Err(error) => panic!("Node.js: {error}"),
     };
-    node.stdin.take().unwrap().write_all(&data).unwrap();
+    node.stdin.take().unwrap().write_all(input).unwrap();
     assert!(node.wait().unwrap().success());
 }

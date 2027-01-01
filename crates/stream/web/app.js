@@ -365,6 +365,7 @@ window.addEventListener('blur', () => controls.let_go());
 window.addEventListener('mousedown', (event) => {
   if (!in_game()) return;
   event.preventDefault();
+  controls.release_lost(event);
   // The first click only gives the mouse to the game
   if (HOME && !document.pointerLockElement) {
     const asked = document.documentElement.requestPointerLock?.();
