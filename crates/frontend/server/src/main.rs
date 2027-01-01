@@ -89,13 +89,8 @@ fn run(serve: Serve) -> Result<(), String> {
     let mut code = String::new();
     while let Err(RecvTimeoutError::Timeout) = quits.recv_timeout(Duration::from_millis(500)) {
         let now = server.code();
-        if now != code {
-            let who = if serve.code {
-                "a new device"
-            } else {
-                "the app on a TV, or a device outside the local network,"
-            };
-            println!("The code for {who} is {now}");
+        if serve.code && now != code {
+            println!("The code for a new device is {now}");
             code = now;
         }
     }

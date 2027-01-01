@@ -44,9 +44,9 @@ The settings of Hemulator on that computer, such as the resolution of the N64 an
 
 **As an app**, in Chrome or Edge on Android, Windows or Linux: open the address, and choose **Install as an app**. That opens the app at `https://hemulator.56k.guru/play/`, which connects to your server. Allow it to reach devices in your local network when the browser asks, and then press **Install**, or choose **Add to Home screen** in the menu of the browser. The app comes from this site, but the game goes straight between your device and your server.
 
-**On a Samsung TV**: there is [an app](https://github.com/Hexagon/hemulator/tree/main/clients/tizen), which you have to sign and install yourself. It has not been tried on a TV yet.
+**On a Samsung TV**: there is [an app](https://github.com/Hexagon/hemulator/tree/main/clients/tizen), which you have to sign and install yourself.
 
-One device plays at a time, and the last one that comes takes over. The machine pauses when you leave, and goes on where you were when you come back. **End the game** in the menu turns it off.
+One device plays at a time. If another one wants to, it is asked whether to take over. The machine pauses when you leave, and goes on where you were when you come back. **End the game** in the menu turns it off.
 
 ## Controls
 
@@ -71,7 +71,7 @@ For a PC the whole screen is like the pad of a laptop:
 
 ## Who Can Play
 
-Every device in your home network can, without a password. Someone outside it cannot, and neither can another web page that you have open. Start the server with `--code` if you share the network with others: a new device then has to type the code that the server shows, once. The app on a TV always has to.
+Every device in your home network can, without a password. Someone outside it cannot, and neither can another web page that you have open. Start the server with `--code` if you share the network with others: a new device then has to type the code that the server shows, once. A device from outside the network only gets in that way.
 
 What is sent is not encrypted. Do not open the port to the internet in your router.
 

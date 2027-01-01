@@ -6,7 +6,7 @@
 //!
 //! - [`http`]: the page, the list of apps and starting one
 //! - [`neighbor`]: who comes straight in, from the local network
-//! - [`pairing`]: all others need the code that the server shows, once
+//! - [`pairing`]: all others need the code of the server, once
 //! - [`session`]: a client that plays. It has one connection for the picture and the input, and
 //!   one for the sound
 //! - [`picture`]: packs the picture, and [`pace`] says how small it has to be
@@ -140,7 +140,8 @@ impl Shared {
     /// Let a client in. The one before it is cut off.
     fn set_session(&self, session: Option<Arc<Session>>) {
         let old = std::mem::replace(&mut *lock(&self.session), session);
-        if let Some(old) = old {
+        if let Some(old) = old.filter(|old| old.is_open()) {
+            old.tell_end("Another device plays now");
             old.close();
         }
     }

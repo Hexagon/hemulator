@@ -29,7 +29,7 @@ On a touch screen a finger can slide from one button to the next, and between tw
 
 ## Who may play
 
-Every device in the local network, without a code: anyone there can start and play the packages. Pages from elsewhere that are open in the same browser cannot, except the [app](../../../clients/web/README.md) on the site of Hemulator. With `--code` a new device has to type the code that the server shows, once. A device from outside always has to, and so does the app on a TV. Nothing is encrypted, so do not open the port to the internet.
+Every device in the local network, without a code: anyone there can start and play the packages. Pages from elsewhere that are open in the same browser cannot, except the [app](../../../clients/web/README.md) on the site of Hemulator. With `--code` a new device has to type the code that the server shows, once. A device from outside the local network only comes in that way. Nothing is encrypted, so do not open the port to the internet.
 
 ## What happens to a package
 

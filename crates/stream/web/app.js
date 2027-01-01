@@ -204,13 +204,28 @@ const uses_touch = () => document.documentElement.classList.contains('touch');
 const use_touch = (on) => document.documentElement.classList.toggle('touch', on);
 use_touch(HAS_TOUCH);
 
-async function play(server, app) {
+async function play(server, app, takes_over = false) {
   // This is called by what the player did, which a browser wants for sound
   sound.open();
   // And for this too. A phone has no room for the rest of the browser.
   if (HAS_TOUCH && !IS_FULL && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   const shown = menu({ title: app.title, note: 'Starting. The first time takes longer.', back: () => open_server(server) });
   try {
+    if (!takes_over) {
+      const { apps, running, playing } = await ask(server, 'apps');
+      if (!shown()) return;
+      if (playing) {
+        const other = apps.find(({ id }) => id === running)?.title || 'A game';
+        const end = running === app.id ? 'You go on with it here.' : 'It ends there. What is not saved is lost.';
+        menu({
+          title: app.title,
+          note: `${other} is being played on another device. ${end}`,
+          items: [['Go back', () => open_server(server)], ['Play here instead', () => play(server, app, true)]],
+          back: () => open_server(server),
+        });
+        return;
+      }
+    }
     await ask(server, 'start', { app: app.id });
   } catch (problem) {
     if (shown()) open_server(server, problem.message, true);
@@ -254,7 +269,11 @@ async function play(server, app) {
       }).catch(() => {});
       // Only a page with https has this
       navigator.wakeLock?.request('screen').catch(() => {});
-      window.webapis?.appcommon?.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
+      try {
+        window.webapis?.appcommon?.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
+      } catch (problem) {
+        report(problem);
+      }
     }
     mine.bytes += data.byteLength;
     picture.show(data, (shown) => {
@@ -265,6 +284,17 @@ async function play(server, app) {
     if (game === mine) leave('The connection to the server ended');
   });
 }
+
+// An error is for the log of the server, since a TV shows none. Each one once.
+const reported = new Set();
+function report(problem) {
+  const text = `${problem?.name || ''} ${problem?.message || problem} ${problem?.stack || ''}`;
+  if (reported.has(text) || game?.socket.readyState !== WebSocket.OPEN) return;
+  reported.add(text);
+  game.socket.send(JSON.stringify({ problem: text }));
+}
+window.addEventListener('error', (event) => report(event.error || event.message));
+window.addEventListener('unhandledrejection', (event) => report(event.reason));
 
 const go_on = () => {
   document.body.className = 'playing';
