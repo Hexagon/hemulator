@@ -1,11 +1,12 @@
 //! Textures: formats, mipmaps, filters and cube maps
 
 use super::output::compare;
-use super::{color, Registers};
+use super::{color, four, Registers};
 use crate::vga::nv20::graph::Refused;
 use crate::vga::nv20::memory::Memory;
 use std::borrow::Cow;
 use std::ops::Range;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -133,6 +134,7 @@ enum Wrap {
 
 /// `f32::floor` is a call where the processor may lack an instruction for it. Numbers
 /// that are too large for an `i32` have no meaning here.
+#[inline(always)]
 fn floor(v: f32) -> f32 {
     let whole = v as i32 as f32;
     whole - (whole > v) as u32 as f32
@@ -151,6 +153,7 @@ impl Wrap {
 
     /// The coordinate in pixels. It is brought near the texture, so that a large number
     /// keeps its fraction.
+    #[inline(always)]
     fn scale(self, v: f32, size: i32) -> f32 {
         let size = size as f32;
         match self {
@@ -162,6 +165,7 @@ impl Wrap {
     }
 
     /// The pixel with a number, or none for the border
+    #[inline(always)]
     fn pixel(self, i: i32, size: i32) -> Option<i32> {
         match self {
             // Only rectangles have other sizes than powers of two.
@@ -207,6 +211,8 @@ pub(super) struct Description {
 pub(super) struct Texture<'a> {
     bytes: Cow<'a, [u8]>,
     description: Description,
+    /// Another number for each texture and each time that it is used
+    name: u64,
 }
 
 impl Description {
@@ -350,9 +356,11 @@ impl Description {
                 Cow::Borrowed(bytes.unwrap_or_default())
             }
         };
+        static NEXT: AtomicU64 = AtomicU64::new(1);
         Texture {
             bytes,
             description: self,
+            name: NEXT.fetch_add(1, Ordering::Relaxed),
         }
     }
 }
@@ -387,8 +395,9 @@ fn position([x, y, z]: [i32; 3], [w, h, d]: [i32; 3]) -> usize {
     (spread(x & low) | spread(y & low) << 1 | rest) as usize
 }
 
+#[inline(always)]
 fn mix(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
-    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+    four(|i| a[i] + (b[i] - a[i]) * t)
 }
 
 fn short(bytes: &[u8], at: usize) -> u32 {
@@ -412,26 +421,47 @@ fn rgb565(v: u32) -> [f32; 4] {
     ]
 }
 
-/// A pixel of a block with two colors and two bits for each pixel (S3TC)
-fn block_color(block: &[u8], pixel: usize, may_be_clear: bool) -> [f32; 4] {
-    let (a, b) = (short(block, 0), short(block, 2));
-    let (first, second) = (rgb565(a), rgb565(b));
-    let has_four = !may_be_clear || a > b;
-    match (long(block, 4) >> (pixel * 2) & 3, has_four) {
-        (0, _) => first,
-        (1, _) => second,
-        (2, true) => mix(first, second, 1.0 / 3.0),
-        (2, false) => mix(first, second, 0.5),
-        (_, true) => mix(first, second, 2.0 / 3.0),
-        _ => [0.0; 4],
+/// Blocks that are kept: those of two rows of a wide triangle in two levels
+const BLOCKS: usize = 256;
+
+/// The last blocks of the compressed textures (S3TC). Pixels beside each other need the same
+/// ones.
+pub(super) struct Blocks([Block; BLOCKS]);
+
+/// 4 x 4 pixels
+#[derive(Clone, Copy, Default)]
+struct Block {
+    /// The texture that it belongs to, and where it begins there
+    name: (u64, usize),
+    colors: [[f32; 4]; 4],
+    /// Two bits for each pixel
+    color_bits: u32,
+    /// Three bits for each pixel. The first and third format have no alpha of its own.
+    alpha_bits: u64,
+    alphas: Option<[f32; 8]>,
+}
+
+impl Blocks {
+    pub(super) fn new() -> Box<Self> {
+        Box::new(Self([Block::default(); BLOCKS]))
     }
 }
 
-/// The alpha of a pixel from two values and three bits for each pixel
-fn block_alpha(block: &[u8], pixel: usize) -> f32 {
+/// Two colors and two between them, or one between them and nothing
+fn block_colors(block: &[u8], may_be_clear: bool) -> [[f32; 4]; 4] {
+    let (a, b) = (short(block, 0), short(block, 2));
+    let (first, second) = (rgb565(a), rgb565(b));
+    if may_be_clear && a <= b {
+        return [first, second, mix(first, second, 0.5), [0.0; 4]];
+    }
+    let between = |part: f32| mix(first, second, part);
+    [first, second, between(1.0 / 3.0), between(2.0 / 3.0)]
+}
+
+/// Two values, and those between them
+fn block_alphas(block: &[u8]) -> [f32; 8] {
     let (a, b) = (block[0] as f32, block[1] as f32);
-    let bits = (short(block, 2) as u64) | (long(block, 4) as u64) << 16;
-    let alpha = match (bits >> (pixel * 3) & 7, a > b) {
+    let alpha = |i: usize| match (i, a > b) {
         (0, _) => a,
         (1, _) => b,
         (i, true) => (a * (8 - i) as f32 + b * (i - 1) as f32) / 7.0,
@@ -439,10 +469,36 @@ fn block_alpha(block: &[u8], pixel: usize) -> f32 {
         (7, _) => 255.0,
         (i, _) => (a * (6 - i) as f32 + b * (i - 1) as f32) / 5.0,
     };
-    alpha / 255.0
+    std::array::from_fn(|i| alpha(i) / 255.0)
 }
 
 impl Texture<'_> {
+    /// A compressed block
+    #[cold]
+    fn block(&self, start: usize) -> Block {
+        let name = (self.name, start);
+        let format = self.description.format;
+        let Some(block) = self.bytes.get(start..start + format.size()) else {
+            return Block {
+                name,
+                alphas: Some([0.0; 8]),
+                ..Default::default()
+            };
+        };
+        let has_alphas = format == Format::Dxt5;
+        let colors = &block[format.size() - 8..];
+        Block {
+            name,
+            colors: block_colors(colors, format == Format::Dxt1),
+            color_bits: long(colors, 4),
+            alpha_bits: match has_alphas {
+                true => short(block, 2) as u64 | (long(block, 4) as u64) << 16,
+                false => long(block, 0) as u64 | (long(block, 4) as u64) << 32,
+            },
+            alphas: has_alphas.then(|| block_alphas(block)),
+        }
+    }
+
     pub(super) fn is_cube(&self) -> bool {
         self.description.is_cube
     }
@@ -452,7 +508,15 @@ impl Texture<'_> {
     }
 
     /// `third` is compared with a depth.
-    fn pixel(&self, side: usize, level: &Level, at: [i32; 3], third: f32) -> [f32; 4] {
+    #[inline(always)]
+    fn pixel(
+        &self,
+        side: usize,
+        level: &Level,
+        at: [i32; 3],
+        third: f32,
+        blocks: &mut Blocks,
+    ) -> [f32; 4] {
         let d = &self.description;
         let base = level.offset + side * d.side;
         let bytes = &self.bytes[..];
@@ -463,19 +527,20 @@ impl Texture<'_> {
             let (columns, rows) = (w.div_ceil(4), h.div_ceil(4));
             let block = (z * rows + y / 4) * columns + x / 4;
             let start = base + block * d.format.size();
-            let Some(block) = bytes.get(start..start + d.format.size()) else {
-                return [0.0; 4];
-            };
-            let pixel = (y & 3) * 4 + (x & 3);
-            if d.format == Format::Dxt1 {
-                return block_color(block, pixel, true);
+            // Neighbors have places of their own, and mostly two levels too.
+            let level = (w.trailing_zeros() & 1) as usize;
+            let place = (x / 4) & 63 | ((y / 4) & 1) << 6 | level << 7;
+            let block = &mut blocks.0[place];
+            if block.name != (self.name, start) {
+                *block = self.block(start);
             }
-            let mut color = block_color(&block[8..], pixel, false);
-            color[3] = if d.format == Format::Dxt3 {
-                (block[pixel / 2] >> (pixel % 2 * 4) & 0xF) as f32 / 15.0
-            } else {
-                block_alpha(block, pixel)
-            };
+            let pixel = (y & 3) * 4 + (x & 3);
+            let mut color = block.colors[(block.color_bits >> (pixel * 2) & 3) as usize];
+            if let Some(alphas) = &block.alphas {
+                color[3] = alphas[(block.alpha_bits >> (pixel * 3) & 7) as usize];
+            } else if d.format == Format::Dxt3 {
+                color[3] = (block.alpha_bits >> (pixel * 4) & 0xF) as f32 / 15.0;
+            }
             return color;
         }
         let at = if d.is_rectangle {
@@ -543,7 +608,14 @@ impl Texture<'_> {
     }
 
     /// Read a level with a filter
-    fn level(&self, side: usize, level: usize, at: [f32; 3], is_smooth: bool) -> [f32; 4] {
+    fn level(
+        &self,
+        side: usize,
+        level: usize,
+        at: [f32; 3],
+        is_smooth: bool,
+        blocks: &mut Blocks,
+    ) -> [f32; 4] {
         let d = &self.description;
         let level = &d.levels[level];
         // The pixels along each axis that are read, or none for the border
@@ -563,14 +635,14 @@ impl Texture<'_> {
             }
             rest[i] = v - whole;
         }
-        let read = |[x, y, z]: [usize; 3]| match (places[0][x], places[1][y], places[2][z]) {
-            (Some(x), Some(y), Some(z)) => self.pixel(side, level, [x, y, z], at[2]),
+        let mut read = |[x, y, z]: [usize; 3]| match (places[0][x], places[1][y], places[2][z]) {
+            (Some(x), Some(y), Some(z)) => self.pixel(side, level, [x, y, z], at[2], blocks),
             _ => d.border,
         };
         if !is_smooth {
             return read([0, 0, 0]);
         }
-        let slice = |z: usize| {
+        let mut slice = |z: usize| {
             let above = mix(read([0, 0, z]), read([1, 0, z]), rest[0]);
             let below = mix(read([0, 1, z]), read([1, 1, z]), rest[0]);
             mix(above, below, rest[1])
@@ -584,10 +656,16 @@ impl Texture<'_> {
 
     /// Read the texture. `steps` are the changes of the coordinates to the next column
     /// and row of the picture.
-    fn read(&self, side: usize, at: [f32; 3], steps: [[f32; 3]; 2]) -> [f32; 4] {
+    fn read(
+        &self,
+        side: usize,
+        at: [f32; 3],
+        steps: [[f32; 3]; 2],
+        blocks: &mut Blocks,
+    ) -> [f32; 4] {
         let d = &self.description;
         if !d.has_mipmaps && d.is_smooth[0] == d.is_smooth[1] {
-            return self.level(side, 0, at, d.is_smooth[0]);
+            return self.level(side, 0, at, d.is_smooth[0], blocks);
         }
         let size = if d.is_rectangle {
             [1.0; 3]
@@ -605,32 +683,42 @@ impl Texture<'_> {
         };
         // Not a number is taken as large, too.
         if level.is_nan() || level <= 0.0 {
-            return self.level(side, 0, at, d.is_smooth[0]);
+            return self.level(side, 0, at, d.is_smooth[0], blocks);
         }
         let last = d.levels.len() - 1;
         if !d.has_mipmaps {
-            return self.level(side, 0, at, d.is_smooth[1]);
+            return self.level(side, 0, at, d.is_smooth[1], blocks);
         }
         if !d.blends_levels {
             let level = (level + 0.5) as usize;
-            return self.level(side, level.min(last), at, d.is_smooth[1]);
+            return self.level(side, level.min(last), at, d.is_smooth[1], blocks);
         }
         let first = (level as usize).min(last);
-        let near = self.level(side, first, at, d.is_smooth[1]);
+        let near = self.level(side, first, at, d.is_smooth[1], blocks);
         if first == last {
             return near;
         }
-        let far = self.level(side, first + 1, at, d.is_smooth[1]);
+        let far = self.level(side, first + 1, at, d.is_smooth[1], blocks);
         mix(near, far, level - first as f32)
     }
 
     /// Read a flat texture or one with depth
-    pub(super) fn sample(&self, at: [f32; 3], steps: [[f32; 3]; 2]) -> [f32; 4] {
-        self.read(0, at, steps)
+    pub(super) fn sample(
+        &self,
+        at: [f32; 3],
+        steps: [[f32; 3]; 2],
+        blocks: &mut Blocks,
+    ) -> [f32; 4] {
+        self.read(0, at, steps, blocks)
     }
 
     /// Read a cube map in a direction, whose changes `steps` are
-    pub(super) fn sample_cube(&self, way: [f32; 3], steps: [[f32; 3]; 2]) -> [f32; 4] {
+    pub(super) fn sample_cube(
+        &self,
+        way: [f32; 3],
+        steps: [[f32; 3]; 2],
+        blocks: &mut Blocks,
+    ) -> [f32; 4] {
         let [x, y, z] = way.map(f32::abs);
         // The axis, and which coordinates go to the right and down, with their signs
         let (axis, right, down) = if x >= y && x >= z {
@@ -651,7 +739,12 @@ impl Texture<'_> {
             };
             [change(0, right), change(1, down), 0.0]
         });
-        self.read(side, [at[0] * 0.5 + 0.5, at[1] * 0.5 + 0.5, 0.0], steps)
+        self.read(
+            side,
+            [at[0] * 0.5 + 0.5, at[1] * 0.5 + 0.5, 0.0],
+            steps,
+            blocks,
+        )
     }
 }
 

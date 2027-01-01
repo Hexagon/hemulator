@@ -83,6 +83,18 @@ fn color(argb: u32) -> [f32; 4] {
 
 /// A number between two limits, or the lower one for not a number. It is faster than
 /// `f32::max` and `f32::min`, which have to let the other number win.
+/// `std::array::from_fn` and `map` for what is done for each pixel: as a loop it is done with
+/// one instruction for all four.
+#[inline(always)]
+fn four(f: impl Fn(usize) -> f32) -> [f32; 4] {
+    let mut result = [0.0; 4];
+    for (i, v) in result.iter_mut().enumerate() {
+        *v = f(i);
+    }
+    result
+}
+
+#[inline(always)]
 fn limit(v: f32, low: f32, high: f32) -> f32 {
     let v = if v > low { v } else { low };
     if v < high {

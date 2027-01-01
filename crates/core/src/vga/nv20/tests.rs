@@ -119,6 +119,14 @@ impl Card {
     /// Give methods to a channel without telling the card
     pub(super) fn queue(&mut self, channel: u32, subchannel: u32, method: u32, values: &[u32]) {
         let header = (values.len() as u32) << 18 | subchannel << 13 | method;
+        let put = &mut self.put[channel as usize];
+        if *put as usize + values.len() * 4 > 0x7_0000 {
+            // Go on from the start of the buffer. The card has taken all before.
+            let jump = 1 << 29 | channel << 16;
+            self.ram.write_memory((*put).into(), &jump.to_le_bytes());
+            *put = channel << 16;
+            self.kick(channel);
+        }
         for v in std::iter::once(&header).chain(values) {
             let put = &mut self.put[channel as usize];
             self.ram.write_memory((*put).into(), &v.to_le_bytes());

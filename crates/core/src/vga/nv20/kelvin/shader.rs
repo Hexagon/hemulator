@@ -5,8 +5,8 @@
 //! of the vertices and constants in up to eight stages and a final one.
 
 use super::raster::{Numbers, Shape, COLORS, DISTANCE, TEXTURES};
-use super::texture::{Description, Kind, Texture};
-use super::{color, limit, Registers};
+use super::texture::{Blocks, Description, Kind, Texture};
+use super::{color, four, limit, Registers};
 use crate::vga::nv20::graph::Refused;
 use crate::vga::nv20::memory::Memory;
 use std::ops::Range;
@@ -66,10 +66,12 @@ impl Input {
         v.to_be_bytes().map(|byte| Self::new(byte as u32))
     }
 
+    #[inline(always)]
     fn map(self, v: f32) -> f32 {
         limit(v, self.limits[0], self.limits[1]) * self.scale + self.bias
     }
 
+    #[inline(always)]
     fn rgb(self, files: &Files) -> [f32; 3] {
         let v = &files[self.register];
         if self.is_alpha {
@@ -80,12 +82,14 @@ impl Input {
     }
 
     /// One number: alpha, or blue
+    #[inline(always)]
     fn single(self, files: &Files) -> f32 {
         self.map(files[self.register][if self.is_alpha { 3 } else { 2 }])
     }
 }
 
 /// The constants and the fog cannot be written.
+#[inline(always)]
 fn is_written(register: usize) -> bool {
     matches!(register, 4 | 5 | 8..=0xD)
 }
@@ -122,6 +126,7 @@ impl Results {
     }
 
     /// Products and sum with their registers
+    #[inline(always)]
     fn finish<const N: usize>(
         &self,
         ab: [f32; N],
@@ -133,7 +138,12 @@ impl Results {
             (true, false) => ab,
             (true, true) => cd,
         };
-        let limit = |v: [f32; N]| v.map(|v| limit((v + self.bias) * self.scale, -1.0, 1.0));
+        let limit = |mut v: [f32; N]| {
+            for v in &mut v {
+                *v = limit((*v + self.bias) * self.scale, -1.0, 1.0);
+            }
+            v
+        };
         [
             (self.ab, limit(ab)),
             (self.cd, limit(cd)),
@@ -152,6 +162,7 @@ struct Stage {
 }
 
 impl Stage {
+    #[inline(always)]
     fn run(&self, files: &mut Files) {
         files[CONSTANT_0] = self.constants[0];
         files[CONSTANT_1] = self.constants[1];
@@ -166,23 +177,25 @@ impl Stage {
         };
         let [a, b, c, d] = self.rgb;
         let r = &self.rgb_results;
-        let rgb = r.is_used.then(|| {
+        let mut rgb = [(0, [0.0; 3]); 3];
+        if r.is_used {
             let ab = product(a, b, r.ab_is_dot);
             let cd = product(c, d, r.cd_is_dot);
-            r.finish(ab, cd, chooses_cd)
-        });
-        let alpha = self.alpha_results.is_used.then(|| {
-            let [a, b, c, d] = self.alpha.map(|input| input.single(files));
-            self.alpha_results.finish([a * b], [c * d], chooses_cd)
-        });
-        for (register, v) in rgb.into_iter().flatten() {
-            if is_written(register) {
-                files[register][..3].copy_from_slice(&v);
+            rgb = r.finish(ab, cd, chooses_cd);
+        }
+        if self.alpha_results.is_used {
+            let [a, b, c, d] = self.alpha;
+            let ab = a.single(files) * b.single(files);
+            let cd = c.single(files) * d.single(files);
+            for (register, [v]) in self.alpha_results.finish([ab], [cd], chooses_cd) {
+                if is_written(register) {
+                    files[register][3] = v;
+                }
             }
         }
-        for (register, [v]) in alpha.into_iter().flatten() {
+        for (register, v) in rgb {
             if is_written(register) {
-                files[register][3] = v;
+                files[register][..3].copy_from_slice(&v);
             }
         }
     }
@@ -367,12 +380,17 @@ impl<'a> Shader<'a> {
     }
 
     /// Color of a pixel and its depth if a texture gives one, or none if it is left out
-    pub(super) fn run(&self, numbers: &Numbers, shape: &Shape) -> Option<([f32; 4], Option<f32>)> {
+    pub(super) fn run(
+        &self,
+        numbers: &Numbers,
+        shape: &Shape,
+        blocks: &mut Blocks,
+    ) -> Option<([f32; 4], Option<f32>)> {
         let w = 1.0 / numbers[0];
         let mut files: Files = [[0.0; 4]; 16];
         let limited = |i: usize| limit(numbers[i] * w, 0.0, 1.0);
-        files[PRIMARY] = [0, 1, 2, 3].map(|i| limited(COLORS + i));
-        files[SECONDARY] = [4, 5, 6, 7].map(|i| limited(COLORS + i));
+        files[PRIMARY] = four(|i| limited(COLORS + i));
+        files[SECONDARY] = four(|i| limited(COLORS + 4 + i));
         files[FOG] = self.fog_color;
         files[FOG][3] = self
             .fog
@@ -380,7 +398,7 @@ impl<'a> Shader<'a> {
         let depth = if self.units.is_empty() {
             None
         } else {
-            self.textures(numbers, w, shape, &mut files)?
+            self.textures(numbers, w, shape, &mut files, blocks)?
         };
         files[SPARE_0][3] = files[TEXTURE_0][3];
         for stage in &self.stages {
@@ -418,6 +436,7 @@ impl<'a> Shader<'a> {
         w: f32,
         shape: &Shape,
         files: &mut Files,
+        blocks: &mut Blocks,
     ) -> Option<Option<f32>> {
         let mut depth = None;
         let mut results = [(Kind::Nothing, [0.0f32; 4]); 4];
@@ -425,17 +444,19 @@ impl<'a> Shader<'a> {
         for unit in &self.units {
             let i = unit.index;
             let at = TEXTURES + i * 4;
-            let four = |from: &Numbers| [from[at], from[at + 1], from[at + 2], from[at + 3]];
-            let raw = four(numbers);
-            let coordinates = raw.map(|v| v * w);
-            let changes = [four(&shape.dx), four(&shape.dy)];
+            let numbers_of = |from: &Numbers| four(|i| from[at + i]);
+            let raw = numbers_of(numbers);
+            let coordinates = four(|i| raw[i] * w);
+            let changes = [numbers_of(&shape.dx), numbers_of(&shape.dy)];
             // The changes of a coordinate that is divided by another
             let steps = |at: [f32; 3], below: f32, change_below: [f32; 2]| {
-                [0, 1].map(|way| -> [f32; 3] {
-                    std::array::from_fn(|part| {
-                        (changes[way][part] - at[part] * change_below[way]) / below
-                    })
-                })
+                let mut steps = [[0.0; 3]; 2];
+                for (way, step) in steps.iter_mut().enumerate() {
+                    for (part, v) in step.iter_mut().enumerate() {
+                        *v = (changes[way][part] - at[part] * change_below[way]) / below;
+                    }
+                }
+                steps
             };
             let previous = results[unit.previous];
             if matches!(
@@ -477,27 +498,27 @@ impl<'a> Shader<'a> {
                             let steps = steps([s, t, r], numbers[0], below);
                             let s = s + m[0] * ds + m[2] * dt;
                             let t = t + m[1] * ds + m[3] * dt;
-                            texture.sample([s, t, r], steps)
+                            texture.sample([s, t, r], steps, blocks)
                         }
                         Operation::DotTexture => {
                             let s = if i > 0 { dots[i - 1] } else { 0.0 };
-                            texture.sample([s, dots[i], 0.0], still)
+                            texture.sample([s, dots[i], 0.0], still, blocks)
                         }
                         Operation::AlphaRed => {
-                            texture.sample([previous.1[3], previous.1[0], 0.0], still)
+                            texture.sample([previous.1[3], previous.1[0], 0.0], still, blocks)
                         }
                         Operation::GreenBlue => {
-                            texture.sample([previous.1[1], previous.1[2], 0.0], still)
+                            texture.sample([previous.1[1], previous.1[2], 0.0], still, blocks)
                         }
                         _ if texture.is_cube() => {
                             let first = |v: [f32; 4]| [v[0], v[1], v[2]];
-                            texture.sample_cube(first(raw), changes.map(first))
+                            texture.sample_cube(first(raw), changes.map(first), blocks)
                         }
                         _ => {
                             let q = raw[3];
                             let at = [raw[0] / q, raw[1] / q, raw[2] / q];
                             let below = [changes[0][3], changes[1][3]];
-                            texture.sample(at, steps(at, q, below))
+                            texture.sample(at, steps(at, q, below), blocks)
                         }
                     }
                 }

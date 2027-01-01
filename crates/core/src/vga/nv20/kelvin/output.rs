@@ -1,6 +1,6 @@
 //! What becomes of a pixel at the end: tests, blending and writing
 
-use super::{color, Registers};
+use super::{color, four, limit, Registers};
 
 /// Comparisons of OpenGL, by the lowest bits of their numbers
 pub(super) fn compare<T: PartialOrd>(function: u32, a: T, b: T) -> bool {
@@ -76,7 +76,11 @@ impl ColorFormat {
         let part = |i: usize, most: u32, threshold: f32| {
             ((color[i] * most as f32 + threshold) as u32).min(most)
         };
-        let [r, g, b, a] = [0, 1, 2, 3].map(|i| part(i, 255, 0.5));
+        let mut bytes = [0; 4];
+        for (i, v) in bytes.iter_mut().enumerate() {
+            *v = part(i, 255, 0.5);
+        }
+        let [r, g, b, a] = bytes;
         match self {
             Self::A8R8G8B8 => a << 24 | r << 16 | g << 8 | b,
             Self::X8R8G8B8 => 0xFF << 24 | r << 16 | g << 8 | b,
@@ -159,7 +163,7 @@ impl Blend {
     }
 
     fn apply(&self, source: [f32; 4], old: [f32; 4]) -> [f32; 4] {
-        std::array::from_fn(|i| {
+        four(|i| {
             let (a, b) = (source[i], old[i]);
             let new = a * self.factor(self.source, &source, &old, i);
             let kept = b * self.factor(self.destination, &source, &old, i);
@@ -170,7 +174,7 @@ impl Blend {
                 0x800B => kept - new,
                 _ => new + kept,
             };
-            v.clamp(0.0, 1.0)
+            limit(v, 0.0, 1.0)
         })
     }
 }
