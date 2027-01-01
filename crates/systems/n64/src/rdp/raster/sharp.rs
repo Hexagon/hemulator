@@ -489,6 +489,10 @@ impl Sharp {
         let words = Self::state_words(front, &prim, format);
         let kind = Self::kind_of(front, &prim, &words, is_rectangle, setup.tile);
         let kind = if self.is_generic { GENERIC } else { kind };
+        #[cfg(test)]
+        if !self.is_generic {
+            self.programs.wait_for(Program::Shade(kind));
+        }
         if !self.programs.can(Program::Shade(kind)) {
             return;
         }

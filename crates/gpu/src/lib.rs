@@ -96,7 +96,11 @@ impl Gpu {
     /// Open the fastest card. The environment variable WGPU_BACKEND can choose the interface:
     /// `vulkan`, `dx12` or `metal`.
     pub fn open(kind: Kind) -> Result<Arc<Self>, String> {
-        let instance = wgpu::Instance::default();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // With it, Direct3D's compiler does not optimize in debug builds, and tests miss what it
+        // gets wrong in the program that users have.
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+        let instance = wgpu::Instance::new(descriptor);
         let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
         let rank = |info: &wgpu::AdapterInfo| match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 0,

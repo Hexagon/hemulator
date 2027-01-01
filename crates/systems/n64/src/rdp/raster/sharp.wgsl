@@ -307,6 +307,16 @@ fn read8(index: u32) -> u32 {
     return (read16(index >> 1u) >> ((index & 1u) * 8u)) & 255u;
 }
 
+/// The place in the texture memory, or in its lower half.
+///
+/// Direct3D's compiler loses the highest bit of `(value & select(mask, mask >> 1u, is_half)) >> 1u`.
+fn wrapped(value: u32, mask: u32, is_half: bool) -> u32 {
+    if is_half {
+        return value % ((mask + 1u) / 2u);
+    }
+    return value % (mask + 1u);
+}
+
 fn use_tile(number: u32) {
     tile = data[prim + 14u] + (number & 7u) * 8u;
     tile_offset = data[tile + 4u];
@@ -372,15 +382,15 @@ fn texel(s: i32, t: i32, lut: u32, lut_xor: u32) -> vec4<i32> {
     let is_lut = has(TLUT);
     let odd = u32(t) & 1u;
     let line = tile_offset + tile_stride * u32(t);
-    let mask = select(0xFFFu, 0x7FFu, is_lut || (tile_size == 3u && tile_format == 0u));
+    let is_half = is_lut || (tile_size == 3u && tile_format == 0u);
     var word: u32;
     if tile_size == 0u {
-        let index = ((line + (u32(s) >> 1u)) & mask) ^ (odd << 2u) ^ 3u;
+        let index = wrapped(line + (u32(s) >> 1u), 0xFFFu, is_half) ^ (odd << 2u) ^ 3u;
         word = (read8(index) >> ((~u32(s) & 1u) * 4u)) & 15u;
     } else if tile_size == 1u {
-        word = read8(((line + u32(s)) & mask) ^ (odd << 2u) ^ 3u);
+        word = read8(wrapped(line + u32(s), 0xFFFu, is_half) ^ (odd << 2u) ^ 3u);
     } else {
-        let index = (((line + u32(s) * 2u) & mask) >> 1u) ^ (odd << 1u) ^ 1u;
+        let index = (wrapped(line + u32(s) * 2u, 0xFFFu, is_half) >> 1u) ^ (odd << 1u) ^ 1u;
         word = read16(index);
         if !is_lut && tile_size == 3u && tile_format == 0u {
             let high = read16(index | 0x400u);
@@ -496,13 +506,13 @@ fn copied(st: vec2<i32>, offset: i32) -> u32 {
     let t = masked((shifted(st.y, 1u) - (signed(tile + 2u) << 3u)) >> 5u, 1u);
     let line = tile_offset + tile_stride * u32(t);
     let odd = u32(t) & 1u;
-    let mask = select(0x7FFu, 0x3FFu, tile_size == 3u || lut);
+    let is_half = tile_size == 3u || lut;
     if offset < 2 && tile_size != 2u && !lut {
         s += 2 * offset;
         let n0 = nibble_at(line, masked(s, 0u), odd);
         let n1 = nibble_at(line, masked(s + 1, 0u), odd);
-        var a = read16(((n0 >> 2u) & mask) ^ 1u);
-        var b = read16(((n1 >> 2u) & mask) ^ 1u);
+        var a = read16(wrapped(n0 >> 2u, 0x7FFu, is_half) ^ 1u);
+        var b = read16(wrapped(n1 >> 2u, 0x7FFu, is_half) ^ 1u);
         if tile_size == 1u {
             a = (a >> (8u - 4u * (n0 & 2u))) & 255u;
             b = (b >> (8u - 4u * (n1 & 2u))) & 255u;
@@ -516,7 +526,7 @@ fn copied(st: vec2<i32>, offset: i32) -> u32 {
         return (a << 8u) | b;
     }
     let n = nibble_at(line, masked(s + offset, 0u), odd);
-    var word = read16(((n >> 2u) & mask) ^ 1u);
+    var word = read16(wrapped(n >> 2u, 0x7FFu, is_half) ^ 1u);
     if lut {
         if tile_size == 0u {
             word = ((word >> (12u - 4u * (n & 3u))) & 15u) | (palette << 4u);

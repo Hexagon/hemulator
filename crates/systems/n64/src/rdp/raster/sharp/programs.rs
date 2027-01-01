@@ -144,6 +144,15 @@ impl Programs {
         }
     }
 
+    /// Wait for the program that is made for this.
+    #[cfg(test)]
+    pub fn wait_for(&mut self, program: Program) {
+        self.ask(program);
+        while !self.made.lock().unwrap().contains_key(&program) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     /// Ask for a program. Is it there, or the general one?
     pub fn can(&mut self, program: Program) -> bool {
         self.ask(program);

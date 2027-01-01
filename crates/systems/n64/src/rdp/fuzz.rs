@@ -105,7 +105,8 @@ impl Scene {
         let tile = self.rng.below(3) << 24;
         let address = self.address() & !7;
         self.command(0x3D, size << 19 | (self.width - 1), address);
-        let (line, offset) = (self.rng.pick(&[8, 16, 0]), self.rng.pick(&[0, 0, 0x80]));
+        let line = self.rng.pick(&[8, 16, 0]);
+        let offset = self.rng.pick(&[0, 0, 0x80, 0x100, 0x180]);
         let format = self.rng.pick(&[0, 0, 3, 4]);
         let wrap = self.rng.word() & 0xF_FFFF;
         self.command(
@@ -404,6 +405,8 @@ fn fuzz_sharp() {
     };
     let mut sharp = Some(Box::new(Sharp::new(gpu, 2)));
     sharp.as_mut().unwrap().wait();
+    // With a program for each kind of primitives in all scenes, which takes longer
+    let has_kinds = std::env::var("SHARP_KINDS").is_ok();
     let mut bad = 0;
     for seed in seeds {
         let mut rng = Rng(!seed);
@@ -470,7 +473,7 @@ fn fuzz_sharp() {
         rdram.all_mut().copy_from_slice(&ram);
         sharp.as_mut().unwrap().forget();
         rdp.sharp = sharp.take();
-        rdp.sharp.as_mut().unwrap().is_generic = seed % 64 != 0;
+        rdp.sharp.as_mut().unwrap().is_generic = !has_kinds && seed % 64 != 0;
         'lists: for (n, list) in lists.iter().enumerate() {
             let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_be_bytes()).collect();
             rdram
