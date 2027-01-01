@@ -3319,7 +3319,7 @@ impl PcBus {
     }
 
     /// A number that changes when the program uses memory that is not RAM
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn device_accesses(&self) -> u32 {
         self.device_accesses.get()
     }
@@ -3472,13 +3472,13 @@ impl PcBus {
     }
 
     /// Which memory it is, see [`Ram::id`]
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn ram_id(&self) -> u64 {
         self.ram.id()
     }
 
     /// The whole pages of RAM: where they are, their address in the machine and their size
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn ram_for_vm(&mut self) -> [(*mut u8, u64, u64); 2] {
         let pages = |bytes: usize| (bytes & !(PAGE_SIZE - 1)) as u64;
         let (low, high) = (
@@ -3494,13 +3494,13 @@ impl PcBus {
 
     /// Whether a virtual machine sees the memory where the program expects it. While the
     /// gate of address line 20 is closed it does not.
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn is_memory_plain(&self) -> bool {
         self.xms.is_a20_enabled()
     }
 
     /// Whether an interrupt waits
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn wants_attention(&self) -> bool {
         self.pic.interrupt_pending()
     }
