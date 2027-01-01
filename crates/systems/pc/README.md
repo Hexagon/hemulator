@@ -457,6 +457,17 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 - **Typical**: Runs at full speed on modern CPUs
 - **Single-threaded**: Uses one CPU core
 
+### The time of the devices
+
+All devices have one time, `PcBus::elapsed_ns`, and it belongs to the bus. They are never told of it by the processor itself, so a processor can run anywhere, and several could share the bus. The time has two sources:
+
+- **Emulated clock cycles** (`PcBus::add_cycles`): a PC that starts from the same state does exactly the same again. The devices learn of the cycles ten microseconds later at most, and at once when a program uses a port
+- **The clock of the host** (`PcBus::add_host_cycles`, `src/bus/host_clock.rs`), when the processor of the host runs the programs. It stops about once a millisecond, so time comes in large steps. The devices take a step in parts, each up to the next event that could be lost: the timer, the periodic interrupt of the clock chip, a character at a serial port. If the interrupt of the last event is still unanswered, the next one waits, for 10 ms at most
+
+A pause, a breakpoint and the time between two pictures do not count: `vm::Clock` starts anew with each run of the processor. Nor does the time in which the host runs other programs. So the PC never jumps ahead. The tests in `host_clock.rs` use a clock of their own.
+
+A new device that loses something when it gets a long time at once belongs in `PcBus::take_host_cycles`: it says when its next event is.
+
 ### The virtual machine
 
 With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows, and Linux on x86-64). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it. `vm/kvm.rs` uses KVM, and `vm/mod.rs` is the same for both. If the hypervisor is unavailable, changing to Virtual returns the reason and leaves the emulator selected; the GUI displays the warning when applying settings or opening a saved machine.

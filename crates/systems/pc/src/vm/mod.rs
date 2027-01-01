@@ -168,7 +168,7 @@ impl Clock {
         };
         let more = own.min(most);
         self.start += (passed - more) as u64;
-        cpu.bus_mut().add_cycles(more);
+        cpu.bus_mut().add_host_cycles(more);
         self.told += more;
         let stamp = self.first.wrapping_add(self.told as u64);
         cpu.set_time_stamp(cpu.time_stamp().max(stamp));

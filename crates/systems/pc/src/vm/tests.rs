@@ -345,6 +345,43 @@ fn goes_on_with_the_memory_of_a_card_after_interrupts() {
     }
 }
 
+/// The timer fires several times while the processor of the host works without a stop.
+#[test]
+fn loses_no_timer_interrupt() {
+    // The same table and handler as above; the timer at 4661 Hz:
+    // mov al,34h; out 43h,al; mov al,0; out 40h,al; mov al,1; out 40h,al; sti; jmp $
+    let mut program = vec![
+        0xC7, 0x05, 0x40, 0x10, 0, 0, 0xF0, 0x7C, 8, 0, 0xC7, 0x05, 0x44, 0x10, 0, 0, 0, 0x8E, 0,
+        0, 0x0F, 0x01, 0x1D, 0xE8, 0x7C, 0, 0, 0xB0, 0x34, 0xE6, 0x43, 0xB0, 0, 0xE6, 0x40, 0xB0,
+        1, 0xE6, 0x40, 0xFB, 0xEB, 0xFE,
+    ];
+    program.resize(0xE8 - 0x35, 0);
+    program.extend([0xFF, 7, 0, 0x10, 0, 0, 0, 0]);
+    // push eax; inc dword [604h]; mov al,20h; out 20h,al; pop eax; iretd
+    program.extend([
+        0x50, 0xFF, 0x05, 4, 6, 0, 0, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF,
+    ]);
+    for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        while word(&pc, 0x604) == 0 {
+            pc.step_frame().unwrap();
+        }
+        let (count, time) = (word(&pc, 0x604), pc.cpu.bus().elapsed_ns());
+        for _ in 0..60 {
+            pc.step_frame().unwrap();
+        }
+        let count = (word(&pc, 0x604) - count) as f64;
+        let time = (pc.cpu.bus().elapsed_ns() - time) as f64;
+        let expected = time * 1_193_182.0 / 256.0 / 1e9;
+        assert!(
+            (count / expected - 1.0).abs() < 0.02,
+            "{mode:?}: {count} of {expected}"
+        );
+    }
+}
+
 /// The program changes where a page is, and the emulator executes the INVLPG for it. The
 /// processor of the host must not use the old place then.
 #[test]

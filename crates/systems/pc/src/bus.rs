@@ -65,6 +65,8 @@ use emu_dialup::{Provider, Settings, SharedSettings};
 use std::collections::BTreeSet;
 use std::ops::Range;
 
+mod host_clock;
+
 /// Bytes in a sector of a data CD
 const CD_SECTOR: usize = 2048;
 
@@ -683,6 +685,10 @@ pub struct PcBus {
     /// Counts accesses to memory that is not RAM, and wraps
     #[serde(skip)]
     device_accesses: std::cell::Cell<u32>,
+    /// Time of the host that the devices have not been told of yet
+    /// ([`Self::add_host_cycles`])
+    #[serde(skip)]
+    host_cycles: u32,
 }
 
 /// A number that tells one disc from another: from how long it is, its tracks
@@ -861,6 +867,7 @@ impl PcBus {
             cpu_hz: 0,
             unsettled_cycles: 0,
             device_accesses: Default::default(),
+            host_cycles: 0,
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -1444,7 +1451,7 @@ impl PcBus {
     /// Whether [`Self::tick`] is due: `batch` clock cycles have been added
     /// since the last one, or a port was used
     pub fn tick_due(&self, batch: u32) -> bool {
-        self.unsettled_cycles >= batch || self.ports_used
+        self.unsettled_cycles.saturating_add(self.host_cycles) >= batch || self.ports_used
     }
 
     /// Turn the clock cycles that were added into time: the timer chip
@@ -1474,7 +1481,7 @@ impl PcBus {
         self.settle();
         // The other devices need no exact time unless their ports are used
         const STEP_NS: u64 = 1000;
-        if self.waiting_ns >= STEP_NS || self.ports_used {
+        if self.waiting_ns >= STEP_NS || self.ports_used || self.host_cycles != 0 {
             self.ports_used = false;
             self.advance_devices();
             self.kbc.refill();
@@ -1482,8 +1489,21 @@ impl PcBus {
         self.update_irq_lines();
     }
 
-    /// Let the time that has passed reach the devices
+    /// Let the time that has passed reach the devices: that of the emulated processor in
+    /// one go, that of the host from event to event
     fn advance_devices(&mut self) {
+        loop {
+            let cycles = self.take_host_cycles();
+            self.unsettled_cycles += cycles;
+            self.advance_devices_once();
+            if cycles == 0 || self.host_cycles == 0 {
+                return;
+            }
+            self.update_irq_lines();
+        }
+    }
+
+    fn advance_devices_once(&mut self) {
         self.settle();
         let ns = std::mem::take(&mut self.waiting_ns);
         self.rtc.advance(ns);
