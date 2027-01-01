@@ -8,13 +8,14 @@ Plays packaged machines (.hemupack) on thin clients in the network
 Usage: hemu-server [options] FOLDER
 
 FOLDER holds the packages. Folders in it are searched too. Open the address that the server
-shows in a browser on any device in the network, and type its code there.
+shows in a browser on any device in the local network.
 
 Options:
   --name NAME   What the clients call this server (default: Hemulator)
   --data DIR    Where the machines and the paired clients are kept (default: the data
                 folder of Hemulator)
   --port PORT   Where the clients ask (default: 8640)
+  --code        Ask new devices in the local network for the code of the server too
   --help        Show this text
   --version     Show the version";
 
@@ -31,6 +32,7 @@ pub struct Serve {
     pub name: String,
     pub data: Option<PathBuf>,
     pub port: u16,
+    pub code: bool,
 }
 
 pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, String> {
@@ -38,6 +40,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Str
     let mut words = Vec::new();
     let mut name = "Hemulator".to_string();
     let mut data = None;
+    let mut code = false;
     let mut port = emu_stream::PORT;
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
@@ -46,6 +49,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Str
             "-V" | "--version" => return Ok(Command::Version),
             "--name" => name = value()?,
             "--data" => data = Some(value()?.into()),
+            "--code" => code = true,
             "--port" => {
                 let text = value()?;
                 port = text
@@ -64,6 +68,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Str
             name,
             data,
             port,
+            code,
         })),
         [] => Err("Which folder has the packages?".to_string()),
         _ => Err("Only one folder can be served".to_string()),
@@ -85,6 +90,7 @@ mod tests {
             name: "Hemulator".into(),
             data: None,
             port: 8640,
+            code: false,
         };
         assert_eq!(parsed("games"), Ok(Command::Serve(serve)));
         let serve = Serve {
@@ -92,8 +98,9 @@ mod tests {
             name: "Attic".into(),
             data: Some("there".into()),
             port: 5000,
+            code: true,
         };
-        let line = "--name Attic games --data there --port 5000";
+        let line = "--name Attic games --data there --code --port 5000";
         assert_eq!(parsed(line), Ok(Command::Serve(serve)));
     }
 

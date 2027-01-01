@@ -82,7 +82,7 @@ impl Socket {
         stream.set_read_timeout(wait).unwrap();
         write!(
             stream,
-            "GET /{path} HTTP/1.1\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n"
+            "GET /{path} HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nSec-WebSocket-Key: x\r\n\r\n"
         )
         .unwrap();
         let mut head = Vec::new();
@@ -138,6 +138,7 @@ fn a_client_comes_plays_and_leaves() {
     let mut options = Options::new("Attic", folder.path(), 44_100);
     options.address = Ipv4Addr::LOCALHOST.into();
     options.port = 0;
+    options.code = true;
     let server = Server::start(options, arcade).unwrap();
     let address = server.address();
 
@@ -215,4 +216,31 @@ fn a_client_comes_plays_and_leaves() {
     assert!(ask(address, "GET", "apps", token, "")
         .1
         .contains(r#""running":null"#));
+}
+
+#[test]
+fn a_neighbor_needs_no_code() {
+    let folder = tempfile::tempdir().unwrap();
+    let (sender, streams) = channel();
+    let arcade = Arcade {
+        running: Mutex::default(),
+        streams: sender,
+    };
+    let mut options = Options::new("Attic", folder.path(), 44_100);
+    options.address = Ipv4Addr::LOCALHOST.into();
+    options.port = 0;
+    let server = Server::start(options, arcade).unwrap();
+    let address = server.address();
+
+    let start = r#"{"app":1}"#;
+    assert_eq!(ask(address, "POST", "start", "", start).0, 200);
+    Socket::open(address, "play", "");
+    streams.recv_timeout(Duration::from_secs(20)).unwrap();
+
+    // A page from somewhere else, in the same browser
+    let path = "start HTTP/1.1\r\nOrigin: http://example.com\r\nX:";
+    assert_eq!(ask(address, "POST", path, "", start).0, 401);
+    let path = "play HTTP/1.1\r\nOrigin: http://example.com\r\nX:";
+    assert_eq!(Socket::open(address, path, "").hear(), None);
+    assert!(streams.recv_timeout(Duration::from_millis(100)).is_err());
 }

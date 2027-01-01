@@ -2,11 +2,12 @@
 
 use crate::menu;
 use crate::player::Player;
+use crate::touch;
 use emu_core::types::Frame;
 use emu_frontend::session::Stop;
 use emu_frontend::settings::Settings;
 use emu_frontend::{volume, Runner, Session};
-use emu_stream::{Choice, Speaker, Stream};
+use emu_stream::{Choice, Controls, Speaker, Stream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -87,6 +88,10 @@ impl Machine {
             Ok(thread) => self.player = Some(thread),
             Err(error) => log::error!("No thread for the client: {error}"),
         }
+    }
+
+    pub fn controls(&self) -> Controls {
+        touch::controls(&self.shared.runner.lock())
     }
 
     pub fn menu(&self) -> Vec<Choice> {

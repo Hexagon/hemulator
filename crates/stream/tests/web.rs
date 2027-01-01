@@ -56,6 +56,11 @@ fn keys_are_sent_by_their_place() {
     run("controls.js", &[]);
 }
 
+#[test]
+fn fingers_hold_buttons() {
+    run("touch.js", &[]);
+}
+
 /// Run a file beside this one
 fn run(script: &str, input: &[u8]) {
     let node = Command::new("node")

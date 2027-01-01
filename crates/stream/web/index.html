@@ -2,15 +2,27 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width">
+<meta name="viewport" content="width=device-width, user-scalable=no, viewport-fit=cover">
 <title>Hemulator</title>
 <link rel="icon" href="icon.png">
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <canvas id="screen" tabindex="-1"></canvas>
+<div id="touch">
+  <div class="place left"></div><div class="place right"></div>
+  <div class="place top-left"></div><div class="place top-right"></div>
+  <div class="place middle"></div><div class="place keypad"></div>
+  <div id="keys"></div>
+  <textarea id="typed" aria-label="Keyboard" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
+  <nav id="bar">
+    <button id="to-menu">Menu</button>
+    <button id="to-type">Keyboard</button>
+    <button id="to-keypad">Keypad</button>
+  </nav>
+</div>
 <main id="menu">
-  <header><img src="icon.png" alt=""><h1 id="title">Hemulator</h1></header>
+  <header><img src="icon.png" alt=""><h1 id="title">Hemulator</h1><button id="install" hidden>Install</button></header>
   <p id="note" role="status"></p>
   <div id="items"></div>
   <footer id="help"></footer>
@@ -20,6 +32,7 @@
 <script src="picture.js"></script>
 <script src="sound.js"></script>
 <script src="controls.js"></script>
+<script src="touch.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

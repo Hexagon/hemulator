@@ -3,11 +3,20 @@
 'use strict';
 
 const DEFAULT_PORT = 8640;
-// The server that this page is from
-const HOME = location.protocol.startsWith('http') ? { host: location.hostname, port: Number(location.port || 80) } : null;
+// The page is from a server, or an app: one that a browser installs (clients/web), or that of a TV
+const IS_TV = !location.protocol.startsWith('http');
+const IS_APP = IS_TV || Boolean(document.documentElement.dataset.app);
+const HOME = IS_APP ? null : { host: location.hostname, port: Number(location.port || 80) };
+// Where the other one is, for browsers that let it reach a server at home
+const INSTALL = 'https://hemulator.56k.guru/play/';
+const CAN_INSTALL = HOME && Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]) >= 147;
+// An installed app has no browser around it
+const IS_FULL = matchMedia('(display-mode: fullscreen)').matches;
+const HAS_TOUCH = !IS_TV && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
 const MENU_KEYS = 'Ctrl+Alt+M, or Select and Start on a gamepad for a second, opens the menu.';
 
-const HELP = HOME ? 'Arrows: choose    Enter: open    Esc: go back' : 'Arrows: choose    OK: open    Back: go back';
+const help = (enter, back) => (HAS_TOUCH ? '' : `Arrows: choose    ${IS_TV ? 'OK' : 'Enter'}: ${enter}    ${IS_TV ? 'Back' : 'Esc'}: ${back}`);
+const HELP = help('open', 'go back');
 
 const $ = (id) => document.getElementById(id);
 const fill = (id, ...children) => {
@@ -42,12 +51,12 @@ class Refused extends Error {}
 
 async function ask(server, path, body) {
   let answer;
-  const headers = { Authorization: `Bearer ${server.token || ''}` };
+  const headers = server.token ? { Authorization: `Bearer ${server.token}` } : {};
   const request = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
   try {
     answer = await fetch(`http://${address_of(server)}/api/${path}`, request);
   } catch {
-    throw new Error('The server does not answer');
+    throw new Error(IS_APP && !IS_TV ? 'The server does not answer. Is it on, and may this app reach devices in your local network?' : 'The server does not answer');
   }
   if (answer.status === 401) throw new Refused(await answer.text());
   if (!answer.ok) throw new Error(await answer.text());
@@ -109,16 +118,19 @@ function server_menu(note = '', error = false) {
       ['Add a server', () => add_menu()],
     ],
     back: () => window.tizen?.application.getCurrentApplication().exit(),
-    help: 'Arrows: choose    OK: open    Back: end',
+    help: IS_TV ? help('open', 'end') : HELP,
   });
 }
 
 function add_menu(note = 'The address that the server shows, such as 192.168.1.20', error = false) {
-  question({ title: 'Add a server', note, error, hint: 'Address', button: 'Connect', back: () => server_menu() }, (text) => {
-    const [, host, port] = /^\s*(?:http:\/\/)?([\w.-]+)(?::(\d+))?\/?\s*$/.exec(text) || [];
-    if (!host) return tell('This is no address', true);
-    open_server({ host, port: Number(port || DEFAULT_PORT) });
-  });
+  question({ title: 'Add a server', note, error, hint: 'Address', button: 'Connect', back: () => server_menu() }, connect);
+}
+
+function connect(text) {
+  const [, host, port] = /^\s*(?:http:\/\/)?([\w.-]+)(?::(\d+))?\/?\s*$/.exec(text) || [];
+  if (!host) return tell('This is no address', true);
+  const server = { host, port: Number(port || DEFAULT_PORT) };
+  open_server(servers().find((other) => address_of(other) === address_of(server)) || server);
 }
 
 function pair_menu(server, name, note, error = false) {
@@ -147,9 +159,10 @@ async function open_server(server, note = '', error = false) {
   let name;
   try {
     ({ name } = await ask(server, 'server'));
-    if (!server.token) throw new Refused();
     const { apps, running } = await ask(server, 'apps');
     if (!shown()) return;
+    // One in the local network needs no code, but is worth keeping too
+    if (IS_APP) save_server({ ...server, name });
     const row = (app, small) => [app.title, () => play(server, app), small];
     menu({
       title: name,
@@ -158,13 +171,16 @@ async function open_server(server, note = '', error = false) {
       items: [
         ...apps.filter((app) => app.id === running).map((app) => row(app, 'Paused. Go on where you were.')),
         ...apps.filter((app) => app.id !== running).map((app) => row(app)),
+        ...(CAN_INSTALL ? [['Install as an app', () => {
+          location.href = `${INSTALL}?server=${address_of(HOME)}`;
+        }, 'For this device']] : []),
         ...(HOME ? [] : [['Forget this server', () => {
           forget_server(server);
           server_menu();
         }]]),
       ],
       back: HOME ? undefined : () => server_menu(),
-      help: HOME ? MENU_KEYS : undefined,
+      help: HAS_TOUCH ? '' : IS_TV ? undefined : MENU_KEYS,
     });
   } catch (problem) {
     if (problem instanceof Refused) {
@@ -183,10 +199,16 @@ const controls = new Controls((input) => {
   if (game && game.socket.readyState === WebSocket.OPEN) game.socket.send(JSON.stringify(input));
 });
 const in_game = () => document.body.classList.contains('playing');
+const touch = new Touch($('touch'), controls, () => pause());
+const uses_touch = () => document.documentElement.classList.contains('touch');
+const use_touch = (on) => document.documentElement.classList.toggle('touch', on);
+use_touch(HAS_TOUCH);
 
 async function play(server, app) {
   // This is called by what the player did, which a browser wants for sound
   sound.open();
+  // And for this too. A phone has no room for the rest of the browser.
+  if (HAS_TOUCH && !IS_FULL && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   const shown = menu({ title: app.title, note: 'Starting. The first time takes longer.', back: () => open_server(server) });
   try {
     await ask(server, 'start', { app: app.id });
@@ -227,6 +249,11 @@ async function play(server, app) {
       document.body.className = 'playing';
       canvas.focus();
       go_back = pause;
+      ask(server, 'controls').then((has) => {
+        if (game === mine) touch.show(has);
+      }).catch(() => {});
+      // Only a page with https has this
+      navigator.wakeLock?.request('screen').catch(() => {});
       window.webapis?.appcommon?.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
     }
     mine.bytes += data.byteLength;
@@ -245,9 +272,15 @@ const go_on = () => {
   go_back = pause;
 };
 
+const let_go = () => {
+  touch.let_go();
+  controls.let_go();
+};
+
 // The game goes on behind this menu. It only pauses when the client leaves.
 async function pause() {
-  controls.let_go();
+  let_go();
+  touch.type(false);
   if (document.pointerLockElement) document.exitPointerLock();
   document.body.className = 'paused';
   const mine = game;
@@ -257,7 +290,7 @@ async function pause() {
     items: [
       ['Go on', go_on],
       ...choices.map((choice) => pause_item(choice, show)),
-      ...(HOME && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
+      ...(!IS_TV && !IS_FULL && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen();
         go_on();
@@ -270,7 +303,7 @@ async function pause() {
       ['End the game', () => leave('', true)],
     ],
     back: go_on,
-    help: HOME ? MENU_KEYS : 'Arrows: choose    OK: open    Back: go on',
+    help: IS_TV ? help('open', 'go on') : HAS_TOUCH ? '' : MENU_KEYS,
   });
   const shown = show();
   try {
@@ -311,7 +344,8 @@ function say(text) {
 async function leave(problem = '', end = false) {
   if (!game) return;
   const { server, socket, listener } = game;
-  controls.let_go();
+  let_go();
+  touch.type(false);
   game = null;
   socket.close();
   if (listener) listener.close();
@@ -344,7 +378,11 @@ function move_focus(step) {
   item.scrollIntoView({ block: 'nearest' });
 }
 
+// The keyboard of a phone has no keys. What it types is read from the field.
+const is_typed = (event) => event.target === touch.field && !event.code;
+
 window.addEventListener('keydown', (event) => {
+  if (is_typed(event)) return;
   const code = event.keyCode;
   const wants_menu = event.ctrlKey && event.altKey && event.code === 'KeyM';
   if (code === KEY.back || wants_menu || (code === KEY.escape && !in_game())) {
@@ -360,14 +398,39 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('keyup', (event) => {
   if (controls.key(event, false)) event.preventDefault();
 });
-window.addEventListener('blur', () => controls.let_go());
+window.addEventListener('blur', let_go);
+
+// Some devices have both, and the one that is used last counts
+window.addEventListener('pointerdown', (event) => {
+  const is_touch = event.pointerType === 'touch';
+  if (IS_TV || !in_game() || uses_touch() === is_touch) return;
+  if (is_touch) event.preventDefault();
+  use_touch(is_touch);
+}, true);
+
+// The button or gesture for going back is for the menu, and not for the page before this one
+if (HAS_TOUCH) {
+  history.pushState(null, '');
+  window.addEventListener('popstate', () => {
+    history.pushState(null, '');
+    go_back();
+  });
+}
+
+// The part of the window that the keyboard of a phone leaves
+const fit = () => document.documentElement.style.setProperty('--height', `${visualViewport.height}px`);
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fit);
+  fit();
+}
 
 window.addEventListener('mousedown', (event) => {
-  if (!in_game()) return;
+  // A tap on a button over the picture is a click too
+  if (!in_game() || uses_touch()) return;
   event.preventDefault();
   controls.release_lost(event);
   // The first click only gives the mouse to the game
-  if (HOME && !document.pointerLockElement) {
+  if (!IS_TV && !document.pointerLockElement) {
     const asked = document.documentElement.requestPointerLock?.();
     if (asked) asked.catch(() => {});
   } else {
@@ -376,7 +439,7 @@ window.addEventListener('mousedown', (event) => {
 });
 window.addEventListener('mouseup', (event) => controls.mouse_button(event.button, false));
 window.addEventListener('mousemove', (event) => {
-  if (in_game() && (document.pointerLockElement || !HOME)) controls.mouse_move(event);
+  if (in_game() && (document.pointerLockElement || IS_TV)) controls.mouse_move(event);
 });
 window.addEventListener('wheel', (event) => {
   if (in_game()) controls.wheel(event);
@@ -411,6 +474,8 @@ function steer_menu() {
 setInterval(() => {
   if (!in_game()) return steer_menu();
   controls.look();
+  // With a gamepad the buttons are only in the way
+  if (uses_touch() && controls.pads().some((pad) => pad && pad_buttons(pad))) use_touch(false);
   // Select and Start for a second open the menu
   const both = PAD.back | PAD.start;
   if (!controls.pads().some((pad) => pad && (pad_buttons(pad) & both) === both)) menu_since = 0;
@@ -429,4 +494,22 @@ for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']
     window.tizen?.tvinputdevice.registerKey(key);
   } catch { /* The others still work */ }
 }
-server_menu();
+
+const wanted = new URLSearchParams(location.search).get('server');
+if (IS_APP && wanted) {
+  history.replaceState(history.state, '', location.pathname);
+  connect(wanted);
+} else {
+  server_menu();
+}
+if (IS_APP && !IS_TV) {
+  window.addEventListener('beforeinstallprompt', (event) => {
+    event.preventDefault();
+    $('install').hidden = false;
+    $('install').onclick = () => {
+      $('install').hidden = true;
+      event.prompt();
+    };
+  });
+  navigator.serviceWorker?.register('worker.js').catch(() => {});
+}

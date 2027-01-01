@@ -48,6 +48,11 @@ class Controls {
     const code = key_number(event);
     if (!(code > 0 && code < 256)) return false;
     // Also when it repeats, as the keyboard of a PC does
+    return this.press(code, down);
+  }
+
+  // Returns whether there was something to do
+  press(code, down) {
     if (down) this.held.add(code);
     else if (!this.held.delete(code)) return false;
     this.send({ kind: 'key', code, down });

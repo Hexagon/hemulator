@@ -1,0 +1,14 @@
+{
+  "name": "Hemulator",
+  "description": "Plays games and computers that run on your own Hemulator Server",
+  "id": "/play/",
+  "start_url": "./",
+  "scope": "./",
+  "display": "fullscreen",
+  "background_color": "#15181C",
+  "theme_color": "#15181C",
+  "icons": [
+    { "src": "icon_256.png", "sizes": "256x256", "type": "image/png" },
+    { "src": "icon.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
