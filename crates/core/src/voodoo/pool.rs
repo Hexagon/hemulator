@@ -43,9 +43,48 @@ pub(super) struct Pool {
     drawn: Vec<(usize, u64)>,
     /// Everything is drawn
     idle: bool,
-    /// Draws instead of the threads
     #[cfg(feature = "gpu")]
+    card: Card,
+}
+
+/// The graphics card of the computer
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct Card {
+    /// Draws instead of the threads, unless it rests
     painter: Option<super::gpu::Painter>,
+    /// The threads draw now, and what they change is noted for the painter.
+    rests: bool,
+    /// Chooses who draws, if nobody has
+    choice: Option<emu_gpu::Choice>,
+    /// The buffers that the threads have drawn in since the painter did
+    layout: Option<super::render::Layout>,
+}
+
+#[cfg(feature = "gpu")]
+impl Card {
+    fn draws(&self) -> bool {
+        self.painter.is_some() && !self.rests
+    }
+
+    /// There is something to draw.
+    fn note(&mut self, state: &State, shape: &Shape, shared: &Shared) {
+        if let Some(choice) = &mut self.choice {
+            choice.add_pixels(shape.size(state));
+        }
+        if !self.rests || self.layout == Some(state.layout) {
+            return;
+        }
+        let layout = state.layout;
+        self.layout = Some(layout);
+        let lines = layout.lines.max(layout.y_origin + 1).max(0) as usize;
+        let len = shared.frame.len();
+        for surface in [Some(layout.color), layout.aux].into_iter().flatten() {
+            let range = surface.range(lines);
+            let wraps = range.end > len;
+            (shared.changed).mark_all(if wraps { 0..len } else { range });
+        }
+    }
 }
 
 /// A pool with a copy of the memory. This one must be idle.
@@ -132,13 +171,40 @@ impl Pool {
             drawn: Vec::new(),
             idle: true,
             #[cfg(feature = "gpu")]
-            painter: None,
+            card: Card::default(),
         }
     }
 
     /// Draw with a graphics card, or with the threads
     #[cfg(feature = "gpu")]
     pub fn set_gpu(&mut self, gpu: Option<Arc<emu_gpu::Gpu>>) {
+        self.replace_painter(gpu);
+        self.card.choice = None;
+        self.rest_card(false);
+    }
+
+    /// Draw the next picture with the faster one of the threads and this graphics card. To
+    /// be called for each picture. The threads draw until the card is ready.
+    #[cfg(feature = "gpu")]
+    pub fn offer_gpu(&mut self, gpu: Option<Arc<emu_gpu::Gpu>>) {
+        let shares_textures = self.shared.texture.is_empty();
+        let is_ready = gpu
+            .as_ref()
+            .is_none_or(|gpu| super::gpu::Programs::of(gpu, shares_textures).are_ready(gpu));
+        if !is_ready {
+            return;
+        }
+        self.replace_painter(gpu);
+        if self.card.painter.is_none() {
+            self.card.choice = None;
+            return self.rest_card(false);
+        }
+        let uses_card = self.card.choice.get_or_insert_default().next_picture();
+        self.rest_card(!uses_card);
+    }
+
+    #[cfg(feature = "gpu")]
+    fn replace_painter(&mut self, gpu: Option<Arc<emu_gpu::Gpu>>) {
         let same = match (&gpu, self.gpu()) {
             (Some(new), Some(old)) => Arc::ptr_eq(new, &old),
             (None, None) => true,
@@ -147,31 +213,44 @@ impl Pool {
         if !same {
             self.sync();
             self.shared.changed.mark_all(0..self.shared.frame.len());
-            self.painter = gpu.map(|gpu| super::gpu::Painter::new(gpu, &self.shared));
+            self.card.painter = gpu.map(|gpu| super::gpu::Painter::new(gpu, &self.shared));
         }
     }
 
-    /// The same as [`Pool::set_gpu`], but the threads draw until the graphics card is ready
+    /// Let the threads draw for the card, or the card itself again
     #[cfg(feature = "gpu")]
-    pub fn offer_gpu(&mut self, gpu: Option<Arc<emu_gpu::Gpu>>) {
-        let shares_textures = self.shared.texture.is_empty();
-        let is_ready = gpu
-            .as_ref()
-            .is_none_or(|gpu| super::gpu::Programs::of(gpu, shares_textures).are_ready(gpu));
-        if is_ready {
-            self.set_gpu(gpu);
+    pub fn rest_card(&mut self, rests: bool) {
+        if self.card.rests != rests {
+            self.sync();
+            self.card.rests = rests;
+            self.card.layout = None;
         }
     }
 
     #[cfg(feature = "gpu")]
     pub fn gpu(&self) -> Option<Arc<emu_gpu::Gpu>> {
-        self.painter.as_ref().map(|painter| painter.gpu().clone())
+        let painter = self.card.painter.as_ref();
+        painter.map(|painter| painter.gpu().clone())
+    }
+
+    /// Do something that the emulation has to wait for
+    fn timed(&mut self, work: impl FnOnce(&mut Self)) {
+        #[cfg(feature = "gpu")]
+        if self.card.choice.is_some() {
+            let start = std::time::Instant::now();
+            work(self);
+            if let Some(choice) = &mut self.card.choice {
+                choice.add_time(start.elapsed());
+            }
+            return;
+        }
+        work(self)
     }
 
     /// Most jobs in a batch
     fn batch(&self) -> usize {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
+        if self.card.draws() {
             return GPU_BATCH;
         }
         BATCH
@@ -180,7 +259,7 @@ impl Pool {
     /// Carry out all jobs so far before those that come now
     pub fn finish_before_next(&mut self) {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
+        if self.card.draws() {
             // The card takes batches in order.
             return self.submit();
         }
@@ -190,9 +269,9 @@ impl Pool {
     /// Before something else writes to the frame buffer memory
     pub fn before_write(&mut self, _range: std::ops::Range<usize>) {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
+        if self.card.draws() {
             self.submit();
-            if !(self.painter.as_ref()).is_some_and(|painter| painter.has_drawn(&_range)) {
+            if !(self.card.painter.as_ref()).is_some_and(|painter| painter.has_drawn(&_range)) {
                 return;
             }
         }
@@ -202,7 +281,7 @@ impl Pool {
     /// Before a write to a texture memory
     pub fn before_texture_write(&mut self) {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
+        if self.card.draws() {
             // The card has a copy, which changes after what it draws now.
             return self.submit();
         }
@@ -212,7 +291,7 @@ impl Pool {
     /// After a write of up to 4 bytes to a texture memory
     pub fn texture_written(&mut self, _index: usize, _address: usize) {
         #[cfg(feature = "gpu")]
-        if let Some(painter) = &self.painter {
+        if let Some(painter) = &self.card.painter {
             painter.textures[_index].mark(_address);
             painter.textures[_index].mark(_address + 3);
         }
@@ -222,7 +301,7 @@ impl Pool {
     /// itself.
     pub fn show(&mut self) {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
+        if self.card.draws() {
             self.sync();
         }
     }
@@ -231,7 +310,7 @@ impl Pool {
     #[cfg(feature = "gpu")]
     fn give_up_gpu(&mut self) {
         use crate::logging::{log, LogCategory, LogLevel};
-        let Some(painter) = self.painter.take() else {
+        let Some(painter) = self.card.painter.take() else {
             return;
         };
         log(LogCategory::PPU, LogLevel::Error, || {
@@ -251,6 +330,8 @@ impl Pool {
 
     pub fn draw(&mut self, state: Arc<State>, shape: Shape) {
         self.note_target(state.layout.color.base);
+        #[cfg(feature = "gpu")]
+        self.card.note(&state, &shape, &self.shared);
         self.jobs.push(Job::Draw { state, shape });
         if self.jobs.len() >= self.batch() {
             self.submit();
@@ -265,6 +346,11 @@ impl Pool {
             return;
         }
         self.note_target(buffer);
+        #[cfg(feature = "gpu")]
+        if self.card.rests {
+            let address = store.address & (self.shared.frame.len() - 1);
+            self.shared.changed.mark(address);
+        }
         match self.jobs.last_mut() {
             Some(Job::Stores(stores)) if stores.len() < MOST_PIXELS => stores.push(store),
             _ => {
@@ -307,12 +393,19 @@ impl Pool {
 
     /// Hand over what is collected
     pub fn submit(&mut self) {
+        if !self.jobs.is_empty() {
+            self.timed(Self::hand_over);
+        }
+    }
+
+    fn hand_over(&mut self) {
         if self.jobs.is_empty() {
             return;
         }
         let jobs = std::mem::take(&mut self.jobs);
         #[cfg(feature = "gpu")]
-        if let Some(painter) = &mut self.painter {
+        if self.card.draws() {
+            let painter = self.card.painter.as_mut().expect("it draws");
             return painter.run(&jobs, &self.shared);
         }
         if self.threads > 0 && self.workers.is_empty() {
@@ -333,14 +426,30 @@ impl Pool {
         }
     }
 
-    /// Wait until everything is drawn
-    pub fn sync(&mut self) {
-        if self.idle {
-            return;
-        }
+    /// Hand over the end of a picture in the color buffer at this address, to be shown soon
+    pub fn submit_picture(&mut self, _buffer: usize) {
         self.submit();
         #[cfg(feature = "gpu")]
-        if let Some(painter) = &mut self.painter {
+        if self.card.draws() {
+            self.timed(|pool| {
+                let painter = pool.card.painter.as_mut().expect("it draws");
+                painter.prepare(_buffer, &pool.shared);
+            });
+        }
+    }
+
+    /// Wait until everything is drawn
+    pub fn sync(&mut self) {
+        if !self.idle {
+            self.timed(Self::finish);
+        }
+    }
+
+    fn finish(&mut self) {
+        self.hand_over();
+        #[cfg(feature = "gpu")]
+        if self.card.draws() {
+            let painter = self.card.painter.as_mut().expect("it draws");
             if !painter.read_all(&self.shared) {
                 self.give_up_gpu();
             }
@@ -353,20 +462,23 @@ impl Pool {
     /// Wait for what is drawn in the color buffer at this address
     pub fn sync_buffer(&mut self, buffer: usize) {
         let batch = self.drawn.iter().find(|(address, _)| *address == buffer);
-        let Some(&(_, batch)) = batch else {
-            return;
-        };
+        if let Some(&(_, batch)) = batch {
+            self.timed(|pool| pool.finish_buffer(buffer, batch));
+        }
+    }
+
+    fn finish_buffer(&mut self, _buffer: usize, batch: u64) {
         #[cfg(feature = "gpu")]
-        if self.painter.is_some() {
-            self.submit();
-            let painter = self.painter.as_mut().expect("it is there");
-            if !painter.read_buffer(buffer, &self.shared) {
+        if self.card.draws() {
+            self.hand_over();
+            let painter = self.card.painter.as_mut().expect("it draws");
+            if !painter.read_buffer(_buffer, &self.shared) {
                 self.give_up_gpu();
             }
             return;
         }
         if batch > self.batches {
-            self.submit();
+            self.hand_over();
         }
         self.wait(batch);
     }

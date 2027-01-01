@@ -4,12 +4,16 @@
 //! use it while the window draws, and tests can use it without a screen. What is drawn is up
 //! to the emulated card, which brings its programs.
 //!
-//! Emulated cards draw with the processor when there is no [`Gpu`].
+//! Emulated cards draw with the processor when there is no [`Gpu`], and when [`Choice`] finds
+//! that it is faster.
+
+mod choice;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Once, OnceLock};
 
+pub use choice::Choice;
 pub use wgpu;
 
 static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
@@ -33,6 +37,13 @@ impl std::fmt::Debug for Gpu {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_tuple("Gpu").field(&self.name).finish()
     }
+}
+
+/// Contents of buffers that are on their way, from [`Gpu::start_read`]
+pub struct Reading {
+    target: wgpu::Buffer,
+    done: Receiver<Result<(), wgpu::BufferAsyncError>>,
+    submission: wgpu::SubmissionIndex,
 }
 
 /// Which cards [`Gpu::open`] takes
@@ -141,9 +152,18 @@ impl Gpu {
     /// buffers, one after the other. Offsets and sizes are in bytes and divisible by 4.
     /// Nothing if the card is lost.
     pub fn read(&self, parts: &[(&wgpu::Buffer, std::ops::Range<u64>)]) -> Option<Vec<u8>> {
+        match self.start_read(parts) {
+            Some(reading) => self.finish_read(reading),
+            None => Some(Vec::new()),
+        }
+    }
+
+    /// The same without the wait. The contents are those after the commands so far. Nothing
+    /// if the parts are empty.
+    pub fn start_read(&self, parts: &[(&wgpu::Buffer, std::ops::Range<u64>)]) -> Option<Reading> {
         let size: u64 = parts.iter().map(|(_, range)| range.end - range.start).sum();
         if size == 0 {
-            return Some(Vec::new());
+            return None;
         }
         let target = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("read"),
@@ -158,15 +178,29 @@ impl Gpu {
             commands.copy_buffer_to_buffer(buffer, range.start, &target, at, size);
             at += size;
         }
-        self.queue.submit([commands.finish()]);
-        let (sender, receiver) = channel();
+        let submission = self.queue.submit([commands.finish()]);
+        let (sender, done) = channel();
         target.map_async(wgpu::MapMode::Read, .., move |result| {
-            // Nobody listens if the wait below failed.
+            // Nobody listens if the contents are not needed after all.
             let _ = sender.send(result);
         });
-        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
-        receiver.recv().ok()?.ok()?;
-        let bytes = target.get_mapped_range(..).ok()?.to_vec();
+        Some(Reading {
+            target,
+            done,
+            submission: submission?,
+        })
+    }
+
+    /// Wait for the contents. Commands after [`Gpu::start_read`] are not waited for. Nothing
+    /// if the card is lost.
+    pub fn finish_read(&self, reading: Reading) -> Option<Vec<u8>> {
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(reading.submission),
+            timeout: None,
+        };
+        self.device.poll(wait).ok()?;
+        reading.done.recv().ok()?.ok()?;
+        let bytes = reading.target.get_mapped_range(..).ok()?.to_vec();
         self.lost().is_none().then_some(bytes)
     }
 }
@@ -201,6 +235,12 @@ mod tests {
         gpu.queue().write_buffer(&buffer, 8, &[1, 2, 3, 4]);
         let bytes = gpu.read(&[(&buffer, 4..16), (&buffer, 8..12)]).unwrap();
         assert_eq!(bytes, [0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 1, 2, 3, 4]);
+        // What is written later is not in it.
+        let reading = gpu.start_read(&[(&buffer, 8..12)]).unwrap();
+        gpu.queue().write_buffer(&buffer, 8, &[5; 4]);
+        gpu.queue().submit([]);
+        assert_eq!(gpu.finish_read(reading).unwrap(), [1, 2, 3, 4]);
+        assert_eq!(gpu.read(&[(&buffer, 8..12)]).unwrap(), [5; 4]);
         assert_eq!(gpu.lost(), None);
     }
 }

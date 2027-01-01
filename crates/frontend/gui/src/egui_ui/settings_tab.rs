@@ -52,7 +52,7 @@ const SETTINGS: [(Setting, &str, &str, &str, &str); 13] = [
         Setting::Gpu,
         "Display",
         "3D with the graphics card",
-        "Voodoo cards in a PC are drawn by the graphics card of this computer instead of its processor. The picture is the same. Games with much 3D can get faster, simple ones slower.",
+        "Voodoo cards in a PC are drawn by the graphics card of this computer when that is faster than its processor. The picture is the same.",
         "gpu 3dfx accelerator vulkan direct3d metal hardware",
     ),
     (Setting::Volume, "Sound", "Volume", "", "audio loud"),

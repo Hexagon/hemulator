@@ -7,6 +7,7 @@
 
 use emu_core::voodoo::{Model, Voodoo};
 use emu_gpu::{Gpu, Kind};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const REGISTERS: [(u32, u32); 15] = [
@@ -67,13 +68,16 @@ fn picture(card: &mut Voodoo, size: u32, layers: u32) {
     }
 }
 
-fn measure(name: &str, card: &mut Voodoo, size: u32, layers: u32) {
+fn measure(name: &str, card: &mut Voodoo, size: u32, layers: u32, offered: Option<&Arc<Gpu>>) {
     let mut out = Vec::new();
     let mut pictures = 0;
     picture(card, size, layers);
     card.render(&mut out);
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(2) {
+        if let Some(gpu) = offered {
+            card.offer_gpu(Some(gpu.clone()));
+        }
         picture(card, size, layers);
         card.render(&mut out);
         pictures += 1;
@@ -97,7 +101,7 @@ fn main() {
         Err(error) => println!("Graphics card: {error}"),
     }
     for (size, layers) in [(160, 1), (160, 4), (32, 4), (8, 2)] {
-        for with_gpu in [false, true] {
+        for who in ["Processor", "Graphics card", "The faster one"] {
             let mut card = Voodoo::new(Model::Voodoo2);
             card.configured(3);
             for (offset, value) in REGISTERS {
@@ -107,15 +111,14 @@ fn main() {
                 set(&mut card, 0x80_0000 | at, at.wrapping_mul(0x9E37_79B9));
                 set(&mut card, 0xA0_0000 | at, at.wrapping_mul(0x85EB_CA6B));
             }
-            let name = match (with_gpu, &gpu) {
-                (false, _) => "Processor    ",
-                (true, Ok(gpu)) => {
-                    card.set_gpu(Some(gpu.clone()));
-                    "Graphics card"
-                }
-                (true, Err(_)) => continue,
-            };
-            measure(name, &mut card, size, layers);
+            let mut offered = None;
+            match (who, &gpu) {
+                ("Processor", _) => {}
+                ("Graphics card", Ok(gpu)) => card.set_gpu(Some(gpu.clone())),
+                (_, Ok(gpu)) => offered = Some(gpu),
+                _ => continue,
+            }
+            measure(&format!("{who:14}"), &mut card, size, layers, offered);
         }
     }
 }

@@ -867,6 +867,8 @@ fn a_graphics_card_draws_the_same_with_any_settings() {
         }
     }
     for round in 0..work.rounds() {
+        // The processor draws some of it, as when it is faster.
+        cards[1].0.chip.get_mut().pool.rest_card(round % 3 == 1);
         let mut write = |offset: u32, value: u32| {
             for card in &mut cards {
                 card.write(offset, value);
@@ -886,6 +888,45 @@ fn a_graphics_card_draws_the_same_with_any_settings() {
         assert!(one == other, "round {round}, {:?} {:?}", one.1, other.1);
     }
     assert!(cards[1].0.gpu().is_some());
+}
+
+/// Pictures are on their way from the graphics card from the swap of the buffers on. What is
+/// drawn after that must be in them too.
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_shows_the_same_pictures() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut cards = [(); 2].map(|_| Card::new(Model::Voodoo2));
+    cards[1].0.set_gpu(Some(gpu));
+    let mut work = RandomWork::new();
+    let mut shown = 0;
+    for round in 0..work.rounds() {
+        let mut write = |offset: u32, value: u32| {
+            for card in &mut cards {
+                card.write(offset, value);
+            }
+        };
+        work.settings(&mut write);
+        write(ALPHA_MODE as u32 * 4, 0);
+        work.drawing(&mut write);
+        write(SWAP_BUFFER_CMD as u32 * 4, 0);
+        if round % 2 == 0 {
+            // In the buffer that is shown, or in the other one
+            let mode = COLOR_ON | 1 | work.next() & 1 << 14;
+            write(FBZ_MODE as u32 * 4, mode);
+            work.drawing(&mut write);
+        }
+        let [one, other] = [&cards[0], &cards[1]].map(|card| {
+            let mut pixels = Vec::new();
+            card.0.render(&mut pixels);
+            pixels
+        });
+        assert!(one == other, "round {round}");
+        shown += usize::from(one.iter().any(|pixel| pixel << 8 != 0));
+    }
+    assert!(shown > 10, "{shown}");
 }
 
 /// A card that is saved in the middle of its work, with a swap that waits,
