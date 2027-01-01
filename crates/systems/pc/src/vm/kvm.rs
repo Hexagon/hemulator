@@ -239,7 +239,9 @@ impl Processor {
             .get_regs()
             .map_err(|e| error("reading KVM registers", e))?;
         r.rip = ip as u64;
-        if let Some(value) = value { r.rax = value as u64; }
+        if let Some(value) = value {
+            r.rax = value as u64;
+        }
         self.vcpu
             .set_regs(&r)
             .map_err(|e| error("continuing KVM after port", e))
@@ -257,19 +259,37 @@ impl Processor {
         match exit {
             VcpuExit::IoIn(port, data) => {
                 let r = self
-            .vcpu
-            .get_regs()
-            .map_err(|e| error("reading KVM registers", e))?;
-
+                    .vcpu
+                    .get_regs()
+                    .map_err(|e| error("reading KVM registers", e))?;
+                Ok(Stop::Port(Port {
+                    number: port,
+                    size: data.len() as u8,
+                    is_write: false,
+                    eax: r.rax as u32,
+                    ip: r.rip as u32,
+                    length: 0,
+                    can_interrupt: r.rflags & 0x200 != 0,
+                }))
             }
             VcpuExit::IoOut(port, data) => {
                 let r = self
-            .vcpu
-            .get_regs()
-            .map_err(|e| error("reading KVM registers", e))?;
-                let eax = data.iter().enumerate().fold(0, |v, (i, b)| v | (*b as u32) << (i * 8));
-                Ok(Stop::Port(Port { number: port, size: data.len() as u8, is_write: true,
-                    eax, ip: r.rip as u32, length: 0, can_interrupt: r.rflags & 0x200 != 0 }))
+                    .vcpu
+                    .get_regs()
+                    .map_err(|e| error("reading KVM registers", e))?;
+                let eax = data
+                    .iter()
+                    .enumerate()
+                    .fold(0, |v, (i, b)| v | (*b as u32) << (i * 8));
+                Ok(Stop::Port(Port {
+                    number: port,
+                    size: data.len() as u8,
+                    is_write: true,
+                    eax,
+                    ip: r.rip as u32,
+                    length: 0,
+                    can_interrupt: r.rflags & 0x200 != 0,
+                }))
             }
             VcpuExit::MmioRead(..) | VcpuExit::MmioWrite(..) => Ok(Stop::Memory),
             VcpuExit::Hlt => Ok(Stop::Halt),
