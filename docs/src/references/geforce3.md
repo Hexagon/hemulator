@@ -43,7 +43,9 @@ Writing the push buffer instance at 322Ch or switching channels loads the DMA co
 
 **Checked with**: unit tests that set the card up as a driver does, and `nouveau` of Linux 3.2 on the emulated Pentium II. That driver finds the card, its memory, ROM and monitor, sets modes, and uses the FIFO, the interrupt and the 2D objects for its text console. With 8, 16 and 32 bits for each pixel, the picture is the same in every pixel as when the driver draws with the processor.
 
-The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game or driver by NVIDIA has been verified, and nothing has been compared with a real card. The Windows XP in-box driver has been reported to leave a black screen ([#1381](https://github.com/Hexagon/hemulator/issues/1381)); the expansion ROM is now accessible on PCI with the built-in BIOS as well as an external BIOS, but a Windows XP retest still showed the black screen ([#1384](https://github.com/Hexagon/hemulator/issues/1384)). This is not a verified fix.
+The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game has been tried, and nothing has been compared with a real card.
+
+The driver in Windows XP (`nv4_disp.dll` 6.14.0010.5673) shows the desktop with 1024x768 and 32 bits for each pixel. The tests of DirectDraw and Direct3D 7, 8 and 9 in `dxdiag` have been run with it, with the virtual processor.
 
 For investigating a blank screen, a `--debug-dump-cycles` dump on a PC with the GeForce 3 includes a device-state section with the current display mode, blanking-related VGA registers, programmed and latched scanout starts, PCI configuration and selected interrupt and FIFO registers. This is a snapshot, not a trace of the driver.
 
@@ -79,6 +81,19 @@ A channel has a buffer in the memory of the computer or of the card, and two poi
 A method for an object that belongs to the driver stops the channel and raises an interrupt. So does an error.
 
 The hardware turns the fetching on when it changes to a channel. This is found nowhere in the documentation, but drivers rely on it.
+
+These come from what the in-box driver of Windows XP sends, and what then is on the screen:
+
+- The memories that an object works with stay with the object, also when another object takes its subchannel for a while
+- The kinds of rectangles and bitmaps of the GDI object (class 4Ah) share one clip rectangle. Those of bitmaps also share the color, the size and the place
+- In a picture with 4 bits for a pixel, the left one of two pixels is in the upper half of its byte
+- Bit 8 of the register 3220h says that nothing is left of what was read from the push buffer. The driver waits for it before it draws with the processor
+- Bit 0 of the register 400108h is set for an interrupt that a program has asked for with a notifier. The registers 40014Ch to 40015Ch show the object, and 400158h where it is in the instance memory. When the driver does not find it, it takes the interrupt for an error
+- The contexts of channels that have been saved are still there after the graphics engine was turned off with the register 200h
+- With 2 in the register 600804h (its name in `nouveau` is HSYNC), a new start address in 600800h is for the next line. The driver changes it in the interrupt at the end of a picture, and then draws in the memory of the old picture at once
+- A driver asks class 97h how far it has come: method 1D70h writes its value to the memory that 1A4h names, at the offset of 1D6Ch. Direct3D waits for this with every picture. The sources name these methods, and 1D74h as a second one that writes
+- Method 1828h with 0 takes the last vertex again. Direct3D uses it between two triangles in the push buffer (1818h), when the second one begins with the vertex that ended the first
+- Format 03h of a texture is the format 02h without alpha
 
 ## 3D
 

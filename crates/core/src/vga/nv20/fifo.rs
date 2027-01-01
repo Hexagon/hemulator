@@ -63,6 +63,8 @@ const SOFTWARE: u32 = 1 << 8;
 
 /// DMA_PUSH: stopped by an error
 const SUSPENDED: u32 = 1 << 12;
+/// DMA_PUSH: nothing is left of what has been read from the push buffer
+const FETCHED_ALL: u32 = 1 << 8;
 
 // Errors of the pusher, in bits 29 to 31 of its state
 const CALL_ACTIVE: u32 = 1;
@@ -161,6 +163,9 @@ impl Fifo {
                 entries if entries == ENTRIES - 1 => 1 << 8,
                 _ => 0,
             },
+            // Commands go from memory to the cache at once, so the buffer in between is
+            // always empty. The XP driver waits for that before it draws by itself.
+            DMA_PUSH => self.get(DMA_PUSH) | FETCHED_ALL,
             _ => self.get(register),
         }
     }

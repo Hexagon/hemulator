@@ -482,6 +482,14 @@ fn textures_are_read_in_all_layouts() {
     assert_eq!(t.card.pixels(0, 0..3), [RED, GREEN, BLUE]);
     assert_eq!(t.pixel(0, 1), WHITE);
 
+    // The highest of 16 bits is the alpha of one format, and means nothing in the other.
+    t.memory(TEXTURES, &[0x00, 0x7C, 0x00, 0xFC]);
+    for (format, first) in [(2, RED & 0xFF_FFFF), (3, RED)] {
+        t.texture(format, [1, 0], 0x0101_0000);
+        t.textured([2.0, 1.0], [1.0, 1.0]);
+        assert_eq!(t.card.pixels(0, 0..2), [first, RED]);
+    }
+
     // Colors of a table
     t.words(TEXTURES + 0x400, &[RED, GREEN, BLUE]);
     t.memory(TEXTURES, &[2, 1, 0, 1]);
@@ -904,6 +912,16 @@ fn vertices_come_from_arrays() {
     t.set(0x1818 | 1 << 30, &vertex);
     t.set(0x17FC, &[0]);
     assert_eq!(t.pixel(30, 0), GREEN);
+
+    // The second triangle begins with the last vertex of the first one.
+    t.set(0x1D94, &[0xF3]);
+    t.set(0x17FC, &[TRIANGLES]);
+    let vertex = [0, GREEN, 8, GREEN, 8 << 16, GREEN];
+    t.set(0x1818 | 1 << 30, &vertex);
+    t.set(0x1828, &[0]);
+    t.set(0x1818 | 1 << 30, &[8, GREEN, 8 << 16 | 8, GREEN]);
+    t.set(0x17FC, &[0]);
+    assert_eq!(t.count(), 64);
     t.card.assert_fine();
 
     // Outside the memory
@@ -912,6 +930,21 @@ fn vertices_come_from_arrays() {
     t.set(0x1808, &[0]);
     assert_eq!(t.card.read(0x40_0100), 1 << 20);
     assert_eq!(t.card.read(0x40_0108), 1 << 2);
+}
+
+#[test]
+fn a_program_sees_how_far_the_card_has_come() {
+    let mut t = Test::new();
+    t.set(0x1A4, &[0xBEEF_0001]);
+    for (method, v) in [(0x1D70, 0x1234_5678), (0x1D74, 0x1234_5679)] {
+        t.set(0x1D6C, &[0x8010]);
+        t.set(method, &[v]);
+        let bytes: Vec<u8> = (0x8010..0x8014)
+            .map(|at| t.card.vga.nv_memory_read(at))
+            .collect();
+        assert_eq!(bytes, v.to_le_bytes());
+    }
+    t.card.assert_fine();
 }
 
 #[test]

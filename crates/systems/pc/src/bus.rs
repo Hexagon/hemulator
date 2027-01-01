@@ -665,6 +665,9 @@ pub struct PcBus {
     /// Clock cycles of the processor that no device has been told of yet
     /// ([`Self::add_cycles`])
     unsettled_cycles: u32,
+    /// Counts accesses to memory that is not RAM, and wraps
+    #[serde(skip)]
+    device_accesses: std::cell::Cell<u32>,
 }
 
 /// A number that tells one disc from another: from how long it is, its tracks
@@ -840,6 +843,7 @@ impl PcBus {
             video_ns: 0,
             cpu_hz: 0,
             unsettled_cycles: 0,
+            device_accesses: Default::default(),
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -3202,6 +3206,7 @@ impl Memory8086 for PcBus {
         if self.physical_address(addr.wrapping_add(data.len() as u32 - 1)) as usize != last {
             return false;
         }
+        self.count_device_access();
         self.vga.mem_write_block(first, data);
         let offset = first as usize - 0xA0000;
         if let Some(mirror) = self.vram.get_mut(offset..offset + data.len()) {
@@ -3222,10 +3227,25 @@ impl Memory8086 for PcBus {
 }
 
 impl PcBus {
+    #[inline(always)]
+    fn count_device_access(&self) {
+        let count = self.device_accesses.get();
+        self.device_accesses.set(count.wrapping_add(1));
+    }
+
+    /// A number that changes when the program uses memory that is not RAM
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    pub(crate) fn device_accesses(&self) -> u32 {
+        self.device_accesses.get()
+    }
+
     /// Read from an address that memory and devices see. `is_at_end` tells that the
     /// processor asked for the end of its address space.
     #[inline(always)]
     pub(crate) fn read_physical(&self, effective_addr: u32, is_at_end: bool) -> u8 {
+        if (0xA_0000..0x10_0000).contains(&effective_addr) {
+            self.count_device_access();
+        }
         match effective_addr {
             // Conventional memory (640KB)
             0x00000..=0x9FFFF => {
@@ -3268,16 +3288,19 @@ impl PcBus {
                 let offset = (effective_addr - 0x100000) as usize + EXTENDED_RAM;
                 match self.ram.get(offset) {
                     Some(byte) => *byte,
-                    None => match self.read_card_memory(effective_addr) {
-                        Some(byte) => byte,
-                        None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
-                            (Some(card), Some(offset)) => card.read(offset),
-                            _ if self.external_bios.is_some() => {
-                                self.read_with_roms(effective_addr)
-                            }
-                            _ => self.read_card(effective_addr),
-                        },
-                    },
+                    None => {
+                        self.count_device_access();
+                        match self.read_card_memory(effective_addr) {
+                            Some(byte) => byte,
+                            None => match (&self.voodoo, self.voodoo_offset(effective_addr)) {
+                                (Some(card), Some(offset)) => card.read(offset),
+                                _ if self.external_bios.is_some() => {
+                                    self.read_with_roms(effective_addr)
+                                }
+                                _ => self.read_card(effective_addr),
+                            },
+                        }
+                    }
                 }
             }
         }
@@ -3304,6 +3327,7 @@ impl PcBus {
             }
             // Video memory (128KB) - writable
             0xA0000..=0xBFFFF => {
+                self.count_device_access();
                 if let Some(mda) = &mut self.mda {
                     mda.mem_write(effective_addr, val);
                 } else if !self.cga_active() {
@@ -3330,7 +3354,10 @@ impl PcBus {
                 if let Some(byte) = self.ram.get_mut(offset) {
                     *byte = val;
                     self.code_watch.written(offset);
-                } else if self.write_card_memory(effective_addr, val) {
+                    return;
+                }
+                self.count_device_access();
+                if self.write_card_memory(effective_addr, val) {
                 } else if let Some(offset) = self.voodoo_offset(effective_addr) {
                     if let Some(card) = &mut self.voodoo {
                         card.write(offset, val);

@@ -289,6 +289,24 @@ impl Kelvin {
                 self.inline_vertex(memory)?;
                 return Ok(Outcome::Done);
             }
+            // The last vertex again, for a triangle that begins where the one before it
+            // ended. The sources only say that it is about indices, and Direct3D in
+            // Windows XP only uses the number 0.
+            0x1828 => {
+                let last = self.vertices.last_chunk().copied();
+                if let (0, Some(vertex)) = (v, last) {
+                    self.add(&vertex, memory)?;
+                }
+                return Ok(Outcome::Done);
+            }
+            // The program sees with this how far the card has come. All that came before
+            // has been drawn already.
+            0x1D70 | 0x1D74 => {
+                let fence = memory.object(self.registers.get(0x1A4));
+                if !memory.write(&fence, self.registers.get(0x1D6C), &v.to_le_bytes()) {
+                    return Err(Refused::Protection);
+                }
+            }
             0x1D94 => raster::clear(&self.registers, v, memory)?,
             _ => {
                 if let Some(at) = constant_of(method) {
@@ -421,11 +439,14 @@ impl Kelvin {
     }
 
     fn add(&mut self, vertex: &Vertex, memory: &mut Memory) -> Result<(), Refused> {
+        // Before the vertex, so that the last one stays for method 1828h
+        let result = if self.vertices.len() >= MOST_VERTICES * VERTEX {
+            self.finish(memory, false)
+        } else {
+            Ok(())
+        };
         self.vertices.extend_from_slice(vertex);
-        if self.vertices.len() >= MOST_VERTICES * VERTEX {
-            self.finish(memory, false)?;
-        }
-        Ok(())
+        result
     }
 
     /// A vertex from the arrays

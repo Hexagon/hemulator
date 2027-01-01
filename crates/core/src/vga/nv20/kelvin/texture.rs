@@ -13,6 +13,7 @@ enum Format {
     I8,
     A8L8,
     A1R5G5B5,
+    X1R5G5B5,
     A4R4G4B4,
     R5G6B5,
     A8R8G8B8,
@@ -50,6 +51,8 @@ impl Format {
             0x00 => (L8, false),
             0x01 => (I8, false),
             0x02 => (A1R5G5B5, false),
+            // Not in the sources: Direct3D in Windows XP uses it.
+            0x03 => (X1R5G5B5, false),
             0x04 => (A4R4G4B4, false),
             0x05 => (R5G6B5, false),
             0x06 => (A8R8G8B8, false),
@@ -88,7 +91,7 @@ impl Format {
         use Format::*;
         match self {
             L8 | I8 | Index8 => 1,
-            A8L8 | A1R5G5B5 | A4R4G4B4 | R5G6B5 | Dsdt8 | Hilo8 | SignedHilo8 | Z16 => 2,
+            A8L8 | A1R5G5B5 | X1R5G5B5 | A4R4G4B4 | R5G6B5 | Dsdt8 | Hilo8 | SignedHilo8 | Z16 => 2,
             A8R8G8B8 | X8R8G8B8 | Hilo16 | Z24 => 4,
             Dxt1 => 8,
             Dxt3 | Dxt5 => 16,
@@ -495,9 +498,10 @@ impl Texture<'_> {
             Format::A8R8G8B8 => color(long(bytes, at)),
             Format::X8R8G8B8 => color(long(bytes, at) | 0xFF00_0000),
             Format::R5G6B5 => rgb565(short(bytes, at)),
-            Format::A1R5G5B5 => {
+            Format::A1R5G5B5 | Format::X1R5G5B5 => {
                 let v = short(bytes, at);
-                [part(v, 10, 5), part(v, 5, 5), part(v, 0, 5), part(v, 15, 1)]
+                let a = part(v, 15, 1).max((d.format == Format::X1R5G5B5) as u32 as f32);
+                [part(v, 10, 5), part(v, 5, 5), part(v, 0, 5), a]
             }
             Format::A4R4G4B4 => {
                 let v = short(bytes, at);
