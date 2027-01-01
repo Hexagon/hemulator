@@ -84,10 +84,11 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::SNES
         | SystemType::N64
         | SystemType::PS1
-        | SystemType::Saturn
-        | SystemType::NDS => 1.0,
+        | SystemType::Saturn => 1.0,
+        // Many games use the full range all the time
+        SystemType::NDS => 0.7,
         SystemType::Atari7800 | SystemType::C64 => 1.0,
-        // From two games only, so with room for louder ones
+        // Many games are quieter, but the loudest ones have no room for more
         SystemType::PcEngine | SystemType::Starling => 1.4,
     }
 }
