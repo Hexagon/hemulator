@@ -9,6 +9,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 /// something. `app` is the address of a page from elsewhere that may ask too.
 pub fn is_neighbor(client: IpAddr, host: &str, origin: Option<&str>, app: Option<&str>) -> bool {
     let is_ours = match origin {
+        // The app on a TV. No page from the internet has this: one without an address of its
+        // own says `null`.
+        Some("file://") => true,
         Some(_) if origin == app => true,
         Some(origin) => origin
             .split_once("://")
@@ -72,12 +75,14 @@ mod tests {
         for origin in [
             "https://example.com",
             "null",
-            "file://",
+            "file://example.com",
+            "file",
             "http://192.168.1.20:80",
             "",
         ] {
             assert!(!comes_in(me, here, Some(origin)), "{origin}");
         }
+        assert!(comes_in(me, here, Some("file://")));
         let app = Some("https://app.example");
         let me_too = me.parse().unwrap();
         assert!(is_neighbor(me_too, here, app, app));

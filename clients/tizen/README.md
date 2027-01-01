@@ -2,11 +2,11 @@
 
 Plays the games of [`hemu-server`](../../crates/frontend/server/README.md) on a Samsung TV. The app is the web page of the server ([`crates/stream/web`](../../crates/stream/web)) and a file that makes it an app, so there is nothing to compile.
 
-It is made for TVs from 2022 (Tizen 6.5) and later. **It has not run on a TV yet**, only in Chromium on a computer. To try without installing anything, open the address of the server in the browser of the TV.
+It is made for TVs from 2022 (Tizen 6.5) and later. It has been installed on one from 2025, which has Tizen 10 and Chromium 130. To try without installing anything, open the address of the server in the browser of the TV.
 
 ## Use
 
-Start `hemu-server FOLDER` on a computer in the same network. Add its address in the app, and type the code that the server shows, once.
+Start `hemu-server FOLDER` on a computer in the same network. Add its address in the app.
 
 | Remote | In the menu | In a game |
 |---|---|---|
@@ -31,6 +31,8 @@ tizen package -t wgt -s PROFILE -- clients/tizen/build/app
 tizen install -n Hemulator.wgt -t NAME_OF_THE_TV -- clients/tizen/build/app
 tizen run -p HemulatorT.Hemulator -t NAME_OF_THE_TV
 ```
+
+To see its errors in Chromium on the computer, `sdb shell 0 debug HemulatorT.Hemulator` starts it and shows a port. After `sdb forward tcp:9223 tcp:PORT`, open `chrome://inspect` and add `localhost:9223`. Errors are also in the log of the server.
 
 ## References
 

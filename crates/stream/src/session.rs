@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 const SILENCE: Duration = Duration::from_secs(6);
 /// A picture that takes longer does not arrive any more
 const STUCK: Duration = Duration::from_secs(10);
+/// In characters
+const LONGEST_PROBLEM: usize = 300;
 /// Parts of sound that wait for the network, each as long as a picture. More are left out.
 const MOST_SOUND: usize = 30;
 
@@ -57,6 +59,11 @@ impl Socket {
         web_socket::write(&mut *lock(&self.stream), data, is_text).is_ok()
     }
 
+    fn tell_end(&self, reason: &str) {
+        let message = serde_json::json!({ "kind": "end", "reason": reason });
+        self.write(message.to_string().as_bytes(), true);
+    }
+
     fn close(&self) {
         let _ = self.handle.shutdown(Shutdown::Both);
     }
@@ -83,6 +90,11 @@ impl Session {
         !self.closed.load(Ordering::Relaxed)
     }
 
+    /// Show the player why it ends
+    pub fn tell_end(&self, reason: &str) {
+        self.socket.tell_end(reason);
+    }
+
     pub fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         self.socket.close();
@@ -106,8 +118,15 @@ impl Screen {
     pub fn is_ready(&self) -> bool {
         let pace = lock(&self.session.pace);
         if pace.silence(Instant::now()) > STUCK {
-            log::warn!("The client {} does not answer", self.session.client);
+            log::warn!(
+                "The client {} does not show the picture",
+                self.session.client
+            );
+            drop(pace);
+            let reason = "This device did not show the picture in time";
+            self.session.tell_end(reason);
             self.session.close();
+            return false;
         }
         pace.is_ready()
     }
@@ -158,7 +177,7 @@ impl Connection {
 
     /// End it, and show the player why
     pub fn end(&self, reason: &str) {
-        self.tell(&serde_json::json!({ "kind": "end", "reason": reason }));
+        self.0.tell_end(reason);
         // The client closes the connection, or else the time is up
         let start = Instant::now();
         while self.is_open() && start.elapsed() < Duration::from_secs(1) {
@@ -191,7 +210,13 @@ impl Drop for Connection {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Said {
-    Shown { shown: u32 },
+    Shown {
+        shown: u32,
+    },
+    /// An error in the page, which nobody sees on a TV
+    Problem {
+        problem: String,
+    },
     Input(Input),
     // Anything else says that it is there
     Other(serde::de::IgnoredAny),
@@ -227,6 +252,8 @@ pub fn play(
 ) -> std::io::Result<()> {
     let socket = Socket::new(stream)?;
     let Some(mut reader) = let_in(stream, &socket, comes_in, shared) else {
+        log::warn!("The client {client} may not play, as the server does not know it");
+        socket.tell_end("The server does not know this client");
         return Ok(());
     };
     let (sender, input) = channel();
@@ -249,19 +276,29 @@ pub fn play(
         connection: Connection(session.clone()),
     });
     let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&session.socket.stream), data);
-    while let Ok(Some(text)) = web_socket::read(&mut reader, pong) {
+    let why = loop {
+        let text = match web_socket::read(&mut reader, pong) {
+            Ok(Some(text)) => text,
+            Ok(None) => break "it said good-bye".to_string(),
+            Err(error) => break error.to_string(),
+        };
         match serde_json::from_str(&text) {
             Ok(Said::Shown { shown }) => lock(&session.pace).shown(shown, Instant::now()),
+            Ok(Said::Problem { problem }) => {
+                let problem: String = problem.chars().take(LONGEST_PROBLEM).collect();
+                log::warn!("The page of {client}: {problem:?}");
+            }
             Ok(Said::Input(input)) => {
                 let Some(sender) = &*lock(&session.input) else {
-                    break;
+                    break "the server let it go".to_string();
                 };
                 let _ = sender.send(input);
             }
             Ok(Said::Other(_)) => {}
-            Err(_) => break,
+            Err(error) => break error.to_string(),
         }
-    }
+    };
+    log::info!("The client {client} is gone: {why}");
     session.close();
     Ok(())
 }

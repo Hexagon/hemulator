@@ -147,7 +147,9 @@ fn a_client_comes_plays_and_leaves() {
     assert_eq!(ask(address, "GET", "server", "", ""), (200, name.into()));
     assert_eq!(ask(address, "GET", "apps", "", "").0, 401);
     assert_eq!(ask(address, "POST", "start", "", r#"{"app":1}"#).0, 401);
-    assert_eq!(Socket::open(address, "play", "").hear(), None);
+    let mut stranger = Socket::open(address, "play", "");
+    assert!(stranger.hear_text().contains("does not know"));
+    assert_eq!(stranger.hear(), None);
     assert_eq!(ask(address, "POST", "pair", "", r#"{"code":"x"}"#).0, 403);
     let code = format!(r#"{{"code":"{}"}}"#, server.code());
     let (status, token) = ask(address, "POST", "pair", "", &code);
@@ -171,6 +173,7 @@ fn a_client_comes_plays_and_leaves() {
     let number = u32::from_le_bytes(picture[10..14].try_into().unwrap());
     client.say(&format!(r#"{{"shown":{number}}}"#));
     client.say("{}");
+    client.say(r#"{"problem":"It hurts"}"#);
     client.say(r#"{"kind":"key","code":65,"down":true}"#);
     let key = Input::Key {
         code: 65,
@@ -201,10 +204,14 @@ fn a_client_comes_plays_and_leaves() {
         409
     );
 
+    assert!(ask(address, "GET", "apps", token, "")
+        .1
+        .contains(r#""playing":true"#));
     // The same player comes from another device
     let mut other = Socket::open(address, "play", token);
     let next = streams.recv_timeout(wait).unwrap();
     assert!(!stream.connection.is_open() && next.connection.is_open());
+    assert!(client.hear_text().contains("Another device"));
     assert_eq!(client.hear(), None);
     assert!(stream.input.recv_timeout(wait).is_err());
 
@@ -237,10 +244,17 @@ fn a_neighbor_needs_no_code() {
     Socket::open(address, "play", "");
     streams.recv_timeout(Duration::from_secs(20)).unwrap();
 
+    // The app on a TV
+    let path = "play HTTP/1.1\r\nOrigin: file://\r\nX:";
+    let _tv = Socket::open(address, path, "");
+    streams.recv_timeout(Duration::from_secs(20)).unwrap();
+
     // A page from somewhere else, in the same browser
     let path = "start HTTP/1.1\r\nOrigin: http://example.com\r\nX:";
     assert_eq!(ask(address, "POST", path, "", start).0, 401);
     let path = "play HTTP/1.1\r\nOrigin: http://example.com\r\nX:";
-    assert_eq!(Socket::open(address, path, "").hear(), None);
+    assert!(Socket::open(address, path, "")
+        .hear_text()
+        .contains("does not know"));
     assert!(streams.recv_timeout(Duration::from_millis(100)).is_err());
 }

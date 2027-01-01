@@ -5,7 +5,7 @@
 //! | `GET /` and its files | The client |
 //! | `GET /api/server` | `{"name"}` |
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
-//! | `GET /api/apps` | `{"apps": [{"id", "title"}], "running": id or null}` |
+//! | `GET /api/apps` | `{"apps": [{"id", "title"}], "running": id or null, "playing": whether a client plays}` |
 //! | `POST /api/start` with `{"app"}` | Starts an app, or goes on with it if it runs |
 //! | `GET /api/controls` | What to show on a touch screen, see [`crate::Controls`] |
 //! | `GET /api/menu` | `{"choices": [...]}` of the app that runs, see [`crate::Choice`] |
@@ -137,11 +137,12 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
     let host = &shared.host;
     match route {
         ("GET", "/api/apps") => {
+            let playing = shared.session().is_some_and(|session| session.is_open());
             let apps = host.apps().into_iter();
             let apps: Vec<_> = apps
                 .map(|app| json!({ "id": app.id, "title": app.title }))
                 .collect();
-            Answer::json(&json!({ "apps": apps, "running": host.running() }))
+            Answer::json(&json!({ "apps": apps, "running": host.running(), "playing": playing }))
         }
         ("POST", "/api/start") => {
             #[derive(Deserialize)]
