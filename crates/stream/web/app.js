@@ -1,0 +1,432 @@
+// The menu, and a game that runs. The same page is the app for TVs, which has no server of
+// its own and asks for the address.
+'use strict';
+
+const DEFAULT_PORT = 8640;
+// The server that this page is from
+const HOME = location.protocol.startsWith('http') ? { host: location.hostname, port: Number(location.port || 80) } : null;
+const MENU_KEYS = 'Ctrl+Alt+M, or Select and Start on a gamepad for a second, opens the menu.';
+
+const HELP = HOME ? 'Arrows: choose    Enter: open    Esc: go back' : 'Arrows: choose    OK: open    Back: go back';
+
+const $ = (id) => document.getElementById(id);
+const fill = (id, ...children) => {
+  $(id).textContent = '';
+  $(id).append(...children);
+};
+const element = (kind, values) => Object.assign(document.createElement(kind), values);
+
+// ---- What is kept -------------------------------------------------------------------------
+
+const store = {
+  get(name, otherwise) {
+    try {
+      return JSON.parse(localStorage.getItem(name)) ?? otherwise;
+    } catch {
+      return otherwise;
+    }
+  },
+  set(name, value) {
+    localStorage.setItem(name, JSON.stringify(value));
+  },
+};
+const address_of = ({ host, port }) => `${host}:${port}`;
+const servers = () => store.get('servers', []);
+const without = (server) => servers().filter((other) => address_of(other) !== address_of(server));
+const save_server = (server) => store.set('servers', [server, ...without(server)]);
+const forget_server = (server) => store.set('servers', without(server));
+
+// ---- The server ---------------------------------------------------------------------------
+
+class Refused extends Error {}
+
+async function ask(server, path, body) {
+  let answer;
+  const headers = { Authorization: `Bearer ${server.token || ''}` };
+  const request = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
+  try {
+    answer = await fetch(`http://${address_of(server)}/api/${path}`, request);
+  } catch {
+    throw new Error('The server does not answer');
+  }
+  if (answer.status === 401) throw new Refused(await answer.text());
+  if (!answer.ok) throw new Error(await answer.text());
+  return answer.json();
+}
+
+// ---- The menu -----------------------------------------------------------------------------
+
+let go_back = () => {};
+let menu_number = 0;
+
+// `items` are [text, action, small text]. Returns whether this menu is still the one that is
+// shown, for answers that come later.
+function menu({ title, note = '', error = false, items = [], back, help = HELP }) {
+  const number = ++menu_number;
+  $('title').textContent = title;
+  tell(note, error);
+  fill('items', ...items.map(([text, action, small]) => {
+    const button = element('button', { textContent: text });
+    if (small) button.append(element('small', { textContent: small }));
+    button.addEventListener('click', action);
+    return button;
+  }));
+  $('help').textContent = help;
+  go_back = back || (() => {});
+  if ($('items').firstElementChild) $('items').firstElementChild.focus();
+  return () => number === menu_number;
+}
+
+function tell(text, error = false) {
+  $('note').textContent = text;
+  $('note').classList.toggle('error', error);
+}
+
+// A field and a button. `action` gets what was typed.
+function question({ title, note, error, hint, button, back }, action) {
+  menu({ title, note, error, back });
+  const input = element('input', { placeholder: hint, autocomplete: 'off' });
+  input.setAttribute('aria-label', hint);
+  input.setAttribute('inputmode', 'decimal');
+  input.addEventListener('keydown', (event) => {
+    // The second is "Done" on the keyboard of a TV
+    if (event.keyCode === KEY.enter || event.keyCode === 65376) action(input.value);
+  });
+  const go = element('button', { textContent: button });
+  go.addEventListener('click', () => action(input.value));
+  fill('items', input, go);
+  input.focus();
+}
+
+function server_menu(note = '', error = false) {
+  if (HOME) return open_server(servers().find((server) => address_of(server) === address_of(HOME)) || HOME, note, error);
+  menu({
+    title: 'Hemulator',
+    note: note || (servers().length ? 'Choose a server' : 'Start hemu-server on your computer, and add it here.'),
+    error,
+    items: [
+      ...servers().map((server) => [server.name, () => open_server(server), address_of(server)]),
+      ['Add a server', () => add_menu()],
+    ],
+    back: () => window.tizen?.application.getCurrentApplication().exit(),
+    help: 'Arrows: choose    OK: open    Back: end',
+  });
+}
+
+function add_menu(note = 'The address that the server shows, such as 192.168.1.20', error = false) {
+  question({ title: 'Add a server', note, error, hint: 'Address', button: 'Connect', back: () => server_menu() }, (text) => {
+    const [, host, port] = /^\s*(?:http:\/\/)?([\w.-]+)(?::(\d+))?\/?\s*$/.exec(text) || [];
+    if (!host) return tell('This is no address', true);
+    open_server({ host, port: Number(port || DEFAULT_PORT) });
+  });
+}
+
+function pair_menu(server, name, note, error = false) {
+  note = note || 'Type the code that the server shows.';
+  const back = HOME ? undefined : () => server_menu();
+  question({ title: name, note, error, hint: 'Code', button: 'Connect', back }, async (code) => {
+    tell('Connecting');
+    try {
+      const { token } = await ask(server, 'pair', { code: code.replace(/\s/g, '') });
+      const known = { ...server, name, token };
+      save_server(known);
+      open_server(known);
+    } catch (problem) {
+      pair_menu(server, name, problem.message, true);
+    }
+  });
+}
+
+async function open_server(server, note = '', error = false) {
+  const shown = menu({ title: server.name || 'Hemulator', note: 'Connecting', back: HOME ? undefined : () => server_menu() });
+  const again = (problem) => {
+    if (!shown()) return;
+    if (!HOME) return server_menu(problem.message, true);
+    menu({ title: 'Hemulator', note: problem.message, error: true, items: [['Try again', () => open_server(server)]] });
+  };
+  let name;
+  try {
+    ({ name } = await ask(server, 'server'));
+    if (!server.token) throw new Refused();
+    const { apps, running } = await ask(server, 'apps');
+    if (!shown()) return;
+    const row = (app, small) => [app.title, () => play(server, app), small];
+    menu({
+      title: name,
+      note: note || (apps.length ? '' : 'There are no packages in the folder of the server.'),
+      error,
+      items: [
+        ...apps.filter((app) => app.id === running).map((app) => row(app, 'Paused. Go on where you were.')),
+        ...apps.filter((app) => app.id !== running).map((app) => row(app)),
+        ...(HOME ? [] : [['Forget this server', () => {
+          forget_server(server);
+          server_menu();
+        }]]),
+      ],
+      back: HOME ? undefined : () => server_menu(),
+      help: HOME ? MENU_KEYS : undefined,
+    });
+  } catch (problem) {
+    if (problem instanceof Refused) {
+      if (shown()) pair_menu(server, name);
+    } else {
+      again(problem);
+    }
+  }
+}
+
+// ---- A game -------------------------------------------------------------------------------
+
+let game = null;
+const sound = new Sound();
+const controls = new Controls((input) => {
+  if (game && game.socket.readyState === WebSocket.OPEN) game.socket.send(JSON.stringify(input));
+});
+const in_game = () => document.body.classList.contains('playing');
+
+async function play(server, app) {
+  // This is called by what the player did, which a browser wants for sound
+  sound.open();
+  const shown = menu({ title: app.title, note: 'Starting. The first time takes longer.', back: () => open_server(server) });
+  try {
+    await ask(server, 'start', { app: app.id });
+  } catch (problem) {
+    if (shown()) open_server(server, problem.message, true);
+    return;
+  }
+  if (!shown()) return;
+  const connect = (path) => {
+    const socket = new WebSocket(`ws://${address_of(server)}/${path}`);
+    socket.binaryType = 'arraybuffer';
+    socket.addEventListener('open', () => socket.send(JSON.stringify({ token: server.token })));
+    return socket;
+  };
+  // A new one each time, since a canvas keeps its picture
+  const canvas = element('canvas', { id: 'screen', tabIndex: -1 });
+  $('screen').replaceWith(canvas);
+  const picture = new Picture(canvas);
+  const socket = connect('play');
+  const mine = { server, app, socket, picture, bytes: 0, size: 0 };
+  game = mine;
+  let listener;
+  socket.addEventListener('message', ({ data }) => {
+    if (typeof data === 'string') {
+      const message = JSON.parse(data);
+      if (message.kind === 'rumble') controls.rumble(message);
+      if (message.kind === 'end') leave(message.reason);
+      return;
+    }
+    if (game !== mine) return;
+    if (!listener) {
+      // The server has the game ready now
+      listener = mine.listener = connect('sound');
+      listener.addEventListener('message', (event) => {
+        if (typeof event.data === 'string') sound.start(JSON.parse(event.data).rate);
+        else sound.play(event.data);
+      });
+      document.body.className = 'playing';
+      canvas.focus();
+      go_back = pause;
+      window.webapis?.appcommon?.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
+    }
+    mine.bytes += data.byteLength;
+    picture.show(data, (shown) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown }));
+    });
+  });
+  socket.addEventListener('close', () => {
+    if (game === mine) leave('The connection to the server ended');
+  });
+}
+
+const go_on = () => {
+  document.body.className = 'playing';
+  $('screen').focus();
+  go_back = pause;
+};
+
+// The game goes on behind this menu. It only pauses when the client leaves.
+async function pause() {
+  controls.let_go();
+  if (document.pointerLockElement) document.exitPointerLock();
+  document.body.className = 'paused';
+  const mine = game;
+  let choices = [];
+  const show = () => menu({
+    title: mine.app.title,
+    items: [
+      ['Go on', go_on],
+      ...choices.map((choice) => pause_item(choice, show)),
+      ...(HOME && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
+        if (document.fullscreenElement) document.exitFullscreen();
+        else document.documentElement.requestFullscreen();
+        go_on();
+      }]] : []),
+      [$('facts').hidden ? 'Show numbers' : 'Hide numbers', () => {
+        $('facts').hidden = !$('facts').hidden;
+        go_on();
+      }],
+      ['Leave', () => leave(), 'The game pauses until you come back'],
+      ['End the game', () => leave('', true)],
+    ],
+    back: go_on,
+    help: HOME ? MENU_KEYS : 'Arrows: choose    OK: open    Back: go on',
+  });
+  const shown = show();
+  try {
+    ({ choices } = await ask(mine.server, 'menu'));
+    // The player may have been faster
+    if (game === mine && shown() && document.body.className === 'paused') show();
+  } catch { /* The rest of the menu still works */ }
+}
+
+// Something that the server can do with the game
+function pause_item({ id, title, note, choices }, back) {
+  const mine = game;
+  if (choices.length) {
+    const open = () => menu({ title, items: choices.map((choice) => pause_item(choice, open)), back });
+    return [title, open, note];
+  }
+  return [title, async () => {
+    try {
+      const { text } = await ask(mine.server, 'choose', { id });
+      if (game !== mine) return;
+      go_on();
+      say(text);
+    } catch (problem) {
+      if (game === mine) tell(problem.message, true);
+    }
+  }, note];
+}
+
+// For a moment, over the game
+let says = 0;
+function say(text) {
+  clearTimeout(says);
+  $('said').textContent = text;
+  $('said').hidden = !text;
+  says = setTimeout(() => { $('said').hidden = true; }, 3000);
+}
+
+async function leave(problem = '', end = false) {
+  if (!game) return;
+  const { server, socket, listener } = game;
+  controls.let_go();
+  game = null;
+  socket.close();
+  if (listener) listener.close();
+  if (document.pointerLockElement) document.exitPointerLock();
+  document.body.className = '';
+  if (end) await ask(server, 'quit', {}).catch(() => {});
+  open_server(server, problem, Boolean(problem));
+}
+
+// The server wants to hear something, or it thinks that the client is gone
+setInterval(() => {
+  if (!game) return;
+  if (game.socket.readyState === WebSocket.OPEN) game.socket.send('{}');
+  const { picture, bytes } = game;
+  const shown = Math.max(1, picture.shown);
+  $('facts').textContent = `${picture.width} x ${picture.height}   ${picture.shown} pictures/s   `
+    + `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s   ${(picture.milliseconds / shown).toFixed(1)} ms to show   `
+    + `${Math.round(sound.wait * 1000)} ms sound waits, ${sound.gaps} gaps`;
+  game.bytes = picture.shown = picture.milliseconds = 0;
+}, 1000);
+
+// ---- Keys, mouse and gamepads -------------------------------------------------------------
+
+function move_focus(step) {
+  const items = [...$('items').children];
+  const next = items.indexOf(document.activeElement) + step;
+  const item = items[Math.max(0, Math.min(items.length - 1, next))];
+  if (!item) return;
+  item.focus();
+  item.scrollIntoView({ block: 'nearest' });
+}
+
+window.addEventListener('keydown', (event) => {
+  const code = event.keyCode;
+  const wants_menu = event.ctrlKey && event.altKey && event.code === 'KeyM';
+  if (code === KEY.back || wants_menu || (code === KEY.escape && !in_game())) {
+    event.preventDefault();
+    if (!wants_menu || game) go_back();
+  } else if (in_game()) {
+    if (controls.key(event, true)) event.preventDefault();
+  } else if (code === KEY.up || code === KEY.down) {
+    event.preventDefault();
+    move_focus(code === KEY.up ? -1 : 1);
+  }
+});
+window.addEventListener('keyup', (event) => {
+  if (controls.key(event, false)) event.preventDefault();
+});
+window.addEventListener('blur', () => controls.let_go());
+
+window.addEventListener('mousedown', (event) => {
+  if (!in_game()) return;
+  event.preventDefault();
+  controls.release_lost(event);
+  // The first click only gives the mouse to the game
+  if (HOME && !document.pointerLockElement) {
+    const asked = document.documentElement.requestPointerLock?.();
+    if (asked) asked.catch(() => {});
+  } else {
+    controls.mouse_button(event.button, true);
+  }
+});
+window.addEventListener('mouseup', (event) => controls.mouse_button(event.button, false));
+window.addEventListener('mousemove', (event) => {
+  if (in_game() && (document.pointerLockElement || !HOME)) controls.mouse_move(event);
+});
+window.addEventListener('wheel', (event) => {
+  if (in_game()) controls.wheel(event);
+});
+window.addEventListener('contextmenu', (event) => {
+  if (in_game()) event.preventDefault();
+});
+document.addEventListener('visibilitychange', () => {
+  // On a TV another app is in front. In a browser it is another tab.
+  if (document.hidden) leave();
+});
+
+let menu_buttons = 0;
+let menu_since = 0;
+
+function steer_menu() {
+  let buttons = 0;
+  for (const pad of controls.pads()) {
+    if (!pad) continue;
+    buttons |= pad_buttons(pad);
+    if (pad.axes[1] < -0.6) buttons |= PAD.up;
+    if (pad.axes[1] > 0.6) buttons |= PAD.down;
+  }
+  const pressed = buttons & ~menu_buttons;
+  menu_buttons = buttons;
+  if (pressed & PAD.up) move_focus(-1);
+  if (pressed & PAD.down) move_focus(1);
+  if (pressed & PAD.a && document.activeElement) document.activeElement.click();
+  if (pressed & PAD.b) go_back();
+}
+
+setInterval(() => {
+  if (!in_game()) return steer_menu();
+  controls.look();
+  // Select and Start for a second open the menu
+  const both = PAD.back | PAD.start;
+  if (!controls.pads().some((pad) => pad && (pad_buttons(pad) & both) === both)) menu_since = 0;
+  else if (!menu_since) menu_since = Date.now();
+  else if (Date.now() - menu_since > 1000) {
+    menu_since = 0;
+    // What is held now is not for the menu
+    menu_buttons = ~0;
+    pause();
+  }
+}, 4);
+
+// The keys of a remote that an app has to ask for. Not all remotes have them.
+for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']) {
+  try {
+    window.tizen?.tvinputdevice.registerKey(key);
+  } catch { /* The others still work */ }
+}
+server_menu();

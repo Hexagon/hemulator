@@ -1,6 +1,6 @@
 //! The machines in the tabs. One of them is active: it gets the input and is heard.
 
-use crate::audio_out::{system_gain, AudioQueue};
+use crate::audio_out::AudioQueue;
 use crate::egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use crate::screen::Screen;
 use crate::snapshot;
@@ -8,6 +8,7 @@ use egui_dock::DockState;
 use emu_frontend::input::PadState;
 use emu_frontend::session::{SavedMachine, Stop};
 use emu_frontend::settings::Settings;
+use emu_frontend::volume::system_gain;
 use emu_frontend::{library, storage, EmulatorSystem, Runner, Session};
 use serde::{Deserialize, Serialize};
 use std::fs;

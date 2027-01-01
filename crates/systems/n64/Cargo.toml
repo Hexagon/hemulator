@@ -6,6 +6,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+emu_gpu = { path = "../../gpu" }
 emu_core = { path = "../../core", features = ["vr4300-jit"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -15,9 +16,6 @@ thiserror = "1.0"
 [target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
 cranelift-codegen = "0.139"
 cranelift-frontend = "0.139"
-
-[features]
-default = []
 
 [lints]
 workspace = true

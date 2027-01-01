@@ -44,14 +44,14 @@ Next time, open the PC with **File → Open Project** or from the recent files.
 |---|---|---|---|
 | **Processor** | 486DX2 | 486DX2 | Pentium MMX, needs a fast computer |
 | **Memory** | 16 MB | 32 MB | 64 MB |
-| **Video** | VGA | SVGA (Cirrus Logic GD5446) | SVGA and a 3dfx Voodoo |
+| **Video** | VGA | SVGA (Cirrus Logic GD5446) | Voodoo3 |
 | **Sound card** | Sound Blaster 16 | Sound Blaster 16 | Sound Blaster 16 |
 | **Modem** | Sportster 28,800 | Sportster 28,800 | Sportster 28,800 |
 | **Hard disk** | 250 MB | 504 MB | 504 MB |
 
 Everything can be changed in **View → Machine**. Choose the hardware before you install, so that Setup finds it. The picture gets the look of a PC monitor of the time; choose **None** under **View → Filters** for plain pixels.
 
-For 3D in Windows 95 we now recommend the **Voodoo3** instead of the card in the preset: see [Add a 3D Card](#add-a-3d-card). The hardware that we recommend for Windows 95, 98 and XP is in [Recommended PCs for Windows](recommended-windows-pcs.md).
+The Voodoo3 needs a driver from 3dfx: see [Add a 3D Card](#add-a-3d-card). The hardware that we recommend for Windows 95, 98 and XP is in [Recommended PCs for Windows](recommended-windows-pcs.md).
 
 Would you rather write the project file by hand? See [Project Files](../user/systems/pc.md#project-files).
 
@@ -79,8 +79,8 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 
 Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included. There are two ways:
 
-- **Voodoo3**, recommended: one card for both the desktop and 3D. 3D works in a window and in full screen
-- **Voodoo or Voodoo2**: a card beside the SVGA adapter, as in the preset **Windows 95 3D**. 3D works in full screen only. Choose it for games that need one of these cards
+- **Voodoo3**, recommended, and in the preset **Windows 95 3D**: one card for both the desktop and 3D. 3D works in a window and in full screen
+- **Voodoo or Voodoo2**: a card beside the SVGA adapter. 3D works in full screen only. Choose it for games that need one of these cards
 
 ### Voodoo3
 
@@ -88,7 +88,7 @@ You need 3dfx's [Voodoo3 driver kit 1.02.18](https://archive.org/details/voodoo3
 
 1. **Install Windows** with the **Windows 95 3D** preset.
 2. **Copy the driver kit and the DirectX setup** into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
-3. **Change the card**: in **View → Machine**, choose **Voodoo3** as the video adapter, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
+3. **Check the card**: the preset has it. For a PC with another card, choose **Voodoo3** as the video adapter in **View → Machine**, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
 4. **Install the driver** from drive D:, and restart Windows.
 5. **Choose High Color (16 bit)** under **Control Panel → Display → Settings**. Do this after the driver is installed. 3D on this card has 16-bit color.
 6. **Install DirectX 7**, and restart. Without it there is no Direct3D.
@@ -97,7 +97,7 @@ Direct3D and Glide programs then use the card.
 
 ### Voodoo or Voodoo2
 
-1. **Install Windows** on a machine with SVGA. The 3D card of the **Windows 95 3D** preset can be there from the start: Setup leaves it alone.
+1. **Install Windows** with the **Windows 95 3D** preset, after you have chosen **SVGA** as the video adapter in **View → Machine**. The 3D card can be there from the start: Setup leaves it alone.
 2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
 3. **Start the driver wizard**:
    - *If the card was there when you installed Windows*: open **Control Panel → System → Device Manager**. Under **Other devices**, choose **PCI Multimedia Video Device** and press **Properties**, and then **Update Driver...** on the **Driver** tab.
@@ -137,11 +137,14 @@ Choose the modem under **View → Machine → Modem**, or with `"modem": "Sports
 
 ### Windows 95
 
-1. **Install the software**, if you did not do it in Setup: **Control Panel → Add/Remove Programs → Windows Setup → Communications → Dial-Up Networking**. Also check that **Control Panel → Network** has *Dial-Up Adapter* and *TCP/IP*.
-2. **Install the modem**: open **Control Panel → Modems** and let Windows look for it. It finds a *Standard Modem* on COM2, which works. For the right name, press **Change...** and choose *U.S. Robotics, Inc.* and *Sportster 28800 External*.
-3. **Make the connection**: open **My Computer → Dial-Up Networking → Make New Connection**, and type the phone number `555-0156`.
-4. **Call**: open the new connection, type the user name and password, and press **Connect**.
-5. **Start Internet Explorer** and go to `http://www.hemulator/`.
+1. **Install the software**, if you did not do it in Setup: open **Control Panel → Add/Remove Programs → Windows Setup → Communications**, tick **Dial-Up Networking**, and press **OK** twice. If Windows asks for a computer name and a workgroup, any names will do. Restart when it tells you to.
+2. **Add TCP/IP**: open **Control Panel → Network**. The list needs *Dial-Up Adapter* and *TCP/IP*. Windows 95 often leaves out TCP/IP, and then no web page opens. Press **Add... → Protocol → Add...**, choose *Microsoft* and *TCP/IP*, press **OK** twice, and restart. If Windows then asks for a user name and password at the start, type a name and leave the password empty. It does not ask again.
+3. **Install the modem**: open **Control Panel → Modems** and let Windows look for it. It finds a *Standard Modem* on COM2, which works. For the right name, press **Change...** and choose *U.S. Robotics, Inc.* and *Sportster 28800 External*. If Windows asks where you are, type any area code.
+4. **Make the connection**: open **My Computer → Dial-Up Networking → Make New Connection**, and type the phone number `555-0156`. The area code can be empty.
+5. **Call**: open the new connection, type the user name and password, and press **Connect**.
+6. **Start Internet Explorer** with the icon **The Internet** on the desktop. The first time, a wizard for the connection may open: choose **Current**, as you already have one. Internet Explorer then looks for a start page at Microsoft that no longer exists. Press **Stop**, or **OK** if it says that it cannot open the site, and go to `http://www.hemulator/`.
+
+To hang up, open the connection again and press **Disconnect**.
 
 **Windows 98** waits a minute at *Logging on to network*. It looks for a Windows network, which an internet provider does not have, so it does the same [on a real PC](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/130/073.HTM). To connect at once, right-click the connection, choose **Properties → Server Types**, and clear **Log on to network**.
 
@@ -193,7 +196,7 @@ Old browsers have known security holes, and the web of today is too heavy for a 
 | **Modem: safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
 | **Modem: HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
 | **Modem: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
-| **Modem: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
+| **Modem: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Internet Explorer 3 gets no style sheets, as it reads those of today wrong. Translates the characters to those of Windows |
 | **Modem: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
 
 Nothing on the internet can connect to the emulated PC, whatever you choose.
@@ -225,6 +228,7 @@ Do not type passwords or card numbers there: the line between the browser and He
 | Windows 95 halts with "Your multi-function device (Standard Dual PCI IDE Controller)", or drive C: is slow | [Turn on both IDE channels](#drive-c-became-slow-in-windows-95) |
 | No modem is found | Check that a modem is chosen in **View → Machine**, and that COM2 is the port |
 | Windows 98 stays at "Logging on to network" for a minute | Clear [**Log on to network**](#windows-95) in the properties of the connection |
+| The modem connects, but no web page opens, not even `http://www.hemulator/` | Check that **Control Panel → Network** has [*TCP/IP*](#windows-95) |
 | The modem dials without a sound | Raise the volume of Hemulator, and the **Speaker volume** in the properties of the modem in Windows |
 | "403 Forbidden" with a line about safe mode | The file or page is one that safe mode stops. Turn it off under **View → Machine** if you trust the site |
 | "502 Bad Gateway" in the browser | The site is down or does not exist, or your own computer has no internet connection |

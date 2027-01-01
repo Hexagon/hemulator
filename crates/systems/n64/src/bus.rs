@@ -701,7 +701,11 @@ impl N64Bus {
 
     /// The VI picture (640x480) at the end of a field of `scanlines` lines.
     pub fn finish_field(&mut self, scanlines: u32) -> Frame {
-        self.vi.finish_field(scanlines, &mut self.rdram)
+        let frame = self.vi.finish_field(scanlines, &mut self.rdram);
+        if let Some(sharp) = &mut self.rdp.sharp {
+            return self.vi.sharp_field(sharp, &self.rdram, frame);
+        }
+        frame
     }
 
     /// RDRAM word read through the RI chip mapping (used until boot code has

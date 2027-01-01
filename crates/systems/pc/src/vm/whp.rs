@@ -3,20 +3,15 @@
 //!
 //! Reference: "Windows Hypervisor Platform API", Microsoft Learn.
 
+use super::timer::Timer;
 use super::{Port, Stop};
 use emu_core::cpu_8086::{CpuState, FpuState, SegmentCache};
 use std::ffi::{c_void, CStr};
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::OnceLock;
 
 type Partition = *mut c_void;
 type Status = i32;
-
-/// How long the program runs at most before the devices get their time
-const SLICE: Duration = Duration::from_millis(1);
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -46,6 +41,9 @@ struct Api {
 
 type Counters =
     unsafe extern "system" fn(Partition, u32, u32, *mut c_void, u32, *mut u32) -> Status;
+
+/// The emulator can execute an instruction that uses a port instead.
+pub const CAN_REFUSE_PORTS: bool = true;
 
 /// Clock cycles that this thread has had a processor of the host
 pub fn thread_cycles() -> u64 {
@@ -97,7 +95,7 @@ unsafe fn function<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F> {
 
 /// A page of memory
 #[repr(align(4096))]
-pub struct Page {
+struct Page {
     _bytes: [u8; 4096],
 }
 
@@ -184,79 +182,6 @@ fn names(ranges: [(u32, u32); 2]) -> impl Iterator<Item = u32> {
     ranges.into_iter().flat_map(|(first, n)| first..first + n)
 }
 
-/// Stops the processor when it has run for a while
-struct Timer {
-    shared: Arc<TimerShared>,
-    thread: Option<JoinHandle<()>>,
-}
-
-struct TimerShared {
-    partition: usize,
-    is_running: AtomicBool,
-    is_asleep: AtomicBool,
-    ends: AtomicBool,
-}
-
-impl Timer {
-    fn new(api: &'static Api, partition: Partition) -> std::io::Result<Self> {
-        let shared = Arc::new(TimerShared {
-            partition: partition as usize,
-            is_running: AtomicBool::new(false),
-            is_asleep: AtomicBool::new(false),
-            ends: AtomicBool::new(false),
-        });
-        let own = shared.clone();
-        let work = move || {
-            let mut unused = 0;
-            while !own.ends.load(Ordering::Acquire) {
-                if own.is_running.load(Ordering::SeqCst) {
-                    unused = 0;
-                } else {
-                    unused += 1;
-                }
-                // Without work, such as in a pause, it does not wake the host.
-                if unused > 100 {
-                    own.is_asleep.store(true, Ordering::SeqCst);
-                    if !own.is_running.load(Ordering::SeqCst) && !own.ends.load(Ordering::Acquire) {
-                        thread::park();
-                    }
-                    own.is_asleep.store(false, Ordering::SeqCst);
-                    unused = 0;
-                }
-                thread::sleep(SLICE);
-                if own.is_running.load(Ordering::SeqCst) {
-                    // SAFETY: the partition is deleted after this thread has ended.
-                    unsafe { (api.cancel)(own.partition as Partition, 0, 0) };
-                }
-            }
-        };
-        let thread = thread::Builder::new().name("pc-vm-timer".into());
-        Ok(Self {
-            shared,
-            thread: Some(thread.spawn(work)?),
-        })
-    }
-
-    fn run(&self, is_running: bool) {
-        self.shared.is_running.store(is_running, Ordering::SeqCst);
-        if is_running && self.shared.is_asleep.load(Ordering::SeqCst) {
-            if let Some(thread) = &self.thread {
-                thread.thread().unpark();
-            }
-        }
-    }
-}
-
-impl Drop for Timer {
-    fn drop(&mut self) {
-        self.shared.ends.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
-            thread.thread().unpark();
-            let _ = thread.join();
-        }
-    }
-}
-
 pub struct Processor {
     api: &'static Api,
     partition: Partition,
@@ -264,6 +189,8 @@ pub struct Processor {
     context: Aligned<256>,
     /// At the last call of [`Self::run_time_since_last`]
     run_time: u64,
+    /// The page of [`Self::claim_memory`]. It goes after the partition.
+    claim: Option<Box<Page>>,
 }
 
 // SAFETY: the partition belongs to the process, not to a thread, and only `self` uses it.
@@ -294,6 +221,7 @@ impl Processor {
             timer: None,
             context: Aligned([0; 256]),
             run_time: 0,
+            claim: None,
         };
         processor.set_property(property::PROCESSORS, &1u32.to_le_bytes())?;
         // CPUID, the model-specific registers and exceptions, and of those the debug
@@ -305,7 +233,12 @@ impl Processor {
             unsafe { (api.create_processor)(partition, 0, 0) },
             "processor",
         )?;
-        processor.timer = Some(Timer::new(api, partition).map_err(|e| e.to_string())?);
+        let partition = partition as usize;
+        let stop = move || {
+            // SAFETY: the partition is deleted after the thread of the timer has ended.
+            unsafe { (api.cancel)(partition as Partition, 0, 0) };
+        };
+        processor.timer = Some(Timer::new(stop).map_err(|e| e.to_string())?);
         Ok(processor)
     }
 
@@ -318,13 +251,13 @@ impl Processor {
 
     /// Windows lets a program have one machine with memory at a time. Find out whether this
     /// can be it before the PC starts, with a page where no PC has anything.
-    ///
-    /// # Safety
-    /// As for [`Self::map`]
-    pub unsafe fn claim_memory(&self, page: *mut Page) -> Result<(), String> {
+    pub fn claim_memory(&mut self) -> Result<(), String> {
         const OUT_OF_THE_WAY: u64 = 32 << 30;
         let length = size_of::<Page>() as u64;
-        self.map(page.cast(), OUT_OF_THE_WAY, length).map_err(|e| {
+        let page: *mut Page = &mut **self.claim.insert(Box::default());
+        // SAFETY: nothing uses the page, and it is there longer than the partition.
+        let result = unsafe { self.map(page.cast(), OUT_OF_THE_WAY, length) };
+        result.map_err(|e| {
             if e.ends_with("C0370008") {
                 "Another PC has the virtual CPU, and Windows has only one for each program. \
                  Close that PC, and then choose the virtual CPU again."
@@ -345,6 +278,16 @@ impl Processor {
         let (map, memory) = (self.api.map, memory.cast());
         let status = map(self.partition, memory, address, length, READ_WRITE_EXECUTE);
         check(status, "memory")
+    }
+
+    /// What CPUID gives for the functions from 0. Here the emulator executes it.
+    pub fn set_cpuid(&self, _answers: &[[u32; 4]]) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Whether the emulator can take the state after an access that was answered
+    pub fn finish_access(&mut self) -> Result<bool, String> {
+        Ok(true)
     }
 
     fn set(&self, registers: &[u32], values: &Values) -> Result<(), String> {

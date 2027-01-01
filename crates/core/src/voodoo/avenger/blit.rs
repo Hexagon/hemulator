@@ -515,7 +515,9 @@ impl Blitter {
         );
         let (mut sx, sy) = position(self.registers[SRC_XY]);
         let (mut dx, mut dy) = position(self.registers[DST_XY]);
-        let upwards = !stretched && command & BOTTOM_TO_TOP != 0;
+        // The specification says that there is no direction when it stretches, but 3dfx's
+        // driver gives the lowest lines and this bit.
+        let upwards = command & BOTTOM_TO_TOP != 0;
         if !stretched && command & RIGHT_TO_LEFT != 0 {
             // The corner is on the right. A line is read whole before it is written, so
             // that the order in it does not matter.
@@ -611,10 +613,13 @@ impl Blitter {
                 let byte = |i: usize| data.get(begin + i).copied().unwrap_or(0);
                 target.put(memory, x, y, self.texel(target.area.format, from, byte));
             }
-            // The next line may start in the double word that this one ends in.
+            // Packed lines follow each other, and the next one may start in the double word
+            // that this one ends in. With a stride, each line has double words of its own:
+            // 3dfx's driver then sends one again for the other line in it.
+            let is_packed = self.registers[SRC_FORMAT] >> 22 & 3 != 0;
             let address = first_byte + self.host.address;
             let (last, next) = ((address + length - 1) / 4, (address + stride) / 4);
-            let kept = if next == last && stride >= length {
+            let kept = if is_packed && next == last {
                 self.host.data.len() - 4..self.host.data.len()
             } else {
                 0..0

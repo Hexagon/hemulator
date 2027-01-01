@@ -140,7 +140,7 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 - [ ] **CD-ROM² with system cards and games**: tested only with free programs and a stand-in for the system card. Try versions 1 to 3, CD-ROM², Super CD-ROM² and Arcade Card games, saves, and scenes that follow the music. — `crates/systems/pcengine/src/cd/`
 
 ### Medium
-- [ ] **Volume**: `system_gain` is 1.4 from two games, which end at -19 and -22 LUFS; the target is -18. Measure more games, and raise it if their peaks allow. — `crates/frontend/gui/src/audio_out.rs`
+- [ ] **Volume**: `system_gain` is 1.4 from two games, which end at -19 and -22 LUFS; the target is -18. Measure more games, and raise it if their peaks allow. — `crates/frontend/common/src/volume.rs`
 - [ ] **Time of seeking on a CD**: 0.2 to 0.8 seconds by distance, estimated. Measure a drive. — `crates/systems/pcengine/src/cd/drive.rs`
 - [ ] **Time of the raster interrupt**: it comes 14 dots before the end of the picture, and the one of the sprite table after 1024 dots. Other emulators are about 10 dots later; measure on a console. — `crates/systems/pcengine/src/vdc.rs`
 

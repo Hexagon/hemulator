@@ -55,10 +55,7 @@ mod usb; // USB controller with the USB mouse
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
-#[cfg(any(
-    all(windows, target_arch = "x86_64"),
-    all(target_os = "linux", target_arch = "x86_64")
-))]
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod vm; // The processor of the host runs the programs
 mod voodoo3_bios; // Modes of the BIOS of the Voodoo3
 #[cfg(test)]
@@ -122,6 +119,14 @@ pub enum PcError {
     Disc(String),
 }
 
+/// Whether this computer has the virtual CPU. The error is for the user.
+pub fn virtual_cpu() -> Result<(), String> {
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    return vm::available();
+    #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
+    Err("The virtual CPU is only there on 64-bit Windows and Linux.".into())
+}
+
 /// PC system state
 pub struct PcSystem {
     cpu: PcCpu,
@@ -145,16 +150,10 @@ pub struct PcSystem {
     /// Another clock than the usual one of the processor
     clock: Option<ClockSpeed>,
     /// The processor of the host, when that runs the programs
-    #[cfg(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     vm: Option<Box<vm::Vm>>,
     /// Cycles that the last frame was too long with it
-    #[cfg(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     vm_overrun: u32,
 }
 
@@ -342,15 +341,9 @@ impl PcSystem {
             custom_bios: None,
             joysticks: [None; 2],
             clock: None,
-            #[cfg(any(
-                all(windows, target_arch = "x86_64"),
-                all(target_os = "linux", target_arch = "x86_64")
-            ))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             vm: None,
-            #[cfg(any(
-                all(windows, target_arch = "x86_64"),
-                all(target_os = "linux", target_arch = "x86_64")
-            ))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             vm_overrun: 0,
         }
     }
@@ -363,10 +356,7 @@ impl PcSystem {
     /// Clock of the processor in MHz: the one that was chosen, or else the
     /// usual one of the model
     pub fn cpu_speed_mhz(&self) -> f64 {
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if self.uses_vm() {
             return vm::mhz();
         }
@@ -376,10 +366,7 @@ impl PcSystem {
 
     /// Who runs the programs of the PC
     pub fn processor_mode(&self) -> ProcessorMode {
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if self.vm.is_some() {
             return ProcessorMode::Virtual;
         }
@@ -387,10 +374,7 @@ impl PcSystem {
     }
 
     /// Change who runs the programs, also while they run. The error is for the user.
-    #[cfg(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
         if mode == self.processor_mode() {
             return Ok(());
@@ -409,25 +393,17 @@ impl PcSystem {
         Ok(())
     }
 
-    #[cfg(not(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    )))]
+    #[cfg(not(all(any(windows, target_os = "linux"), target_arch = "x86_64")))]
     pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
         match mode {
             ProcessorMode::Emulated => Ok(()),
-            ProcessorMode::Virtual => {
-                Err("The virtual CPU is only there on 64-bit Windows and Linux.".into())
-            }
+            ProcessorMode::Virtual => virtual_cpu(),
         }
     }
 
     /// Whether the processor of the host runs the programs now. The debugger needs the
     /// emulator, and so do some processors.
-    #[cfg(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     fn uses_vm(&self) -> bool {
         self.vm.is_some()
             && ProcessorMode::Virtual.fits_cpu(self.cpu.model())
@@ -437,10 +413,7 @@ impl PcSystem {
 
     /// Let the processor of the host run the program for the rest of the frame at most.
     /// Returns the cycles that went by, or `None` if the emulator has to do it.
-    #[cfg(any(
-        all(windows, target_arch = "x86_64"),
-        all(target_os = "linux", target_arch = "x86_64")
-    ))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     fn run_vm(&mut self, budget: u32, cpu_hz: u64) -> Option<u32> {
         let is_used = self.uses_vm();
         let vm = self.vm.as_mut()?;
@@ -531,10 +504,7 @@ impl PcSystem {
         self.cpu.bus_mut().unplug_network();
         next.set_network(self.cpu.bus().network().clone());
         next.clock = self.clock;
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         {
             next.vm = self.vm.take();
         }
@@ -1451,10 +1421,7 @@ impl System for PcSystem {
         if cycles_this_frame == 0 {
             self.cpu.bus_mut().pit.start_frame();
         }
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         {
             cycles_this_frame += std::mem::take(&mut self.vm_overrun);
         }
@@ -1464,10 +1431,7 @@ impl System for PcSystem {
         const BATCHES_PER_SECOND: u64 = 100_000;
         let batch = (cpu_hz / BATCHES_PER_SECOND).max(16) as u32;
         // A virtual machine stops less often, and so does the waiting for an interrupt.
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         let batch = if self.uses_vm() { batch * 5 } else { batch };
 
         // Execute until we've completed a frame (or CPU is halted waiting for input)
@@ -1495,10 +1459,7 @@ impl System for PcSystem {
                 break;
             }
 
-            #[cfg(any(
-                all(windows, target_arch = "x86_64"),
-                all(target_os = "linux", target_arch = "x86_64")
-            ))]
+            #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
             if let Some(cycles) = self.run_vm(cycles_per_frame - cycles_this_frame, cpu_hz) {
                 cycles_this_frame += cycles;
                 self.cycles += cycles as u64;
@@ -1568,10 +1529,7 @@ impl System for PcSystem {
             }
         }
 
-        #[cfg(any(
-            all(windows, target_arch = "x86_64"),
-            all(target_os = "linux", target_arch = "x86_64")
-        ))]
+        #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
         if let Some(vm) = &mut self.vm {
             // For save states and the debugger
             vm.fetch_fpu(&mut self.cpu);

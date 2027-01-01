@@ -4470,53 +4470,7 @@ impl<M: Memory8086> Cpu8086<M> {
                             return 2;
                         }
                         // Input: EAX = function number
-                        // Output: EAX, EBX, ECX, EDX contain CPU information (full 32-bit)
-                        let function = self.ax;
-                        let p6 = self.model.supports_p6_instructions();
-                        match function {
-                            _ if self.model.supports_3dnow_instructions() => {
-                                [self.ax, self.bx, self.cx, self.dx] = Self::k6_cpuid(function);
-                            }
-                            0 => {
-                                // Maximum supported function and vendor ID
-                                self.ax = 1 + p6 as u32;
-                                // "GenuineIntel" in EBX, EDX, ECX
-                                self.bx = 0x756E6547; // "Genu"
-                                self.dx = 0x49656E69; // "ineI"
-                                self.cx = 0x6C65746E; // "ntel"
-                            }
-                            1 => {
-                                // Processor info and feature bits
-                                // Family 5: model 4 is the MMX one, 2 the
-                                // first with 3.3 V
-                                let mmx = self.model.supports_mmx_instructions();
-                                self.ax = if mmx { 0x0543 } else { 0x052C };
-                                self.bx = 0; // Brand index, CLFLUSH size, etc.
-                                             // Feature flags in EDX
-                                             // FPU, TSC, MSR, CMPXCHG8B and MMX
-                                self.dx = 0x0000_0131 | (mmx as u32) << 23;
-                                self.cx = 0; // Extended features
-                                if self.model.supports_sse_instructions() {
-                                    let features = p6::FEATURES | p3::FEATURE_SSE;
-                                    (self.ax, self.dx) = (p3::SIGNATURE, features);
-                                } else if p6 {
-                                    (self.ax, self.dx) = (p6::SIGNATURE, p6::FEATURES);
-                                }
-                            }
-                            2 if p6 => {
-                                // Caches and TLBs
-                                (self.ax, self.dx) = p6::CACHES;
-                                self.bx = 0;
-                                self.cx = 0;
-                            }
-                            _ => {
-                                // Unsupported function - return zeros
-                                self.ax = 0;
-                                self.bx = 0;
-                                self.cx = 0;
-                                self.dx = 0;
-                            }
-                        }
+                        [self.ax, self.bx, self.cx, self.dx] = self.cpuid(self.ax);
                         self.cycles += 14;
                         14
                     }

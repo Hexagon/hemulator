@@ -153,11 +153,22 @@ impl Component {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EmulationInfo {
     pub components: Vec<Component>,
+    /// What the user has chosen and does not get, and why, or empty. Frontends tell it when
+    /// it changes.
+    pub problem: Cow<'static, str>,
 }
 
 impl EmulationInfo {
     pub fn new(components: Vec<Component>) -> Self {
-        Self { components }
+        Self {
+            components,
+            problem: "".into(),
+        }
+    }
+
+    pub fn with_problem(mut self, problem: impl Into<Cow<'static, str>>) -> Self {
+        self.problem = problem.into();
+        self
     }
 
     /// Execution methods in use, in a fixed order (interpreter first).

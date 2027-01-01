@@ -201,9 +201,9 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 
-- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat`, `crates/bridge` and `crates/dialup` for the network of emulated computers, and `crates/gpu` for the graphics card of the host.
-  - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
-  - **One frontend**: there is no separate CLI. `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
+- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, `crates/frontend/server`, and `crates/nat`, `crates/bridge` and `crates/dialup` for the network of emulated computers, `crates/gpu` for the graphics card of the host, and `crates/stream` to stream picture and sound to clients on the network. `clients` has what makes its web page an app for a TV.
+  - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`), and the server as `hemu-server`
+  - **No separate CLI**: `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
   - **Keep crates and chips generic**: Make them as reusable as possible without costing performance, especially when you are already changing the code. Reach the system through traits or callbacks (static dispatch in hot paths), keep system- and game-specific behaviour in the system crate, and avoid new dependencies on `emu_core` internals such as `logging`. Benchmark changes to hot paths. The plan for publishing chips as separate crates is in `TODO.md`.
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
@@ -465,7 +465,7 @@ All that the user can ask for is a `Command` in `crates/frontend/gui/src/command
 
 ### Machine and Window
 
-The frontend has two crates. `crates/frontend/common` (`emu_frontend`) is the machine: systems, opening games, media, saves, projects, packages and settings. `crates/frontend/gui` is the window. The first must work without the second, so that other frontends can use it, such as one with only the picture or one without any window (issue #1215):
+The frontend has three crates. `crates/frontend/common` (`emu_frontend`) is the machine: systems, opening games, media, saves, projects, packages and settings. `crates/frontend/gui` is the window, and `crates/frontend/server` (`hemu-server`) plays packages on clients in the network, without a window. The first must work without the others:
 
 - Never add egui, SDL2, file dialogs or another window library to `emu_frontend`. It gives back results and messages, and the window shows them
 - New code that does not draw or ask the user something belongs in `emu_frontend`. The test `without_a_window.rs` plays and saves a game with it
@@ -475,6 +475,7 @@ The frontend has two crates. `crates/frontend/common` (`emu_frontend`) is the ma
 - A panic in that thread ends the machine, not the program. In any other thread it ends the program (`crash.rs`)
 - Only one machine writes to a file: `RuntimeState::claim_files` claims those that are mounted (`claims.rs`), and nothing may write to a medium without `may_write`
 - What the frontend can do with any system is in the trait `Machine` in `crates/frontend/common/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
+- Controls reach a system through `controls::apply`. A frontend only says which keys and gamepads are held down (trait `InputDevices`). How loud a system is played is in `volume.rs`
 - The release only sets the version of the GUI crate. `emu_frontend` gets the version as an argument
 
 ### ROM Loading
