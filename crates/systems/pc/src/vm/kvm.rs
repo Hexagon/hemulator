@@ -269,6 +269,8 @@ impl Processor {
         };
         // All that a processor of this time has
         const CR0_BITS: u32 = 0xE005_003F;
+        const PAGING: u64 = 1 << 31;
+        const APIC_ON: u64 = 1 << 11;
         let mut system = kvm_sregs {
             es,
             cs,
@@ -286,9 +288,10 @@ impl Processor {
             cr4: state.cr4 as u64,
             efer: 0,
             interrupt_bitmap: [0; 4],
+            // KVM adds the local APIC to the answers of CPUID while it is on.
+            apic_base: self.first.apic_base & !APIC_ON,
             ..self.first
         };
-        const PAGING: u64 = 1 << 31;
         if system.cr0 & PAGING != 0 {
             // The emulator may have executed an INVLPG. KVM forgets the old pages only when
             // it sees a change.

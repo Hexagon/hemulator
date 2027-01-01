@@ -25,7 +25,7 @@ These are the settings that we have tried and recommend. You need your own Windo
 
 The presets are in **File → New PC...** and at the top of **View → Machine**. In Hemulator 0.0.53 the first two have other names, **Pentium III PC** and **Pentium II PC**, and you choose the video adapter and the Virtual CPU yourself. Older versions cannot run these two. Keep a copy of the hard disk image before you change the hardware of an installed Windows.
 
-The **Virtual CPU** lets the processor of your own computer run Windows, which is much faster. It needs 64-bit Windows on your computer, and **Windows Hypervisor Platform** turned on: see [Virtual CPU](../user/systems/pc.md#virtual-cpu). Without it, an emulated Pentium MMX is the better choice, as a Pentium II or III needs a faster computer. Use it with the motherboard **430TX (Pentium, ACPI)** and 256 MB for Windows XP, and with **430VX (Pentium)** and 128 MB for Windows 98. Everything works in the same way, but slower.
+The **Virtual CPU** lets the processor of your own computer run Windows, which is much faster. It needs 64-bit Windows with **Windows Hypervisor Platform** turned on, or Linux with KVM: see [Virtual CPU](../user/systems/pc.md#virtual-cpu). Without it, an emulated Pentium MMX is the better choice, as a Pentium II or III needs a faster computer. Use it with the motherboard **430TX (Pentium, ACPI)** and 256 MB for Windows XP, and with **430VX (Pentium)** and 128 MB for Windows 98. Everything works in the same way, but slower.
 
 ## Drivers
 

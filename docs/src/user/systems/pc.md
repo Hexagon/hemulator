@@ -188,11 +188,21 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 - **CPU speed** is **Set by this computer**: programs see a processor that is about as fast as yours. The speed that you chose is back with an emulated processor. Old games can run too fast, so use an emulated one for them
 - It has one core. The motherboards here had one processor, and programs from their time gain little from more
 
-It needs 64-bit Windows. If virtualization is unavailable, the processor is emulated and Hemulator opens a warning with the reason. A project keeps the choice, also when you save it on such a computer. On Windows:
+It needs 64-bit Windows, or Linux on a processor from Intel or AMD. If virtualization is unavailable, the processor is emulated and Hemulator opens a warning with the reason. A project keeps the choice, also when you save it on such a computer.
+
+On Windows:
 
 1. Open **Turn Windows features on or off** from the Start menu.
 2. Select **Windows Hypervisor Platform**, and press **OK**.
 3. Restart your computer. If it still does not work, turn virtualization on in the BIOS of your computer (often called VT-x, AMD-V or SVM).
+
+On Linux it uses KVM, which needs Linux 5.16 or later. Most distributions have it ready. If the warning says that your user may not use `/dev/kvm`, add yourself to its group, log out and log in again:
+
+```bash
+sudo usermod -aG kvm $USER
+```
+
+If there is no `/dev/kvm`, turn virtualization on in the BIOS of your computer. Inside another virtual machine, its program must allow nested virtualization.
 
 Good to know:
 
@@ -200,7 +210,7 @@ Good to know:
 - Programs that draw straight to the display memory gain less than those that calculate
 - Save states work with both, and one from the virtual CPU opens with the emulated one too
 - With breakpoints or a trace in the debugger, the processor is emulated meanwhile
-- One PC at a time can have it. With another PC in Hemulator on the virtual CPU, the processor is emulated, and the warning says so. Close the other PC, and choose the virtual CPU again
+- On Windows, one PC at a time can have it. With another PC in Hemulator on the virtual CPU, the processor is emulated, and the warning says so. Close the other PC, and choose the virtual CPU again
 
 ### Memory
 
@@ -441,7 +451,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Intel420`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII`, `AmdK62` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
-| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
+| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows or Linux on x86-64, and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
 | `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `Voodoo3`, `GeForce 3` |

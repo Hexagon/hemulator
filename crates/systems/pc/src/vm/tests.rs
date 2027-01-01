@@ -25,7 +25,7 @@ impl DerefMut for Pc {
 }
 
 /// A PC that starts `program` from a floppy in protected mode, with flat segments. `None`
-/// where Windows has no virtual machines, as on most computers that run the tests.
+/// where the host has no virtual machines for us. The output says so then.
 fn boot(program: &[u8], mode: ProcessorMode) -> Option<Pc> {
     static TURN: Mutex<()> = Mutex::new(());
     let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
@@ -421,7 +421,7 @@ fn a_second_pc_says_that_the_virtual_cpu_is_taken() {
     };
     let mut second = PcSystem::new();
     match second.set_processor_mode(ProcessorMode::Virtual) {
-        Ok(()) => println!("this Windows has more than one"),
+        Ok(()) => println!("this computer has more than one"),
         Err(why) => assert!(why.starts_with("Another PC"), "{why}"),
     }
     let Pc { pc, _turn } = first;
