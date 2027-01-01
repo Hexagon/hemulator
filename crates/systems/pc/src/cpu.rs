@@ -361,7 +361,7 @@ impl PcCpu {
     }
 
     /// Whether the processor of the host can go on with the program, see [`crate::vm`]
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub(crate) fn can_leave(&self) -> bool {
         self.cpu.can_leave() && self.cpu.memory.is_memory_plain()
     }
