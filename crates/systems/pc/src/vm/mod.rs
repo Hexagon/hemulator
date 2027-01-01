@@ -236,7 +236,7 @@ impl Vm {
             told: 0,
             first: cpu.time_stamp(),
             thread: ThreadTime {
-                at: whp::thread_cycles(),
+                at: thread_cycles(),
                 unseen: 0,
             },
         };
