@@ -107,6 +107,8 @@ struct Counts {
     skipped: AtomicU32,
     /// The client showed it already
     same: AtomicU32,
+    /// Sent, but not exactly, as there was too little room
+    rough: AtomicU32,
     /// Parts of sound that had no room
     sound: AtomicU32,
 }
@@ -131,16 +133,17 @@ impl Session {
             sent,
             skipped,
             same,
+            rough,
             sound,
         } = &self.counts;
-        let [sent, skipped, same, sound] =
-            [sent, skipped, same, sound].map(|count| count.load(Ordering::Relaxed));
+        let [sent, skipped, same, rough, sound] =
+            [sent, skipped, same, rough, sound].map(|count| count.load(Ordering::Relaxed));
         let (trip, longest) = {
             let pace = lock(&self.pace);
             (pace.longest_trip(), pace.longest())
         };
         format!(
-            "In {} s: {sent} pictures, {skipped} skipped, {same} unchanged, {sound} parts of \
+            "In {} s: {sent} pictures ({rough} of them rough), {skipped} skipped, {same} unchanged, {sound} parts of \
              sound left out. The longest wait was {} ms for a picture and {} ms for an answer \
              from the network.",
             self.start.elapsed().as_secs(),
@@ -166,8 +169,8 @@ pub struct Screen {
     encoder: Encoder,
     asked: Instant,
     told: Instant,
-    /// Skipped and the same, at that time
-    before: [u32; 2],
+    /// Skipped, the same and rough, at that time
+    before: [u32; 3],
 }
 
 impl Screen {
@@ -178,7 +181,7 @@ impl Screen {
             encoder: Encoder::new(),
             asked: now,
             told: now,
-            before: [0; 2],
+            before: [0; 3],
         }
     }
 
@@ -216,13 +219,15 @@ impl Screen {
         }
         if now - self.told >= TELL {
             self.told = now;
-            let counts = [&session.counts.skipped, &session.counts.same];
+            let counts = &session.counts;
+            let counts = [&counts.skipped, &counts.same, &counts.rough];
             let counts = counts.map(|count| count.load(Ordering::Relaxed));
-            let [skipped, same] = [0, 1].map(|i| counts[i].wrapping_sub(self.before[i]));
+            let [skipped, same, rough] = [0, 1, 2].map(|i| counts[i].wrapping_sub(self.before[i]));
             self.before = counts;
             let trip = lock(&session.pace).trip().as_secs_f64() * 1000.0;
             session.socket.tell(&serde_json::json!({
-                "kind": "facts", "skipped": skipped, "same": same, "trip": trip.round(),
+                "kind": "facts", "skipped": skipped, "same": same, "rough": rough,
+                "trip": trip.round(),
             }));
         }
     }
@@ -244,6 +249,9 @@ impl Screen {
         };
         message.extend(time.to_le_bytes());
         add(&self.session.counts.sent);
+        if self.encoder.is_rough() {
+            add(&self.session.counts.rough);
+        }
         lock(&self.session.pace).sent(number, message.len(), Instant::now());
         if !self.session.socket.write(&message, false) {
             self.session.close();

@@ -11,10 +11,11 @@ const MOST_DELAY = 50;
 const MOSTLY = 0.8;
 
 class Picture {
-  constructor(canvas) {
+  constructor(canvas, at_once = false) {
     this.canvas = canvas;
-    // Without waiting for the rest of the page, where the browser can do that
-    this.context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    // A phone would show pictures that are half drawn with `desynchronized`, but a TV answers
+    // sooner with it
+    this.context = canvas.getContext('2d', { alpha: false, desynchronized: at_once });
     this.width = 0;
     this.height = 0;
     this.recent = new Int32Array(64);

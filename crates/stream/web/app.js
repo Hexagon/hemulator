@@ -246,7 +246,7 @@ async function play(server, app, takes_over = false) {
   // A new one each time, since a canvas keeps its picture
   const canvas = element('canvas', { id: 'screen', tabIndex: -1 });
   $('screen').replaceWith(canvas);
-  const picture = new Picture(canvas);
+  const picture = new Picture(canvas, IS_TV);
   const socket = connect('play');
   const mine = { server, app, socket, picture, bytes: 0, size: 0 };
   game = mine;
@@ -405,7 +405,7 @@ setInterval(() => {
   const shown = Math.max(1, picture.shown);
   const ms = (time) => `${Math.round(time)} ms`;
   // A picture that is skipped was held up, and one that is the same is not sent
-  const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same)` : '';
+  const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same${facts.rough ? `, ${facts.rough} rough` : ''})` : '';
   $('facts').textContent = [
     `${picture.width} x ${picture.height}`,
     `${picture.shown} pictures/s${others}`,

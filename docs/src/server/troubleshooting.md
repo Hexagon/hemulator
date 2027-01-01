@@ -41,6 +41,7 @@ Choose **Show numbers** in the menu, and try the same game in Hemulator on the s
 - **It is slow there too**: the computer is too slow for that game. Lower the resolution for the N64, or choose a lower CPU speed for [a PC](../user/systems/pc.md) in Hemulator and make its package again.
 - **It is only slow on the device**: it is most likely the network. Use a cable for the server, and 5 GHz Wi-Fi close to the router for the device.
 - **Skipped** pictures were held up by the network. Pictures that are **the same** as the one before are not sent, so a game that stands still has few pictures per second, and nothing is wrong.
+- **Rough** pictures have parts with less detail and slightly wrong colors, as there was too little room in the network. They get sharp when the picture stands still.
 - **Longest pause** is the longest time between two pictures in the last second. Much more than 30 ms, again and again, is a network that delivers unevenly. The page lets the picture and the sound wait a little to even that out. A phone that saves power can be the reason: charge it, or switch off its power saving.
 - On a TV, choose its game mode if the controls feel late.
 
