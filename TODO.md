@@ -52,10 +52,8 @@
 ## Nintendo DS
 
 ### Medium
-- [ ] **3D effects**: toon and highlight shading, fog, edge marking, shadow polygons, wireframes, smooth edges and the clear image. — `crates/systems/nds/src/gpu3d.rs`
-- [ ] **3D speed**: polygons are drawn pixel by pixel in one thread, and each texel looks up its VRAM bank. — `crates/systems/nds/src/gpu3d.rs`
+- [ ] **Smooth edges** of the 3D picture (anti-aliasing). — `crates/systems/nds/src/gpu3d.rs`
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
-- [ ] **Windows, blending, mosaic** in the 2D engines. — `crates/systems/nds/src/gpu.rs`
 - [ ] **Save states**. — `crates/systems/nds/src/lib.rs`
 
 ### Low
