@@ -57,7 +57,7 @@ Good to know:
 - If you move an installed Windows XP to this PC, wait until it has found its new parts and asks for a restart. If the picture turns black and stays so, choose **Emulation → Reset**
 - The tests of DirectDraw and Direct3D in `dxdiag` pass. Games have not been tried systematically
 - Keep the driver that comes with Windows XP. Those from NVIDIA have not been tried
-- The processor of your computer draws the 3D. If a game is slow, choose a smaller picture in it
+- Your computer draws the 3D with its processor or its [graphics card](../user/systems/pc.md#3d-card). If a game is slow, choose a smaller picture in it
 - A PC with a hard disk of 2 GB or more [cannot save states](../user/save-states.md). Shut Windows down instead
 
 ### Glide in Windows XP
