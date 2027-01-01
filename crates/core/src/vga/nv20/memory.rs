@@ -1,6 +1,7 @@
 //! Memory as the FIFO and the drawing engine see it: through DMA objects, which are
 //! descriptions of a range in the instance memory
 
+use super::kelvin::Batch;
 use crate::pci_device::DeviceMemory;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,9 @@ pub(super) fn instance_write(card: &mut [u8], offset: u32, v: u32) {
 pub(super) struct Memory<'a> {
     pub(super) card: &'a mut [u8],
     pub(super) system: &'a mut dyn DeviceMemory,
+    /// Triangles that are not drawn yet. [`Self::read`] and [`Self::write`] draw them
+    /// first if it makes a difference.
+    pub(super) batch: Batch,
 }
 
 /// A range of memory
@@ -49,7 +53,20 @@ impl DmaObject {
     }
 }
 
-impl Memory<'_> {
+impl<'a> Memory<'a> {
+    pub(super) fn new(card: &'a mut [u8], system: &'a mut dyn DeviceMemory) -> Self {
+        Self {
+            card,
+            system,
+            batch: Batch::default(),
+        }
+    }
+
+    /// Draw what waits
+    pub(super) fn draw(&mut self) {
+        std::mem::take(&mut self.batch).draw(self.card);
+    }
+
     pub(super) fn instance(&self, offset: u32) -> u32 {
         instance_read(self.card, offset)
     }
@@ -109,7 +126,7 @@ impl Memory<'_> {
     }
 
     /// Where a range of an object is in the memory of the card, if it is in one piece
-    /// there
+    /// there. Something may wait to be drawn there.
     pub(super) fn card_range(
         &self,
         object: &DmaObject,
@@ -134,6 +151,9 @@ impl Memory<'_> {
                 return memory.system.read_memory(address.into(), data);
             }
             let start = address as usize & (memory.card.len() - 1);
+            if memory.batch.draws_in(&(start..start + data.len())) {
+                memory.draw();
+            }
             match memory.card.get(start..start + data.len()) {
                 Some(bytes) => data.copy_from_slice(bytes),
                 None => data.fill(0),
@@ -150,6 +170,9 @@ impl Memory<'_> {
                 return memory.system.write_memory(address.into(), data);
             }
             let start = address as usize & (memory.card.len() - 1);
+            if memory.batch.uses(&(start..start + data.len())) {
+                memory.draw();
+            }
             if let Some(bytes) = memory.card.get_mut(start..start + data.len()) {
                 bytes.copy_from_slice(data);
             }

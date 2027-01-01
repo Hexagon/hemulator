@@ -35,6 +35,7 @@ use super::memory::{DmaObject, Memory};
 use super::two_d::Flip;
 use crate::serde_state::blob;
 use program::{Instruction, CONSTANTS, INSTRUCTIONS};
+pub(super) use raster::Batch;
 use serde::{Deserialize, Serialize};
 use transform::Fixed;
 
@@ -534,7 +535,7 @@ impl Kelvin {
             self.has_begun,
             is_end,
         );
-        let result = raster::draw(&self.registers, &shapes, self.threads(), memory);
+        let result = raster::draw(&self.registers, shapes, self.threads(), memory);
         self.has_begun = !is_end;
         if is_end {
             self.inline.clear();

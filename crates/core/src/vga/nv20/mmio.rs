@@ -322,12 +322,11 @@ impl Nv20 {
 
     /// Carry out what is in the FIFO, until there is no more or it has to wait
     pub(super) fn run(&mut self, memory: &mut [u8], system: &mut dyn DeviceMemory) {
-        let mut memory = memory::Memory {
-            card: memory,
-            system,
-        };
+        let mut memory = memory::Memory::new(memory, system);
         self.graph.time = self.timer.ns;
         self.active = self.fifo.run(&mut self.graph, &mut memory);
+        // Nothing waits when the processor goes on.
+        memory.draw();
     }
 }
 

@@ -207,9 +207,13 @@ impl Gpu {
 
 /// The card for tests. Computers without any skip them, unless HEMU_TEST_GPU says that
 /// there must be one, as in CI.
+///
+/// All tests have the same one, as the emulated cards of the program do. Programs that act as
+/// a card can crash when one is closed while another draws.
 pub fn for_tests() -> Option<Arc<Gpu>> {
-    match Gpu::open(Kind::Any) {
-        Ok(gpu) => Some(gpu),
+    static CARD: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
+    match CARD.get_or_init(|| Gpu::open(Kind::Any)) {
+        Ok(gpu) => Some(gpu.clone()),
         Err(error) => {
             let needed = std::env::var("HEMU_TEST_GPU").is_ok_and(|value| !value.is_empty());
             assert!(!needed, "{error}");
