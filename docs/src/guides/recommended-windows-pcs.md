@@ -46,9 +46,10 @@ To get them into Windows, put the unpacked files in a folder and use it as [driv
 The GeForce 3 is the card to choose. Windows XP has a driver for it, so there is nothing to download, and it has Direct3D 7, 8 and 9 with vertex and pixel shaders.
 
 1. **Make the PC**: choose **File → New PC...** and **Windows XP**. Choose the image of your Windows XP CD as the CD-ROM, and press **Create and Start...**.
-2. **Install Windows XP** from the CD, and let it start to the desktop. Setup finds the GeForce 3 and installs the driver.
-3. **Choose the size of the picture**: right-click the desktop, and choose **Properties → Settings**. 1024x768 with the highest color quality (32 bit) is a good start.
-4. **Test it**: choose **Start → Run**, type `dxdiag`, and use the buttons on the **Display** tab.
+2. **Press a key** when the PC asks whether to start from the CD. If you miss it, it says that no operating system is installed: press any key, and it asks again.
+3. **Install Windows XP**, and let it start to the desktop. Setup finds the GeForce 3 and installs the driver.
+4. **Choose the size of the picture**: right-click the desktop, and choose **Properties → Settings**. 1024x768 with the highest color quality (32 bit) is a good start.
+5. **Test it**: choose **Start → Run**, type `dxdiag`, and use the buttons on the **Display** tab.
 
 Good to know:
 
@@ -74,10 +75,11 @@ We have tried this on the motherboard 430TX, not yet on the 440BX.
 The **Voodoo3** is one card for both the desktop and 3D, with Direct3D and Glide.
 
 1. **Make the PC**: choose **File → New PC...** and **Windows 98**. Choose the image of your Windows 98 CD as the CD-ROM, and the folder with the unpacked driver kit as **Folder as D:**. Press **Create and Start...**.
-2. **Install Windows 98** from its CD, and let it start to the desktop. If the PC starts from the CD again after the first part of Setup, choose **Hard disk, then floppy, then CD** under **Start from**. Windows has a plain driver for the card now, with 16 colors.
-3. **Install the driver**: right-click the desktop, and choose **Properties → Settings → Advanced → Adapter → Change...**. Let it show a list of drivers, press **Have Disk...**, give it the folder `driver` of the kit, and choose **3dfx Voodoo3**. If it asks whether to keep a newer file, choose **Yes**. Restart when it asks.
-4. **Choose the picture** under **Control Panel → Display → Settings**. 1024x768 with High Color (16 bit) is a good start, as 3D on this card has 16-bit color. True Color (32 bit) works too, after a restart.
-5. **Test it**: choose **Start → Run**, type `dxdiag`, and use the buttons on the **Display** tab.
+2. **Start from the CD**: press a key when the PC asks for it. If you miss it, press any key at the message that no operating system is installed, and it asks again. If the CD stops at a prompt instead of in Setup, start `SETUP.EXE` in its folder `WIN98`. The CD is not D: then, which is the folder on your computer, but a later letter such as F:. The hard disk needs neither FDISK nor FORMAT.
+3. **Install Windows 98**, and let it start to the desktop. Windows has a plain driver for the card now, with 16 colors.
+4. **Install the driver**: right-click the desktop, and choose **Properties → Settings → Advanced → Adapter → Change...**. In the wizard, press **Next**, choose to display a list of all the drivers, press **Next** and **Have Disk...**, and give it the folder `driver` of the kit. Choose **3dfx Voodoo3**. If it asks whether to keep a newer file, choose **Yes**. Restart when it asks, which is when you close the last window.
+5. **Choose the picture** under **Control Panel → Display → Settings**. 1024x768 with High Color (16 bit) is a good start, as 3D on this card has 16-bit color. True Color (32 bit) works too, after a restart.
+6. **Test it**: choose **Start → Run**, type `dxdiag`, and use the buttons on the **Display** tab.
 
 Good to know:
 
