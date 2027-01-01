@@ -18,7 +18,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 |-----|---------|---------------------|
 | [6502](6502.md) | NES, Atari 2600, 5200 and 7800, C64 | Complete, every bus cycle exact |
 | [65C816](65c816.md) | SNES | All instructions, with exact cycle counts |
-| [68000](68000.md) | Mega Drive, Saturn sound | Complete, every bus cycle exact. No bus errors |
+| [68000](68000.md) | Mega Drive, Saturn sound, Starling-16 | Complete, every bus cycle exact. No bus errors |
 | [8080](8080.md) | No system yet | Complete, with exact cycle counts |
 | [8086 to Pentium III](8086.md) | PC | Protected mode, paging, x87, MMX and SSE. No cache or prefetch queue |
 | [ARM7TDMI](arm7tdmi.md) | Game Boy Advance, Nintendo DS, Atari 2600 cartridges | All instructions, and those of ARMv5TE. No caches |
@@ -35,7 +35,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | Chip | Used by | Status in Hemulator |
 |------|---------|---------------------|
 | [AY-3-8910 and YM2149](ay-3-8910.md) | MSX | Complete |
-| [HuC6280 PSG](huc6280.md#sound-generator) | PC Engine | Complete, both revisions |
+| [HuC6280 PSG](huc6280.md#sound-generator) | PC Engine, Starling-16 | Complete, both revisions |
 | [Konami SCC and SCC+](konami-scc.md) | MSX cartridges | Complete |
 | [MSM5205](msm5205.md) | PC Engine CD-ROM units | Complete for values of 4 bits |
 | [NES APU (2A03)](nes-apu.md) | NES | All channels, clocked with the CPU. Filters of the audio output as an option |
@@ -53,8 +53,9 @@ The section **Status in Hemulator** on each page says what works, how it was che
 |------|---------|---------------------|
 | [3dfx Voodoo and Voodoo2](voodoo.md) | PC | Complete, except the video filter and two cards together. Drawing takes no time |
 | [ANTIC and GTIA](antic-gtia.md) | Atari 5200 and 400/800 | Complete, except the light pen and PAL colors |
-| [HuC6270, HuC6260 and HuC6202](huc6270.md) | PC Engine, SuperGrafx | Complete, drawn dot by dot |
+| [HuC6270, HuC6260 and HuC6202](huc6270.md) | PC Engine, SuperGrafx, Starling-16 | Complete, drawn dot by dot |
 | [MDA, Hercules, CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No light pen |
+| [3dfx Voodoo3](voodoo3.md) | PC | VGA, 2D, 3D and video overlay. AGP and the video filter are missing. Drawing takes no time |
 | [NVIDIA GeForce 3](geforce3.md) | PC | Display, 2D and 3D, PCI expansion ROM. Some texture shader operations are missing |
 | [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
 | [TMS9918A](tms9918a.md) | SG-1000, ColecoVision, MSX | All modes, drawn line by line |
@@ -65,7 +66,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | Chips | Used by | Status in Hemulator |
 |-------|---------|---------------------|
 | [6520, 6522, 6526, 6532 and 8726](mos-io-chips.md) | C64, Atari 2600, 7800 and 400/800 | Complete |
-| [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks, ATA. Complete, with fixed times for disks |
+| [PC chipset, 8255 and RP5C01](pc-chipset.md) | PC, SC-3000, MSX | Interrupts, timer, DMA, serial ports, keyboard, clock, floppy disks, ATA, USB. Complete, with fixed times for disks |
 | [WD2793, 93C and 24C EEPROM](storage-chips.md) | MSX, Game Boy, C64, NES, Atari 2600 and 7800 | Complete for double density. Only disks with standard sectors |
 
 ## Firmware Interfaces

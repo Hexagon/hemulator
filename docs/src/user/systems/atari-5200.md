@@ -32,7 +32,7 @@ Not needed. The free 5200 OS from the Altirra emulator is built in; an original 
 - **POKEY**: Four sound channels with all distortions, 16-bit and high-pass modes, timers, keypad scanning and analog sticks
 - **Cartridges**: 4, 8, 16 (one or two chips), 32 and 40 KB (Bounty Bob), and Super Cart 64-512 KB
 - **Controllers**: Up to four, with analog stick, two fire buttons and keypad
-- **Trackball**: choose it as controller 1 in the Machine section of the property pane, and roll it with the mouse (Centipede, Missile Command). The mouse buttons fire
+- **Trackball**: choose it as controller 1 under **View → Machine**, and roll it with the mouse (Centipede, Missile Command). The mouse buttons fire
 - **Debugger** and **save states**
 - 336×240 picture, including the border
 

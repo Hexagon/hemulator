@@ -233,17 +233,18 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 - [ ] **GeForce 3: 3D**: these are missing: texture shader operations whose numbers are not known (offsets with a scale, dot products for cube maps, volumes and reflections), the size of a pixel for textures at coordinates from other stages, weighted vertices, point parameters, smooth edges, several samples for a pixel, texture borders in memory and anisotropic filters. No game has been tried. Drawing could be faster. — `crates/core/src/vga/nv20/kelvin/`
 - [ ] **GeForce 3: the rest**: fonts of the GDI object (methods FF0h to 1FFCh), video overlay (PVIDEO), second head and AGP are missing, and drawing takes no time. The driver in Windows XP works; the ones that NVIDIA gave out have not been tried. — `crates/core/src/vga/nv20/`
 - [ ] **SVGA BIOS**: VESA functions 4F04h (save state), 4F0Ah (protected mode interface) and, with the GD5446, 4F15h (DDC) are not supported. The window of the GeForce 3 reaches the first 8 MB, and 4F07h moves its picture in steps of 4 bytes. — `crates/systems/pc/src/vbe.rs`
-- [ ] **Network card**: the NE2000 on the ISA bus and the RTL8029AS on the PCI bus with 10 Mbit/s, and the RTL8139 with 100 Mbit/s. Missing: the C+ mode of the RTL8139C+, a card with 1 Gbit/s, the serial EEPROM of the RTL8029AS, a bridge to a network of the host (#1155), forwarded ports, and a network between two Hemulator windows (`emu_core::net::MemoryLink` is the cable for it). Not tested with Windows for Workgroups 3.11 and Windows 98 (#1181). — `crates/core/src/ne2000.rs`, `crates/core/src/rtl8029.rs`, `crates/core/src/rtl8139.rs`, `crates/systems/pc/src/network.rs`
+- [ ] **Network card**: the NE2000 on the ISA bus and the RTL8029AS on the PCI bus with 10 Mbit/s, and the RTL8139 with 100 Mbit/s. Missing: the C+ mode of the RTL8139C+, a card with 1 Gbit/s, the serial EEPROM of the RTL8029AS, the bridge on Windows (#1155), forwarded ports, and a network between two Hemulator windows (`emu_core::net::MemoryLink` is the cable for it). Not tested with Windows for Workgroups 3.11 and Windows 98 (#1181). — `crates/core/src/ne2000.rs`, `crates/core/src/rtl8029.rs`, `crates/core/src/rtl8139.rs`, `crates/systems/pc/src/network.rs`
 - [ ] **Router (NAT)**: no ICMP errors to the guest (`traceroute`), only the first name server of the host is asked, and the DHCP server does not give the host name back. — `crates/nat/src/`
 - [ ] **Dial-up**: the provider has no SLIP, no header compression (Van Jacobson), no ping to other computers and no connections from outside (active FTP). — `crates/dialup/src/lib.rs`
 - [ ] **3dfx Voodoo: drawing time and video filter**: Triangles and blits take no time, so programs run as fast as the CPU lets them. The filter that smooths the dithering in the video output, border colors, interlaced output and SLI are missing. — `crates/core/src/voodoo/`
-- [ ] **3dfx Voodoo3 or Banshee**: Windows 2000 and XP have Direct3D drivers for these and not for the Voodoo Graphics and Voodoo2. The pixel pipeline in `emu_core::voodoo` is nearly the same; the 2D part, the PCI and AGP side and the video overlay are new. — `crates/core/src/voodoo/`
+- [ ] **3dfx Voodoo3**: only as a PCI card. AGP (textures and commands in the memory of the computer), the overlay format YUV 4:1:1, the filter for dithered pictures, waiting for the retrace before a 2D command, and the time to draw are missing. — `crates/core/src/voodoo/avenger/`, `crates/core/src/vga/avenger.rs`
 - [ ] **Recording with the sound cards of the PC**: Recording returns silence. — `crates/core/src/sound_blaster.rs`, `crates/core/src/es1371.rs`
 - [ ] **General MIDI synthesizer**: No portamento, mono mode, soft pedal or NRPNs (GS and XG sound parameters). — `crates/core/src/midi/synth.rs`
 - [ ] **Hercules and MDA**: no light pen (3B9h, 3BBh), no printer port on the card (3BCh-3BEh), no Hercules Plus or InColor, and no second adapter beside a CGA or VGA. — `crates/core/src/mda.rs`
 - [ ] **CGA light pen**: Ports 3DBh and 3DCh and the position registers do nothing. — `crates/core/src/cga.rs`
 - [ ] **INT 14h without ROM stub cannot wait**: When INT 14h is intercepted inline (no BIOS POST), transmit/receive time out at once instead of polling for the BDA timeout. — `crates/systems/pc/src/cpu.rs`
 - [ ] **Parallel port**: LPT1 has a printer that saves text and PostScript. Missing: Epson graphics (as pictures or PDF), sound devices for the port such as the Covox Speech Thing and the Disney Sound Source, and the modes PS/2, EPP and ECP. — `crates/core/src/parallel_port.rs`, `crates/core/src/printer.rs`
+- [ ] **USB**: the PC has a UHCI controller with a mouse. Missing: devices of the host, a keyboard, hubs, waking a suspended controller, the traps for the keyboard ports, and USB 2.0. — `crates/core/src/usb/`, `crates/systems/pc/src/usb.rs`
 - [ ] **UART parity/framing errors**: The emulated wire never corrupts data, so LSR parity/framing error bits are never set. — `crates/core/src/uart_8250.rs`
 
 ## Frontend input
@@ -257,10 +258,6 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ### Medium
 - [ ] **PC save states with large hard disks**: hard disks of 2 GB or more, which are used from their file, have no save states. A print of the whole disk takes too long to make; the changed blocks of `DiskFile` could be kept instead. — `crates/systems/pc/src/state.rs`
 - [ ] **Save states in packages**: they stay in the data folder, by the hash of the game. `saves/` is reserved in the format for them; see "Project and Package Format" in `AGENTS.md`. — `crates/frontend/common/src/package.rs`
-
-### Low
-- [ ] **Other disks of a game in packages**: only disks that are in a drive are packed, not disk 2 in the same zip archive. — `crates/frontend/common/src/package.rs`
-- [ ] **Export only the machine**: a package without media, for sharing a setup. — `crates/frontend/gui/src/egui_ui/package_dialog.rs`
 
 ## Debugger
 

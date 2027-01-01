@@ -233,7 +233,8 @@ fn timers_in_the_memory_of_a_card_go_on() {
         0x8B, 0x1E, // a: mov ebx,[esi]
         0x8B, 0x06, 0x29, 0xD8, 0x3D, 0x10, 0x27, 0, 0, // b: mov eax,[esi]; sub eax,ebx;
         0x72, 0xF5, 0x49, 0x75, 0xF0, // cmp eax,10000; jb b; dec ecx; jnz a
-        0x8B, 0x06, 0x29, 0xF8, 0xA3, 4, 6, 0, 0, // mov eax,[esi]; sub eax,edi; mov [604h],eax
+        0x8B, 0x06, 0x29, 0xF8, 0xA3, 4, 6, 0,
+        0, // mov eax,[esi]; sub eax,edi; mov [604h],eax
     ];
     let program = [&program[..], &END].concat();
     for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
@@ -252,6 +253,9 @@ fn timers_in_the_memory_of_a_card_go_on() {
         assert_eq!(pc.processor_mode(), mode);
         // 1000 times 10 us, and much more only if another program keeps the host busy
         let ns = word(&pc, 0x604);
-        assert!((10_000_000..1_000_000_000).contains(&ns), "{mode:?}: {ns} ns");
+        assert!(
+            (10_000_000..1_000_000_000).contains(&ns),
+            "{mode:?}: {ns} ns"
+        );
     }
 }

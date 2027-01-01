@@ -117,7 +117,7 @@ const DST_ADDR_MASK: [u32; NUM_CHANNELS] = [0x07FF_FFFF, 0x07FF_FFFF, 0x07FF_FFF
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct DmaChannel {
     /// Latched source address (internal, changes during transfer)
-    src_addr: u32,
+    pub(crate) src_addr: u32,
     /// Latched destination address (internal, changes during transfer)
     dst_addr: u32,
     /// Written source address register (reload value)

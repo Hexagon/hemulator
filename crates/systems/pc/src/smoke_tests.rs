@@ -152,6 +152,7 @@ fn programs_find_the_fm_chip() {
         CpuModel::IntelPentiumMMX,
         CpuModel::IntelPentiumII,
         CpuModel::IntelPentiumIII,
+        CpuModel::AmdK62,
     ] {
         let mut system = boot(&[
             0x31, 0xC0, 0x8E, 0xD8, // XOR AX,AX; MOV DS,AX

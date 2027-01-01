@@ -376,12 +376,7 @@ impl Graph {
     }
 
     /// Write the notifiers that are due after a method
-    fn notify(
-        &mut self,
-        address: u32,
-        v: u32,
-        memory: &mut Memory,
-    ) -> Result<Outcome, Refused> {
+    fn notify(&mut self, address: u32, v: u32, memory: &mut Memory) -> Result<Outcome, Refused> {
         let object = &self.context.objects[address as usize >> 16 & 7];
         let method = address & 0x1FFC;
         let place: DmaObject = memory.object(object.words[1] >> 16);

@@ -17,6 +17,30 @@
     "needs": "",
     "unfit": [],
     "types": {
+      "IBM XT (8088)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1406
+        ]
+      },
+      "IBM AT (80286)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1411
+        ]
+      },
+      "386 ISA": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1413
+        ]
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
@@ -287,6 +311,20 @@
       "386 ISA"
     ],
     "types": {
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Runs from the hard disk",
+        "reports": []
+      },
+      "486 PCI": {
+        "status": "works",
+        "version": "0.0.51",
+        "note": "Installed on the hard disk",
+        "reports": [
+          1417
+        ]
+      },
       "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.49",

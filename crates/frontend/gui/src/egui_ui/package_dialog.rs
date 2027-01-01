@@ -1,7 +1,8 @@
 //! Exporting a package: what goes in it.
 
 use egui::{Button, RichText, Ui};
-use emu_frontend::package::PackageItem;
+use emu_core::MountKind;
+use emu_frontend::package::{include_media, PackageItem};
 
 /// Dialog state (lives in `EguiApp`)
 #[derive(Default)]
@@ -35,6 +36,18 @@ impl PackageDialog {
             .show(ctx, |ui| {
                 ui.label("The settings of the machine and these files become one file:");
                 ui.add_space(3.0);
+                let is_media = |item: &PackageItem| item.kind != MountKind::Firmware;
+                if items.iter().any(|i| is_media(i) && i.note.is_none()) {
+                    let mut only_machine = !items.iter().any(|i| is_media(i) && i.included);
+                    let box_ = ui.checkbox(&mut only_machine, "Only the machine");
+                    let box_ = box_.on_hover_text(
+                        "Without its disks, discs, tapes, cartridges and saved games",
+                    );
+                    if box_.changed() {
+                        include_media(items, !only_machine);
+                    }
+                    ui.add_space(3.0);
+                }
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
                     .max_height((ctx.content_rect().height() - 260.0).max(100.0))
@@ -98,6 +111,24 @@ fn item_ui(ui: &mut Ui, item: &mut PackageItem) {
             });
         });
     });
+    if let Some(others) = item.others.as_mut().filter(|_| item.included) {
+        let archive = others.archive.file_name().unwrap_or_default();
+        let (count, size) = (others.paths.len(), size_text(others.size));
+        let disks = if count == 1 { "disk" } else { "disks" };
+        let archive = archive.to_string_lossy();
+        let text = format!("And {count} other {disks} in {archive} ({size})");
+        let names = others.paths.iter().take(20).map(|path| {
+            let name = path.file_name().unwrap_or_default();
+            name.to_string_lossy().into_owned()
+        });
+        let mut names = names.collect::<Vec<_>>().join("\n");
+        if count > 20 {
+            names += "\n...";
+        }
+        ui.indent("others", |ui| {
+            ui.checkbox(&mut others.included, text).on_hover_text(names)
+        });
+    }
     if let Some(note) = item.note {
         ui.indent("note", |ui| ui.label(RichText::new(note).weak().small()));
     }
@@ -116,7 +147,6 @@ pub fn size_text(size: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use emu_core::MountKind;
 
     #[test]
     fn missing_files_have_to_be_unticked() {
@@ -128,6 +158,7 @@ mod tests {
             size: None,
             included: true,
             note: None,
+            others: None,
         };
         assert!(!is_complete(std::slice::from_ref(&item)));
         item.included = false;

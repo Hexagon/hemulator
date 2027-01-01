@@ -1,0 +1,5 @@
+-- title: Saves
+best = load(0) or 0
+best += 1
+save(0, best)
+print("Played " .. best .. " times", 8, 8)

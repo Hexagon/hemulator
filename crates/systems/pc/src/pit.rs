@@ -52,7 +52,13 @@ impl Pit {
     }
 
     /// Port 43h
+    ///
+    /// The chip sits on the ISA side, where an access takes about 1 us, more
+    /// than its clock pulse. A fast CPU gets from the gate or the last count
+    /// to the latch command in less emulated time than that, and would latch
+    /// the old count. 3dfx's Windows 95 driver waits for ever on it.
     pub fn write_control(&mut self, value: u8) {
+        self.chip.finish_loads();
         self.chip.write(CONTROL, value);
     }
 
@@ -66,6 +72,7 @@ impl Pit {
     /// Ports 40h-42h
     pub fn read_channel(&mut self, channel: usize) -> u8 {
         if channel < 3 {
+            self.chip.finish_loads();
             self.chip.read(channel as u8)
         } else {
             0xFF
@@ -135,6 +142,24 @@ impl Default for Pit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fast_cpu_reads_the_new_count_after_opening_the_gate() {
+        let mut pit = Pit::new();
+        pit.write_control(0xB4); // counter 2, mode 2
+        pit.write_channel(2, 0xFF);
+        pit.write_channel(2, 0xFF);
+        pit.set_speaker_gate(true);
+        // Less than one clock of the timer passes
+        pit.clock_at(20, 233_000_000);
+        pit.write_control(0x80);
+        let start = u16::from_le_bytes([pit.read_channel(2), pit.read_channel(2)]);
+        assert_eq!(start, 0xFFFF);
+        pit.clock_at(233_000, 233_000_000); // 1 ms
+        pit.write_control(0x80);
+        let now = u16::from_le_bytes([pit.read_channel(2), pit.read_channel(2)]);
+        assert!((1190..=1195).contains(&(start - now)), "{}", start - now);
+    }
 
     #[test]
     fn system_timer_is_18_2_hz_after_reset() {

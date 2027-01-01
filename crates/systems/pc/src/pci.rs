@@ -15,14 +15,17 @@
 //! The type with the 440BX has the 82443BX and the PIIX4E. The host bridge has a
 //! second function, the bridge to the AGP slot, which is a bus of its own. No
 //! card for that slot is here yet, so the aperture for its textures is only an
-//! address: nothing translates it. The USB controller of the PIIX4E is left out,
-//! as in the type with the 430TX.
+//! address: nothing translates it.
+//!
+//! The PIIX3 and the PIIX4 have a USB controller, function 2. It is only there when
+//! something is plugged into it ([`crate::usb`]).
 //!
 //! The registers for shadow memory keep their values. They only have an effect
 //! with a BIOS from a file ([`crate::external_bios`]): the built-in one needs no
 //! shadow memory, and installed systems have never seen any with it. The
 //! registers for interrupt routing connect the interrupts of the network cards for
-//! PCI and the GeForce, the only devices that raise one; without them the BIOS
+//! PCI, the GeForce, the sound card for PCI and the USB controller, the only
+//! devices that raise one; without them the BIOS
 //! leaves the lines unconnected.
 //!
 //! # References
@@ -42,7 +45,8 @@ use crate::cpu::PcCpu;
 use crate::machine::Hardware;
 use crate::memory_modules::{Module, SLOTS};
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
-use emu_core::vga::{gd5446, nv20};
+use emu_core::usb::uhci;
+use emu_core::vga::{avenger, gd5446, nv20};
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
 
@@ -51,6 +55,8 @@ const HOST_BRIDGE: u8 = function_number(0, 0);
 pub struct Places {
     pub isa_bridge: u8,
     pub ide: u8,
+    /// The USB controller, on chipsets that have one
+    pub usb: Option<u8>,
     power: u8,
     pub display: u8,
     pub accelerator: u8,
@@ -69,6 +75,7 @@ impl Places {
         Self {
             isa_bridge: function_number(isa, 0),
             ide: function_number(isa, 1),
+            usb: Some(function_number(isa, 2)),
             power: function_number(isa, 3),
             display: function_number(first_slot, 0),
             accelerator: function_number(first_slot + 1, 0),
@@ -83,6 +90,8 @@ impl Places {
     /// The register of [`Self::irq_register`] for a device by its bus
     fn irq_register_of(&self, bus: u8, device: u8, pin: u8) -> Option<u8> {
         match bus {
+            // The pins of the chip itself go straight to its four lines.
+            0 if self.usb.is_some_and(|usb| usb >> 3 == device) => Some(0x60 + pin % 4),
             0 => {
                 let slot = self.irq_slots.iter().position(|slot| *slot == device)?;
                 Some(self.irq_register(slot, pin))
@@ -113,6 +122,7 @@ const PLACES_440FX: Places = Places::new(1, 2, 1);
 const PLACES_420ZX: Places = Places {
     isa_bridge: function_number(2, 0),
     ide: function_number(2, 1),
+    usb: None,
     power: function_number(2, 3),
     display: function_number(6, 0),
     accelerator: function_number(5, 0),
@@ -166,6 +176,9 @@ const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 const GEFORCE_REGISTERS: u32 = 0xE400_0000;
 const GEFORCE_MEMORY: u32 = 0xE800_0000;
 
+/// The ports of a Voodoo3. Its memory ranges are where a GeForce has them.
+const VOODOO3_PORT: u16 = avenger::BIOS_PORTS;
+
 /// Where the BIOS puts the ports of a network card
 const NETWORK_PORT: u16 = 0xC000;
 
@@ -175,7 +188,10 @@ const NETWORK_ADDRESS: u32 = 0xE300_0000;
 /// Where the BIOS puts the ports of a sound card
 const SOUND_PORT: u16 = 0xC400;
 
-/// The interrupt that the BIOS gives both
+/// Where the BIOS puts the ports of the USB controller
+const USB_PORT: u16 = 0xC800;
+
+/// The interrupt that the BIOS gives all of them
 pub const NETWORK_IRQ: u8 = 11;
 
 /// Where the BIOS puts the DMA registers of the IDE channels
@@ -195,6 +211,22 @@ pub struct Cards {
     pub sound: Option<Function>,
 }
 
+/// The registers of the USB controller: the PIIX4 has a newer number for it, and the
+/// PIIX4E is a later revision.
+fn usb_controller(hardware: &Hardware, irq: u8) -> Function {
+    let mut usb = if hardware.is_440bx {
+        uhci::pci_function(0x7112, 1)
+    } else if hardware.acpi {
+        uhci::pci_function(0x7112, 0)
+    } else {
+        uhci::pci_function(0x7020, 0)
+    };
+    usb.set(0x04, &[0x05]);
+    usb.set(0x20, &(USB_PORT as u32 | 1).to_le_bytes());
+    usb.set(0x3C, &[irq]);
+    usb
+}
+
 /// The devices as the BIOS leaves them. `display_rom` is the size of the ROM of
 /// the display adapter, if a BIOS is to find it on the bus, and `irq` the interrupt
 /// for the devices that raise one.
@@ -204,6 +236,7 @@ pub fn devices(
     hardware: &Hardware,
     display_rom: Option<u32>,
     irq: u8,
+    has_usb: bool,
     modules: &[Module],
 ) -> PciBus {
     let places = places(hardware);
@@ -287,6 +320,10 @@ pub fn devices(
     if !hardware.is_420zx {
         functions.push((places.ide, ide));
     }
+    let usb = places.usb.filter(|_| has_usb);
+    if let Some(place) = usb {
+        functions.push((place, usb_controller(hardware, irq)));
+    }
     if hardware.acpi {
         let mut power = Function::new(Identity {
             revision: newer(2),
@@ -356,6 +393,19 @@ pub fn devices(
         functions.push((places.display, display));
         irq_places.push(places.display);
     }
+    if video == VideoAdapterType::Voodoo3 {
+        let mut display = avenger::pci_function();
+        display.set(0x04, &[0x03]);
+        display.set(0x10, &GEFORCE_REGISTERS.to_le_bytes());
+        display.set(0x14, &(GEFORCE_MEMORY | 8).to_le_bytes());
+        display.set(0x18, &(VOODOO3_PORT as u32 | 1).to_le_bytes());
+        display.set(0x3C, &[irq]);
+        if let Some(size) = display_rom {
+            display = display.with_rom(size);
+        }
+        functions.push((places.display, display));
+        irq_places.push(places.display);
+    }
     if let Some(mut card) = cards.accelerator {
         card.set_writable(0x04, &[0x02]);
         card.set(0x04, &[0x02]);
@@ -388,6 +438,10 @@ pub fn devices(
     for place in irq_places {
         let (_, isa) = &mut functions[1];
         isa.set(usize::from(irq_link(places, place)), &[irq]);
+    }
+    if usb.is_some() {
+        // Pin D
+        functions[1].1.set(0x63, &[irq]);
     }
     PciBus::new(functions)
 }
@@ -517,6 +571,7 @@ impl PcCpu {
         let modern = bus.hardware().modern_bios;
         let irqs = bus.pci_irqs();
         let places = places(bus.hardware());
+        let has_usb = bus.has_usb();
         let pci = bus.pci.as_mut().ok_or(UNSUPPORTED)?;
         match function {
             0x01 => {
@@ -561,7 +616,7 @@ impl PcCpu {
             0x0E if modern && !is_protected => {
                 // ES:DI = size of the buffer and a far pointer to it. The answer is
                 // the slots of the routing table.
-                let table = crate::bios_tables::routing_entries(irqs, places);
+                let table = crate::bios_tables::routing_entries(irqs, places, has_usb);
                 let at = ((self.cpu.es as u32) << 4) + (self.cpu.di & 0xFFFF);
                 let word = |at| u16::from_le_bytes([self.mem_read(at), self.mem_read(at + 1)]);
                 let space = word(at) as usize;

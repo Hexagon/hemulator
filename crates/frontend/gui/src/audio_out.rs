@@ -76,7 +76,7 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::ColecoVision => 1.1,
         SystemType::Atari5200 | SystemType::Atari800 | SystemType::GameAndWatch => 1.2,
         // For the games that were sold. Free homebrew is often much quieter
-        SystemType::GBA => 0.8,
+        SystemType::GBA => 1.2,
         SystemType::Atari2600 => 0.8,
         SystemType::GameBoy => 0.7,
         // The software decides how much of the full range it uses
@@ -84,10 +84,11 @@ pub fn system_gain(system: SystemType) -> f32 {
         | SystemType::SNES
         | SystemType::N64
         | SystemType::PS1
-        | SystemType::Saturn
-        | SystemType::NDS => 1.0,
+        | SystemType::Saturn => 1.0,
+        // Many games use the full range all the time
+        SystemType::NDS => 0.7,
         SystemType::Atari7800 | SystemType::C64 => 1.0,
-        // From two games only, so with room for louder ones
+        // Many games are quieter, but the loudest ones have no room for more
         SystemType::PcEngine | SystemType::Starling => 1.4,
     }
 }

@@ -12,6 +12,8 @@
 //! Source: GBATEK, "DS Serial Peripheral Interface Bus" and the chapters on the
 //! firmware, the touch screen and power management.
 
+use crate::io::crc16;
+
 /// SPICNT bits
 mod control {
     /// Chip select stays on after the byte
@@ -245,15 +247,6 @@ fn firmware_byte(address: u32) -> u8 {
         }
         _ => 0,
     }
-}
-
-/// The checksum of the DS's BIOS
-fn crc16(start: u16, bytes: &[u8]) -> u16 {
-    bytes.iter().fold(start, |crc, &byte| {
-        (0..8).fold(crc ^ u16::from(byte), |crc, _| {
-            crc >> 1 ^ if crc & 1 != 0 { 0xA001 } else { 0 }
-        })
-    })
 }
 
 #[cfg(test)]

@@ -43,48 +43,92 @@ pub fn set(
     Ok(())
 }
 
-/// The options that let a machine reach this computer and the local network,
-/// and what they are called
-const LOCAL_NETWORK: [(&str, &str); 2] = [
+/// What a machine only gets when the user allows it on this computer. A project
+/// cannot give it to itself: it may come from someone else, and an old system that
+/// is online with known holes must not be a way into the network of the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Permission {
+    /// To reach this computer and the local network through the router
+    LocalNetwork,
+    /// To be a computer on the local network, which all others there reach
+    Bridge,
+}
+
+const NETWORK: &str = "network";
+const BRIDGE: &str = "Bridge";
+const NO_CABLE: &str = "None";
+
+/// The options that need a permission, and what they are called
+const GUARDED: [(&str, &str); 3] = [
     ("network_local_network", "Network card: reach local network"),
     ("internet_local_network", "Modem: reach local network"),
+    (NETWORK, "Network card: network"),
 ];
 
-/// Whether setting the option to the value opens the local network
-pub fn opens_local_network(id: &str, value: &str) -> bool {
-    LOCAL_NETWORK.iter().any(|(option, _)| *option == id) && !value.eq_ignore_ascii_case(OFF)
+/// The permission that the value of an option needs
+pub fn permission_for(id: &str, value: &str) -> Option<Permission> {
+    if !GUARDED.iter().any(|(option, _)| *option == id) {
+        None
+    } else if id == NETWORK {
+        let is_bridge = value.eq_ignore_ascii_case(BRIDGE);
+        is_bridge.then_some(Permission::Bridge)
+    } else {
+        (!value.eq_ignore_ascii_case(OFF)).then_some(Permission::LocalNetwork)
+    }
 }
 
-/// Whether the machine reaches the local network
-pub fn reaches_local_network(sys: &EmulatorSystem) -> bool {
-    let options = sys.machine_options();
+/// What an option has until it gets its permission
+fn closed_value(id: &str) -> &'static str {
+    if id == NETWORK {
+        NO_CABLE
+    } else {
+        OFF
+    }
+}
+
+/// The permissions that the machine uses
+pub fn used_permissions(sys: &EmulatorSystem) -> Vec<Permission> {
+    let options = sys.machine_options().into_iter();
     options
-        .iter()
-        .any(|option| opens_local_network(option.id, &option.value))
+        .filter_map(|option| permission_for(option.id, &option.value))
+        .collect()
 }
 
-/// Turn off what would let the machine of a project reach the local network.
-/// The project may come from someone else, and an old system that is online
-/// with known holes must not be a way into the network of the user. Returns
-/// what to tell the user, if anything was on. `closed` gets what the project
-/// had, so that saving the project keeps it.
-pub fn close_local_network(values: &mut Values, closed: &mut Values) -> Option<String> {
+/// Turn off what the machine of a project has no permission for. Returns what to
+/// tell the user, if anything was on. `closed` gets what the project had, so that
+/// saving the project keeps it.
+pub fn close(
+    values: &mut Values,
+    closed: &mut Values,
+    is_allowed: impl Fn(Permission) -> bool,
+) -> Vec<String> {
     let mut names = Vec::new();
-    for (id, label) in LOCAL_NETWORK {
-        if let Some(value) = values.get_mut(id) {
-            if opens_local_network(id, value) {
-                closed.insert(id.into(), std::mem::replace(value, OFF.into()));
-                names.push(format!("\"{label}\""));
-            }
+    let mut messages = Vec::new();
+    for (id, label) in GUARDED {
+        let Some(value) = values.get_mut(id) else {
+            continue;
+        };
+        let Some(permission) = permission_for(id, value).filter(|p| !is_allowed(*p)) else {
+            continue;
+        };
+        closed.insert(id.into(), std::mem::replace(value, closed_value(id).into()));
+        match permission {
+            Permission::LocalNetwork => names.push(format!("\"{label}\"")),
+            Permission::Bridge => messages.push(format!(
+                "This project wants to be a computer on your local network (bridge). \
+                 Its cable is not plugged in until you choose that at \"{label}\" \
+                 under View → Machine"
+            )),
         }
     }
-    (!names.is_empty()).then(|| {
-        format!(
+    if !names.is_empty() {
+        messages.push(format!(
             "This project wants to reach your local network. That is off until you \
              turn on {} under View → Machine",
             names.join(" and ")
-        )
-    })
+        ));
+    }
+    messages
 }
 
 /// What a project gets for the options that were turned off when it was
@@ -93,7 +137,7 @@ pub fn close_local_network(values: &mut Values, closed: &mut Values) -> Option<S
 pub fn keep_closed(values: &mut Values, closed: &Values) {
     for (id, wanted) in closed {
         if let Some(value) = values.get_mut(id) {
-            if value.eq_ignore_ascii_case(OFF) {
+            if value.eq_ignore_ascii_case(closed_value(id)) {
                 value.clone_from(wanted);
             }
         }
@@ -102,22 +146,23 @@ pub fn keep_closed(values: &mut Values, closed: &Values) {
 
 /// Set several options, the model of the machine first: it decides what the
 /// others can be. Those that the machine does not have yet come last, as another part
-/// brings them: a coprocessor needs the processor. Returns what could not be set.
+/// brings them: a coprocessor needs the processor. Returns the ids of what could not be
+/// set, and why.
 pub fn set_all(
     sys: &mut EmulatorSystem,
     c64_input: &mut c64::InputConfig,
-    values: Values,
-) -> Vec<OptionError> {
+    values: &Values,
+) -> Vec<(String, OptionError)> {
     let options = sys.machine_options();
     let model = machine_model(&options).map(|option| option.id);
-    let mut values: Vec<_> = values.into_iter().collect();
+    let mut values: Vec<_> = values.iter().collect();
     values.sort_by_key(|(id, _)| {
-        let is_listed = options.iter().any(|option| option.id == id);
+        let is_listed = options.iter().any(|option| option.id == *id);
         (model != Some(id.as_str()), !is_listed)
     });
     values
         .into_iter()
-        .filter_map(|(id, value)| set(sys, c64_input, &id, &value).err())
+        .filter_map(|(id, value)| Some((id.clone(), set(sys, c64_input, id, value).err()?)))
         .collect()
 }
 
@@ -246,6 +291,10 @@ mod tests {
                         sys = start();
                         set(&mut sys, &mut input, "machine_type", model).unwrap();
                     }
+                    if let Some(list) = &option.joins {
+                        let suitable = list.values.last().unwrap();
+                        set(&mut sys, &mut input, list.id, suitable).unwrap();
+                    }
                     let before = values(&sys, input);
                     match set(&mut sys, &mut input, id, &choice.value) {
                         // Not every computer has a virtual machine.
@@ -254,7 +303,10 @@ mod tests {
                             assert_eq!(values(&sys, input), before);
                         }
                         result => {
-                            result.unwrap();
+                            // It is set, but this computer has no bridge.
+                            if !matches!(result, Err(OptionError::NotWorking(_))) {
+                                result.unwrap();
+                            }
                             assert_eq!(values(&sys, input)[id], choice.value, "{system:?} {id}");
                         }
                     }
@@ -309,7 +361,7 @@ mod tests {
             }
             let saved = values(&sys, config);
             let mut opened = start();
-            assert_eq!(set_all(&mut opened, &mut config.clone(), saved.clone()), []);
+            assert_eq!(set_all(&mut opened, &mut config.clone(), &saved), []);
             assert_eq!(values(&opened, config), saved, "{machine}");
         }
     }
@@ -347,11 +399,11 @@ mod tests {
     }
     /// The message about a project names the options as the window does.
     #[test]
-    fn the_local_network_options_have_their_names() {
+    fn options_that_need_a_permission_have_their_names() {
         let mut sys = create_system(SystemType::PC, &Settings::default());
         sys.set_machine_option("modem", "Sportster56K").unwrap();
         sys.set_machine_option("network_card", "Ne2000").unwrap();
-        for (id, label) in LOCAL_NETWORK {
+        for (id, label) in GUARDED {
             let options = sys.machine_options();
             let option = options.iter().find(|option| option.id == id);
             assert_eq!(option.unwrap().label, label);

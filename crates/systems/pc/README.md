@@ -11,17 +11,17 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 ### What Works
 
 - ✅ **CPU (8086)** - Complete instruction set from `emu_core::cpu_8086`
-- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486, Pentium, Pentium II and Pentium III models can be selected too: the 386 core with the clock counts of those processors and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B, and CMOVcc, SYSENTER, FXSAVE, 4 MB pages, global pages and 64-bit page table entries on the Pentium II, and SSE on the Pentium III)
+- ✅ **CPU Model Selection** - 8086, 8088, 80186, 80188, 80286 and 80386 (protected mode, paging, virtual-8086 mode, task switching). 486, Pentium, Pentium II, Pentium III and AMD K6-2 models can be selected too: the 386 core with the clock counts of those processors and the added integer instructions (XADD, CMPXCHG, BSWAP, CPUID, RDTSC, CMPXCHG8B, and CMOVcc, SYSENTER, FXSAVE, 4 MB pages, global pages and 64-bit page table entries on the Pentium II, SSE on the Pentium III, and 3DNow!, SYSCALL and global pages on the K6-2)
 - ✅ **Fast execution on the 386 and later** - `Cpu8086::run` (`emu_core` `cpu_8086/fast/`) decodes instructions in RAM once into blocks and executes them until the memory is written. Instructions it does not handle go to `Cpu8086::step`, the same core instruction by instruction. The devices get their time in steps of 10 µs, or when their ports are used. On x86-64 and AArch64 hosts, blocks that run often and mostly consist of common instructions (moves, arithmetic, the stack and jumps, on registers and RAM) are compiled to native code with Cranelift (`fast/jit.rs`), with the same results and timing; `HEMU_X86_JIT=0` in the environment turns that off
 - ✅ **x87 FPU** - `emu_core::x87` in the 486DX and Pentium models: all 387 instructions with 80-bit results, precision and rounding control, masked and unmasked exceptions (#MF, or IRQ 13 with port F0h). Tests compare it bit for bit with the FPU of an Intel host. `Cpu8086::run` uses the host's own floating point for common instructions when the result and the exceptions are the same (`x87/host.rs`). MMX on the Pentium MMX shares its registers
 - ✅ **Memory** - 640KB conventional plus configurable extended memory (up to 256 MB, 1 GB on the 440BX), 128KB VRAM, 256KB ROM
 - ✅ **BIOS** - Minimal custom BIOS built from assembly
 - ✅ **Another BIOS** - A file in the slot `BIOS` replaces the built-in one, see [External BIOS](#external-bios)
 - ✅ **PIT (8254)** - Complete 8254 from `emu_core::pit_8254`: modes 0-5, BCD, counter latch, read-back of count and status, GATE inputs (counter 2 gate = port 61h bit 0), IRQ 0 on OUT0
-- ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA, SVGA (Cirrus Logic GD5446) and NVIDIA GeForce 3 with their registers and memory
+- ✅ **Video Adapters** - MDA, Hercules, CGA, EGA, Eizo EXEGA-II, VGA, SVGA (Cirrus Logic GD5446), 3dfx Voodoo3 and NVIDIA GeForce 3 with their registers and memory
 - ✅ **3D card** - 3dfx Voodoo Graphics or Voodoo2 (`emu_core::voodoo`) on the PCI bus, option `accelerator`
-- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA and the GeForce 3
-- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function (the 420ZX has the 82378ZB, without one), the SVGA adapter or the GeForce 3, and the 3D card
+- ✅ **INT 10h Video BIOS** - Extensive implementation with teletype, cursor control, scrolling, read/write char/attr; all standard BIOS modes (text 00h-03h/07h, CGA 04h-06h, EGA/VGA 0Dh-12h, 13h), and VESA BIOS extensions 2.0 with the SVGA, the Voodoo3 and the GeForce 3
+- ✅ **PCI** - `emu_core::pci` with configuration mechanism 1 and the PCI BIOS (INT 1Ah AH=B1h) on the 486 and later: host bridge, PIIX3 with its IDE function (the 420ZX has the 82378ZB, without one), the SVGA adapter, the Voodoo3 or the GeForce 3, and the 3D card
 - ✅ **Disk Controller** - Full INT 13h disk I/O (read, write, get params, reset)
 - ✅ **Boot Sector Loading** - Loads from floppy/hard drive with boot priority
 - ✅ **Keyboard** - Host keys by physical position as MF-II set-1 scan codes (all 102/105 keys incl. ISO `<>`, keypad, cursor block, F11/F12, Pause/Break, Japanese keys) through the 8042
@@ -32,10 +32,10 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
 - ✅ **Motherboards** (`machine.rs`, `MachineType` in the code and in projects) - IBM XT, IBM AT, 386 ISA, 420ZX, 430VX, 430TX, 440FX and 440BX decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). What fits is what was made for the motherboard (`fits_cpu` and so on). When a part is not offered any more, the machines that have it keep it (`keeps_cpu`), so projects from released versions open unchanged. `Unrestricted`, "Generic (no limits)", is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
-- ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D, Pentium II and III) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
+- ✅ **Presets** - Complete PCs (IBM XT and AT, 386, DOS gaming, Windows 3.1, 95 and 95 3D, Pentium II and III) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
-- ✅ **GUI Mount Point Management** - Mount/eject disks through Property Panel interface
+- ✅ **GUI Mount Point Management** - Mount/eject disks under View → Mount Points
 
 ### Video Adapter Support
 
@@ -47,7 +47,8 @@ The adapters are chips in `emu_core` that know nothing of the PC BIOS:
 - **EXEGA-II**: the EGA card of Eizo from 1987 (board MB-B04), with the CS8240 chips of Chips and Technologies (`Model::Cs8240`). They are compatible with IBM's EGA, and the 82C434A adds CRTC register F9h, which doubles the lines for monitors with 400. Made from the data sheet of the chips: no manual or BIOS of the card was found, so its own BIOS, switches and clocks are not emulated, nor the monochrome and Hercules modes that the chips allow. The sale listing that names the chips says 82C434, and only the 82C434A is documented to have the register
 - **VGA**: all of its BIOS modes, 256 colors among them, and modes that programs make by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB: everything the VGA does, 640x480, 800x600, 1024x768 and 1280x1024 with 256 colors, high and true color in the lower resolutions, a linear frame buffer, a hardware cursor and a blitter. Programs find its modes through the VESA BIOS extensions 2.0
-- **GeForce 3**: the NV20 of NVIDIA with 64 MB, as a PCI card (`Model::Nv20`): the VGA, modes up to 1600x1200 with 32 bits, cursor, command FIFO, the 2D objects and the 3D object (`vga/nv20/kelvin`: vertex programs, lighting, texture shaders and register combiners, drawn by several threads). It gets commands and pictures from the RAM as bus master (`CardRam` in `bus.rs`), and raises the interrupt that the BIOS gives it in its slot. `nouveau` of Linux 3.2 (Ubuntu 12.04, i386) runs its text console on it, on the 440FX with a Pentium II: with 8, 16 and 32 bits for each pixel, the picture is the same with acceleration and without (`nofbaccel=1`). The OpenGL driver of Mesa 8.0.4 (`nouveau_vieux_dri.so`) draws eight test scenes there without an error: depth, mipmaps, lighting, fog, blending, stencil, lines, arrays and environment maps. They look like those of Mesa's software renderer, with small differences at edges, in highlights (the driver sends an approximation) and in colors, which are interpolated with perspective here. Vertex programs are only checked with unit tests. The 32 KB PCI expansion ROM is exposed with either the built-in or an external BIOS, with the same image as PROM. The Windows XP in-box driver has been reported to leave a black screen ([#1381](https://github.com/Hexagon/hemulator/issues/1381)); a Windows XP retest still showed the black screen ([#1384](https://github.com/Hexagon/hemulator/issues/1384)). The command-line debug dump includes GeForce display, PCI and FIFO register snapshots to aid further diagnosis. Games, NVIDIA's drivers and X11 have not been verified
+- **Voodoo3**: the Avenger chip of 3dfx with 16 MB, as a PCI card (`Model::Avenger`): the VGA, modes up to 1600x1200 with 32 bits, cursor, overlay, the 2D engine and the 3D engine (`voodoo::avenger`). Its interrupt goes to the line of its slot. The option `accelerator` has no effect beside it. 3dfx's driver works in Windows 95, with Glide and Direct3D (DirectX 7); Windows 98, 2000 and XP have not been tried
+- **GeForce 3**: the NV20 of NVIDIA with 64 MB, as a PCI card (`Model::Nv20`): the VGA, modes up to 1600x1200 with 32 bits, cursor, command FIFO, the 2D objects and the 3D object (`vga/nv20/kelvin`: vertex programs, lighting, texture shaders and register combiners, drawn by several threads). It gets commands and pictures from the RAM as bus master (`CardRam` in `bus.rs`), and raises the interrupt that the BIOS gives it in its slot. `nouveau` of Linux 3.2 (Ubuntu 12.04, i386) runs its text console on it, on the 440FX with a Pentium II: with 8, 16 and 32 bits for each pixel, the picture is the same with acceleration and without (`nofbaccel=1`). The OpenGL driver of Mesa 8.0.4 (`nouveau_vieux_dri.so`) draws eight test scenes there without an error: depth, mipmaps, lighting, fog, blending, stencil, lines, arrays and environment maps. They look like those of Mesa's software renderer, with small differences at edges, in highlights (the driver sends an approximation) and in colors, which are interpolated with perspective here. Vertex programs are only checked with unit tests. The 32 KB PCI expansion ROM is exposed with either the built-in or an external BIOS, with the same image as PROM. The driver in Windows XP runs the desktop and all tests of DirectDraw and Direct3D 7, 8 and 9 in `dxdiag`. The command-line debug dump includes GeForce display, PCI and FIFO register snapshots to aid further diagnosis. Games, NVIDIA's drivers and X11 have not been verified
 - **3dfx Voodoo Graphics or Voodoo2** beside the video adapter: full-screen 3D for Glide and Direct3D programs. 3dfx's drivers for DOS and Windows 95 work. While the card has the monitor (`fbiInit0` bit 0), `PcBus::render` takes the picture from it
 - Light pens are not emulated, nor two video adapters at once
 
@@ -74,6 +75,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. The machine types with PCI and a PIIX have its bus master at port F000h, with multiword DMA mode 2. The others, the 420ZX and `Unrestricted` too, only have PIO
 - ✅ **Parallel**: LPT1 (`emu_core::parallel_port`) at 378h with IRQ 7 and INT 17h, and a printer (`emu_core::printer`) whose documents the frontend saves as text or PostScript
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
+- ✅ **USB**: the value `Usb` of `mouse` adds the USB controller of the PIIX3 or PIIX4 (`emu_core::usb::uhci`), function 2 of the chip with ports C800h and interrupt pin D, and a mouse in its first socket (`emu_core::usb::mouse`). The second socket is empty. Verified in Linux 3.16 and 5.15 on all four motherboards that have it. No BIOS functions and no other devices yet
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
 - ✅ **Network card**: the `network_card` option puts an NE2000 compatible card (`emu_core::ne2000`, DP8390) at ports 300h-31Fh with IRQ 10, behind a router with address translation (`emu_nat::Router`). Verified with the Crynwr packet driver and mTCP in FreeDOS, and with the `ne` driver of Linux. The value `Rtl8029` puts a Realtek RTL8029AS (`emu_core::rtl8029`) on the PCI bus instead, as device 10 with ports C000h and IRQ 11 from the BIOS; its interrupt follows the routing registers of the PIIX (60h-63h) and the register for level triggered lines (4D0h, 4D1h). Verified with `ne2k-pci` of Linux, with and without ACPI, and with the packet driver of Realtek in FreeDOS. Both cards work in Windows 95 OSR2 (the NE2000 with the driver of Windows, the RTL8029AS with the one of Realtek) and in Windows 98 SE with its own drivers; Windows for Workgroups 3.11 is not tried yet. The value `Rtl8139` puts a Realtek RTL8139 (`emu_core::rtl8139`) with 100 Mbit/s in the same place. It is a `PciDevice` that moves frames itself, with its registers at ports C000h and in memory at E3000000h. Verified with the drivers in Windows XP SP3 (90 Mbit/s by the clock of the PC, 9.3 with the RTL8029AS) and in Linux (`8139too`)
 - ✅ **Game port**: two joysticks at ports 200h-207h (`emu_core::game_port`), and INT 15h AH=84h. The second one uses the lines of buttons 3 and 4 of the first
@@ -121,7 +123,8 @@ Display memory and the ports 3B0h-3BBh and 3BFh-3DFh belong to the adapter:
 `emu_core::vga::Vga`, which is the VGA and, with `Model::Ega`, the EGA (four
 64KB planes, sequencer, graphics controller, CRTC, attribute controller, and
 the DAC of the VGA). `emu_core::vga::gd5446::Gd5446` puts the extensions of the
-Cirrus Logic GD5446 on it, and `emu_core::vga::nv20::Nv20` those of the GeForce 3. The picture comes from the chip alone, so programs that
+Cirrus Logic GD5446 on it, `emu_core::vga::nv20::Nv20` those of the GeForce 3, and
+`emu_core::vga::avenger` joins it with the Voodoo3. The picture comes from the chip alone, so programs that
 set the registers directly (mode X, split screen, Windows drivers) display
 correctly. `VideoAdapterType` selects the adapter.
 
@@ -140,6 +143,7 @@ correctly. `VideoAdapterType` selects the adapter.
 - `geforce_bios.rs`: the same for the GeForce 3, and the tables in its ROM that
   drivers look for. The registers are set through the ports of the card, so that
   the calls also work from virtual-8086 mode.
+- `voodoo3_bios.rs`: the same for the Voodoo3.
 - `vbe.rs`: INT 10h AH=4Fh (VESA) and the AH=12h functions of Cirrus Logic. The
   functions 4F04h (save state), 4F0Ah (protected mode interface) and, with the
   SVGA adapter, 4F15h (DDC) are not supported.
@@ -179,6 +183,11 @@ The machine types with PCI can have a PS/2 mouse (`emu_core::ps2_mouse::Ps2Mouse
 on the second port of the keyboard controller instead, with IRQ 12. `bios_mouse.rs`
 has its BIOS functions (INT 15h, AH=C2h). `PcSystem::mouse_wheel` turns its wheel.
 
+A USB mouse needs a chipset with a USB controller. `usb.rs` joins the two and is a
+device on the PCI bus. Without the mouse there is no controller, and the routing table
+of the BIOS has no entry for it, so systems that were installed before it existed see
+the same hardware as always.
+
 A modem (`emu_core::modem::Modem`) can be plugged into COM2. Its sound is mixed
 with the other sound sources in `PcBus::audio_samples`. What answers its calls
 is `emu_dialup::Provider`: a text login or PPP, then address translation in user
@@ -192,7 +201,8 @@ A network card (`emu_core::ne2000::Ne2000`) can be put in with the machine optio
 `network_card`. `network.rs` maps it to ports 300h-31Fh and IRQ 10, and plugs
 its cable into `emu_nat::Router` (option `network`), which gives the PC an
 address with DHCP and passes TCP, UDP, name lookups and ping on through ordinary
-sockets of the host. A machine without the card has nothing at these ports. With
+sockets of the host. The value `Bridge` plugs it into a network of the host
+instead (`emu_bridge`, only on Linux). A machine without the card has nothing at these ports. With
 the card in a machine with PCI, the BIOS takes IRQ 10 out of what the PCI slots
 can have: in the routing table, in INT 1Ah function B10Fh and in the DSDT. The
 address of the card is the option `network_address`, made when the first card is
@@ -213,7 +223,7 @@ PcSystem
           ├── 128KB Video Memory
           ├── 256KB ROM Area
           │   └── 64KB BIOS ROM
-          ├── Video adapter: MDA, Hercules, CGA, EGA, VGA, SVGA or GeForce 3
+          ├── Video adapter: MDA, Hercules, CGA, EGA, VGA, SVGA, Voodoo3 or GeForce 3
           ├── 3D card: none, Voodoo Graphics or Voodoo2
           ├── Disk Controller
           │   ├── Floppy A: / B:
@@ -272,7 +282,7 @@ The PC crate includes comprehensive tests:
 
 - Unit and integration tests:
   - CPU tests (8086 instruction set, INT 13h, INT 16h keyboard integration)
-  - Video adapter tests (MDA, Hercules, CGA, EGA, VGA, SVGA and GeForce 3 modes)
+  - Video adapter tests (MDA, Hercules, CGA, EGA, VGA, SVGA, Voodoo3 and GeForce 3 modes)
   - Bus tests (memory access)
   - Disk controller tests
   - Keyboard tests (including peek functionality)
@@ -316,7 +326,7 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 1. **Launch Hemulator**: Run `hemu` with no arguments
 2. **New PC**: Click "File" → "New PC..." for a preset with a hard disk, saved as a project
 3. **Or an empty PC**: Click "File" → "New Project" → "PC"
-4. **Mount Points Available**: The Property Panel (right side) immediately shows all mount points:
+4. **Mount Points Available**: **View → Mount Points** (side panel, to the left) shows all mount points:
    - **BIOS**: Custom BIOS ROM (optional)
    - **Floppy A**: Primary floppy disk drive
    - **Floppy B**: Secondary floppy disk drive
@@ -324,8 +334,8 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 
 ### Mounting Disk Images
 
-**From Property Panel** (recommended for PC systems):
-1. Open the "💿 Mount Points" section in the Property Panel
+**From the side panel** (recommended for PC systems):
+1. Open **View → Mount Points**
 2. Click "Mount..." next to any mount point (BIOS, Floppy A, Floppy B, Hard Drive)
 3. Select a disk image file
 4. The mounted file appears next to the mount point name
@@ -343,7 +353,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 - Mounted disk images (BIOS, Floppy A, Floppy B, Hard Drive)
 - CPU model (8086, 80186, 80286, etc.)
 - Memory size (64 KB - 1 GB)
-- Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA, GeForce 3)
+- Video adapter (MDA, Hercules, CGA, EGA, VGA, SVGA, Voodoo3, GeForce 3)
 - Boot priority (Floppy First, Hard Drive First, etc.)
 
 **Example `.hemu` file**:
@@ -384,7 +394,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 ### Boot Priority
 
 PC systems can boot from different devices. Set boot priority in:
-- **Property Panel**: **View → Machine** → "Start from"
+- **Side panel**: **View → Machine** → "Start from"
 - **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`, `"CdFirst"`, `"CdOnly"`)
 
 Bootable CDs (El Torito) start without emulation, or with the image of a floppy or a hard disk. For INT 13h the image is a read-only drive 00h or 80h, and the real drives have the next numbers until the program ends the emulation (AH=4Bh, AL=0). The size of a hard disk image comes from its partition table, so it needs one. The image is read from the disc when the PC reads it, and a save state holds only that it is in use.
@@ -393,7 +403,7 @@ Bootable CDs (El Torito) start without emulation, or with the image of a floppy 
 
 **Quick Testing**:
 1. Create new PC system
-2. Mount floppy image from Property Panel
+2. Mount a floppy image under View → Mount Points
 3. System automatically boots from floppy
 4. No project file needed
 
@@ -455,6 +465,8 @@ With the option `processor_mode` at `Virtual`, the processor of the host runs th
 - Ports are answered at once in `Vm::run_until_stop`. For the display memory, CPUID, the model-specific registers and the calls into the built-in BIOS (F1), the state comes back and the emulator executes the instruction. After an access to the memory of a device it goes on until 400 instructions have passed without another one, since more of them often follow. After 16 bytes it decodes the program in blocks
 - Real mode is always emulated: the BIOS answers software interrupts itself there. So are processors before the Pentium, and everything while the debugger has breakpoints
 - Time is that of the host, but at most 2 ms pass at a time. When the host gives its processor to other programs for longer, the PC stands still: drivers have timers that end in a blue screen when their work takes too long. The time stamp counter runs outside too, so the clock speed that programs see is that of the host divided by `HEAD_START`
+- In the list of processors it is one more choice, "Virtual CPU", but it is stored in an option of its own (`MachineOption::joins`). `cpu_model` stays what CPUID tells the programs, and what runs them on a computer without virtual machines and in versions before there was one. `cpu_speed` has no effect meanwhile (`MachineOption::unused`)
+- There is one processor, so there is no setting for cores. None of the motherboards has local APICs, an I/O APIC or tables for several processors, and the emulator has one core too. That comes with a motherboard of its own (issue #1277), since the hardware that an installed system sees must not change
 - When the processor of the host refuses to go on, the emulator does, and the log says why
 
 Tried with Windows XP SP3, Windows 98 SE, MS-DOS 6.22 with HIMEM and Lubuntu 18.04 (PAE). Windows XP reaches its desktop in 50 seconds, on a Core i7 of 2018.
@@ -483,7 +495,7 @@ does everything through the hardware, so with one (`PcBus::external_bios`):
 - The file (up to 256 KB) ends at 1 MB, and is also at the end of the 4 GB.
 - The shadow memory registers of the host bridge work (`shadow.rs`). With the
   built-in BIOS they are only stored, as before.
-- EGA, VGA, SVGA and GeForce 3 have an option ROM at C0000h whose stubs lead to the services
+- EGA, VGA, SVGA, Voodoo3 and GeForce 3 have an option ROM at C0000h whose stubs lead to the services
   of `vga_int10.rs`. On the PCI bus it is also in the expansion ROM register of the
   adapter, for a BIOS that copies it to shadow memory. A file that has an option ROM
   of its own at C0000h keeps it.
@@ -524,7 +536,7 @@ but SeaBIOS does not know this host bridge.
 
 When adding PC features:
 
-1. **Video Adapters**: The chips are in `emu_core` (`mda`, `cga`, `vga`, `vga::gd5446`, `vga::nv20`, `voodoo`), their BIOS in `src/mda_bios.rs`, `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/geforce_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
+1. **Video Adapters**: The chips are in `emu_core` (`mda`, `cga`, `vga`, `vga::gd5446`, `vga::nv20`, `vga::avenger`, `voodoo`), their BIOS in `src/mda_bios.rs`, `src/cga_bios.rs`, `src/vga_bios.rs`, `src/svga_bios.rs`, `src/geforce_bios.rs`, `src/voodoo3_bios.rs`, `src/vbe.rs` and `src/vga_int10.rs`
 2. **BIOS Interrupts**: Add the service to `src/cpu.rs` (`dispatch_hle`), and its number to `HLE_SERVICES` in `src/bios.rs` so that it gets a ROM stub
 3. **Tests**: Add unit tests for new functionality
 4. **Documentation**: Update this README, the [User Manual](https://hemulator.56k.guru/user/systems/pc/) and, for BIOS and DOS services, the **Hemulator** lines in [PC Interrupts](../../../docs/src/references/pc-interrupts.md)
@@ -575,6 +587,7 @@ When adding PC features:
 - **envytools** (https://github.com/envytools/envytools, MIT license) and the driver **nouveau** in Linux (`drivers/gpu/drm/nouveau`, MIT license): registers, FIFO, objects and ROM tables of the GeForce 3 (`emu_core::vga::nv20`, `geforce_bios.rs`)
 - **Mesa 8.0.4**, the driver `nouveau` for OpenGL (`src/mesa/drivers/dri/nouveau`, MIT license): how a driver uses the 3D object of the GeForce 3, and what the numbers for fog, highlights and spotlights mean. The **OpenGL extensions** NV_vertex_program, NV_vertex_program1_1, NV_register_combiners, NV_register_combiners2, NV_texture_shader and NV_fog_distance ([registry](https://github.com/KhronosGroup/OpenGL-Registry)): what the shaders compute (`emu_core::vga::nv20::kelvin`)
 - **VESA Display Data Channel** and **E-EDID**: what the monitor of the GeForce 3 says about itself (`emu_core::ddc`)
+- **3dfx Avenger High Performance Graphics Engine for 3D Game Acceleration** (revision 0.97): the Voodoo3 (`emu_core::voodoo::avenger`, `emu_core::vga::avenger`, `voodoo3_bios.rs`)
 - **3dfx SST-1 High Performance Graphics Engine for 3D Game Acceleration** (revision 1.61) and **Voodoo2 Graphics High Performance Graphics Engine for 3D Game Acceleration** (revision 1.16): registers, pixel pipeline, command FIFO; **ICS5342 GENDAC** data sheet (`emu_core::voodoo`)
 - **VESA BIOS Extension (VBE) Core Functions 2.0**
 - **PCI BIOS Specification 2.1** and **PCI Local Bus Specification 2.1**: configuration space
@@ -584,6 +597,7 @@ When adding PC features:
 - **U.S. Robotics Sportster 28,800 and 56K user's guides** (commands, S-registers, result codes), **ITU-T V.8, V.34 and V.90** for the order of the sounds, **RFC 1661, 1332, 1334, 1877 and 1994** for PPP
 - **IBM PC/AT Technical Reference**, Serial/Parallel Adapter (OUT2 interrupt gating) and BIOS listing (INT 14h)
 - **Microsoft Mouse Programmer's Reference**: serial mouse protocol (power from DTR/RTS, `M` identification, 3-byte packets)
+- **Intel Universal Host Controller Interface Design Guide 1.1**, **USB 1.1 Specification** and **HID 1.11**: USB controller and mouse
 - **Intel 80386 Programmer's Reference Manual** (1986), chapter 15 (virtual-8086 mode: entering/leaving V86, IOPL-sensitive instructions, interrupt frame) and chapter 8.3 (I/O permission bitmap)
 - **Microsoft Windows 3.1 DDK**, virtual display devices (VDD): a VDD traps the VGA ports of a virtual machine and calls INT 10h inside it to learn mode register values, so BIOS video services must use real port I/O
 - **IBM VGA Technical Reference**, BIOS mode set order (sequencer reset, misc output, CRTC unlock, attribute controller via the input status flip-flop) and font loading through plane 2 at A0000h

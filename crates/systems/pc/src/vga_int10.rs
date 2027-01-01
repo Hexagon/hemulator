@@ -53,6 +53,7 @@ impl PcCpu {
     /// [`crate::bios_io`]); a no-op unless a V86 call is being recorded
     pub(crate) fn vga_log(&mut self, op: IoOp) {
         let op = op.with_rom_at(|offset| self.video_rom_place(offset));
+        let op = op.with_card_at(self.cpu.memory.voodoo3_port());
         if let Some(log) = &mut self.vga_port_log {
             log.push(op);
         }
@@ -189,7 +190,8 @@ impl PcCpu {
     /// Whether the BIOS has the VESA functions
     fn has_vbe(&self) -> bool {
         let model = self.cpu.memory.vga.model();
-        matches!(model, Model::Gd5446 | Model::Nv20) && self.cpu.memory.vga_active()
+        matches!(model, Model::Gd5446 | Model::Nv20 | Model::Avenger)
+            && self.cpu.memory.vga_active()
     }
 
     /// Information about the current BIOS mode
@@ -456,6 +458,13 @@ impl PcCpu {
             };
             info
         };
+        if let Some(ports) = self.cpu.memory.voodoo3_port() {
+            // The scratch register with their address, which the operating system may change
+            let vga = &mut self.cpu.memory.vga;
+            let crtc = vga.io_base() + 4;
+            vga.io_write(crtc, 0x1C);
+            vga.io_write(crtc + 1, (ports >> 8) as u8);
+        }
         self.mem_write(BDA_MODE, mode);
         self.set_bda_word(BDA_COLS, info.cols as u16);
         self.set_bda_word(BDA_PAGE_SIZE, info.page_size);
@@ -750,8 +759,7 @@ impl PcCpu {
             // TODO: The functions have 8 bits for a color, which is all of it in
             // the lowest byte also with more bits per pixel
             for i in 0..mode.bytes_per_pixel() {
-                let at = (addr + i) as usize;
-                *vga.plane_byte_mut(at & 3, at >> 2) = if i == 0 { color } else { 0 };
+                vga.set_packed_byte(addr + i, if i == 0 { color } else { 0 });
             }
             return;
         }
@@ -807,7 +815,7 @@ impl PcCpu {
         }
         let vga = &self.cpu.memory.vga;
         if SvgaMode::from_number(info.mode).is_some_and(|m| !m.is_planar()) {
-            return vga.plane_byte(addr as usize & 3, addr as usize >> 2);
+            return vga.packed_byte(addr);
         }
         match info.mode {
             0x13 => vga.plane_byte((addr & 3) as usize, (addr & !3) as usize & 0xFFFF),

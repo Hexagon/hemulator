@@ -192,7 +192,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 
-- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat` and `crates/dialup` for the network of emulated computers.
+- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat`, `crates/bridge` and `crates/dialup` for the network of emulated computers.
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
   - **One frontend**: there is no separate CLI. `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
@@ -200,7 +200,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
 
 - **GUI Inspector System**:
-  - **Inspector Dock** (`crates/frontend/gui/src/egui_ui/inspector_tabs.rs`): Bottom dockable panel with debugging tools
+  - **Inspector Dock** (`crates/frontend/gui/src/egui_ui/inspector_tabs.rs`): Panel with debugging tools, below the picture or beside it
     - **Generic tabs** (always available): Log, Debug, Memory, and Cartridge or Mounts with the files of the system
     - **System-specific tabs** (dynamic): Tiles, Palettes, Nametables (NES), BDA/EBDA (PC), etc. `get_tabs_for_system` has the list
     - Tabs automatically update based on loaded ROM/system
@@ -221,7 +221,9 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   ```
   - **While you work**: name the module, with `--own`. **Before a commit**: run it without arguments
   - It searches the code for who uses a module of `emu_core`, so a new chip or system needs no entry anywhere. A chip that everything uses, `emu_core/src/lib.rs` or `Cargo.toml` still means the whole workspace
-  - **Keep modules testable on their own**: the tests of a module are in the same file or folder, use no other system, and need no window. Something that many files need goes in a module of its own, not in `lib.rs`
+  - **Keep modules testable on their own**, as far as it goes: the tests of a module are in the same file or folder, use no other system, no file from outside the repository and no window. Test a chip through its registers and memory, not by starting a whole machine. A few tests with the machine then show that it is connected. Something that many files need goes in a module of its own, not in `lib.rs`
+  - **Keep modules easy to add and remove**: a chip or card is a folder or file of its own, with its state, its registers and its tests. It does not know the system that uses it, and other chips do not know it: what it needs, such as memory or an interrupt line, it gets through a trait or an argument. The system connects it in as few places as possible, such as an entry in a list and a value of an option, not with special cases spread over the code. A test of a good split: removing the module only breaks the lines that connect it
+  - A module that has been in a release can be removed from the code, but its names in projects stay: see [Project and Package Format](#project-and-package-format)
   - By hand: `cargo test -p emu_nes` for a system, and `cargo test -p emu_nes --lib -- apu::` for a module. The recompilers in `emu_core` are only built and tested with `--features x86-jit,vr4300-jit`, which the script adds
   - Reuse the `target` folder and the working copy for the next task: the first build takes minutes, the next ones seconds
   - After an error, run only what failed again
@@ -317,14 +319,14 @@ For system-specific implementation details, see each system's README:
 - **[NES](crates/systems/nes/README.md)** - PPU, APU, mappers
 - **[Game Boy](crates/systems/gb/README.md)** - PPU, APU, MBCs
 - **[GBA](crates/systems/gba/README.md)** - ARM7TDMI CPU, PPU, saves
-- **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D engines, cartridge, saves
+- **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D and 3D engines, sound, cartridge, saves
 - **[Atari 2600](crates/systems/atari2600/README.md)** - TIA, RIOT, cartridges
 - **[Atari 5200](crates/systems/atari5200/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY
 - **[Atari 800](crates/systems/atari800/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY, PIA, disks, tapes, cartridges
 - **[Atari 7800](crates/systems/atari7800/README.md)** - 6502C CPU, MARIA, TIA sound, RIOT, cartridges
 - **[C64](crates/systems/c64/README.md)** - 6510 CPU, VIC-II, SID, CIA
 - **[CHIP-8](crates/systems/chip8/README.md)** - VM architecture, display modes
-- **[Starling-16](crates/systems/starling/README.md)** - Made-up console: its hardware, the compiler for its games, built-in games
+- **[Starling-16](crates/systems/starling/README.md)** - Made-up console: its hardware and the compiler for its games. The games and guides are in [Oliodh/Starling](https://github.com/Oliodh/Starling)
 - **[SMS](crates/systems/sms/README.md)** - Z80 CPU, VDP, PSG
 - **[ColecoVision](crates/systems/colecovision/README.md)** - Z80 CPU, TMS9918A VDP, PSG
 - **[SG-1000](crates/systems/sg1000/README.md)** - Z80 CPU, TMS9918A VDP, PSG, 8255 PPI, cassette
@@ -336,7 +338,7 @@ For system-specific implementation details, see each system's README:
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards, CD-ROM² units
-- **[PC](crates/systems/pc/README.md)** - 8086 to Pentium MMX, motherboards, BIOS, video and 3D cards, sound, network, disks
+- **[PC](crates/systems/pc/README.md)** - 8086 to Pentium III and AMD K6-2, virtual CPU, motherboards, BIOS, video and 3D cards, sound, network, disks
 
 **Core Components** (`crates/core/`):
 - CPUs: listed with the systems that use them in [ARCHITECTURE.md](ARCHITECTURE.md#cpu-implementations)
@@ -368,17 +370,12 @@ For detailed audio implementation patterns, see **[ARCHITECTURE.md](ARCHITECTURE
 For detailed renderer patterns, see **[ARCHITECTURE.md](ARCHITECTURE.md#renderer-architecture)**.
 
 **Quick Pattern**:
-All systems with graphics follow this pattern:
-```
-System (state management) -> Renderer trait -> implementations
-```
-
-1. Follow the `emu_core::renderer::Renderer` trait pattern
-2. Implement core methods: `get_frame()`, `clear()`, `reset()`, `resize()`, `name()`
-3. Add system-specific extensions as needed (e.g., `draw_triangle()` for 3D systems)
+1. Give the video chip a module of its own that draws into a `Frame`, which `step_frame` returns. A chip that several systems have belongs in `emu_core`
+2. Draw as the beam moves, line by line or dot by dot, so that registers written in the middle of a picture work. See `crates/core/src/cga.rs` for an example
+3. The `emu_core::renderer::Renderer` trait is optional. NES, SNES, Master System, Saturn and PlayStation implement it, and nothing in the frontend needs it
 4. Draw on the CPU. Scaling and display filters are the frontend's work, on the GPU (`crates/frontend/gui/src/screen/`)
 5. Implement `System::pixel_aspect` unless the pixels were square; `emu_core::pixel_aspect` has the calculations
-6. See `crates/core/src/cga.rs` for an example that draws line by line. The N64 RDP is an exception: it is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), so it has no renderer trait
+6. The N64 RDP is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), and the VI makes the picture from it
 
 ### System-Specific Components
 
@@ -544,7 +541,7 @@ When you change something that belongs to a project:
 - **A new image format that refers to other files**, as CUE sheets do: add it to `add_file` (pack them all in a folder of their own) and to `PackageFile::check` (refuse names that lead out of the package). Without the second, a package from a stranger can read the user's files
 - **A new field in `HemuProject`**: `every_field_of_a_project_is_packed` does not compile until it is there. If the field has a path, the file has to be packed, checked and renamed like a mount
 - **Something that an older version would misread or lose**: add a name to `FEATURES`, and write it to `requires` only in the packages that use it. Raise `hemu_project::VERSION` or `FORMAT` only if that is not enough, since older versions then refuse everything. Write the lowest version that can express the project
-- **A setting that opens the user's computer or network to the machine**, such as reaching the local network, a bridge or a forwarded port: a project must not turn it on by itself, since it may come from a stranger. The permission is kept in `config.json` by project path (`Settings::allow_local_network`), and `machine::close_local_network` turns the setting off when a project without it is opened. What the project had is kept and saved again (`machine::keep_closed`): only the running machine is changed, never the meaning of the saved value. Add new settings of this kind to `LOCAL_NETWORK` in `machine.rs`, or give them a list of their own
+- **A setting that opens the user's computer or network to the machine**, such as reaching the local network, a bridge or a forwarded port: a project must not turn it on by itself, since it may come from a stranger. The permission is kept in `config.json` by project path (`Settings::allow`), and `machine::close` turns the setting off when a project without it is opened. What the project had is kept and saved again (`machine::keep_closed`): only the running machine is changed, never the meaning of the saved value. Add new settings of this kind to `GUARDED` in `machine.rs`, with a `Permission` of their own if they open more than those that are there
 - **Limits** (`MAX_SIZE`, `MAX_FILES`) are only raised
 - **A new kind of file in `saves/`**: decide if it is packed. Say so in the tables of `configuration.md` and `save-states.md`. A save state may stop working in a later version, but its package must still open
 - **A new check in `unpack`** needs a case in `a_package_cannot_reach_outside_itself`. Check before anything is written

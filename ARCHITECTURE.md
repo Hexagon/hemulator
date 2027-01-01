@@ -31,7 +31,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[N64](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md)**: Nintendo 64 implementation
 - **[PS1](https://github.com/Hexagon/hemulator/blob/main/crates/systems/ps1/README.md)**: Sony PlayStation 1 implementation
 - **[PC Engine](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx implementation
-- **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: PC implementation, from the XT to the Pentium MMX
+- **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: PC implementation, from the XT to the Pentium III
 
 
 ## Overview
@@ -47,17 +47,24 @@ Hemulator is built on a modular architecture that separates reusable emulation c
 
 ```
 ┌────────────────────────────────────────────────────────────────┐
-│                         Frontend (GUI)                         │
+│                 Frontend (crates/frontend/gui)                 │
 │  ┌──────────────────────────────────────────────────────────┐  │
-│  │  • Window Management (SDL2)                              │  │
-│  │  • Audio Playback (rodio)                                │  │
-│  │  • Input Handling (keyboard, mouse, gamepads)            │  │
-│  │  • Settings Management (config.json)                     │  │
+│  │  • Window (SDL2) and interface (egui)                    │  │
+│  │  • Audio playback (rodio)                                │  │
+│  │  • Input (keyboard, mouse, gamepads)                     │  │
 │  │  • Screen (scaling and filters on the GPU)               │  │
-│  │  • Save State Management                                 │  │
 │  └──────────────────────────────────────────────────────────┘  │
 └────────────────────┬───────────────────────────────────────────┘
-                     │ System Trait
+                     │ Machine trait
+┌────────────────────┴───────────────────────────────────────────┐
+│           Without a window (crates/frontend/common)            │
+│  ┌──────────────────────────────────────────────────────────┐  │
+│  │  • Opening games, media, projects and packages           │  │
+│  │  • Save states, battery saves, settings (config.json)    │  │
+│  │  • A thread for each machine                             │  │
+│  └──────────────────────────────────────────────────────────┘  │
+└────────────────────┬───────────────────────────────────────────┘
+                     │ System trait
 ┌────────────────────┴───────────────────────────────────────────┐
 │                      System Implementations                    │
 │  ┌──────────┬──────────┬──────────┬──────────┬──────────┬─────┤
@@ -95,13 +102,15 @@ Hemulator implements several CPU architectures as generic components:
 | `cpu_spc700` | Sony SPC700 | SNES sound | [SPC700](https://hemulator.56k.guru/references/spc700/) |
 | `cpu_lr35902` | Sharp LR35902 (SM83) | Game Boy, Game Boy Color | [LR35902](https://hemulator.56k.guru/references/lr35902/) |
 | `cpu_z80` | Zilog Z80 | SG-1000, SC-3000, MSX, Master System, Game Gear, ColecoVision, Mega Drive | [Z80](https://hemulator.56k.guru/references/z80/) |
-| `cpu_68000` | Motorola 68000 | Mega Drive, Saturn sound | [68000](https://hemulator.56k.guru/references/68000/) |
+| `cpu_68000` | Motorola 68000 | Mega Drive, Saturn sound, Starling-16 | [68000](https://hemulator.56k.guru/references/68000/) |
 | `cpu_sh2` | Hitachi SH-2 (SH7604) | Saturn | [SH-2](https://hemulator.56k.guru/references/sh2/) |
 | `cpu_arm7tdmi` | ARM7TDMI, and ARM946E-S (ARMv5TE) | Game Boy Advance, Nintendo DS, ARM boards of the Atari 2600 | [ARM7TDMI](https://hemulator.56k.guru/references/arm7tdmi/) |
 | `cpu_mips_r3000a` | MIPS R3000A | PlayStation | [R3000A](https://hemulator.56k.guru/references/r3000a/) |
 | `cpu_vr4300` | NEC VR4300 / MIPS R4300i with TLB, caches and FPU; block engine and recompiler | Nintendo 64 | [VR4300](https://hemulator.56k.guru/references/mips-r4300i/) |
-| `cpu_8086` | Intel 8086 to Pentium MMX, with protected mode, paging and `x87` | PC | [8086](https://hemulator.56k.guru/references/8086/) |
+| `cpu_8086` | Intel 8086 to Pentium III and AMD K6-2, with protected mode, paging and `x87`; interpreter and recompiler | PC | [8086](https://hemulator.56k.guru/references/8086/) |
 | `cpu_8080` | Intel 8080 | No system yet | [8080](https://hemulator.56k.guru/references/8080/) |
+
+The PC can also run its programs on the processor of the host, in a virtual machine (`crates/systems/pc/src/vm/`, only 64-bit Windows so far). `processor_mode.rs` chooses between the two.
 
 The reference pages say how complete each core is and how it was checked.
 
@@ -130,9 +139,11 @@ Reusable audio building blocks:
   - `FrameCounter`: Timing controller
 
 - **Audio Chip Implementations**:
-  - `Sn76489Psg`, `Ay38910`, `Scc`, `Msm5205`, `Ym2612`, `Sid`, `Pokey`, `TiaAudio`, `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
+  - `Sn76489Psg`, `Ay38910`, `Scc`, `Msm5205`, `Ym2413`, `Ym2612`, `Ymf262` (OPL3), `Sid`, `Pokey`, `TiaAudio`, `Huc6280Psg`, `Scsp` (Saturn), `Spc700` with `Dsp` (SNES), `Speaker` (PC). See the [reference pages](https://hemulator.56k.guru/references/)
 
-- **AudioChip Trait**: Common interface for pluggable audio systems
+- **AudioChip Trait**: Common interface for sound chips. Those that need finer control of the time have functions of their own
+
+Beside them in `crates/core/src/` are the sound cards of the PC (`sound_blaster`, `ultrasound`, `es1371` with the codec `ac97`) and `midi`, a synthesizer that plays SoundFont instruments.
 
 ### Graphics Components
 
@@ -146,8 +157,9 @@ Reusable audio building blocks:
   - `RamPalette`: Simple palette storage
 
 - **`renderer`** (`crates/core/src/renderer.rs`):
-  - `Renderer` trait: Unified rendering interface
-  - Pattern: System (state) → Renderer trait → {Software, Hardware} implementations
+  - `Renderer` trait: Optional interface for a video chip, see [Renderer Architecture](#renderer-architecture)
+
+- **Video chips**: `tms9918a`, `v9938`, `huc6270` with `huc6260` and `huc6202`, `atari8` (ANTIC and GTIA), and for the PC `mda`, `cga`, `vga` and `voodoo`
 
 ### Debugger Architecture (`crates/core/src/debug.rs`)
 
@@ -163,6 +175,10 @@ The debugger subsystem provides a unified interface for system introspection, de
 - `get_cpu_state()`: Snapshot of all CPU registers and flags
 - `get_execution_history()`: Access instruction trace buffer (if enabled)
 - `has_execution_history()`: Check if tracing is active
+- `processors()` and `processor()`: The processors to choose from, on systems where the debugger shows more than one
+- `device_debug_summary()`: State of the devices for a debug dump (optional)
+
+**Breakpoints**: `breakpoints.rs` stops at an address that is executed, read or written. `data_watch.rs` watches the reads and writes, at no cost when there is no such breakpoint
 
 **Data Structures**:
 - `MemoryRegion`: Memory region metadata (name, address range, description, permissions)
@@ -260,9 +276,7 @@ The debugger is exposed through the Inspector dock in the GUI:
     - Auto-scrolls with PC
 
 - **System-Specific Tabs**: Each system can add custom debug views
-  - NES: Tiles, Palettes, Nametables, Sprite 0
-  - Game Boy: Tiles, Palettes, Tilemaps
-  - PC: BDA/EBDA
+  - For example Tiles, Palettes, Nametables and Sprite 0 for the NES, and BDA/EBDA for the PC
   - `get_tabs_for_system` has the full list
 
 #### Command-Line Debug Tools
@@ -341,7 +355,7 @@ For implementation examples, see:
 - **`Renderer` trait**: Graphics rendering interface
   - `get_frame()`: Get current framebuffer
   - `clear()`, `reset()`, `resize()`: Renderer operations
-  - Optional hardware acceleration
+  - Optional: the frontend only uses the frame that `step_frame()` returns
 
 ## Internet Provider (`crates/dialup/`)
 
@@ -362,9 +376,10 @@ A network chip never knows its bus, its system or what its cable leads to:
 | System | the system crate | maps the card to ports or memory and to an interrupt line, and lets time pass |
 | Card | `emu_core::ne2000`, `emu_core::rtl8029`, `emu_core::rtl8139` | a chip with what its bus needs: packet memory, address ROM, data and reset ports, and for PCI a function with its configuration space |
 | Chip | `emu_core::dp8390` | registers and the receive ring. It reaches packet memory through the `PacketMemory` trait and returns the frames it sends |
-| Link | `emu_core::net::NetworkLink` | whole Ethernet frames in both directions: `emu_nat::Router`, `MemoryLink` (a cable in memory, for tests and between two machines), `Unplugged` |
+| Link | `emu_core::net::NetworkLink` | whole Ethernet frames in both directions: `emu_nat::Router`, `MemoryLink` (a cable in memory, for tests and between two machines), `Unplugged`, and `emu_bridge` |
 
-A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. The card for PCI reuses the chip and the card for ISA, and adds its PCI function: the system maps its ports where the base address register says, and sends its interrupt where the chipset routes the line of its slot. A bridge to a network of the host is another `NetworkLink`.
+A link never makes the machine wait: one that needs the host for longer does that on its own thread, and a full queue loses frames. The card for PCI reuses the chip and the card for ISA, and adds its PCI function: the system maps its ports where the base address register says, and sends its interrupt where the chipset routes the line of its slot. 
+`emu_bridge::open` gives the link to a network of the host, where the machine is a computer of its own. It is a crate of its own with a module for each host, and only Linux has one: a TAP device that the user has made and put in a bridge. A setting that cannot work on this computer stays as it is and gives `OptionError::NotWorking`: the cable is unplugged, never plugged into something else.
 
 ## PCI Devices (`crates/core/`)
 
@@ -376,7 +391,7 @@ A device on a PCI bus never knows its system either:
 | Device | `emu_core::pci_device::PciDevice` | answers at the ports and the memory of its base address registers, tells which interrupt pins it holds up, and moves data to and from the memory of the machine |
 | System | the system crate | finds the device for an address (`Windows`), routes the pins to its interrupt controller, and implements `DeviceMemory` |
 
-A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`), the RTL8029AS and the RTL8139 use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
+A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`), the network cards RTL8029AS and RTL8139, the sound card `es1371::Es1371` and the USB controller (`usb::uhci`, which the PC puts on the bus in `usb.rs`) use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
 
 ## System Implementations (`crates/systems/`)
 
@@ -420,6 +435,8 @@ NesSystem
 
 `emu_frontend` in `crates/frontend/common` is the part without a window: the trait `Machine` for all systems, opening games, media, projects, packages, save states and settings. It has no GUI library, so another program can use it. The test `tests/without_a_window.rs` is a small example.
 
+Each machine is a `Session` (the system with its media, saves and project) in a `Runner`, which is a thread of its own. The window borrows the session with `Runner::lock` and gets pictures and messages with `Runner::news`, so several machines can run at once.
+
 The GUI frontend provides a unified interface to all systems.
 
 ### Key Components
@@ -451,24 +468,13 @@ The systems themselves draw on the CPU. Their video chips depend on timing withi
 
 ## Renderer Architecture
 
-All graphics-capable systems follow a unified renderer pattern:
+Every system draws on the CPU and returns a `Frame` from `step_frame()`. The frontend needs nothing more, so how a system is divided inside is its own choice. Scaling and filters come after that, on the GPU, and are the same for all systems.
 
-```
-System (state management) → Renderer trait → implementations
-```
+- **With the `Renderer` trait**: NES and SNES (`ppu_renderer.rs`), Master System (`vdp.rs`), Saturn and PlayStation. It gives the frame, and clears, resets and resizes it
+- **Chips in `emu_core`**: the adapters of the PC (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, the Voodoo3 `avenger` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`), the TMS9918A, the V9938, ANTIC with GTIA, and the HuC6270 draw as the beam moves
+- **N64**: the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
+- **Other systems** have their video chip in their own crate
 
-### Benefits
-
-- **Consistency**: Same interface across all systems
-- **Flexibility**: Easy to add new rendering backends (Vulkan, Metal, DirectX)
-- **Testability**: Renderers can be tested independently
-
-### Current Implementations
-
-- **N64**: no renderer trait; the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
-  
-- **PC**: no renderer trait; the adapters in `emu_core` (`mda`, `cga`, `vga` with the SVGA chip `gd5446` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`) draw line by line as the beam moves
-  
 ## Data Flow
 
 ### Frame Execution
@@ -567,7 +573,7 @@ Test ROMs are located in `test_roms/<system>/` and built from assembly source.
 
 - **Workspace**: Cargo workspace with multiple crates
 - **Binary**: GUI crate builds as `hemu` (not `emu_gui`)
-- **Pre-commit Checks**: fmt, clippy, build, test (required before commits)
+- **Checks**: `.github/scripts/check.py` runs rustfmt, Clippy and the tests for what a change can affect. CI runs the rest, see [Contributing](https://hemulator.56k.guru/developer/contributing/)
 
 ## GUI Frontend
 
@@ -577,67 +583,45 @@ The GUI frontend (`crates/frontend/gui/`) provides a modern cross-platform inter
 
 ```
 ┌──────────────────────────────────────────────────────────────┐
-│ Window (SDL2 + egui)                                         │
-│  ├─ Menu Bar (egui, top)                                     │
-│  │   └─ File | Emulation | View | Help                       │
-│  ├─ Main Content Area (center)                               │
-│  │   ├─ Emulator Tab (game framebuffer, default)             │
-│  │   ├─ New Project Tab (closeable)                          │
-│  │   ├─ Help Tab (closeable)                                 │
-│  │   └─ About Tab (closeable)                                │
-│  ├─ Inspector Dock (bottom, resizable, moveable)             │
-│  │   ├─ Generic Tabs (always):                               │
-│  │   │   ├─ Log (with live message capture)                  │
-│  │   │   ├─ Debug (CPU state, memory, disassembly)           │
-│  │   │   └─ Memory (generic memory viewer)                   │
-│  │   └─ System-Specific Tabs (dynamic):                      │
-│  │       ├─ NES: Tiles, Palettes, Nametables                 │
-│  │       ├─ GB: Tiles, Palettes, Tilemaps                    │
-│  │       ├─ SMS: Tiles, Palettes                             │
-│  │       ├─ SNES: Tiles, Palettes, Layers                    │
-│  │       ├─ PC: BDA/EBDA                                     │
-│  │       └─ and more: see get_tabs_for_system                │
-│  ├─ Property Pane (right, resizable, moveable)               │
-│  │   └─ Machine Metrics, Settings, Mounts, Save States       │
-│  └─ Status Bar (bottom, fixed)                               │
-│      └─ System | State | Messages | FPS                      │
+│ Menu bar: File | Emulation | View | Help, search             │
+├───┬──────────────┬───────────────────────────────────────────┤
+│ I │ Side panel   │ Tabs: machines, settings, about           │
+│ c │ one of:      │ (a tab without a machine is the library)  │
+│ o │  Machine     │                                           │
+│ n │  Save states │                                           │
+│ s │  Debugger    ├───────────────────────────────────────────┤
+│   │  Input       │ Inspector, here or to the right           │
+├───┴──────────────┴───────────────────────────────────────────┤
+│ Status bar: messages, emulation methods, FPS                 │
 └──────────────────────────────────────────────────────────────┘
 ```
 
 ### Components
 
-- **Menu Bar** (`src/egui_ui/menu_bar.rs`): egui-based menu system
-  - Dropdown menus with keyboard shortcuts
-  - Dynamic enable/disable based on emulator state
-  - Single "Inspector" toggle (replaces separate Debug/Log/Tiles items)
-  
-- **Inspector Dock** (`src/egui_ui/inspector_tabs.rs`, `src/egui_ui/dock_layout.rs`): System-aware debugging panel
-  - **Generic tabs** (always available):
-    - Log: Live log message capture from core logging system with level controls
-    - Debug: CPU state, memory viewer, disassembly (comprehensive 3-panel view)
-    - Memory: Generic memory inspector
-  - **System-specific tabs** (dynamic based on loaded ROM):
-    - Tabs automatically update when ROM is loaded/unloaded
-    - Each system gets appropriate debugging tools (Tiles, Palettes, etc.)
-  - Dockable using egui_dock (resizable, moveable)
-  - Hidden by default, toggle with View → Inspector
-  - All tabs non-closeable and always visible when dock is open
-  
-- **Property Pane** (`src/egui_ui/property_pane.rs`): System configuration and state
-  - Machine metrics (FPS, CPU frequency, BDA for PC)
-  - Project settings (renderer, display filter, emulation speed, input config)
-  - Mount points (disk/ROM mounting)
-  - Save state management (5 slots per game)
-  - Dockable using egui_dock (resizable, moveable)
-  
-- **Status Bar** (`src/egui_ui/status_bar.rs`): Real-time status display
-  - System name, pause/speed state, messages, FPS counter
+Paths are in `crates/frontend/gui`, or in `crates/frontend` if they begin with `common/`.
 
-- **Tab System** (`src/egui_ui/tabs.rs`): Main content area tabs
-  - Emulator tab (game display with scaling modes)
-  - New Project tab (system selection)
-  - Help tab (keyboard controls)
-  - About tab (version info)
+- **Commands** (`src/commands.rs`, `src/shortcuts.rs`): `Command` is all that the user can ask for. Menus, command palette, library and keyboard give commands, and the main loop carries them out. `SHORTCUTS` is the only list of keys
+
+- **Machines** (`src/machines.rs`, `common/src/session.rs`, `common/src/runner.rs`): the machines in the tabs. One of them is active: it gets the input and is heard
+
+- **Layout** (`src/egui_ui/layout.rs`, `src/egui_ui/dock_layout.rs`, `src/egui_ui/tabs.rs`): the window and its tabs, with egui_dock. `theme.rs` has the colors and icons
+  - `Tab::Machine`: a machine, or the library if there is none in it yet (`library_tab.rs`, `start_page.rs`)
+  - `Tab::Settings` (`settings_tab.rs`) and `Tab::About`
+
+- **Menu Bar** (`src/egui_ui/menu_bar.rs`) and **Command Palette** (`src/egui_ui/command_palette.rs`): names, descriptions and conditions come from `COMMANDS`
+
+- **Side Panel** (`src/egui_ui/side_bar.rs`): the icons at the left edge, and the panel that they choose (`SidePanel`)
+  - Machine (`property_pane.rs`): mount points, hardware settings, controller settings and metrics
+  - Save states, and the debugger with its controls
+  - Input configuration (`input_panel.rs`)
+
+- **Inspector** (`src/egui_ui/inspector_tabs.rs`): debugging panel, hidden by default
+  - Always there: Log, Debug (processor, memory, disassembly), Memory, and Cartridge or Mounts
+  - The other tabs follow the system: see `get_tabs_for_system`
+
+- **Status Bar** (`src/egui_ui/status_bar.rs`): messages, how the system is emulated (details in the tooltip), and FPS
+
+- **Dialogs** (`src/egui_ui/*_dialog.rs`): new machine, new PC, packages and choosing a file in an archive
 
 - **Projects** (`common/src/project.rs`, `common/src/hemu_project.rs`): `hemu_project` is the format of a `.hemu` file, `project` turns it into a running system (`open`) and back (`capture`). The menu, recent files and the command line all use `open`. A system with hardware settings adds them to `machine()` and `apply_machine()`
 - **Packages** (`common/src/package.rs`, `src/egui_ui/package_dialog.rs`): a project and its files in one `.hemupack` file. `contents` lists the files, `prepare` and `write` make a package, and `unpack` checks one and makes a folder of it. The main loop stops while a thread does the work (`FileJob`). `MountPointInfo::kind` says what is packed. The [format](docs/src/developer/package-format.md) has a page of its own

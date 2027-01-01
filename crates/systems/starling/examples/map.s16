@@ -1,0 +1,30 @@
+-- title: Map
+x = 0
+
+function update()
+  if btn("right") then x += 1 end
+end
+
+function draw()
+  camera(x, 0)
+  map()
+  spr(2, 32, 32)
+end
+
+@tile # 1
+
+@map level
+....................
+..#....#....#....#..
+....................
+####################
+
+@sprite 1
+bbbbbbbbbbbbbbbb
+4444444444444444
+4444444444444444
+4444444444444444
+
+@sprite 2
+aaaa
+aaaa

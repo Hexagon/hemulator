@@ -13,6 +13,7 @@ use crate::rom_detect::SystemType;
 use crate::settings::Settings;
 use crate::system::{create_system, EmulatorSystem};
 use crate::{machine, project, slots, RuntimeState};
+use emu_core::options::OptionError;
 use emu_core::types::Frame;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -106,7 +107,10 @@ pub struct SavedMachine {
 pub struct Changed {
     /// The new values, for the user
     pub log: Vec<String>,
+    /// What was not changed, and why
     pub errors: Vec<String>,
+    /// What was changed but does not work on this computer yet
+    pub warnings: Vec<String>,
     /// The machine has started again
     pub restarted: bool,
 }
@@ -313,8 +317,8 @@ impl Session {
             .map_err(|e| format!("Failed to save project: {e}"))?;
         settings.add_recent_file(path.to_string_lossy().into_owned());
         // It is on in the running machine because the user turned it on.
-        if machine::reaches_local_network(&self.sys) {
-            settings.allow_local_network(&path);
+        for permission in machine::used_permissions(&self.sys) {
+            settings.allow(permission, &path);
         }
         // From now on the filter is the project's own.
         self.runtime.display_filter = Some(self.runtime.display_filter(settings));
@@ -418,9 +422,13 @@ impl Session {
         changes.sort_by_key(|(id, _)| model != Some(*id));
         for (id, value) in changes {
             let input = &mut self.runtime.c64_input;
-            if let Err(e) = machine::set(&mut self.sys, input, id, &value) {
-                changed.errors.push(e.to_string());
-                continue;
+            match machine::set(&mut self.sys, input, id, &value) {
+                Ok(()) => {}
+                Err(OptionError::NotWorking(why)) => changed.warnings.push(why),
+                Err(e) => {
+                    changed.errors.push(e.to_string());
+                    continue;
+                }
             }
             let options = machine::options(&self.sys, self.runtime.c64_input);
             let Some(option) = options.iter().find(|option| option.id == id) else {
@@ -428,12 +436,21 @@ impl Session {
             };
             changed.restarted |= option.restarts;
             // The choice is the user's from now on.
-            self.runtime.closed_local_network.remove(id);
-            // The user opens the local network to this project.
-            if machine::opens_local_network(id, &option.value) {
-                if let Some(project) = &self.runtime.current_project_path {
-                    settings.allow_local_network(project);
-                }
+            self.runtime.closed_options.remove(id);
+            // So is what depends on it.
+            self.runtime.not_here.retain(|other, _| {
+                let other = options.iter().find(|option| option.id == other);
+                let list = other.and_then(|other| other.joins.as_ref());
+                !option.defines_machine
+                    && other.is_some_and(|other| other.id != id)
+                    && list.is_none_or(|list| list.id != id)
+            });
+            // The user allows it for this project.
+            if let (Some(permission), Some(project)) = (
+                machine::permission_for(id, &option.value),
+                &self.runtime.current_project_path,
+            ) {
+                settings.allow(permission, project);
             }
             let value = option.label_of(&option.value);
             changed.log.push(format!("{}: {value}", option.label));

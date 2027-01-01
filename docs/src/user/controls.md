@@ -46,7 +46,7 @@ Hemulator supports up to 4 players for systems that support multiple controllers
 
 All mappings can be changed in **View → Input Configuration...** (see below) or in `config.json`.
 
-**Note**: All Player 1 keys are on the left side of the keyboard, and all Player 2 keys are on the right side for comfortable simultaneous play. Players 3 and 4 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration.
+**Note**: Players 3 to 5 have no keyboard keys by default; use gamepads or bind keys in the Input Configuration.
 
 ### Gamepads (Xbox, PlayStation, Switch, ...)
 
@@ -76,7 +76,7 @@ Some systems have their own layout, see their sections below.
 
 Click the icon with the gamepad at the left edge, or choose **View → Input Configuration...**. The panel beside the picture opens, so you can try the buttons in the game at once:
 
-- Pick the **player** (1-4) and whether the change applies to **all systems** or **only the current system** (systems with their own layout, like N64, start on "only").
+- Pick the **player** (1-5) and whether the change applies to **all systems** or **only the current system** (systems with their own layout, like N64, start on "only").
 - Click a **Keyboard** or **Gamepad** cell and press the key, button, stick direction or trigger to bind. Esc cancels. While a binding is captured the press does not reach the game.
 - The **X** unbinds a button; **Reset to defaults** removes your changes for that player and scope.
 - **Use gamepads** turns gamepad input off, and **Dead zone** sets how far a stick must move before it counts (default 0.25).
@@ -115,9 +115,9 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 **Light gun**: choose **Light gun (GunCon)** under **View → Machine → Controller 1**, and only for games made for it. Point at the picture with the mouse and shoot with the left button. L1 shoots beside the screen, which loads the gun in most games. Start and Cross are its two side buttons.
 
-In the input configuration dialog the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
+In the input configuration the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, the Atari 800 with paddles, the Atari 5200 with a trackball, the NES with an Arkanoid controller, the Atari 7800 with a trackball, a driving controller or a mouse, the ColecoVision with a steering wheel or a Roller Controller, and the Master System with a paddle; choose it in the Machine section of the property pane). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" in the Input pane (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement. The speed does not depend on the size of the window. In Windows and other systems on the PC, 1.0 is about right for a mouse with 800 counts to the inch (DPI): lower it for one with more, and raise it for one with less. Windows can also speed up fast movements by itself, which its Control Panel turns off.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, the Atari 800 with paddles, the Atari 5200 with a trackball, the NES with an Arkanoid controller, the Atari 7800 with a trackball, a driving controller or a mouse, the ColecoVision with a steering wheel or a Roller Controller, and the Master System with a paddle; choose it under **View → Machine**). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" under **View → Controller Settings** (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement. The speed does not depend on the size of the window. In Windows and other systems on the PC, 1.0 is about right for a mouse with 800 counts to the inch (DPI): lower it for one with more, and raise it for one with less. Windows can also speed up fast movements by itself, which its Control Panel turns off.
 
 ### PC/DOS Keyboard Input
 
@@ -273,11 +273,11 @@ Port 1 has a control pad with digital buttons. The first time you move the left 
 | Keypad 0-9, `*`, `#` | 0-9, `-`, `=` | - |
 
 - **Paddles**: click the picture to turn the first paddle with the mouse, with the left button to fire. Ctrl+F10 releases the mouse. Keys and sticks turn it at a speed that depends on how far the stick is moved. A pair of paddles belongs to players 1 and 2.
-- **Trackball and mouse** (Trak-Ball, Atari ST mouse, Amiga mouse): choose it in the Machine section of the property pane, then click the picture to roll it with the mouse. The left button fires.
-- **QuadTari**: an adapter for two joysticks in a port, for homebrew games with up to four players. Players 1 and 2 are on the left one. Games that name it are recognized; choose it in the Machine section for others.
+- **Trackball and mouse** (Trak-Ball, Atari ST mouse, Amiga mouse): choose it under **View → Machine**, then click the picture to roll it with the mouse. The left button fires.
+- **QuadTari**: an adapter for two joysticks in a port, for homebrew games with up to four players. Players 1 and 2 are on the left one. Games that name it are recognized; choose it under **View → Machine** for others.
 - **Light gun**: point at the picture with the mouse and shoot with the left button. The mouse is not captured. Light gun games are recognized automatically. If shots land beside the pointer, use the game's own calibration, if it has one.
 - **Keypad**: in games with a joystick to the left and a keypad to the right (Star Raiders), both belong to player 1.
-- The difficulty and black and white switches, and the kind of controller, are in the Machine section of the property pane.
+- The difficulty and black and white switches, and the kind of controller, are under **View → Machine**.
 
 ### Atari 5200 Controller Input
 
@@ -343,21 +343,26 @@ The second gamepad is joystick 2, which has two buttons. It takes the place of b
 
 ### User Interface
 
-The emulator features a menu bar at the top and a status bar at the bottom of the window:
+The window has a menu bar at the top and a status bar at the bottom. [The Window](configuration.md#the-window) describes the rest.
 
-- **Menu Bar** (top, 24px): Access all emulator functions via clickable menus (File, Emulation, View, Help)
-- **Status Bar** (bottom, 20px): Displays system name, pause/speed state, status messages, FPS, instruction pointer (IP), and CPU cycles
+- **Menu Bar**: The menus File, Emulation, View and Help, and a search field for commands, systems, filters and recent games
+- **Status Bar**: Messages, [how the system is emulated](systems/emulation-methods.md) (point at it for details), and FPS
 
 #### Menus
 
 **File Menu:**
 - New Project - Start a system, or **Auto Detect from ROM...** (Ctrl+O) to open a game file
-- New PC - Set up a [PC for DOS or Windows](systems/pc.md#set-up-a-pc), with a hard disk
+- New Machine... - Choose a system and its settings before it starts
+- New PC... - Set up a [PC for DOS or Windows](systems/pc.md#set-up-a-pc), with a hard disk
+- Library (Ctrl+L) - Recent games, and those in your folders
+- New Tab (Ctrl+T) - A tab for another machine
+- Close Machine - Close the active machine
 - Recent Files - Games and projects opened before
 - Open Project... (Ctrl+Shift+O) - Load a .hemu project file
 - Save Project... (Ctrl+S) - Save the current configuration as a .hemu project
 - Import Package... - Unpack a [package](configuration.md#packages-hemupack) and open its project
 - Export as Package... - Save the machine and its files as one file
+- Settings (Ctrl+,) - Display, sound, input and window
 - Exit - Exit the emulator
 
 **Emulation Menu:**
@@ -372,10 +377,11 @@ The emulator features a menu bar at the top and a status bar at the bottom of th
 - Load State - Slot 1-5 (Ctrl+Shift+1 to Ctrl+Shift+5)
 
 **View Menu:**
-- Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless Square Pixels is on
+- Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless **Square Pixels** in the same menu is on
 - Filters - Look of an old screen (F11 for the next one)
-- Fullscreen, with or without the menus. Without them only the picture is shown; press Ctrl+F11 to leave, or move the mouse to the top of the screen to reach the menus. If the emulated computer has the mouse, press Ctrl+F10 first
+- Fullscreen, and Fullscreen with GUI - Without or with the menus. Without them only the picture is shown; press Ctrl+F11 to leave, or move the mouse to the top of the screen to reach the menus. If the emulated computer has the mouse, press Ctrl+F10 first
 - Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
+- Use the Window with the Keyboard (F6) - Give the keys to the window instead of the machine
 - Side Panel (Ctrl+B) - The panel to the left of the picture: the machine, its save states, the debugger or the input configuration
 - Inspector (Ctrl+J) - Panel with debugging tools
 - Inspector Beside the Picture - Put it to the right of the picture instead of below

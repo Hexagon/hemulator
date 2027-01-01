@@ -7,7 +7,7 @@ nav_order: 3
 ---
 # N64 Emulator Development Status
 
-**Last Updated**: December 26, 2026  
+**Last Updated**: January 1, 2027  
 **Status**: Functional. CPU, RSP and RDP low-level emulated; n64-systemtest passes 3721/3721  
 **ROM Tested**: n64-systemtest (all pass), krom RDP test ROMs (match reference captures in shape), homebrew demos (see the [system README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/n64/README.md))
 
@@ -62,7 +62,8 @@ For detailed implementation information, see:
 - ✅ **Flash RAM** - MX29L1100/MX29L1101 command model
 - ✅ **Cartridge saves on disk** - stored per game by the GUI (`saves/<rom hash>/saveram.srm`)
 - ✅ **Detection** - the kind of chip shows in how the game uses it; only the games with a 16 Kbit EEPROM are listed, because games ask for the size. Homebrew ROMs can name it in the header
-- ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`) for Rumble/Transfer Pak later. The GUI keeps a 32 KB `.mpk` for each controller and game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
+- ✅ **Controller Pak** - joybus 0x02/0x03 with address CRC-5 and data CRC-8, pak-inserted status latch, formatted blank pak; accessory slot is modular (`accessory.rs`). The GUI keeps a 32 KB `.mpk` for each controller and game in `saves/<rom hash>/` and also accepts a mounted `.mpk`
+- ✅ **Rumble Pak** - chosen for each controller under **View → Machine**
 
 ### ⏳ Known Gaps
 
@@ -100,7 +101,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 ## Development Priorities
 
 1. Performance (native FPU arithmetic in the VR4300 recompiler)
-2. VI filters, Rumble Pak
+2. VI filters
 3. Cycle-accurate timing
 
 ## References

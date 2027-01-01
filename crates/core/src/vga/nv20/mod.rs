@@ -371,6 +371,7 @@ impl Vga {
     pub(super) fn dac_component_mask(&self) -> u8 {
         match &self.nv {
             Some(nv) if nv.regs.wide_palette() => 0xFF,
+            _ if self.v3_has_wide_palette() => 0xFF,
             _ => 0x3F,
         }
     }

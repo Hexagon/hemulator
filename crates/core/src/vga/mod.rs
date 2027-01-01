@@ -58,9 +58,11 @@
 //!   CHIPSet", revision 4, 1987
 //! - FreeVGA project, <http://www.osdever.net/FreeVGA/vga/vga.htm>
 
+pub mod avenger;
 pub mod gd5446;
 pub mod nv20;
 
+use avenger::Voodoo3;
 use gd5446::Gd5446;
 use nv20::Nv20;
 use serde::{Deserialize, Serialize};
@@ -97,6 +99,8 @@ pub enum Model {
     Gd5446,
     /// NVIDIA GeForce 3 with 64 MB: see [`nv20`]
     Nv20,
+    /// 3dfx Voodoo3 with 16 MB: see [`avenger`]
+    Avenger,
 }
 
 impl Model {
@@ -164,6 +168,9 @@ pub struct Vga {
     /// What a GeForce 3 has in addition
     #[serde(default)]
     nv: Option<Box<Nv20>>,
+    /// What a Voodoo3 has in addition
+    #[serde(default)]
+    v3: Option<Box<Voodoo3>>,
     /// The picture being drawn, and the last complete one
     drawing: Picture,
     shown: Picture,
@@ -216,6 +223,7 @@ pub struct VgaRegisters {
     dac_pending: [u8; 3],
     extended: Option<gd5446::Registers>,
     nv: Option<nv20::Registers>,
+    v3: Option<avenger::Registers>,
 }
 
 impl Default for Vga {
@@ -249,6 +257,7 @@ impl Vga {
             model,
             gd: (model == Model::Gd5446).then(Box::default),
             nv: (model == Model::Nv20).then(Box::default),
+            v3: (model == Model::Avenger).then(Box::default),
             memory: vec![0; size],
             latch: Cell::new([0; 4]),
             misc: 0x67,
@@ -333,6 +342,7 @@ impl Vga {
             dac_pending: self.dac_pending,
             extended: self.gd.as_ref().map(|gd| gd.regs.clone()),
             nv: self.nv.as_ref().map(|nv| nv.regs.clone()),
+            v3: self.v3.as_ref().map(|v3| v3.registers()),
         }
     }
 
@@ -364,6 +374,9 @@ impl Vga {
         }
         if let (Some(nv), Some(regs)) = (&mut self.nv, &r.nv) {
             nv.regs.clone_from(regs);
+        }
+        if let (Some(v3), Some(regs)) = (&mut self.v3, &r.v3) {
+            v3.set_registers(regs);
         }
     }
 
@@ -412,6 +425,9 @@ impl Vga {
         if let Some(nv) = &mut self.nv {
             nv.regs.leave_packed();
         }
+        if let Some(v3) = &mut self.v3 {
+            v3.show_vga();
+        }
         self.crtc = *crtc;
         self.attr = *attr;
         self.gc = *gc;
@@ -457,11 +473,15 @@ impl Vga {
         self.dac[i] = r & mask;
         self.dac[i + 1] = g & mask;
         self.dac[i + 2] = b & mask;
+        self.v3_color_changed(index);
     }
 
     /// Units from a line to the next (CR13): eight bytes with packed pixels,
     /// otherwise two addresses
     pub fn line_offset(&self) -> u32 {
+        if let Some(offset) = self.v3_line_offset() {
+            return offset;
+        }
         self.crtc[0x13] as u32 | self.extended_offset() | self.nv_offset()
     }
 
@@ -478,6 +498,21 @@ impl Vga {
     pub fn plane_byte_mut(&mut self, plane: usize, offset: usize) -> &mut u8 {
         let position = self.position(plane, offset);
         &mut self.memory[position]
+    }
+
+    /// A byte of the memory by its address in the modes with packed pixels
+    pub fn packed_byte(&self, address: u32) -> u8 {
+        match &self.v3 {
+            Some(_) => self.v3_memory_read(address),
+            None => self.plane_byte(address as usize & 3, address as usize >> 2),
+        }
+    }
+
+    pub fn set_packed_byte(&mut self, address: u32, value: u8) {
+        match &self.v3 {
+            Some(_) => self.v3_memory_write(address, value),
+            None => *self.plane_byte_mut(address as usize & 3, address as usize >> 2) = value,
+        }
     }
 
     /// Where a byte of a plane is in the memory
@@ -521,7 +556,7 @@ impl Vga {
         if self.is_ega() {
             return (vt & 0x1FF).max(1) * self.lines_per_count();
         }
-        self.nv_vertical(vt, 0) + 2
+        self.v3_vertical(self.nv_vertical(vt, 0), 0) + 2
     }
 
     /// Vertical display end (number of displayed scan lines)
@@ -530,6 +565,7 @@ impl Vga {
         let mut vde = self.crtc[0x12] as u32 | (ovf & 0x02) << 7;
         if !self.is_ega() {
             vde = self.nv_vertical(vde | (ovf & 0x40) << 3, 1);
+            vde = self.v3_vertical(vde, 2);
         }
         (vde + 1) * self.lines_per_count()
     }
@@ -541,7 +577,8 @@ impl Vga {
         if self.is_ega() {
             start * self.lines_per_count()
         } else {
-            self.nv_vertical(start | (ovf & 0x80) << 2, 2)
+            let start = self.nv_vertical(start | (ovf & 0x80) << 2, 2);
+            self.v3_vertical(start, 6)
         }
     }
 
@@ -571,7 +608,8 @@ impl Vga {
     /// Duration of a scan line and of the shown part of it in ns
     // TODO: the VGA with its 28.322 MHz clock and other line lengths
     fn line_ns(&self) -> (u64, u64) {
-        if let Some(ns) = self.packed_line_ns().or_else(|| self.nv_line_ns()) {
+        let ns = self.packed_line_ns().or_else(|| self.nv_line_ns());
+        if let Some(ns) = ns.or_else(|| self.v3_line_ns()) {
             return ns;
         }
         if !self.is_ega() {
@@ -610,7 +648,7 @@ impl Vga {
     }
 
     fn start_registers(&self) -> (u32, u8) {
-        if let Some(start) = self.nv_start() {
+        if let Some(start) = self.nv_start().or_else(|| self.v3_start()) {
             return (start, 0);
         }
         (
@@ -623,6 +661,7 @@ impl Vga {
     fn end_line(&mut self, line: u32) {
         if line == self.vretrace_start() || self.nv_starts_at_a_line() {
             self.latched = self.start_registers();
+            self.v3_retrace();
         }
         if line + 1 == self.vertical_display() {
             // The latch is set when the picture ends, unless it is held clear
@@ -670,13 +709,8 @@ impl Vga {
         (self.shown.width, self.shown.height)
     }
 
-    /// Input status register 1 (3BA/3DA): bit 0 display disabled
-    /// (horizontal or vertical blanking), bit 3 vertical retrace
-    fn input_status_1(&self) -> u8 {
-        let (line_ns, shown_ns) = self.line_ns();
-        // In steps of the vertical counter
-        let line = (self.frame_ns / line_ns) as u32 / self.lines_per_count();
-        let in_line = self.frame_ns % line_ns;
+    /// Whether the vertical counter is in the retrace
+    fn is_in_vretrace(&self, line: u32) -> bool {
         let vrs = self.vretrace_start() / self.lines_per_count();
         let vre_low = self.crtc[0x11] as u32 & 0x0F;
         // Retrace ends when the low 4 bits of the line counter match
@@ -684,7 +718,17 @@ impl Vga {
         if vre <= vrs {
             vre += 0x10;
         }
-        let vretrace = line >= vrs && line < vre;
+        line >= vrs && line < vre
+    }
+
+    /// Input status register 1 (3BA/3DA): bit 0 display disabled
+    /// (horizontal or vertical blanking), bit 3 vertical retrace
+    fn input_status_1(&self) -> u8 {
+        let (line_ns, shown_ns) = self.line_ns();
+        // In steps of the vertical counter
+        let line = (self.frame_ns / line_ns) as u32 / self.lines_per_count();
+        let in_line = self.frame_ns % line_ns;
+        let vretrace = self.is_in_vretrace(line);
         let hblank = in_line >= shown_ns;
         let vblank = line >= self.vertical_display() / self.lines_per_count();
         let mut v = 0;
@@ -711,7 +755,8 @@ impl Vga {
 
     /// Read an I/O port. Returns 0xFF for ports the VGA does not decode.
     pub fn io_read(&self, port: u16) -> u8 {
-        if let Some(v) = self.extended_read(port).or_else(|| self.nv_read(port)) {
+        let v = self.extended_read(port).or_else(|| self.nv_read(port));
+        if let Some(v) = v.or_else(|| self.v3_read(port)) {
             return v;
         }
         let base = self.io_base();
@@ -781,7 +826,10 @@ impl Vga {
 
     /// Write an I/O port
     pub fn io_write(&mut self, port: u16, value: u8) {
-        if self.extended_write(port, value) || self.nv_write(port, value) {
+        if self.extended_write(port, value)
+            || self.nv_write(port, value)
+            || self.v3_write(port, value)
+        {
             return;
         }
         let base = self.io_base();
@@ -843,6 +891,7 @@ impl Vga {
             p if p == base + 4 => {
                 self.crtc_index = match (self.model, value) {
                     (Model::Cs8240, LINES_400_INDEX) => value,
+                    (Model::Avenger, _) => value & 0x3F,
                     _ => value & 0x1F,
                 }
             }
@@ -904,7 +953,8 @@ impl Vga {
     /// CPU read of physical address `addr` (A0000-BFFFF). Returns `None`
     /// when the address is outside the current window.
     pub fn mem_read(&self, addr: u32) -> Option<u8> {
-        if let Some(v) = self.packed_read(addr).or_else(|| self.nv_window_read(addr)) {
+        let v = self.packed_read(addr).or_else(|| self.nv_window_read(addr));
+        if let Some(v) = v.or_else(|| self.v3_window_read(addr)) {
             return Some(v);
         }
         let off = self.window_offset(addr)?;
@@ -945,7 +995,10 @@ impl Vga {
     /// CPU write of physical address `addr`. Returns false when the address
     /// is outside the current window.
     pub fn mem_write(&mut self, addr: u32, value: u8) -> bool {
-        if self.packed_write(addr, value) || self.nv_window_write(addr, value) {
+        if self.packed_write(addr, value)
+            || self.nv_window_write(addr, value)
+            || self.v3_window_write(addr, value)
+        {
             return true;
         }
         let Some(off) = self.window_offset(addr) else {
@@ -1006,6 +1059,7 @@ impl Vga {
         };
         if self.packed_takes(addr, last)
             || self.nv_consecutive()
+            || self.v3_window(addr).is_some()
             || !matches!(self.addressing(), Addressing::Chain4)
             || self.seq[2] & 0x0F != 0x0F
             || !self.writes_bytes_unchanged()
@@ -1137,7 +1191,8 @@ impl Vga {
 
     /// Output size of the current mode in pixels (width, height)
     pub fn resolution(&self) -> (usize, usize) {
-        if let Some(size) = self.packed_resolution().or_else(|| self.nv_resolution()) {
+        let size = self.packed_resolution().or_else(|| self.nv_resolution());
+        if let Some(size) = size.or_else(|| self.v3_resolution()) {
             return size;
         }
         let chars = self.crtc[1] as usize + 1;
@@ -1174,6 +1229,9 @@ impl Vga {
 
     /// Scan lines per output row
     fn lines_per_row(&self) -> usize {
+        if let Some((_, rows)) = self.v3_resolution() {
+            return (self.vertical_display() as usize / rows).max(1);
+        }
         let double = if self.double_scan() { 2 } else { 1 };
         if self.repeats_rows() {
             double * ((self.crtc[9] as usize & 0x1F) + 1)
@@ -1282,7 +1340,11 @@ impl Vga {
     fn draw_row(&self, y: usize, start: (u32, u8), out: &mut [u32]) {
         // Screen off (sequencer clocking mode bit 5) or palette not
         // accessible to the display (attribute index bit 5 clear)
-        if self.seq[1] & 0x20 != 0 || self.attr_index & 0x20 == 0 {
+        let is_off = self.seq[1] & 0x20 != 0;
+        if !is_off && self.draw_v3(y, out) {
+            return;
+        }
+        if is_off || self.attr_index & 0x20 == 0 {
             out.fill(0xFF00_0000);
             return;
         }

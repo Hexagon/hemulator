@@ -1,8 +1,6 @@
--- title: Starling-16
--- The menu of the games built into the console
+-- title: No cartridge
+-- What the console shows without a cartridge
 
-local list = {"Star Blaster", "Brick Bounce", "Pip's Big Jump", "Night Torque"}
-local choice = 1
 local stars = {}
 
 function init()
@@ -12,10 +10,9 @@ function init()
   cls(1)
   center("STARLING-16", 64, 10, 2)
   center("the console that never was", 88, 13)
-  rect(32, 112, 192, 72, 12)
-  center("A or START: play", 192, 6)
-  center("START + SELECT: back here", 208, 6)
-  show()
+  center("Put in a cartridge", 128, 7)
+  center("Games, and how to make them:", 176, 6)
+  center("starling.56k.guru", 192, 12)
   music(0, "C4 E4 G4 C5 - - G4 . E4 G4 C5 E5 - - - .", 6, "triangle", 0.6, false)
   music(1, "C3 - - - G2 - - - C3 - - - C3 - - .", 6, "square", 0.25, false)
 end
@@ -23,19 +20,6 @@ end
 function center(text, y, color, size)
   size = size or 1
   print(text, 128 - textwidth(text, size) // 2, y, color, size)
-end
-
-function show()
-  for i, name in ipairs(list) do
-    local y = 104 + i * 16
-    rectfill(40, y, 176, 8, 0)
-    if i == choice then
-      print(">", 48, y, 10)
-      print(name, 64, y, 7)
-    else
-      print(name, 64, y, 6)
-    end
-  end
 end
 
 function update()
@@ -46,17 +30,6 @@ function update()
       s.y = rnd(224)
     end
   end
-  local old = choice
-  if btnp("up") then choice -= 1 end
-  if btnp("down") then choice += 1 end
-  if choice < 1 then choice = #list end
-  if choice > #list then choice = 1 end
-  if choice ~= old then
-    sfx("blip")
-    show()
-  end
-  -- Any button will do: which one is called A differs between controllers.
-  if btnp("a") or btnp("b") or btnp("x") or btnp("y") or btnp("start") then play(choice) end
 end
 
 function draw()

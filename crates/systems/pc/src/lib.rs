@@ -51,11 +51,15 @@ mod state; // Save states
 #[cfg(test)]
 mod state_tests;
 mod svga_bios; // Extended modes of the SVGA adapter
+mod usb; // USB controller with the USB mouse
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod vm; // The processor of the host runs the programs
+mod voodoo3_bios; // Modes of the BIOS of the Voodoo3
+#[cfg(test)]
+mod voodoo3_tests;
 mod xms; // XMS (Extended Memory Specification) driver
 
 use bios::generate_minimal_bios;
@@ -242,10 +246,11 @@ impl PcSystem {
         cpu: CpuModel,
         memory_kb: u32,
         pci_irqs: u16,
+        has_usb: bool,
         video_adapter: VideoAdapterType,
     ) -> Vec<u8> {
         let mut bios = generate_minimal_bios(hardware);
-        bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs);
+        bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs, has_usb);
         if hardware.modern_bios {
             bios_mouse::write(&mut bios);
         }
@@ -265,7 +270,8 @@ impl PcSystem {
         let bus = self.cpu.bus();
         let (cpu, memory_kb, video) =
             (self.cpu_model(), self.memory_kb(), bus.video_adapter_type());
-        Self::built_in_bios(bus.hardware(), cpu, memory_kb, bus.pci_irqs(), video)
+        let (irqs, has_usb) = (bus.pci_irqs(), bus.has_usb());
+        Self::built_in_bios(bus.hardware(), cpu, memory_kb, irqs, has_usb, video)
     }
 
     /// What the printer on LPT1 has printed since the last call. A document ends
@@ -303,6 +309,7 @@ impl PcSystem {
             cpu_model,
             memory_kb,
             pci::PCI_IRQS,
+            false,
             video_adapter,
         );
         bus.load_bios(&bios);
@@ -383,17 +390,17 @@ impl PcSystem {
         match mode {
             ProcessorMode::Emulated => Ok(()),
             ProcessorMode::Virtual => {
-                Err("The virtual machine is only there on 64-bit Windows.".into())
+                Err("The virtual CPU is only there on 64-bit Windows.".into())
             }
         }
     }
 
     /// Whether the processor of the host runs the programs now. The debugger needs the
-    /// emulator, and so do processors before the Pentium.
+    /// emulator, and so do some processors.
     #[cfg(all(windows, target_arch = "x86_64"))]
     fn uses_vm(&self) -> bool {
         self.vm.is_some()
-            && self.cpu.model().supports_pentium_instructions()
+            && ProcessorMode::Virtual.fits_cpu(self.cpu.model())
             && !self.breakpoint_manager.is_armed()
             && !self.instruction_tracer.is_enabled()
     }
@@ -445,6 +452,7 @@ impl PcSystem {
             CpuModel::IntelPentium => 60.0,     // Pentium 60 MHz (first generation)
             CpuModel::IntelPentiumMMX => 166.0, // Pentium MMX 166 MHz (common)
             CpuModel::IntelPentiumII => 300.0,  // Pentium II 300 MHz
+            CpuModel::AmdK62 => 300.0,          // K6-2 300 MHz (the first ones)
             CpuModel::IntelPentiumIII => 450.0, // Pentium III 450 MHz (first generation)
         }
     }
@@ -487,6 +495,7 @@ impl PcSystem {
         next.set_modem(self.modem());
         next.set_mouse_type(self.mouse_type());
         next.set_phosphor(self.phosphor());
+        self.cpu.bus_mut().unplug_network();
         next.set_network(self.cpu.bus().network().clone());
         next.clock = self.clock;
         #[cfg(all(windows, target_arch = "x86_64"))]
@@ -551,6 +560,9 @@ impl PcSystem {
         if let Some(m) = bus.kbc.aux_mut() {
             m.motion(dx, dy);
         }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.motion(dx, dy);
+        }
         bus.mouse
             .update_position_delta(dx.clamp(-4096, 4096) as i16, dy.clamp(-4096, 4096) as i16);
     }
@@ -564,6 +576,9 @@ impl PcSystem {
         if let Some(m) = bus.kbc.aux_mut() {
             m.buttons(left, right, middle);
         }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.buttons(left, right, middle);
+        }
         bus.mouse.update_buttons(mouse::MouseButtons {
             left,
             right,
@@ -572,10 +587,14 @@ impl PcSystem {
     }
 
     /// Steps of the wheel of the host mouse, positive towards the user. Only a PS/2
-    /// mouse has one.
+    /// mouse and a USB mouse have one.
     pub fn mouse_wheel(&mut self, steps: i32) {
-        if let Some(m) = self.cpu.bus_mut().kbc.aux_mut() {
+        let bus = self.cpu.bus_mut();
+        if let Some(m) = bus.kbc.aux_mut() {
             m.wheel(steps);
+        }
+        if let Some(usb) = &mut bus.usb {
+            usb.mouse.class.wheel(steps);
         }
     }
 
@@ -701,7 +720,13 @@ impl PcSystem {
 
     /// Connect another mouse
     pub fn set_mouse_type(&mut self, mouse: MouseType) {
+        let had_usb = self.cpu.bus().has_usb();
         self.cpu.bus_mut().set_mouse_type(mouse);
+        // The BIOS tells of the interrupt of the USB controller.
+        if self.custom_bios.is_none() && self.cpu.bus().has_usb() != had_usb {
+            let bios = self.own_bios();
+            self.cpu.bus_mut().load_bios(&bios);
+        }
     }
 
     /// The modem on COM2
@@ -732,6 +757,12 @@ impl PcSystem {
     /// The address of the network card, once there has been one
     pub fn network_address(&self) -> Option<MacAddress> {
         self.cpu.bus().network().address
+    }
+
+    /// An error if the cable of the network card should be plugged in and is not
+    fn network_works(&self) -> Result<(), OptionError> {
+        let problem = self.cpu.bus().network().problem.clone();
+        problem.map_or(Ok(()), |problem| Err(OptionError::NotWorking(problem)))
     }
 
     /// Put in another network card with its settings, or none, as when the
@@ -1174,9 +1205,16 @@ impl System for PcSystem {
             {
                 let model = self.cpu.model();
                 let recompiles = self.cpu.recompiles();
-                let execution = if recompiles { Jit } else { Interpreter };
+                let is_virtual = self.processor_mode() == ProcessorMode::Virtual;
+                let execution = match recompiles {
+                    _ if is_virtual => Virtual,
+                    true => Jit,
+                    false => Interpreter,
+                };
                 let cpu = C::processor("CPU", model.name(), execution);
-                if recompiles {
+                if is_virtual {
+                    cpu.with_note("the processor of this computer; real mode is emulated")
+                } else if recompiles {
                     cpu.with_note(
                         "keeps decoded instructions, hot blocks of common instructions \
                          recompiled with Cranelift",
@@ -1237,6 +1275,10 @@ impl System for PcSystem {
             let note = match self.network() {
                 NetworkType::None => "its cable is not plugged in",
                 NetworkType::Nat => "behind a built-in router with address translation",
+                NetworkType::Bridge if self.cpu.bus().network().problem.is_some() => {
+                    "its cable is not plugged in, as the bridge does not work"
+                }
+                NetworkType::Bridge => "on a network of this computer",
             };
             let chip = match self.network_card() {
                 NetworkCardType::Rtl8029 => "Realtek RTL8029AS (PCI)",
@@ -1509,10 +1551,18 @@ impl System for PcSystem {
             // Without a restart, like the turbo button of a real PC
             MachineOption::new("cpu_speed", "CPU speed", self.clock)
                 .limited(MachineType::fits_clock)
+                .unused(match self.processor_mode() {
+                    ProcessorMode::Emulated => "",
+                    ProcessorMode::Virtual => "Set by this computer",
+                })
                 .per_game(),
-            // On every host, since projects go from one to another. Where there is no
-            // virtual machine, the answer to that choice says so.
+            // One more choice in the list of processors. It is stored beside the model,
+            // which the programs still see, and which runs them where there is no virtual
+            // machine. It is there on every host, since projects go from one to another;
+            // the answer to the choice says why it does not work.
             MachineOption::new("processor_mode", "Run programs with", self.processor_mode())
+                .limited(MachineType::fits_processor_mode)
+                .joins("cpu_model", |cpu| ProcessorMode::Virtual.fits_cpu(cpu))
                 .per_game(),
             MachineOption::new("memory_kb", "Memory", MemorySize(self.memory_kb()))
                 .limited(|machine: MachineType, MemorySize(kb)| machine.fits_memory(kb))
@@ -1524,6 +1574,10 @@ impl System for PcSystem {
                 .per_game(),
             MachineOption::new("accelerator", "3D card", self.accelerator())
                 .limited(MachineType::fits_accelerator)
+                .unused(match self.video_adapter() {
+                    VideoAdapterType::Voodoo3 => "The Voodoo3 is a 3D card itself",
+                    _ => "",
+                })
                 .restarts()
                 .per_game(),
             MachineOption::new("sound_card", "Sound card", self.sound_card())
@@ -1634,6 +1688,8 @@ impl System for PcSystem {
                 restarts: true,
                 per_game: true,
                 defines_machine: false,
+                joins: None,
+                unused: "",
             });
         }
         options
@@ -1676,7 +1732,13 @@ impl System for PcSystem {
             "cpu_model" => cpu_model = parse(id, value)?,
             "cpu_speed" => clock = parse(id, value)?,
             "processor_mode" => {
-                let mode = parse(id, value)?;
+                let mode: ProcessorMode = parse(id, value)?;
+                if !mode.fits_cpu(cpu_model) {
+                    return Err(OptionError::DoesNotFit {
+                        id: id.into(),
+                        value: value.into(),
+                    });
+                }
                 return self.set_processor_mode(mode).map_err(OptionError::NotHere);
             }
             // Nothing to do for a processor that has no socket for it
@@ -1703,7 +1765,8 @@ impl System for PcSystem {
                 self.cpu
                     .bus_mut()
                     .connect_network(known.clone().unwrap_or(NetworkType::None));
-                return known.map(|_| ());
+                known?;
+                return self.network_works();
             }
             "network_local_network" => {
                 // Without a restart: it is the router that follows it
@@ -1732,6 +1795,9 @@ impl System for PcSystem {
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
         }
+        if video == VideoAdapterType::Voodoo3 {
+            accelerator = AcceleratorType::None;
+        }
         if !(machine.keeps_cpu(cpu_model)
             && machine.fits_memory(memory.0)
             && machine.fits_video(video)
@@ -1749,6 +1815,10 @@ impl System for PcSystem {
         }
         self.set_internet(internet);
         self.clock = clock;
+        if !self.processor_mode().fits_cpu(cpu_model) {
+            let emulated = self.set_processor_mode(ProcessorMode::Emulated);
+            emulated.map_err(OptionError::NotHere)?;
+        }
         let before = (self.cpu_model(), self.memory_kb(), self.video_adapter());
         if (cpu_model, memory.0, video) != before
             || machine != self.machine_type()
@@ -1772,7 +1842,11 @@ impl System for PcSystem {
             self.set_modem(modem);
             self.set_mouse_type(mouse);
             self.cpu.bus_mut().network = network;
+            let problem = self.cpu.bus().network().problem.clone();
             self.rebuild(machine, cpu_model, memory.0, video);
+            if self.cpu.bus().network().problem != problem {
+                return self.network_works();
+            }
         }
         Ok(())
     }

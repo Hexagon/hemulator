@@ -474,6 +474,7 @@ pub fn write_video_data(bios: &mut [u8]) {
     crate::vga_bios::write_rom_tables(bios);
     crate::svga_bios::write_rom(bios);
     crate::geforce_bios::write_rom(bios);
+    crate::voodoo3_bios::write_rom(bios);
 }
 
 /// Characters 00h-7Fh of the graphics modes, where every PC BIOS has them. Programs
@@ -602,23 +603,7 @@ pub fn write_post_screen_to_vram(
     write_line(5, 2, "Processor:", label_attr);
 
     // Display CPU model name with actual emulated speed
-    let cpu_name_base = match cpu_model {
-        CpuModel::Intel8086 => "Intel 8086",
-        CpuModel::Intel8088 => "Intel 8088",
-        CpuModel::Intel80186 => "Intel 80186",
-        CpuModel::Intel80188 => "Intel 80188",
-        CpuModel::Intel80286 => "Intel 80286",
-        CpuModel::Intel80386 => "Intel 80386",
-        CpuModel::Intel80486 => "Intel 80486",
-        CpuModel::Intel80486SX => "Intel 80486 SX",
-        CpuModel::Intel80486DX2 => "Intel 80486 DX2",
-        CpuModel::Intel80486SX2 => "Intel 80486 SX2",
-        CpuModel::Intel80486DX4 => "Intel 80486 DX4",
-        CpuModel::IntelPentium => "Intel Pentium",
-        CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
-        CpuModel::IntelPentiumII => "Intel Pentium II",
-        CpuModel::IntelPentiumIII => "Intel Pentium III",
-    };
+    let cpu_name_base = cpu_model.name();
     // Display the actual emulated CPU speed
     let cpu_display = if cpu_speed_mhz.fract() == 0.0 {
         format!("{} @ {} MHz", cpu_name_base, cpu_speed_mhz as u32)

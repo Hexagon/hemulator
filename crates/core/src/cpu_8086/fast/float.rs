@@ -7,7 +7,7 @@
 
 use super::decode::Decoded;
 use super::*;
-use crate::cpu_8086::mmx::operate;
+use crate::cpu_8086::{k6, mmx::operate};
 use crate::x87::host::{ADD, DIV, DIVR, MUL, SUB, SUBR};
 use crate::x87::{Access, Layout, Outcome, MAX_OPERAND, X87};
 
@@ -40,6 +40,19 @@ macro_rules! mmx_operations {
                 ($op, false) => Cpu8086::<M>::mmx_memory::<$op>,
             )*
             _ => unreachable!("not an MMX operation"),
+        }
+    };
+}
+
+/// Choose the 3DNow! handler for the last byte of the instruction
+macro_rules! now_operations {
+    ($opcode:expr, $register:expr, $($op:literal)*) => {
+        match ($opcode, $register) {
+            $(
+                ($op, true) => Some(Cpu8086::<M>::now_registers::<$op>),
+                ($op, false) => Some(Cpu8086::<M>::now_memory::<$op>),
+            )*
+            _ => None,
         }
     };
 }
@@ -521,6 +534,29 @@ impl<M: Memory8086> Cpu8086<M> {
             get!(self.load_qword(at))
         };
         let v = operate(OP, self.fpu.mmx(op.reg), b);
+        self.set_mm(op.reg, v)
+    }
+
+    pub(super) fn now_handler(opcode: u8, register: bool) -> Option<Handler<M>> {
+        now_operations!(opcode, register,
+            0x0D 0x1D 0x90 0x94 0x96 0x97 0x9A 0x9E 0xA0 0xA4 0xA6 0xA7 0xAA 0xAE 0xB0 0xB4 0xB6
+            0xB7 0xBF)
+    }
+
+    fn now_registers<const OP: u8>(&mut self, op: &Op) -> Flow {
+        if !self.fpu_usable() {
+            return self.slow_inline(op);
+        }
+        let v = k6::operate(OP, self.fpu.mmx(op.reg), self.fpu.mmx(op.rm));
+        self.set_mm(op.reg, v)
+    }
+
+    fn now_memory<const OP: u8>(&mut self, op: &Op) -> Flow {
+        if !self.fpu_usable() {
+            return self.slow_inline(op);
+        }
+        let b = get!(self.load_qword(self.address(op)));
+        let v = k6::operate(OP, self.fpu.mmx(op.reg), b);
         self.set_mm(op.reg, v)
     }
 

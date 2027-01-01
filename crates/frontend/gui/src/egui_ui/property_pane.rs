@@ -7,6 +7,7 @@ use crate::pc_presets::PcPreset;
 use crate::settings::Panels;
 use egui::{ScrollArea, Ui};
 use emu_core::options::{machine_model, MachineOption};
+use emu_frontend::machine::{permission_for, Permission};
 use emu_frontend::media;
 use emu_pc::FloppyFormat;
 use std::collections::BTreeMap;
@@ -150,6 +151,8 @@ pub struct PropertyPane {
 
     /// Settings of the running machine
     pub machine_options: Vec<MachineOption>,
+    /// The option that turns on the bridge, until the user has agreed
+    bridge_question: Option<(&'static str, String)>,
     /// Values picked for options that restart the machine, not yet applied
     machine_choices: BTreeMap<&'static str, String>,
     machine_drafts: BTreeMap<&'static str, Draft>,
@@ -293,7 +296,14 @@ fn render_text(
 
 /// A check box for a switch, and a list for everything else
 /// `machine` is the model of the machine, which limits the choices.
-fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machine: Option<&str>) {
+/// `joined` is the option that has its choices in the same list, and its value.
+fn render_option(
+    ui: &mut Ui,
+    option: &MachineOption,
+    value: &mut String,
+    mut joined: Option<(&MachineOption, &mut String)>,
+    machine: Option<&str>,
+) {
     if let Some(mut on) = option.switch() {
         if ui.checkbox(&mut on, option.label).changed() {
             // The choices of a switch are off and on.
@@ -302,15 +312,101 @@ fn render_option(ui: &mut Ui, option: &MachineOption, value: &mut String, machin
         return;
     }
     ui.label(egui::RichText::new(option.label).weak());
-    egui::ComboBox::from_id_salt(("machine_option", option.id))
+    // Both matter, such as "Virtual CPU (Intel Pentium III)".
+    let changed = joined.as_ref().filter(|(other, v)| other.is_changed(v));
+    let is_changed = changed.is_some();
+    let selected = match changed {
+        _ if !option.unused.is_empty() => option.unused.to_string(),
+        Some((other, v)) => format!("{} ({})", other.label_of(v), option.label_of(value)),
+        None => option.label_of(value).to_string(),
+    };
+    let list = egui::ComboBox::from_id_salt(("machine_option", option.id))
         .width(ui.available_width())
         .truncate()
-        .selected_text(option.label_of(value))
-        .show_ui(ui, |ui| {
-            for choice in option.choices.iter().filter(|c| c.fits(machine)) {
-                ui.selectable_value(value, choice.value.clone(), &choice.label);
+        // All processors without scrolling, with the virtual one last
+        .height(400.0)
+        .selected_text(selected);
+    let show = |ui: &mut Ui| {
+        // A list cannot be higher than that, so the lines are close together.
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for choice in option.choices.iter().filter(|c| c.fits(machine)) {
+            let is_selected = !is_changed && *value == choice.value;
+            if ui.selectable_label(is_selected, &choice.label).clicked() {
+                value.clone_from(&choice.value);
+                if let Some((other, v)) = &mut joined {
+                    v.clone_from(&other.choices[0].value);
+                }
             }
+        }
+        let Some((other, v)) = joined else { return };
+        for choice in other.choices.iter().skip(1).filter(|c| c.fits(machine)) {
+            if ui
+                .selectable_label(**v == choice.value, &choice.label)
+                .clicked()
+            {
+                v.clone_from(&choice.value);
+                fit_to_joined(option, value, other, machine);
+            }
+        }
+    };
+    ui.add_enabled_ui(option.unused.is_empty(), |ui| list.show_ui(ui, show));
+}
+
+/// Give the option a value that the one in its list works with: the most suitable for the
+/// machine, unless it has one already.
+fn fit_to_joined(
+    option: &MachineOption,
+    value: &mut String,
+    joined: &MachineOption,
+    machine: Option<&str>,
+) {
+    let suitable = joined.joins.as_ref().map_or(&[][..], |list| &list.values);
+    if suitable.contains(value) {
+        return;
+    }
+    let fits = |v: &&String| {
+        option
+            .choices
+            .iter()
+            .any(|c| c.value == **v && c.fits(machine))
+    };
+    if let Some(best) = suitable.iter().rev().find(fits) {
+        value.clone_from(best);
+    }
+}
+
+/// Say what a bridge does before it is turned on. Returns the answer, once there is
+/// one.
+fn ask_bridge(ctx: &egui::Context) -> Option<bool> {
+    let mut open = true;
+    let mut answer = None;
+    egui::Window::new("Connect to your local network?")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .default_width(420.0)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .default_pos(ctx.content_rect().center())
+        .show(ctx, |ui| {
+            for text in [
+                "With a bridge the machine is a computer of its own on your network. It \
+                 reaches all other computers there, and they reach it.",
+                "Old systems have known security holes. Only connect one that you trust, \
+                 and only to a network that you trust.",
+            ] {
+                ui.label(text);
+                ui.add_space(3.0);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("Connect").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+            });
         });
+    answer.or((!open).then_some(false))
 }
 
 impl PropertyPane {
@@ -335,6 +431,7 @@ impl PropertyPane {
             num_gamepads_detected: 0,
             num_joysticks_detected: 0,
             machine_options: Vec::new(),
+            bridge_question: None,
             machine_choices: BTreeMap::new(),
             machine_drafts: BTreeMap::new(),
             presets: &[],
@@ -551,6 +648,7 @@ impl PropertyPane {
         self.machine_choices.clear();
         self.machine_drafts.clear();
         self.preset_filter = None;
+        self.bridge_question = None;
     }
 
     /// What was picked for the option, or else what the machine has
@@ -576,6 +674,7 @@ impl PropertyPane {
                 self.machine_choices.insert(id, value.into());
             }
         }
+        self.fit_joined();
         self.preset_filter = Some(preset.filter);
     }
 
@@ -602,6 +701,25 @@ impl PropertyPane {
                 Some(value) => self.machine_choices.insert(id, value),
                 None => self.machine_choices.remove(id),
             };
+        }
+        self.fit_joined();
+    }
+
+    /// Leave choices that the chosen parts do not go with, such as a virtual processor in
+    /// place of a 486.
+    fn fit_joined(&mut self) {
+        for option in &self.machine_options {
+            let Some(list) = &option.joins else { continue };
+            let is_suitable = self
+                .chosen_value(list.id)
+                .is_some_and(|value| list.values.iter().any(|v| v == value));
+            let is_changed = self
+                .chosen_value(option.id)
+                .is_some_and(|value| option.is_changed(value));
+            if is_changed && !is_suitable {
+                let first = option.choices[0].value.clone();
+                self.machine_choices.insert(option.id, first);
+            }
         }
     }
 
@@ -649,6 +767,9 @@ impl PropertyPane {
         let model = self.chosen_model();
         let mut group = "";
         for option in &self.machine_options {
+            if option.joins.is_some() {
+                continue;
+            }
             if option.group != group {
                 group = option.group;
                 ui.add_space(8.0);
@@ -664,17 +785,50 @@ impl PropertyPane {
             let picked = self.machine_choices.get(option.id);
             let mut value = picked.unwrap_or(&option.value).clone();
             let before = value.clone();
-            render_option(ui, option, &mut value, model.as_deref());
-            if value == before {
+            let is_joined =
+                |other: &&MachineOption| other.joins.as_ref().is_some_and(|l| l.id == option.id);
+            let joined = self.machine_options.iter().find(is_joined);
+            let mut joined = joined.map(|other| {
+                let picked = self.machine_choices.get(other.id);
+                (other, picked.unwrap_or(&other.value).clone())
+            });
+            let joined_before = joined.as_ref().map(|(_, value)| value.clone());
+            let in_list = joined.as_mut().map(|(other, value)| (*other, value));
+            render_option(ui, option, &mut value, in_list, model.as_deref());
+            if value != before {
+                if permission_for(option.id, &value) == Some(Permission::Bridge) {
+                    self.bridge_question = Some((option.id, value));
+                } else if !option.restarts {
+                    changed.push((option.id, value));
+                } else if value == option.value {
+                    self.machine_choices.remove(option.id);
+                } else {
+                    self.machine_choices.insert(option.id, value);
+                }
+            }
+            let Some((other, value)) = joined else {
                 continue;
-            }
-            if !option.restarts {
-                changed.push((option.id, value));
-            } else if value == option.value {
-                self.machine_choices.remove(option.id);
+            };
+            let waits = self.machine_choices.contains_key(option.id);
+            if value == other.value {
+                self.machine_choices.remove(other.id);
+            } else if waits {
+                // Both at once
+                self.machine_choices.insert(other.id, value);
             } else {
-                self.machine_choices.insert(option.id, value);
+                // One that was left because of another part is back when that part is.
+                self.machine_choices.remove(other.id);
+                if Some(&value) != joined_before.as_ref() {
+                    changed.push((other.id, value));
+                }
             }
+        }
+        if let Some(is_agreed) = self
+            .bridge_question
+            .as_ref()
+            .and_then(|_| ask_bridge(ui.ctx()))
+        {
+            changed.extend(self.bridge_question.take().filter(|_| is_agreed));
         }
         if self.chosen_model() != model {
             self.fit_choices();
@@ -969,6 +1123,147 @@ mod tests {
         assert!(!pane.machine_choices.contains_key("machine_type"));
     }
 
+    /// Click on the text in the Machine section. Returns the texts after it, and what
+    /// was done.
+    fn click(
+        ctx: &egui::Context,
+        pane: &mut PropertyPane,
+        text: &str,
+    ) -> (Vec<String>, Option<PropertyAction>) {
+        fn texts(shape: &egui::Shape, found: &mut Vec<(String, egui::Pos2)>) {
+            match shape {
+                egui::Shape::Text(t) => {
+                    let place = t.visual_bounding_rect().center();
+                    found.push((t.galley.text().to_string(), place));
+                }
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| texts(s, found)),
+                _ => {}
+            }
+        }
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(400.0, 2000.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| pane.render_machine(ui));
+            output.textures_delta.clear();
+            let mut found = Vec::new();
+            for clipped in &output.shapes {
+                texts(&clipped.shape, &mut found);
+            }
+            found
+        };
+        // A list that has just opened needs a frame to find its size.
+        frame(vec![]);
+        let found = frame(vec![]);
+        let place = found.iter().rev().find(|(found, _)| found == text);
+        let pos = place.unwrap_or_else(|| panic!("{text}: {found:?}")).1;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::default(),
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        frame(vec![button(true)]);
+        frame(vec![button(false)]);
+        frame(vec![]);
+        let found = frame(vec![]);
+        let texts = found.into_iter().map(|(text, _)| text).collect();
+        (texts, pane.take_action())
+    }
+
+    #[test]
+    fn the_virtual_processor_is_in_the_list_of_processors() {
+        let ctx = egui::Context::default();
+        let mut pc = emu_pc::PcSystem::new();
+        let mut pane = PropertyPane::new();
+        pane.machine_options = pc.machine_options();
+        let mode = |changes: &[(&'static str, &str)]| {
+            let changes = changes.iter().map(|(id, value)| (*id, value.to_string()));
+            Some(PropertyAction::SetMachineOptions {
+                changes: changes.collect(),
+                filter: None,
+            })
+        };
+        let has = |texts: &[String], text: &str| texts.iter().any(|t| t == text);
+
+        // In place of an 8086 it brings a Pentium, which needs a restart.
+        let cpu = |pane: &PropertyPane| {
+            let option = pane.machine_options.iter().find(|o| o.id == "cpu_model");
+            let option = option.unwrap();
+            option.label_of(&option.value).to_string()
+        };
+        let old = cpu(&pane);
+        let (texts, action) = click(&ctx, &mut pane, &old);
+        assert!(has(&texts, "Virtual CPU"), "{texts:?}");
+        assert!(!has(&texts, "Run programs with"));
+        assert_eq!(action, None);
+        let (texts, action) = click(&ctx, &mut pane, "Virtual CPU");
+        assert_eq!(action, None);
+        assert!(has(&texts, "Virtual CPU (Intel Pentium III)"), "{texts:?}");
+        let (_, action) = click(&ctx, &mut pane, "Apply and restart");
+        let both = [
+            ("cpu_model", "IntelPentiumIII"),
+            ("processor_mode", "Virtual"),
+        ];
+        assert_eq!(action, mode(&both));
+
+        // With a Pentium it changes at once, in both directions.
+        pc.set_machine_option("cpu_model", "IntelPentiumMMX")
+            .unwrap();
+        pane.machine_options = pc.machine_options();
+        let pentium = cpu(&pane);
+        click(&ctx, &mut pane, &pentium);
+        let (_, action) = click(&ctx, &mut pane, "Virtual CPU");
+        assert_eq!(action, mode(&[("processor_mode", "Virtual")]));
+        let set = |pane: &mut PropertyPane, id, value: &str| {
+            let mut options = pane.machine_options.iter_mut();
+            options.find(|o| o.id == id).unwrap().value = value.into();
+        };
+        set(&mut pane, "processor_mode", "Virtual");
+        let shown = format!("Virtual CPU ({pentium})");
+        click(&ctx, &mut pane, &shown);
+        let (_, action) = click(&ctx, &mut pane, &pentium);
+        assert_eq!(action, mode(&[("processor_mode", "Emulated")]));
+
+        // A motherboard for the 486 has none.
+        pane.machine_choices
+            .insert("machine_type", "Intel420".into());
+        pane.fit_choices();
+        assert_eq!(pane.chosen_value("processor_mode"), Some("Emulated"));
+        let dx4 = pane.chosen_value("cpu_model").unwrap().to_string();
+        let option = pane.machine_options.iter().find(|o| o.id == "cpu_model");
+        let dx4 = option.unwrap().label_of(&dx4).to_string();
+        let (texts, _) = click(&ctx, &mut pane, &dx4);
+        assert!(!has(&texts, "Virtual CPU"), "{texts:?}");
+        // Back again, nothing is left to change.
+        pane.machine_choices
+            .insert("machine_type", "Unrestricted".into());
+        pane.machine_choices
+            .insert("cpu_model", "IntelPentiumMMX".into());
+        pane.fit_choices();
+        assert_eq!(frame(&mut pane), None);
+        for id in ["cpu_model", "processor_mode"] {
+            assert!(!pane.machine_choices.contains_key(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn an_option_without_effect_says_so() {
+        let ctx = egui::Context::default();
+        let mut pane = PropertyPane::new();
+        let speed = MachineOption::new("cpu_model", "CPU", emu_core::cpu_8086::CpuModel::Intel8086);
+        pane.machine_options = vec![speed.unused("Set by this computer")];
+        let (texts, _) = click(&ctx, &mut pane, "Set by this computer");
+        // The list does not open.
+        assert_eq!(texts, ["CPU", "Set by this computer"]);
+    }
+
     #[test]
     fn a_text_is_used_when_it_is_done() {
         let ctx = egui::Context::default();
@@ -1008,6 +1303,21 @@ mod tests {
         pane.machine_options = vec![text("SXIOPO")];
         assert_eq!(frame(&mut pane, vec![]), None);
         assert_eq!(pane.machine_drafts["cheats"].text, "SXIOPO");
+    }
+
+    #[test]
+    fn the_bridge_waits_for_an_answer() {
+        let mut pc = emu_pc::PcSystem::new();
+        pc.set_machine_option("network_card", "Ne2000").unwrap();
+        let mut pane = PropertyPane::new();
+        pane.machine_options = pc.machine_options();
+        pane.bridge_question = Some(("network", "Bridge".into()));
+        for _ in 0..3 {
+            assert_eq!(frame(&mut pane), None);
+        }
+        assert!(pane.bridge_question.is_some());
+        pane.reset_choices();
+        assert!(pane.bridge_question.is_none());
     }
 
     #[test]

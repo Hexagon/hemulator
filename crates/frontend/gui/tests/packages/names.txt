@@ -521,6 +521,7 @@ option pc boot_priority HardDriveFirst
 option pc boot_priority HardDriveOnly
 option pc coprocessor off
 option pc coprocessor on
+option pc cpu_model AmdK62
 option pc cpu_model Intel80186
 option pc cpu_model Intel80188
 option pc cpu_model Intel80286
@@ -607,6 +608,8 @@ option pc monitor_color Green
 option pc monitor_color White
 option pc mouse Ps2
 option pc mouse Serial
+option pc mouse Usb
+option pc network Bridge
 option pc network Nat
 option pc network None
 option pc network_card Ne2000
@@ -630,6 +633,7 @@ option pc video_mode Hercules
 option pc video_mode MDA
 option pc video_mode SVGA
 option pc video_mode VGA
+option pc video_mode Voodoo3
 option pcengine backup off
 option pcengine backup on
 option pcengine cd_memory ArcadeCard

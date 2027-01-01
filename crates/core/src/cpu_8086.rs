@@ -46,6 +46,8 @@ pub enum CpuModel {
     IntelPentiumII,
     /// Intel Pentium III (1999) - Pentium II with SSE
     IntelPentiumIII,
+    /// AMD K6-2 (1998) - Pentium MMX with 3DNow! and SYSCALL
+    AmdK62,
 }
 
 impl crate::options::OptionValue for CpuModel {
@@ -60,7 +62,7 @@ impl crate::options::OptionValue for CpuModel {
 
 impl CpuModel {
     /// Every model, oldest first (for menus and settings)
-    pub const ALL: [CpuModel; 15] = [
+    pub const ALL: [CpuModel; 16] = [
         CpuModel::Intel8086,
         CpuModel::Intel8088,
         CpuModel::Intel80186,
@@ -75,6 +77,7 @@ impl CpuModel {
         CpuModel::IntelPentium,
         CpuModel::IntelPentiumMMX,
         CpuModel::IntelPentiumII,
+        CpuModel::AmdK62,
         CpuModel::IntelPentiumIII,
     ];
 
@@ -96,15 +99,16 @@ impl CpuModel {
             CpuModel::IntelPentiumMMX => "IntelPentiumMMX",
             CpuModel::IntelPentiumII => "IntelPentiumII",
             CpuModel::IntelPentiumIII => "IntelPentiumIII",
+            CpuModel::AmdK62 => "AmdK62",
         }
     }
 
     /// Model for an identifier from [`CpuModel::id`] or a display name from
-    /// [`CpuModel::name`] (spaces and case ignored)
+    /// [`CpuModel::name`] (spaces, dashes and case ignored)
     pub fn from_id(text: &str) -> Option<CpuModel> {
         let key = |s: &str| {
             s.chars()
-                .filter(|c| !c.is_whitespace())
+                .filter(|c| c.is_alphanumeric())
                 .collect::<String>()
                 .to_ascii_lowercase()
         };
@@ -140,6 +144,7 @@ impl CpuModel {
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
                 | CpuModel::IntelPentiumIII
+                | CpuModel::AmdK62
         )
     }
 
@@ -158,6 +163,7 @@ impl CpuModel {
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
                 | CpuModel::IntelPentiumIII
+                | CpuModel::AmdK62
         )
     }
 
@@ -175,6 +181,7 @@ impl CpuModel {
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
                 | CpuModel::IntelPentiumIII
+                | CpuModel::AmdK62
         )
     }
 
@@ -191,13 +198,13 @@ impl CpuModel {
                 | CpuModel::IntelPentiumMMX
                 | CpuModel::IntelPentiumII
                 | CpuModel::IntelPentiumIII
+                | CpuModel::AmdK62
         )
     }
 
     /// Returns true if this CPU model supports Pentium+ instructions
     pub fn supports_pentium_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX)
-            || self.supports_p6_instructions()
+        matches!(self, CpuModel::IntelPentium) || self.supports_mmx_instructions()
     }
 
     /// Returns true if this CPU model has the instructions of the P6 family
@@ -230,7 +237,13 @@ impl CpuModel {
 
     /// Returns true if this CPU model supports MMX instructions
     pub fn supports_mmx_instructions(&self) -> bool {
-        matches!(self, CpuModel::IntelPentiumMMX) || self.supports_p6_instructions()
+        matches!(self, CpuModel::IntelPentiumMMX | CpuModel::AmdK62)
+            || self.supports_p6_instructions()
+    }
+
+    /// Returns true if this CPU model has 3DNow!, SYSCALL and SYSRET
+    pub fn supports_3dnow_instructions(&self) -> bool {
+        matches!(self, CpuModel::AmdK62)
     }
 
     /// Returns the name of the CPU model as a string
@@ -251,6 +264,7 @@ impl CpuModel {
             CpuModel::IntelPentiumMMX => "Intel Pentium MMX",
             CpuModel::IntelPentiumII => "Intel Pentium II",
             CpuModel::IntelPentiumIII => "Intel Pentium III",
+            CpuModel::AmdK62 => "AMD K6-2",
         }
     }
 }
@@ -361,6 +375,7 @@ mod debug;
 mod division;
 mod fast;
 mod fpu;
+mod k6;
 mod mmx;
 mod op386;
 mod outside;
@@ -4458,6 +4473,9 @@ impl<M: Memory8086> Cpu8086<M> {
                         let function = self.ax;
                         let p6 = self.model.supports_p6_instructions();
                         match function {
+                            _ if self.model.supports_3dnow_instructions() => {
+                                [self.ax, self.bx, self.cx, self.dx] = Self::k6_cpuid(function);
+                            }
                             0 => {
                                 // Maximum supported function and vendor ID
                                 self.ax = 1 + p6 as u32;
@@ -8001,6 +8019,7 @@ mod tests {
     mod tests_flags;
     mod tests_fpu; // x87 and MMX
     mod tests_jumps;
+    mod tests_k6; // AMD K6-2
     mod tests_misc;
     mod tests_models; // differences between the models, debug exceptions
     mod tests_p3; // Pentium III

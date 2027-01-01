@@ -3010,6 +3010,7 @@ fn main() {
                             .errors
                             .into_iter()
                             .map(|e| format!("Not changed: {e}"))
+                            .chain(changed.warnings)
                             .collect(),
                     );
                 }

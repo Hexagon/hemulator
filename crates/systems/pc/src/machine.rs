@@ -26,6 +26,7 @@
 
 use crate::bus::{AcceleratorType, MouseType, SoundCardType, VideoAdapterType};
 use crate::network::NetworkCardType;
+use crate::processor_mode::ProcessorMode;
 use emu_core::cpu_8086::CpuModel;
 use emu_core::options::OptionValue;
 
@@ -312,8 +313,10 @@ impl MachineType {
             Self::PciPentium | Self::AcpiPentium => is_pentium && !cpu.supports_p6_instructions(),
             // Made for the Pentium Pro and the Pentium II. The Pentium has no place in
             // it, but was the only choice here at first. The Pentium III is too fast
-            // for its bus.
-            Self::Pentium440Fx => is_pentium && !cpu.supports_sse_instructions(),
+            // for its bus, and the K6-2 has another socket.
+            Self::Pentium440Fx => {
+                is_pentium && !cpu.supports_sse_instructions() && !cpu.supports_3dnow_instructions()
+            }
             Self::Pentium440Bx => cpu.supports_p6_instructions(),
         }
     }
@@ -327,6 +330,12 @@ impl MachineType {
                 Self::At => cpu == CpuModel::Intel80386,
                 _ => false,
             }
+    }
+
+    /// Whether a processor for the motherboard can run programs that way
+    pub fn fits_processor_mode(self, mode: ProcessorMode) -> bool {
+        let mut models = CpuModel::ALL.into_iter();
+        models.any(|cpu| mode.fits_cpu(cpu) && self.fits_cpu(cpu))
     }
 
     /// Clocks that the processors for the motherboard had. `None` is the usual one of the
@@ -366,15 +375,17 @@ impl MachineType {
         use VideoAdapterType::*;
         match self {
             Self::Unrestricted => true,
-            // The SVGA adapter and the GeForce are PCI cards.
-            Self::Xt | Self::At | Self::Isa386 => !matches!(adapter, Svga | GeForce3),
-            // Drivers for the GeForce need a Pentium.
-            Self::Intel420 | Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga | GeForce3),
+            // The SVGA adapter, the Voodoo3 and the GeForce are PCI cards.
+            Self::Xt | Self::At | Self::Isa386 => !matches!(adapter, Svga | Voodoo3 | GeForce3),
+            // Drivers for the last two need a Pentium.
+            Self::Intel420 | Self::Pci486 => {
+                !matches!(adapter, Mda | Hercules | Cga | Voodoo3 | GeForce3)
+            }
             Self::PciPentium | Self::AcpiPentium | Self::Pentium440Bx => {
-                matches!(adapter, Vga | Svga | GeForce3)
+                matches!(adapter, Vga | Svga | Voodoo3 | GeForce3)
             }
             // Its BIOSes look for the adapter on the PCI bus.
-            Self::Pentium440Fx => matches!(adapter, Svga | GeForce3),
+            Self::Pentium440Fx => matches!(adapter, Svga | Voodoo3 | GeForce3),
         }
     }
 
@@ -397,12 +408,19 @@ impl MachineType {
     }
 
     pub fn fits_mouse(self, mouse: MouseType) -> bool {
-        // The BIOS functions for a PS/2 mouse need the extended data area.
-        mouse == MouseType::Serial
-            || !matches!(
+        match mouse {
+            MouseType::Serial => true,
+            // The BIOS functions for a PS/2 mouse need the extended data area.
+            MouseType::Ps2 => !matches!(
                 self,
                 Self::Unrestricted | Self::Xt | Self::At | Self::Isa386
-            )
+            ),
+            // The chipsets with a PIIX3 or PIIX4
+            MouseType::Usb => matches!(
+                self,
+                Self::PciPentium | Self::AcpiPentium | Self::Pentium440Fx | Self::Pentium440Bx
+            ),
+        }
     }
 
     pub fn fits_network_card(self, card: NetworkCardType) -> bool {
@@ -446,6 +464,46 @@ fn fits_pci_board(cpu: CpuModel) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_virtual_processor_stands_in_for_a_pentium() {
+        use emu_core::options::OptionError;
+        use emu_core::System;
+        for machine in MachineType::ALL {
+            let is_virtual = machine.fits_processor_mode(ProcessorMode::Virtual);
+            let is_new = !matches!(
+                machine,
+                MachineType::Xt
+                    | MachineType::At
+                    | MachineType::Isa386
+                    | MachineType::Intel420
+                    | MachineType::Pci486
+            );
+            assert_eq!(is_virtual, is_new, "{machine:?}");
+        }
+        let mut pc = crate::PcSystem::new();
+        let error = pc.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+        pc.set_machine_option("cpu_model", "IntelPentiumIII")
+            .unwrap();
+        // Not every computer has a virtual machine, but the PC could have one.
+        let result = pc.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(result, Ok(()) | Err(OptionError::NotHere(_))));
+        let clock = |pc: &crate::PcSystem| {
+            let mut options = pc.machine_options().into_iter();
+            options.find(|option| option.id == "cpu_speed").unwrap()
+        };
+        assert_eq!(clock(&pc).unused.is_empty(), result.is_err());
+        // No host has the 3DNow! of the K6-2.
+        let mut amd = crate::PcSystem::new();
+        amd.set_machine_option("cpu_model", "AmdK62").unwrap();
+        let error = amd.set_machine_option("processor_mode", "Virtual");
+        assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
+        // An older processor is emulated again.
+        pc.set_machine_option("cpu_model", "Intel80486").unwrap();
+        assert_eq!(pc.processor_mode(), ProcessorMode::Emulated);
+        assert!(clock(&pc).unused.is_empty());
+    }
 
     /// Installed systems depend on this. A changed line breaks them.
     #[test]
@@ -493,7 +551,7 @@ mod tests {
             let expected = match cpu {
                 CpuModel::Intel8086 | CpuModel::Intel80186 | CpuModel::Intel80188 => 0,
                 CpuModel::IntelPentiumIII => 1,
-                CpuModel::IntelPentiumII => 2,
+                CpuModel::IntelPentiumII | CpuModel::AmdK62 => 2,
                 _ if cpu.supports_pentium_instructions() => 3,
                 _ => 1,
             };
@@ -506,7 +564,8 @@ mod tests {
     #[test]
     fn released_machines_keep_their_parts() {
         use MachineType::*;
-        for cpu in CpuModel::ALL {
+        let later = CpuModel::AmdK62;
+        for cpu in CpuModel::ALL.into_iter().filter(|cpu| *cpu != later) {
             // The Pentium II came later.
             let is_pentium = matches!(cpu, CpuModel::IntelPentium | CpuModel::IntelPentiumMMX);
             let is_486 = fits_pci_board(cpu) && !cpu.supports_pentium_instructions();

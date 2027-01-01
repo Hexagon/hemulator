@@ -49,7 +49,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_msx` | MSX and MSX2 |
 | `emu_pc`, `emu_chip8`, `emu_starling` | PC, CHIP-8, Starling-16 |
 
-Two more crates carry the network of emulated computers: `emu_nat` is a router with address translation, and `emu_dialup` the internet provider that answers the modem.
+Three more crates carry the network of emulated computers: `emu_nat` is a router with address translation, `emu_bridge` connects to a network of the host, and `emu_dialup` the internet provider that answers the modem.
 
 What each one can do is described in [Supported Systems](../user/systems.md).
 
@@ -65,21 +65,21 @@ What each one can do is described in [Supported Systems](../user/systems.md).
 | `cpu_spc700` | [SPC700](../references/spc700.md) | SNES sound |
 | `cpu_lr35902` | [LR35902](../references/lr35902.md) | Game Boy, Game Boy Color |
 | `cpu_z80` | [Z80](../references/z80.md) | SG-1000, MSX, Master System, Game Gear, ColecoVision, Mega Drive |
-| `cpu_68000` | [68000](../references/68000.md) | Mega Drive, Saturn sound |
+| `cpu_68000` | [68000](../references/68000.md) | Mega Drive, Saturn sound, Starling-16 |
 | `cpu_sh2` | [SH-2 (SH7604)](../references/sh2.md) | Saturn |
 | `cpu_arm7tdmi` | [ARM7TDMI](../references/arm7tdmi.md), and ARM946E-S | Game Boy Advance, Nintendo DS, Atari 2600 cartridges |
 | `cpu_mips_r3000a` | [R3000A](../references/r3000a.md), with the GTE in `gte` | PlayStation |
 | `cpu_vr4300` | [VR4300](../references/mips-r4300i.md) | Nintendo 64 |
-| `cpu_8086` | [8086 to Pentium III](../references/8086.md), with `x87` | PC |
+| `cpu_8086` | [8086 to Pentium III and AMD K6-2](../references/8086.md), with `x87` | PC |
 | `cpu_8080` | [8080](../references/8080.md) | No system yet |
 
 ### Other Chips and Media
 
 | Area | Modules |
 |------|---------|
-| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), [SCSP](../references/scsp.md), [PSG of the HuC6280](../references/huc6280.md#sound-generator), [MSM5205](../references/msm5205.md), SPC700 with [S-DSP](../references/s-dsp.md), PC speaker |
-| Video | [HuC6270, HuC6260 and HuC6202](../references/huc6270.md), [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [MDA, Hercules, CGA, EGA and VGA](../references/vga.md) |
-| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C and 24C EEPROM](../references/storage-chips.md), `dp8390` with the network cards `ne2000` and `rtl8029`, `rtl8139` |
+| Sound (`apu`) | Channels of the [NES](../references/nes-apu.md), [SN76489](../references/sn76489.md), [AY-3-8910](../references/ay-3-8910.md), [SCC](../references/konami-scc.md), [YM2413](../references/ym2413.md), [YM2612](../references/ym2612.md), [SID](../references/sid.md), [POKEY](../references/pokey.md), [TIA](../references/tia.md), [SCSP](../references/scsp.md), [PSG of the HuC6280](../references/huc6280.md#sound-generator), [MSM5205](../references/msm5205.md), SPC700 with [S-DSP](../references/s-dsp.md), YMF262 (OPL3), PC speaker. Beside `apu`: `midi` (synthesizer), and the sound cards `sound_blaster`, `ultrasound` and `es1371` |
+| Video | [HuC6270, HuC6260 and HuC6202](../references/huc6270.md), [TMS9918A](../references/tms9918a.md), [V9938](../references/v9938.md), [ANTIC and GTIA](../references/antic-gtia.md), [MDA, Hercules, CGA, EGA and VGA](../references/vga.md), [GeForce 3](../references/geforce3.md), [3dfx Voodoo](../references/voodoo.md) |
+| I/O | [6522, 6526, 6532, 8726](../references/mos-io-chips.md), [8259, 8254, 8237, 8250, 8042, MC146818, 82077, ATA, USB, 8255, RP5C01](../references/pc-chipset.md), [WD2793, 93C and 24C EEPROM](../references/storage-chips.md), `dp8390` with the network cards `ne2000` and `rtl8029`, `rtl8139`, `modem` |
 | Storage | `media` (disk images and written parts), `cassette`, `commodore` (1541 drive), `optical` (CD images), `floppy` and `fat` |
 
 Chips that only one system has, such as the PPU of the NES, are in the crate of that system.

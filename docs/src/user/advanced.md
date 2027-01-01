@@ -101,7 +101,7 @@ Measure raw emulation performance without frame limiting:
 hemu --benchmark game.nes
 ```
 
-Runs with no frame rate cap to measure maximum performance. Use the Inspector panel to view FPS and performance metrics.
+Runs with no frame rate cap to measure maximum performance. The status bar shows the FPS, and **View → Metrics** has more.
 
 ### Use Cases
 

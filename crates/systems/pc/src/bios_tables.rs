@@ -61,6 +61,9 @@ pub fn video_rom(video: crate::VideoAdapterType) -> Vec<u8> {
         crate::external_bios::write_pci_data(&mut rom, video);
         crate::geforce_bios::write_driver_tables(&mut rom);
     }
+    if video == crate::VideoAdapterType::Voodoo3 {
+        crate::external_bios::write_pci_data(&mut rom, video);
+    }
     set_checksum(&mut rom, VIDEO_ROM_SIZE - 1);
     rom
 }
@@ -74,7 +77,15 @@ pub fn set_checksum(table: &mut [u8], at: usize) {
 
 /// Add the tables of the machine to its ROM of 64 KB.
 /// `pci_irqs` are the interrupts that the PCI slots can have, as a set of bits.
-pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32, pci_irqs: u16) {
+/// `has_usb` tells whether there is a USB controller.
+pub fn write(
+    bios: &mut [u8],
+    hardware: &Hardware,
+    cpu: CpuModel,
+    memory_kb: u32,
+    pci_irqs: u16,
+    has_usb: bool,
+) {
     if !hardware.modern_bios {
         return;
     }
@@ -87,7 +98,10 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
         debug_assert!(place.iter().all(|byte| *byte == 0));
         place.copy_from_slice(table);
     };
-    put(ROUTING_TABLE, &routing_table(pci_irqs, places(hardware)));
+    put(
+        ROUTING_TABLE,
+        &routing_table(pci_irqs, places(hardware), has_usb),
+    );
 
     let mut directory = b"_32_".to_vec();
     directory.extend((ROM + DIRECTORY_ENTRY as u32).to_le_bytes());
@@ -122,7 +136,7 @@ pub fn write(bios: &mut [u8], hardware: &Hardware, cpu: CpuModel, memory_kb: u32
 }
 
 /// The slots and the interrupts that the PIIX can give them, a set of bits
-pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
+pub fn routing_entries(pci_irqs: u16, places: &Places, has_usb: bool) -> Vec<u8> {
     let mut table: Vec<u8> = places
         .irq_slots
         .iter()
@@ -149,11 +163,20 @@ pub fn routing_entries(pci_irqs: u16, places: &Places) -> Vec<u8> {
         }
         table.extend([places.irq_slots.len() as u8, 0]);
     }
+    if let Some(usb) = places.usb.filter(|_| has_usb) {
+        // On the motherboard: the chip leads its own pins to the four lines.
+        table.extend([0, usb & !7]);
+        for register in 0x60..0x64 {
+            table.push(register);
+            table.extend(pci_irqs.to_le_bytes());
+        }
+        table.extend([0, 0]);
+    }
     table
 }
 
-fn routing_table(pci_irqs: u16, places: &Places) -> Vec<u8> {
-    let entries = routing_entries(pci_irqs, places);
+fn routing_table(pci_irqs: u16, places: &Places, has_usb: bool) -> Vec<u8> {
+    let entries = routing_entries(pci_irqs, places, has_usb);
     let mut table = b"$PIR\x00\x01".to_vec();
     table.extend((32 + entries.len() as u16).to_le_bytes());
     // Bus and function of the interrupt router, no interrupts for PCI alone, and
@@ -204,9 +227,11 @@ fn smbios_tables(hardware: &Hardware, cpu: CpuModel, memory_kb: u32) -> (u16, u1
     let mhz = (crate::PcSystem::cpu_speed_for_model(cpu) as u16).to_le_bytes();
     let pentium = cpu.supports_pentium_instructions();
     let p6 = cpu.supports_p6_instructions();
+    let is_amd = cpu.supports_3dnow_instructions();
     let family = match pentium {
         _ if cpu.supports_sse_instructions() => 0x11,
         _ if p6 => 0x0D,
+        _ if is_amd => 0x1B,
         true => 0x0B,
         false => 0x06,
     };
@@ -220,7 +245,11 @@ fn smbios_tables(hardware: &Hardware, cpu: CpuModel, memory_kb: u32) -> (u16, u1
         false => 0x03,
     });
     processor.extend([0xFF; 6]);
-    add(4, &processor, &["CPU", "Intel", cpu.name()]);
+    add(
+        4,
+        &processor,
+        &["CPU", if is_amd { "AMD" } else { "Intel" }, cpu.name()],
+    );
     // Memory: the board, its modules, and the addresses they are at. The motherboards
     // before the 440BX say that they have one slot, whatever is in it.
     let (slots, most_mb) = match hardware.is_440bx {

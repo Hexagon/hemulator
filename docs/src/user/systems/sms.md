@@ -25,7 +25,7 @@ About 90 % of the Master System games run. The Game Gear uses the same core, wit
 - **Cartridges**: bank switching, and save RAM kept in `saves/<rom_hash>/saveram.srm`
 - **NTSC and PAL**: files with a European region tag in their name, such as `(Europe)`, run at 50 Hz
 - Two controllers on the Master System
-- **Light Phaser**: choose it as controller 1 in the Machine section of the property pane, point with the mouse and shoot with its button (Safari Hunt, Operation Wolf)
+- **Light Phaser**: choose it as controller 1 under **View → Machine**, point with the mouse and shoot with its button (Safari Hunt, Operation Wolf)
 - **Paddle**: choose it the same way, click on the picture and turn it with the mouse; its button is the left one (Alex Kidd: BMX Trial, Woody Pop)
 - Save states
 

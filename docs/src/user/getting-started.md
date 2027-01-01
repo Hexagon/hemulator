@@ -14,16 +14,16 @@ nav_order: 1
 2. **The library appears** with buttons to open a game or a project, and the games you used last
 3. **Load a game**: Click **Open Game...** or press **Ctrl+O** to open the file browser
 4. **Select your game file**:
-   - `.nes` or `.unf` for NES
+   - `.nes`, `.unf` or `.unif` for NES
    - `.smc`/`.sfc` for SNES
    - `.z64`/`.n64`/`.v64` for N64
    - `.sms` for Sega Master System and `.gg` for Game Gear
    - `.md`/`.gen`/`.smd` for Mega Drive
    - `.pce` for PC Engine / TurboGrafx-16 and `.sgx` for SuperGrafx. `.cue`/`.chd` for CD-ROM² games, with a [system card](systems/pc-engine.md#bios)
-   - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.crt` for C64 (needs the C64 ROMs)
+   - `.d64`/`.g64`/`.t64`/`.tap`/`.prg`/`.p00`/`.crt` for C64 (needs the C64 ROMs)
    - `.a26`/`.bin` for Atari 2600
    - `.a52`/`.car` for Atari 5200
-   - `.xex`, `.atr`, `.cas` and `.car` for Atari 400/800, XL and XE
+   - `.xex`, `.atr`, `.xfd`, `.cas` and `.car` for Atari 400/800, XL and XE
    - `.a78` or `.bin` for Atari 7800
    - `.gb`/`.gbc` for Game Boy, `.gba` for Game Boy Advance and `.nds` for Nintendo DS
    - `.cue`/`.chd`/`.iso` for PlayStation (needs a BIOS)
@@ -34,7 +34,7 @@ nav_order: 1
    - `.sg` for SG-1000 and `.sc` for SC-3000
    - `.rom`/`.mx1`/`.mx2`, `.cas` and `.dsk` for MSX and MSX2
    - `.zip` (MAME ROM set) or `.gw` for Game & Watch
-   - `.com`/`.exe`/`.img` for PC/DOS
+   - `.com`/`.exe`/`.img`/`.vhd` for PC/DOS
 5. **Start playing!** Use the controls listed in the [Controls](controls.md) section
 
 You can also drop a game or a project file on the window (on the picture of a PC, files [go in the PC](systems/pc.md#put-files-in-the-pc)), or give the path of a ROM as an argument:
@@ -108,4 +108,7 @@ Create ready-to-use floppy or hard disk images (in the GUI: View → Mount Point
 ./hemu --no-gui --fullscreen game.nes
 ```
 
-- `--help`: Show all options. A mistake in an option stops the program with a message
+- `--system <system>` or `-S`: Start this system, with the file if there is one
+- `--bios <file>`: Use this BIOS
+- `--version` or `-v`: Show the version
+- `--help` or `-h`: Show all options. A mistake in an option stops the program with a message

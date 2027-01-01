@@ -1,0 +1,11 @@
+-- title: Sound
+music(0, melody, 10, "organ")
+music(1, "C3 . G2 .", 10, "triangle", 0.6)
+
+@tune melody
+C4 E4 G4 -
+A4 G4 E4 .
+
+@wave organ
+16 24 30 31 28 22 18 18 22 26 27 24 18 12 9 10
+13 14 11 6 3 3 6 9 9 5 1 0 3 9 14 16

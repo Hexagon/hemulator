@@ -1,6 +1,7 @@
 use crate::display_filter::DisplayFilter;
 use crate::input::{builtin_system_bindings, default_pad_bindings, PlayerBindings, VirtualButton};
 use crate::keys::{key_to_string, Key};
+use crate::machine::Permission;
 use crate::storage;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -408,7 +409,10 @@ pub struct Settings {
     /// the permission, since it may come from someone else.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub local_network_projects: BTreeSet<String>,
-    /// Whether the projects from before the permission existed have got it
+    /// Projects whose machines may use the bridge, in the same way
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub bridge_projects: BTreeSet<String>,
+    /// Whether the projects from before `local_network_projects` existed are in it
     #[serde(default)]
     pub local_network_checked: bool,
     #[serde(default, flatten, skip_serializing_if = "HashMap::is_empty")]
@@ -467,6 +471,7 @@ impl Default for Settings {
             log_rate_limit: 60, // Default: 60 logs per second
             machine: BTreeMap::new(),
             local_network_projects: BTreeSet::new(),
+            bridge_projects: BTreeSet::new(),
             local_network_checked: false,
             extra: HashMap::new(),
         }
@@ -492,15 +497,22 @@ impl Settings {
         }
     }
 
-    /// Whether the user has let the machine of the project reach the local
-    /// network
-    pub fn allows_local_network(&self, project: &Path) -> bool {
-        self.local_network_projects.contains(&project_key(project))
+    /// Whether the user has given the machine of the project the permission
+    pub fn allows(&self, permission: Permission, project: &Path) -> bool {
+        let projects = match permission {
+            Permission::LocalNetwork => &self.local_network_projects,
+            Permission::Bridge => &self.bridge_projects,
+        };
+        projects.contains(&project_key(project))
     }
 
-    /// The user turned the local network on for the machine of the project.
-    pub fn allow_local_network(&mut self, project: &Path) {
-        self.local_network_projects.insert(project_key(project));
+    /// The user turned it on for the machine of the project.
+    pub fn allow(&mut self, permission: Permission, project: &Path) {
+        let projects = match permission {
+            Permission::LocalNetwork => &mut self.local_network_projects,
+            Permission::Bridge => &mut self.bridge_projects,
+        };
+        projects.insert(project_key(project));
     }
 
     /// config.json next to the saves
@@ -529,7 +541,7 @@ impl Settings {
         if !std::mem::replace(&mut self.local_network_checked, true) {
             let recent = self.recent_files.clone();
             for file in recent.iter().filter(|file| file.ends_with(".hemu")) {
-                self.allow_local_network(Path::new(file));
+                self.allow(Permission::LocalNetwork, Path::new(file));
             }
         }
     }
@@ -607,12 +619,12 @@ mod tests {
             ..Default::default()
         };
         settings.keep_earlier_local_network();
-        assert!(settings.allows_local_network(Path::new("/games/a.hemu")));
+        assert!(settings.allows(Permission::LocalNetwork, Path::new("/games/a.hemu")));
         assert_eq!(settings.local_network_projects.len(), 1);
         // Only once: what is opened later has to be allowed by the user
         settings.recent_files.push("/games/c.hemu".into());
         settings.keep_earlier_local_network();
-        assert!(!settings.allows_local_network(Path::new("/games/c.hemu")));
+        assert!(!settings.allows(Permission::LocalNetwork, Path::new("/games/c.hemu")));
     }
 
     #[test]

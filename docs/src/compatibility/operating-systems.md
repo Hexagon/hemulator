@@ -22,13 +22,13 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | Operating system | IBM XT (8088) | IBM AT (80286) | 386 ISA | 420ZX (486) | 486 PCI | 430VX (Pentium) | 430TX (Pentium, ACPI) | 440FX (external BIOS) | 440BX (Pentium II and III, AGP) | Generic (no limits) |
 |---|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|:---:|
 | **MS-DOS 3.3** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
-| **MS-DOS 6.21** | ? | ? | ? | ? | ? | ? | ? | ? | ? | ✅ |
+| **MS-DOS 6.21** | ✅ | ✅ | ✅ | ? | ? | ? | ? | ? | ? | ✅ |
 | **MS-DOS 6.22** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ? | ✅ |
 | **FreeDOS 1.4** | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
 | **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ? | ✅ |
 | **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
-| **Windows 98 SE** | – | – | – | ? | ? | ✅ | 🟡 | ? | ? | 🟡 |
+| **Windows 98 SE** | – | – | – | ✅ | ✅ | ✅ | 🟡 | ? | ? | 🟡 |
 | **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? | ? |
 | **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ? | ✅ |
@@ -52,12 +52,13 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1406](https://github.com/Hexagon/hemulator/issues/1406)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Installs from its floppies and starts from the hard disk |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21.
+**Not tested yet**: MS-DOS 3.3.
 
 **Needs a newer PC**: Windows 3.1 (a 286), Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 
@@ -69,13 +70,14 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1411](https://github.com/Hexagon/hemulator/issues/1411)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.48 | Starts from the hard disk and runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.48 | Standard mode, to the Program Manager |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21.
+**Not tested yet**: MS-DOS 3.3.
 
 **Needs a newer PC**: Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 
@@ -87,6 +89,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
+| MS-DOS 6.21 | ✅ Works | 0.0.51 | Installed on the hard disk ([#1413](https://github.com/Hexagon/hemulator/issues/1413)) |
 | MS-DOS 6.22 | ✅ Works | 0.0.46 | Installs from its floppies and starts from the hard disk. Runs Windows 3.1 |
 | FreeDOS 1.4 | ✅ Works | 0.0.46 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
@@ -94,7 +97,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
+**Not tested yet**: MS-DOS 3.3, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
 
 **Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
 
@@ -110,11 +113,12 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | FreeDOS 1.4 | ✅ Works | 0.0.48 | Starts from a floppy |
 | Windows 3.1 | ✅ Works | 0.0.48 | An installation from another motherboard starts to the Program Manager |
 | Windows 95 OSR2 | ✅ Works | 0.0.48 | Installs and starts to the desktop, with SVGA. One that is moved here from another motherboard needs a [repair](../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486) |
+| Windows 98 SE | ✅ Works | 0.0.51 | Runs from the hard disk |
 | Tiny Core Linux 15 | ✅ Works | 0.0.48 | Starts from the CD to the desktop, with network card and power off |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 98 SE, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 
@@ -131,19 +135,20 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | Windows 3.1 | ✅ Works | 0.0.46 | 386 enhanced mode, with the MS-DOS Prompt |
 | Windows for Workgroups 3.11 | ✅ Works | 0.0.48-1 | Installed on MS-DOS 6.22, with VGA. In 0.0.48-1 and earlier it stops with an error about the video if `CONFIG.SYS` loads `DISPLAY.SYS` (code pages): take that line out |
 | Windows 95 OSR2 | ✅ Works | 0.0.48-1 | Installs and runs, with SVGA, Sound Blaster 16 and modem |
+| Windows 98 SE | ✅ Works | 0.0.51 | Installed on the hard disk ([#1417](https://github.com/Hexagon/hemulator/issues/1417)) |
 | Tiny Core Linux 15 | ✅ Works | 0.0.46 | Starts from the CD |
 | OpenBSD 7.8 | 🟡 Partly | 0.0.46 | The installer starts. An installation has not been tested |
 | KolibriOS | ✅ Works | 0.0.46 | Starts from a floppy or the CD |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows 98 SE, Small Linux 0.8.1.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Small Linux 0.8.1.
 
 **Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
 
 ## 430VX (Pentium)
 
-Pentium or Pentium MMX and up to 128 MB of memory.
+Pentium, Pentium MMX or AMD K6-2 and up to 128 MB of memory.
 
 <div class="os-list">
 
@@ -165,7 +170,7 @@ Pentium or Pentium MMX and up to 128 MB of memory.
 
 ## 430TX (Pentium, ACPI)
 
-Pentium or Pentium MMX and up to 256 MB of memory. The choice for the newest systems.
+Pentium, Pentium MMX or AMD K6-2 and up to 256 MB of memory. The choice for the newest systems.
 
 <div class="os-list">
 

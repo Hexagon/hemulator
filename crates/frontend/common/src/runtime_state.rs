@@ -12,7 +12,10 @@ pub struct RuntimeState {
     pub current_project_path: Option<PathBuf>,
     /// What the project had for the options that were turned off when it was
     /// opened, because the user has not let it reach the local network
-    pub closed_local_network: machine::Values,
+    pub closed_options: machine::Values,
+    /// What the project has that this computer cannot do, such as a virtual processor.
+    /// It is kept when the project is saved, for computers that can.
+    pub not_here: machine::Values,
     /// Current mount points (mount_id -> file_path)
     /// This is runtime-only and not persisted to config.json
     pub current_mounts: HashMap<String, String>,
@@ -39,7 +42,8 @@ impl RuntimeState {
     pub fn new() -> Self {
         Self {
             current_project_path: None,
-            closed_local_network: machine::Values::new(),
+            closed_options: machine::Values::new(),
+            not_here: machine::Values::new(),
             current_mounts: HashMap::new(),
             input_override: None,
             c64_input: c64::InputConfig::default(),
@@ -107,7 +111,8 @@ impl RuntimeState {
     /// What runs from now on does not belong to the open project.
     pub fn leave_project(&mut self) {
         self.current_project_path = None;
-        self.closed_local_network.clear();
+        self.closed_options.clear();
+        self.not_here.clear();
         self.input_override = None;
         self.display_filter = None;
         self.missing_mounts.clear();

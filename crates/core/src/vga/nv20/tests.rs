@@ -285,7 +285,10 @@ fn a_packed_mode_is_shown_with_its_cursor() {
         card.vga.advance(16_700_000);
         card.vga.picture(&mut picture);
         let rows = picture.chunks(1024);
-        let found: Vec<_> = rows.enumerate().filter(|(_, row)| row[0] == 0xFF00_00FF).collect();
+        let found: Vec<_> = rows
+            .enumerate()
+            .filter(|(_, row)| row[0] == 0xFF00_00FF)
+            .collect();
         assert_eq!(found.iter().map(|(y, _)| *y).collect::<Vec<_>>(), [place]);
     }
 }
@@ -499,7 +502,8 @@ fn pictures_with_four_bits_begin_with_the_upper_ones() {
     card.surface(0xA, 256);
     for i in 0..16u32 {
         let color = 0xFF00_0000 | i;
-        card.ram.write_memory(0x8_0000 + i as u64 * 4, &color.to_le_bytes());
+        card.ram
+            .write_memory(0x8_0000 + i as u64 * 4, &color.to_le_bytes());
     }
     card.object(0, 1, 0x64);
     card.push(0, 1, 0x184, &[0xBEEF_0002]);
@@ -583,7 +587,10 @@ fn copies_between_memories_and_their_notifiers() {
     card.push(0, 0, 0x184, &[0xBEEF_0001, 0xBEEF_0001]);
     card.push(0, 0, 0, &[0x39]);
     card.push(0, 0, 0x30C, &[0x100, 0x3000, 16, 64, 8, 1, 0x101, 0]);
-    assert_eq!([0x3000, 0x3007].map(|at| card.vga.nv_memory_read(at)), [1, 8]);
+    assert_eq!(
+        [0x3000, 0x3007].map(|at| card.vga.nv_memory_read(at)),
+        [1, 8]
+    );
     card.assert_fine();
     // Beyond the end of the object
     card.push(0, 0, 0x30C, &[0x7_FFFF, 0, 16, 64, 8, 2, 0x101, 0]);

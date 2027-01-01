@@ -20,7 +20,8 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 - **FreeDOS**
 - **Windows 3.1** and **Windows for Workgroups 3.11**. Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
 - **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
-- **Small Linux 0.8.1**, to a shell
+- **Windows 98 SE** on the 420ZX and 430VX, and **Windows XP** on the 430TX
+- **Linux**: Tiny Core Linux 15, Debian 8 on the 430TX, and Small Linux 0.8.1 to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
 
 ## Set Up a PC
@@ -111,10 +112,10 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
 | **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
-| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2 |
+| **430VX (Pentium)** | Pentium, Pentium MMX, AMD K6-2 | 8 to 128 MB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX, AMD K6-2 | 16 to 256 MB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **Generic (no limits)** | All | All | All | ✅ | All | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -137,7 +138,7 @@ What the built-in BIOS and the chips offer:
 - **420ZX (486)** has the chips that Intel made for a 486 with PCI. The processor moves the data of its disks, as in real ones
 - **486 PCI** has the chips of the 430VX, which no real 486 motherboard had. It is not offered any more, but projects that have it keep it. If you change it to **420ZX (486)**, an installed Windows 95 needs a [repair](../../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)
 - The 440FX was made for the Pentium Pro and the Pentium II. It needs [SeaBIOS](#use-another-bios)
-- **440BX (Pentium II and III, AGP)** has the chips of most PCs from 1998 to 2000, and is the only one with more than 256 MB. Its memory comes in modules, so the size is a multiple of 16 MB. The AGP slot is there, but there is no card for it yet: the GeForce 3 goes in a PCI slot
+- **440BX (Pentium II and III, AGP)** has the chips of most PCs from 1998 to 2000, and is the only one with more than 256 MB. Its memory comes in modules, so the size is a multiple of 16 MB. The AGP slot is there, but there is no card for it yet: the Voodoo3 and the GeForce 3 go in a PCI slot
 - **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and their parts stay the same. One thing was added since: EGA and later adapters have their BIOS in a ROM of their own, which the desktop of some Linux systems needs. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
@@ -155,30 +156,37 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 - A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the others
 - The BIOS file does the start-up test, the start screen, the keyboard and the disks. Power management and ACPI are only there if the BIOS brings them
-- An EGA, VGA, SVGA or GeForce 3 adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
+- An EGA, VGA, SVGA, Voodoo3 or GeForce 3 adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
 - **Start from** is stored in the clock memory the way SeaBIOS reads it. Another BIOS may have its own setup for that
 - An installed Windows can ask for new drivers when you change to **440FX (external BIOS)**, since it is another motherboard
 
 ### Processor
 
-8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX, Pentium II and Pentium III. Windows 95 needs at least a 386.
+8086, 8088, 80186, 80188, 80286, 80386, 486 (SX, DX2, SX2, DX4), Pentium, Pentium MMX, Pentium II, Pentium III and AMD K6-2. Windows 95 needs at least a 386.
 
-- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
+- **CPU speed** is the clock, from 4.77 to 450 MHz. **Automatic** is the usual one of the model, such as 60 MHz for the Pentium, 166 MHz for the Pentium MMX, 300 MHz for the Pentium II and the AMD K6-2, and 450 MHz for the Pentium III. It changes at once, like the turbo button of a real PC: choose a lower one if an old DOS game runs too fast, or if your computer cannot keep up with a fast one. Some systems measure the speed only when they start, so restart them if the time in programs seems wrong
 - The list has the clocks that processors for the motherboard had. **Generic (no limits)** has all of them
 - The 486 DX and Pentium models have a floating point unit (x87), and those from the Pentium MMX on have MMX
 - **Pentium II** is for the **440BX** and **Generic** motherboards, or the **440FX** with an external BIOS. It has the instructions that programs from about 2000 on want, but needs a fast computer to keep up
 - **Pentium III** adds SSE, for calculations with several numbers at once in games and video players. It is for the **440BX** and **Generic** motherboards. Windows 98 and later use it. If your computer cannot keep up with 450 MHz, choose a lower **CPU speed**
+- **AMD K6-2** is a Pentium MMX with **3DNow!**, for the 3D of games from 1998 to 2001. It is for the **430VX**, **430TX** and **Generic** motherboards
 - **Math coprocessor** puts one beside an 80286, 80386, 486 SX or SX2, for programs that calculate a lot. It behaves as a 387. There is none for the 8086 to 80188
 - What is implemented is listed on the [x86 reference page](../../references/8086.md)
 
-#### Emulator or Virtual Machine
+<a id="emulator-or-virtual-machine"></a>
 
-**Run programs with** chooses who executes the programs. You can change it at any time, also while the PC runs, and nothing restarts.
+#### Virtual CPU
 
-- **Emulator** is the usual one. It has the speed of the processor you chose, works on every computer, and is the right choice for DOS games
-- **Virtual machine** lets the processor of your own computer run the programs. That is much faster, and good for Windows 98, Windows XP and Linux. Everything else, such as the video adapter, the sound card and the disks, stays as it is
+**Virtual CPU**, last in the list of processors, lets the processor of your own computer run the programs. That is much faster, and good for Windows 98, Windows XP and Linux. The other processors in the list are emulated: they have the speed that you choose, work on every computer, and are the right choice for DOS games.
 
-The virtual machine needs 64-bit Windows, and a Pentium or later as the processor of the PC. If virtualization is unavailable, the machine stays in the emulator and Hemulator opens a warning with the reason. On Windows:
+- It is in the list for the motherboards that take a Pentium or later
+- Programs see the Pentium model that you had, such as **Virtual CPU (Intel Pentium III)**. If you had an older processor, or the AMD K6-2, they see the newest that fits the motherboard. Choose the model first if you want another one: an installed system then finds the same processor whether it is emulated or not
+- You can change between the two at any time, also while the PC runs. Nothing restarts, unless the model becomes another one
+- The motherboard, memory, video adapter, 3D card, sound card and everything else work as with an emulated processor, and are chosen in the same way
+- **CPU speed** is **Set by this computer**: programs see a processor that is about as fast as yours. The speed that you chose is back with an emulated processor. Old games can run too fast, so use an emulated one for them
+- It has one core. The motherboards here had one processor, and programs from their time gain little from more
+
+It needs 64-bit Windows. If virtualization is unavailable, the processor is emulated and Hemulator opens a warning with the reason. A project keeps the choice, also when you save it on such a computer. On Windows:
 
 1. Open **Turn Windows features on or off** from the Start menu.
 2. Select **Windows Hypervisor Platform**, and press **OK**.
@@ -186,11 +194,10 @@ The virtual machine needs 64-bit Windows, and a Pentium or later as the processo
 
 Good to know:
 
-- **CPU speed** is not used: programs see a processor that is about as fast as yours. Old games can run too fast, so use the emulator for them
 - Programs in real mode, which is most of DOS, are still emulated, at full speed
 - Programs that draw straight to the display memory gain less than those that calculate
-- Save states work in both, and one from the virtual machine opens in the emulator too
-- With breakpoints or a trace in the debugger, the emulator runs the programs meanwhile
+- Save states work with both, and one from the virtual CPU opens with the emulated one too
+- With breakpoints or a trace in the debugger, the processor is emulated meanwhile
 
 ### Memory
 
@@ -205,6 +212,7 @@ Good to know:
 - **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
+- **Voodoo3**: the 3dfx card Voodoo3 3000 from 1999 with 16 MB, for the Pentium models. It does everything the VGA does, and is a fast 2D card and a 3D card in one: up to 1600x1200 in true color, Direct3D and Glide. It needs [3dfx's driver](#3d-card) in Windows. 3D has 16-bit color, as on the real card
 - **GeForce 3**: the NVIDIA card from 2001 with 64 MB, for the Pentium models. It does everything the VGA does, shows up to 1600x1200 in true color, and draws in 2D and 3D, with vertex and pixel shaders. The 3D has been tried with OpenGL programs in Linux (the driver `nouveau`), and with the tests of `dxdiag` in Windows XP, which has a driver for the card, but not with games. NVIDIA's own drivers have not been tried. The processor of your computer draws the 3D, on several cores, so large pictures with many layers are slow
 
 With the MDA and the Hercules, **Monitor color** in **View → Machine** makes the picture green, amber or white. It changes at once.
@@ -213,7 +221,7 @@ The picture is made line by line, so colors, modes and scrolling can change in t
 
 ### 3D Card
 
-Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a motherboard for the Pentium, or a 486 or later in a generic PC.
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a motherboard for the Pentium, or a 486 or later in a generic PC. With the video adapter **Voodoo3** the choice is grayed out, because that is a 3D card itself.
 
 - **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
 - **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
@@ -284,10 +292,10 @@ Choose a card under **View → Machine → Network card**:
 | Router and DNS server | `10.56.1.1`, assigned by DHCP |
 | Subnet mask | `255.255.255.0` |
 
-The cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
+Unless you choose something else, the cable goes to a router inside Hemulator, which shares the internet connection of your computer (NAT). It needs no extra software and no administrator rights. Unlike the modem, it has no dialing, no speed limit of a telephone line, and no web proxy: what programs send and receive passes unchanged, on every port.
 
-- **Network card: network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, or **Not connected**. It changes at once, without a restart
-- **Network card: reach local network** lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
+- **Network card: network** chooses what the cable is plugged into: **Internet through this computer (NAT)**, **Straight to your local network (bridge)**, see [Bridge](#bridge), or **Not connected**. It changes at once, without a restart
+- **Network card: reach local network** is for the router, and has no effect on the bridge. It lets the PC reach your computer and the other devices on your network. It is off from the start, and changes at once. Turning it off also ends the connections that it allowed
 - **Network card: address** is the hardware (MAC) address of the card. It is made when the card is added, and saved in the project. Two copies of a project have the same address, which does not matter behind this router. **Make a new address** gives the card another one
 - **A project cannot open your network by itself.** When you open a project that someone else made, or that you moved or unpacked from a package, and it wants to reach the local network, that is turned off and the status bar says so. Turn it on under **View → Machine** to allow it. Hemulator remembers that for this project file. The project file keeps what it asked for, also when you save it again without allowing it. The same holds for **Modem: reach local network**. Projects in **File → Recent** that had it on in an earlier version, before this permission existed, keep it on
 - The settings of the modem (**Modem: …**) do not apply to the card, also in a PC that has both
@@ -319,7 +327,7 @@ The Realtek RTL8139:
 | Windows XP | Has a driver, and sets it up by itself at the first start | Windows XP SP3: 20 MB from the internet in 2 seconds, against 18 with the RTL8029AS |
 | Windows 95 to 2000, DOS | Take one from Realtek if the system has none for it | Not yet |
 
-What a router with NAT cannot carry:
+What a router with NAT cannot carry goes over the [bridge](#bridge) on Linux. Without it:
 
 | | Instead |
 |---|---|
@@ -333,9 +341,41 @@ What a router with NAT cannot carry:
 - **Internet Explorer in Windows 98** starts the sign-up for MSN in place of the first page, each time until it is done. A network card needs no sign-up. To skip it, open `regedit` and give `HKEY_CURRENT_USER\Software\Microsoft\Internet Connection Wizard` the binary value `Completed` with `01 00 00 00`
 - **Names** are looked up by the DNS server that your computer uses, whatever a program asks for
 
+#### Bridge
+
+With a bridge, the PC is a computer of its own on your local network, beside your real ones. It gets its address from your own router, other computers can connect to it, and everything that Ethernet carries goes through: shared folders and printers, servers, IPX and NetBEUI.
+
+**It opens your network and the PC to each other.** Old systems have known security holes, so only connect one that you trust, to a network that you trust. Hemulator asks before it connects. A project cannot turn the bridge on by itself: when you open one that wants it for the first time, the cable is not plugged in until you choose the bridge under **View → Machine**.
+
+The bridge is only there on Linux so far. It needs two things that an administrator makes once: a network bridge that your network adapter is in, and a TAP device in it that belongs to you. Hemulator never changes the network of your computer, and needs no administrator rights itself.
+
+These commands make them until the next restart. Put in the name of your network adapter (`ip link` lists them) for `enp3s0`. **The network of your computer is interrupted**, since its address moves from the adapter to the bridge, so do not do this over a remote connection:
+
+```bash
+sudo ip link add br0 type bridge
+sudo ip link set br0 up
+sudo ip tuntap add dev hemu0 mode tap user $USER
+sudo ip link set hemu0 master br0 up
+sudo ip addr flush dev enp3s0
+sudo ip link set enp3s0 master br0
+sudo dhclient br0        # or another DHCP client
+```
+
+To keep it after a restart, make the same bridge and TAP device in the network settings of your distribution, such as NetworkManager or systemd-networkd.
+
+- Hemulator takes the first TAP device that is free and in a bridge. Every PC that runs at the same time needs one: `hemu0`, `hemu1` and so on
+- Your computer and the PC reach each other too
+- Use an adapter with a cable. A Wi-Fi adapter can normally only send with its own address, so it cannot be in a bridge
+- Two copies of a project have the same hardware address, and cannot be on one network. Choose **Make a new address** under **Network card: address** in one of them
+- If the PC gets no address, look at the firewall of your computer. Docker, for example, can block what passes through a bridge
+
+If the bridge cannot be used, a message says why, and the cable is not plugged in. Hemulator never uses the router in its place.
+
+Tested with FreeDOS and mTCP: an address from a DHCP server on the network, connections to the host and another computer, and a connection from the other computer to the PC.
+
 ### PCI Bus
 
-The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter or the GeForce 3, the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter, the Voodoo3 or the GeForce 3, the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -351,7 +391,7 @@ The start floppy of Windows 98 calls the CD drive E:, and the installed Windows 
 
 - **Keyboard**: every key goes to the PC by its position. Load `KEYB` in DOS for a [national layout](../controls.md#national-keyboard-layouts-pc). Hold **Right Ctrl** for the emulator's own shortcuts, see [PC/DOS Keyboard Input](../controls.md#pc-dos-keyboard-input)
 - **Ctrl+Alt+Delete**: choose **Emulation → Send Ctrl+Alt+Delete** to send the combination to the PC even if the host OS intercepts the physical keys
-- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. Click the picture to capture it, and press Ctrl+F10 to release it
+- **Mouse**: a Microsoft serial mouse on COM1, with a built-in driver for DOS (INT 33h). The motherboards with PCI can have a **PS/2 mouse** with a wheel instead: choose it under **View → Machine → Mouse** before you install the operating system. The driver for DOS works with both. The motherboards for a Pentium or later can have a **USB mouse**, also with a wheel, for systems that have drivers for USB 1.1 (UHCI), such as Linux. The USB controller is only in the PC together with this mouse. The BIOS does not use it, so a system without drivers has no mouse, except programs that use the built-in driver for DOS. Click the picture to capture it, and press Ctrl+F10 to release it
 - **Gamepad**: a gamepad is a joystick with four buttons on the [game port](../controls.md#pc-joystick), and a second one is joystick 2. In Windows 95, calibrate it under **Control Panel → Joystick** first
 - **Serial ports**: COM1 with the serial mouse, and COM2 for the modem
 - **Printer**: a printer is always connected to LPT1, see [Printing](#printing)
@@ -391,23 +431,23 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
-| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Intel420`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
+| `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII`, `AmdK62` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
-| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows, see [Emulator or Virtual Machine](#emulator-or-virtual-machine) |
+| `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
-| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
+| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `Voodoo3`, `GeForce 3` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16`, `AudioPci` (motherboards with PCI) |
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
-| `network` | `Nat` | `None`, `Nat`. An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
+| `network` | `Nat` | `None`, `Nat`, `Bridge`. The bridge is only used after you have allowed it for the project, see [Bridge](#bridge). An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
 | `network_local_network` | `off` | `on`, `off`. Only used after you have allowed it for the project, see [Network Card](#network-card) |
 | `network_address` | Made for each card | The address of the card, such as `02:48:4D:12:34:56` |
-| `mouse` | `Serial` | `Serial`, `Ps2` |
+| `mouse` | `Serial` | `Serial`, `Ps2`, `Usb` |
 | `internet_safe_mode` | `on` | `on`, `off` |
 | `internet_https_helper` | `on` | `on`, `off` |
 | `internet_small_pictures` | `on` | `on`, `off` |
@@ -421,9 +461,10 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent, on both sound cards. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
+- **Network**: only Linux has the [bridge](#bridge) to your own network. Without it nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
+- **Voodoo3**: only as a PCI card, and without the filter that hides the dithering of 3D pictures
 - **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported

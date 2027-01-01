@@ -33,7 +33,7 @@ The performance is that of the player's computer. How well each system works in 
 | **[NES](nes.md)** | 18 | [About the emulation](../user/systems/nes.md) |
 | **[SNES](snes.md)** | 11 | [About the emulation](../user/systems/snes.md) |
 | **[Nintendo 64](n64.md)** | 12 | [About the emulation](../user/systems/n64.md) |
-| **[Game Boy](game-boy.md)** | 24 | [About the emulation](../user/systems/game-boy.md) |
+| **[Game Boy](game-boy.md)** | 27 | [About the emulation](../user/systems/game-boy.md) |
 | **[Game Boy Color](game-boy-color.md)** | 8 | [About the emulation](../user/systems/game-boy.md) |
 | **[Game Boy Advance](gba.md)** | 4 | [About the emulation](../user/systems/gba.md) |
 | **[Nintendo DS](nintendo-ds.md)** | 3 | [About the emulation](../user/systems/nintendo-ds.md) |
