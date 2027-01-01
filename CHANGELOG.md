@@ -2,6 +2,71 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.52](https://github.com/Hexagon/hemulator/releases/tag/v0.0.52) - 2027-01-01
+
+<!-- Release notes generated using configuration in .github/release.yml at v0.0.52 -->
+
+### What's Changed
+#### New features
+* Nintendo DS: 3D graphics, and more games start by @Oliodh in https://github.com/Hexagon/hemulator/pull/1337
+* Display filters: 14 more screens, from the Game Boy to a worn video tape by @Oliodh in https://github.com/Hexagon/hemulator/pull/1338
+* PC: the Pentium III, with SSE, and PAE for the Pentium II by @Oliodh in https://github.com/Hexagon/hemulator/pull/1340
+* Starling-16: a made-up 16-bit console, as a preview by @Oliodh in https://github.com/Hexagon/hemulator/pull/1339
+* PC: NVIDIA GeForce 3 graphics card, with 2D and 3D by @Oliodh in https://github.com/Hexagon/hemulator/pull/1348
+* Starling-16: a real 68000 machine, with a compiler for games in Lua by @Oliodh in https://github.com/Hexagon/hemulator/pull/1349
+* PC: the 440BX motherboard, with AGP and up to 1 GB of memory by @Oliodh in https://github.com/Hexagon/hemulator/pull/1352
+* Starling-16: drawings behind the map, and strips for water, roads and depth by @Oliodh in https://github.com/Hexagon/hemulator/pull/1355
+* PC: put files and folders in the CD-ROM drive while the PC runs by @Oliodh in https://github.com/Hexagon/hemulator/pull/1357
+* Starling-16: images from the ROM and more colors in maps by @Hexagon in https://github.com/Hexagon/hemulator/pull/1360
+* PC: a general interface for PCI devices that use the memory (#1266) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1358
+* PC: Realtek RTL8139 network card with 100 Mbit/s (#1269) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1365
+* PC: a virtual machine beside the emulator, on Windows (#1273) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1363
+* PC: Ensoniq AudioPCI, a sound card for the PCI bus (#1268) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1370
+* PC: send Ctrl+Alt+Delete from the emulation menu by @Hexagon in https://github.com/Hexagon/hemulator/pull/1389
+* Packages: the other disks of a game, and a machine without media by @Hexagon in https://github.com/Hexagon/hemulator/pull/1398
+* PC: the virtual CPU is a choice in the list of processors by @Hexagon in https://github.com/Hexagon/hemulator/pull/1403
+* PC: connect the network card straight to the local network (bridge), on Linux by @Hexagon in https://github.com/Hexagon/hemulator/pull/1405
+* PC: a USB controller with a USB mouse by @Hexagon in https://github.com/Hexagon/hemulator/pull/1408
+* PC: AMD K6-2 processor with 3DNow! by @Oliodh in https://github.com/Hexagon/hemulator/pull/1419
+* PC: 3dfx Voodoo3 as video adapter by @Hexagon in https://github.com/Hexagon/hemulator/pull/1431
+* Starling-16 is a preview: games for it may need changes later by @Hexagon in https://github.com/Hexagon/hemulator/pull/1432
+* PC: an option to draw the 3dfx cards with the graphics card of the computer by @Hexagon in https://github.com/Hexagon/hemulator/pull/1436
+#### Bug fixes
+* Nintendo DS: games do not wait forever after an error of the matrix stack by @Hexagon in https://github.com/Hexagon/hemulator/pull/1341
+* PC: second disk in Windows XP, and no console window on Windows by @Oliodh in https://github.com/Hexagon/hemulator/pull/1351
+* VGA: text with 512 characters shows the right ones by @Oliodh in https://github.com/Hexagon/hemulator/pull/1364
+* NDS: preserve relative vertex coordinate precision by @Hexagon in https://github.com/Hexagon/hemulator/pull/1387
+* PC: show warnings when virtualization is unavailable by @Hexagon in https://github.com/Hexagon/hemulator/pull/1385
+* N64: letters no longer blink in Diddy Kong Racing and Doom 64 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1393
+* PC: handle GeForce 3 ROM, monitor and DMA setup during Windows XP startup by @Hexagon in https://github.com/Hexagon/hemulator/pull/1383
+* Fix the documentation link on the About screen by @Hexagon in https://github.com/Hexagon/hemulator/pull/1392
+* PC: no `^@` at the DOS prompt after Ctrl+Alt+Delete by @Hexagon in https://github.com/Hexagon/hemulator/pull/1397
+* GBA: sound without static (#1402) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1410
+* Nintendo DS: the pen works in more games, and music has the right notes by @Hexagon in https://github.com/Hexagon/hemulator/pull/1416
+* Nintendo DS: as loud as the other systems by @Hexagon in https://github.com/Hexagon/hemulator/pull/1422
+* Voodoo3: threads keep their order in two rare cases by @Hexagon in https://github.com/Hexagon/hemulator/pull/1433
+* GeForce 3: Windows XP works, with and without the virtual CPU by @Hexagon in https://github.com/Hexagon/hemulator/pull/1437
+#### Documentation
+* Site: download links for v0.0.51 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1343
+* Update game compatibility reports by @Hexagon in https://github.com/Hexagon/hemulator/pull/1382
+* README: group the systems and focus on the repository by @Hexagon in https://github.com/Hexagon/hemulator/pull/1391
+* Update game compatibility reports by @Oliodh in https://github.com/Hexagon/hemulator/pull/1407
+* PC: MS-DOS 6.21 on the XT and AT in the list of operating systems by @Oliodh in https://github.com/Hexagon/hemulator/pull/1412
+* AGENTS.md: modules are easy to test, add and remove by @Hexagon in https://github.com/Hexagon/hemulator/pull/1414
+* PC: MS-DOS 6.21 on the 386 ISA in the list of operating systems by @Oliodh in https://github.com/Hexagon/hemulator/pull/1415
+* PC: Windows 98 SE on the 486 PCI in the list of operating systems by @Oliodh in https://github.com/Hexagon/hemulator/pull/1418
+* PC: Windows 98 SE on the 420ZX in the list of operating systems by @Oliodh in https://github.com/Hexagon/hemulator/pull/1420
+* Docs: manuals, architecture and agent instructions match the code by @Hexagon in https://github.com/Hexagon/hemulator/pull/1429
+* Guide: recommended PCs for Windows XP, 98 and 95, with 3D by @Hexagon in https://github.com/Hexagon/hemulator/pull/1435
+* PC: recommended hardware for each era, and the plan for 3D by @Hexagon in https://github.com/Hexagon/hemulator/pull/1438
+* Guide: drivers for 3D in Windows, and Windows 98 with the Voodoo3 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1444
+* Site: known limits of the PC match v0.0.52 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1445
+#### Dependency updates
+* Update Rust crate serde_json to v1.0.158 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1366
+* chore(deps): update rust crate libc to v0.2.192 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1409
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.51...v0.0.52
+
 ## [v0.0.51](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51) - 2026-12-29
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.51 -->
