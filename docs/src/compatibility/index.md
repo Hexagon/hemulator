@@ -3,7 +3,7 @@ title: "Game Compatibility"
 seo_title: "Hemulator Game Compatibility List"
 description: "Games and programs that players have reported as working in Hemulator, with their speed and tested version, and how to report one yourself."
 has_children: true
-nav_order: 4
+nav_order: 5
 aliases: [/user/compatibility/]
 ---
 

@@ -6,7 +6,7 @@
 cargo run --release -p emu_server -- FOLDER
 ```
 
-`FOLDER` holds the packages, in folders if you like. The server shows an address, such as `http://192.168.1.20:8640`. Open it on the other device. `--help` lists the options. The server is not in the releases yet. The [page on the site](https://hemulator.56k.guru/user/server/) is for players.
+`FOLDER` holds the packages, in folders if you like. The server shows an address, such as `http://192.168.1.20:8640`. Open it on the other device. `--help` lists the options. The server is not in the releases yet. The [guide on the site](https://hemulator.56k.guru/server/) is for players.
 
 ## Playing
 
@@ -52,7 +52,7 @@ One machine runs at a time. It pauses when the client leaves, and goes on when i
 ## What is missing
 
 - Covers, light guns and pens (#1484). The mouse only works for the PC.
-- An app for Android TV (#1485). The [app for Samsung TVs](../../../clients/tizen/README.md) has the same page (#1482). No TV and no real gamepad has been tried.
+- An app for Android TV (#1485). The [app for Samsung TVs](../../../clients/tizen/README.md) has the same page, and runs on a TV from 2025 (#1482). No real gamepad has been tried.
 
 ## References
 
