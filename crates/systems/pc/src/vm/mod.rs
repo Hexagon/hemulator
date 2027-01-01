@@ -189,6 +189,9 @@ pub struct Vm {
     ram: u64,
     /// The FPU as the processor of the host last got it or gave it
     fpu: Option<FpuState>,
+    /// The registers for the types of memory, in the same way. A program changes them without
+    /// a stop.
+    memory_types: Option<[u64; 29]>,
     /// The FPU registers of the program are in the processor of the host.
     has_fpu: bool,
     /// The program has written to memory, and the emulator does not know where.
@@ -212,6 +215,7 @@ impl Vm {
             _claim: claim,
             ram: u64::MAX,
             fpu: None,
+            memory_types: None,
             has_fpu: false,
             has_written: true,
             in_real_mode: 0,
@@ -250,7 +254,7 @@ impl Vm {
         }
     }
 
-    /// Bring the FPU registers to the emulator.
+    /// Bring the FPU registers to the emulator, and the types of memory.
     pub fn fetch_fpu(&mut self, cpu: &mut PcCpu) {
         if std::mem::take(&mut self.has_fpu) {
             match self.processor.fpu_state() {
@@ -259,6 +263,12 @@ impl Vm {
                     self.fpu = Some(state);
                 }
                 Err(_) => self.fpu = None,
+            }
+            if self.memory_types.is_some() {
+                self.memory_types = self.processor.memory_types().ok();
+                if let Some(types) = &self.memory_types {
+                    cpu.cpu.set_memory_types(types);
+                }
             }
         }
     }
@@ -271,6 +281,7 @@ impl Vm {
                 self.fetch_fpu(cpu);
                 self.processor = Processor::new()?;
                 self.fpu = None;
+                self.memory_types = None;
             }
             for (memory, address, length) in cpu.bus_mut().ram_for_vm() {
                 // SAFETY: the memory of another machine has another id, and this one does
@@ -287,6 +298,13 @@ impl Vm {
             if self.fpu != Some(fpu) {
                 self.processor.set_fpu_state(&fpu)?;
                 self.fpu = Some(fpu);
+            }
+            let types = cpu.cpu.memory_types();
+            if let Some(types) = types.filter(|_| self.memory_types != types) {
+                // The processor of another computer may refuse those of a save state. The
+                // emulator keeps them then.
+                let is_set = self.processor.set_memory_types(&types).is_ok();
+                self.memory_types = is_set.then_some(types);
             }
             self.has_fpu = true;
         }

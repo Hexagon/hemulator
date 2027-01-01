@@ -182,6 +182,30 @@ fn asks_the_machine() {
     }
 }
 
+/// The BIOS has turned the memory types on, and those that a program changes stay when the
+/// emulator goes on for a while. Windows 98 stopped with a driver for the Voodoo3 on a
+/// Pentium II when they were off.
+#[test]
+fn has_memory_types() {
+    // mov ecx,2FFh; rdmsr; mov [604h],eax; mov ecx,201h; rdmsr; mov [608h],eax;
+    // mov [60Ch],edx; mov ecx,202h; mov eax,0E8000001h; xor edx,edx; wrmsr;
+    // mov [0A0000h],eax; xor eax,eax; rdmsr; mov [610h],eax
+    let program = [
+        0xB9, 0xFF, 2, 0, 0, 0x0F, 0x32, 0xA3, 4, 6, 0, 0, 0xB9, 1, 2, 0, 0, 0x0F, 0x32, 0xA3, 8,
+        6, 0, 0, 0x89, 0x15, 0x0C, 6, 0, 0, 0xB9, 2, 2, 0, 0, 0xB8, 1, 0, 0, 0xE8, 0x31, 0xD2,
+        0x0F, 0x30, 0xA3, 0, 0, 0x0A, 0, 0x31, 0xC0, 0x0F, 0x32, 0xA3, 0x10, 6, 0, 0,
+    ];
+    if let Some(results) = both(&program, &[0x604, 0x608, 0x60C, 0x610]) {
+        assert_eq!(results, [0xC00, 0xFF00_0800, 0xF, 0xE800_0001]);
+    }
+    let program = [&program[..], &END].concat();
+    let Some(mut pc) = boot(&program, ProcessorMode::Virtual) else {
+        return;
+    };
+    run(&mut pc);
+    assert_eq!(pc.cpu.cpu.memory_types().unwrap()[3], 0xE800_0001);
+}
+
 /// The user changes between the two while a program counts.
 #[test]
 fn changes_while_it_runs() {

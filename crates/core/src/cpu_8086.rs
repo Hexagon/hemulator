@@ -389,6 +389,7 @@ mod string_ops;
 mod task;
 use division::DivisionStep;
 pub use outside::{CpuState, FpuState};
+pub use p6::MEMORY_TYPE_REGISTERS;
 pub use paging::FirmwareCall;
 pub use pmode::SegmentCache;
 use pmode::{Fault, IntSource, SEG_CS, SEG_DS, SEG_ES, SEG_FS, SEG_GS, SEG_SS};
