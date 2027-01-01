@@ -3,7 +3,7 @@
 
 use super::kelvin::Kelvin;
 use super::memory::{instance_read, instance_write, DmaObject, Memory};
-use super::two_d::{Kind, TwoD};
+use super::two_d::{gdi_same, Kind, TwoD};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -14,11 +14,15 @@ const SOURCE: usize = 0x108;
 const INTERRUPT_ENABLE: usize = 0x140;
 const CONTROL: usize = 0x144;
 const CONTEXT_USER: usize = 0x148;
-/// The words of the objects of all subchannels, 20h bytes for each word
+/// The object that has raised an interrupt, with the values of `Object::shown`
+const CURRENT: usize = 0x14C;
+/// The same of the objects of all subchannels, 20h bytes for each value
 const OBJECTS: usize = 0x160;
 const BUSY: usize = 0x700;
 const TRAPPED_METHOD: usize = 0x704;
 const TRAPPED_DATA: usize = 0x708;
+/// What became of the notifier. The driver clears `NOTIFIED` when it has seen it.
+const NOTIFY_STATE: usize = 0x718;
 const FLIP: usize = 0x71C;
 const FIFO_ACCESS: usize = 0x720;
 /// A window to registers inside the engine
@@ -50,6 +54,16 @@ pub(super) enum Outcome {
     Wait,
 }
 
+/// Bit of the SOURCE register: the program has asked for the interrupt. Without it, the XP
+/// driver takes the interrupt for an error and starts the engine again.
+const NOTIFICATION: u32 = 1 << 0;
+
+// Bits of the NOTIFY_STATE register. Without the first, the XP driver does not accept
+// NOTIFICATION either.
+const NOTIFIED: u32 = 1 << 16;
+/// The program waits for the interrupt.
+const WAKES: u32 = 1 << 20;
+
 /// Why a method was refused, as bits of the SOURCE register
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Refused {
@@ -74,6 +88,12 @@ pub(super) const SWIZZLED: u32 = 1 << 14;
 pub(super) const OPERATION: u32 = 7 << 15;
 
 impl Object {
+    /// What the registers show of it: three of its words, where it is, and the last word
+    fn shown(&self) -> [u32; 5] {
+        let [a, b, c, d] = self.words;
+        [a, b, c, self.instance, d]
+    }
+
     pub(super) fn class(&self) -> u32 {
         self.words[0] & 0xFF
     }
@@ -119,7 +139,8 @@ pub(super) struct Graph {
     inner: BTreeMap<u32, u32>,
     channel: Option<u32>,
     pub(super) context: Context,
-    /// Those of the other channels
+    /// Those of all channels as they were last saved. The hardware has them in the
+    /// instance memory.
     saved: BTreeMap<u32, Context>,
     /// What the timer of the card shows
     pub(super) time: u64,
@@ -219,6 +240,16 @@ impl Graph {
         (image != 0).then_some(image << 4)
     }
 
+    /// The driver turns the engine off, as that of Windows XP does after an error. The
+    /// contexts that have been saved are not in the engine.
+    pub(super) fn reset(&mut self) {
+        let saved = std::mem::take(&mut self.saved);
+        *self = Self {
+            saved,
+            ..Self::default()
+        };
+    }
+
     /// Put the channel in the engine aside. The layout of the hardware's context is its
     /// own business, so only a mark is left there.
     fn save(&mut self, image: Option<u32>, card: &mut [u8]) {
@@ -236,8 +267,8 @@ impl Graph {
         let image = image.or_else(|| self.image(channel, card));
         // Without the mark it is a new channel with the number of an old one.
         let is_known = image.is_none_or(|image| instance_read(card, image + 4) == SAVED);
-        self.context = match self.saved.remove(&channel) {
-            Some(context) if is_known => context,
+        self.context = match self.saved.get(&channel) {
+            Some(context) if is_known => context.clone(),
             _ => Context::default(),
         };
         self.channel = Some(channel);
@@ -250,20 +281,27 @@ impl Graph {
 
     /// The registers with the words of the object in a subchannel
     fn show_object(&mut self, subchannel: usize) {
-        for (i, word) in self.context.objects[subchannel]
-            .words
-            .into_iter()
-            .enumerate()
-        {
-            *self.at(OBJECTS + i * 0x20 + subchannel * 4) = word;
+        let shown = self.context.objects[subchannel].shown();
+        for (i, v) in shown.into_iter().enumerate() {
+            *self.at(OBJECTS + i * 0x20 + subchannel * 4) = v;
         }
     }
 
     fn refuse(&mut self, why: Refused, address: u32, v: u32) {
         *self.at(SOURCE) = why as u32;
+        self.raise(ERROR, address, v);
+    }
+
+    /// Raise an interrupt. The driver finds out from the registers which method of which
+    /// object it is for.
+    fn raise(&mut self, kind: u32, address: u32, v: u32) {
         *self.at(TRAPPED_METHOD) = address;
         *self.at(TRAPPED_DATA) = v;
-        *self.at(INTERRUPT) |= ERROR;
+        let shown = self.context.objects[address as usize >> 16 & 7].shown();
+        for (i, v) in shown.into_iter().enumerate() {
+            *self.at(CURRENT + i * 4) = v;
+        }
+        *self.at(INTERRUPT) |= kind;
     }
 
     /// Carry out a method. Handles of objects are addresses in the instance memory by
@@ -295,6 +333,11 @@ impl Graph {
         let object = &mut context.objects[index];
         let parameters = &mut context.parameters[index * PARAMETERS..][..PARAMETERS];
         parameters[method as usize >> 2] = v;
+        if Kind::of(object.class()) == Some(Kind::Gdi) {
+            for same in gdi_same(method) {
+                parameters[same >> 2] = v;
+            }
+        }
         let result = match method {
             // No operation, and wait until the engine is idle
             0x100 | 0x108 | 0x110 => Ok(Outcome::Done),
@@ -317,28 +360,25 @@ impl Graph {
                 None => Ok(Outcome::Done),
             },
         };
+        let address = channel << 20 | subchannel << 16 | method;
         let result = match result {
             Ok(Outcome::Wait) => return Outcome::Wait,
-            Ok(Outcome::Done) => self.notify(index, method, memory),
+            Ok(Outcome::Done) => self.notify(address, v, memory),
             Err(why) => Err(why),
         };
         if (0x180..0x300).contains(&method) || method == 0x304 || method == 0x3E4 {
             self.show_object(index);
         }
         if let Err(why) = result {
-            self.refuse(why, channel << 20 | subchannel << 16 | method, v);
+            self.refuse(why, address, v);
         }
         Outcome::Done
     }
 
     /// Write the notifiers that are due after a method
-    fn notify(
-        &mut self,
-        index: usize,
-        method: u32,
-        memory: &mut Memory,
-    ) -> Result<Outcome, Refused> {
-        let object = &self.context.objects[index];
+    fn notify(&mut self, address: u32, v: u32, memory: &mut Memory) -> Result<Outcome, Refused> {
+        let object = &self.context.objects[address as usize >> 16 & 7];
+        let method = address & 0x1FFC;
         let place: DmaObject = memory.object(object.words[1] >> 16);
         // The time, no information and no error
         let mut notifier = [0; 16];
@@ -353,7 +393,9 @@ impl Graph {
                 result = Err(Refused::Protection);
             }
             if kind == 1 {
-                *self.at(INTERRUPT) |= NOTIFY;
+                *self.at(SOURCE) |= NOTIFICATION;
+                *self.at(NOTIFY_STATE) = NOTIFIED | WAKES;
+                self.raise(NOTIFY, address, v);
             }
         }
         result

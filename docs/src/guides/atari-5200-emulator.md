@@ -3,7 +3,7 @@ title: "Atari 5200"
 seo_title: "Atari 5200 Emulator, No BIOS Needed (Windows and Linux)"
 description: "Play Atari 5200 games on Windows and Linux without a BIOS file. Cycle-accurate, with analog sticks, keypads, 4 players and save states."
 parent: "Guides"
-nav_order: 2
+nav_order: 3
 ---
 
 # Atari 5200 Emulator Without a BIOS File

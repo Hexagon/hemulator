@@ -3,7 +3,7 @@ title: "Sega SC-3000 and SG-1000"
 seo_title: "Sega SC-3000 and SG-1000 Emulator with BASIC and Tape"
 description: "Emulate the Sega SC-3000 home computer and SG-1000 console on Windows and Linux: type BASIC, load and save cassette tapes, and play cartridges."
 parent: "Guides"
-nav_order: 3
+nav_order: 4
 ---
 
 # Sega SC-3000 and SG-1000 Emulator

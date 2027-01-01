@@ -17,7 +17,7 @@ Hemulator has a PC emulator with its own BIOS and VGA BIOS built in. There are n
 
 ## What to Expect
 
-**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem or a network card, DirectX games, 3D with an emulated 3dfx Voodoo or Voodoo2, and national keyboard layouts.
+**Works**: Windows 95 OSR2 Setup and the desktop, Windows 3.1 in standard and 386 enhanced mode with the MS-DOS Prompt, MS-DOS 6.22, FreeDOS, a serial mouse, 16-color VGA, Super VGA, Sound Blaster 16, a gamepad as joystick, the internet through a modem or a network card, DirectX games, 3D with an emulated 3dfx Voodoo, Voodoo2 or Voodoo3, and national keyboard layouts.
 
 The [list of operating systems](../compatibility/operating-systems.md) shows what runs on each motherboard. DOS and Windows games have not been tested systematically. If you mainly want to play games from this era, DOSBox-X, 86Box or PCem fit better today.
 
@@ -51,6 +51,8 @@ Next time, open the PC with **File → Open Project** or from the recent files.
 
 Everything can be changed in **View → Machine**. Choose the hardware before you install, so that Setup finds it. The picture gets the look of a PC monitor of the time; choose **None** under **View → Filters** for plain pixels.
 
+For 3D in Windows 95 we now recommend the **Voodoo3** instead of the card in the preset: see [Add a 3D Card](#add-a-3d-card). The hardware that we recommend for Windows 95, 98 and XP is in [Recommended PCs for Windows](recommended-windows-pcs.md).
+
 Would you rather write the project file by hand? See [Project Files](../user/systems/pc.md#project-files).
 
 ## Install Windows 95
@@ -75,7 +77,25 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 
 ## Add a 3D Card
 
-Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included.
+Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included. There are two ways:
+
+- **Voodoo3**, recommended: one card for both the desktop and 3D. 3D works in a window and in full screen
+- **Voodoo or Voodoo2**: a card beside the SVGA adapter, as in the preset **Windows 95 3D**. 3D works in full screen only. Choose it for games that need one of these cards
+
+### Voodoo3
+
+You need the Voodoo3 driver kit 1.02.18 for Windows 95 from 3dfx, and the DirectX 7 setup.
+
+1. **Install Windows** with the **Windows 95 3D** preset.
+2. **Copy the driver kit and the DirectX setup** into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
+3. **Change the card**: in **View → Machine**, choose **Voodoo3** as the video adapter, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
+4. **Install the driver** from drive D:, and restart Windows.
+5. **Choose High Color (16 bit)** under **Control Panel → Display → Settings**. Do this after the driver is installed. 3D on this card has 16-bit color.
+6. **Install DirectX 7**, and restart. Without it there is no Direct3D.
+
+Direct3D and Glide programs then use the card.
+
+### Voodoo or Voodoo2
 
 1. **Install Windows** on a machine with SVGA. The 3D card of the **Windows 95 3D** preset can be there from the start: Setup leaves it alone.
 2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows), while the PC is off.

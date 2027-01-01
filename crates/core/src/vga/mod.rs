@@ -659,7 +659,7 @@ impl Vga {
 
     /// The beam has passed scan line `line`.
     fn end_line(&mut self, line: u32) {
-        if line == self.vretrace_start() {
+        if line == self.vretrace_start() || self.nv_starts_at_a_line() {
             self.latched = self.start_registers();
             self.v3_retrace();
         }

@@ -275,6 +275,22 @@ fn a_packed_mode_is_shown_with_its_cursor() {
     assert_eq!(card.read(0x100), 1 << 24);
     card.write(0x60_0100, 1);
     assert!(!card.vga.nv_interrupt());
+
+    // The first lines of the next picture have passed. A new start is for the rest of it
+    // if the card is set so, and else for the picture that comes after it.
+    card.vga.nv_memory_write(4096 * 700, 0xFF);
+    for (config, start, place) in [(2, 0, 700), (1, 4096, 700), (1, 4096, 699)] {
+        card.write(0x60_0804, config);
+        card.write(0x60_0800, start);
+        card.vga.advance(16_700_000);
+        card.vga.picture(&mut picture);
+        let rows = picture.chunks(1024);
+        let found: Vec<_> = rows
+            .enumerate()
+            .filter(|(_, row)| row[0] == 0xFF00_00FF)
+            .collect();
+        assert_eq!(found.iter().map(|(y, _)| *y).collect::<Vec<_>>(), [place]);
+    }
 }
 
 #[test]
@@ -426,6 +442,14 @@ fn bitmaps_have_their_first_pixel_in_the_highest_bit() {
     card.push(0, 1, 0x7EC, &[0, all, 0x333333, size, 5 << 16 | 2]);
     card.push(0, 1, 0x800, &[0x41]);
     assert_eq!(card.pixels(5, 2..5), [0, 0xFF33_3333, 0]);
+    // The XP driver sets the clip rectangle through the object for rectangles, and size and
+    // place through the one with a background.
+    card.push(0, 1, 0x5F4, &[7 << 16, all]);
+    card.push(0, 1, 0x7F4, &[0x444444]);
+    card.push(0, 1, 0xBF4, &[size, 2 << 16 | 2, 6 << 16 | 2]);
+    card.push(0, 1, 0x800, &[0xE0 << 8 | 0xE0]);
+    assert_eq!(card.pixels(6, 2..5), [0; 3]);
+    assert_eq!(card.pixels(7, 2..5), [0xFF44_4444, 0xFF44_4444, 0]);
     card.assert_fine();
 }
 
@@ -468,6 +492,26 @@ fn pictures_from_the_processor() {
     let pixel = |x: u32, y: u32| card.pixel(x / 2, y) >> (x % 2 * 16) & 0xFFFF;
     assert_eq!([0, 1, 2, 3].map(|x| pixel(x, 1)), [0, 0xF800, 0x07E0, 0]);
     assert_eq!([0, 1, 2, 3].map(|x| pixel(x, 2)), [0, 0xFFFF, 0, 0]);
+    card.assert_fine();
+}
+
+/// Windows XP gives the smooth edges of its text like this.
+#[test]
+fn pictures_with_four_bits_begin_with_the_upper_ones() {
+    let mut card = Card::new();
+    card.surface(0xA, 256);
+    for i in 0..16u32 {
+        let color = 0xFF00_0000 | i;
+        card.ram
+            .write_memory(0x8_0000 + i as u64 * 4, &color.to_le_bytes());
+    }
+    card.object(0, 1, 0x64);
+    card.push(0, 1, 0x184, &[0xBEEF_0002]);
+    // A plain copy with 32 bits, four bits for each pixel, and the table at 0
+    card.push(0, 1, 0x3E4, &[3, 4, 1, 0, 0, 1 << 16 | 8, 1 << 16 | 8]);
+    card.push(0, 1, 0x400, &[0x7856_3412]);
+    let colors: Vec<u32> = (1..=8).map(|i| 0xFF00_0000 | i).collect();
+    assert_eq!(card.pixels(0, 0..8), colors);
     card.assert_fine();
 }
 
@@ -523,9 +567,30 @@ fn copies_between_memories_and_their_notifiers() {
     assert_eq!([0x2040, 0x2047].map(byte), [17, 24]);
     assert_eq!(card.ram.0[0x8_000C..][..4], [0; 4]);
     assert_eq!(card.ram.0[0x8_001C..][..4], [0; 4]);
-    assert_eq!(card.read(0x40_0100), 1);
+    // Its reason is that the program has asked for it. The driver finds the object with
+    // where it is, which is the first one of the test.
+    assert_eq!((card.read(0x40_0100), card.read(0x40_0108)), (1, 1));
+    assert_eq!((card.read(0x40_0704), card.read(0x40_0708)), (0x30C, 0x100));
+    assert_eq!(card.read(0x40_014C) & 0xFF, 0x39);
+    assert_eq!(card.read(0x40_0150) >> 16, SYSTEM);
+    assert_eq!((card.read(0x40_0158), card.read(0x40_01C0)), (FIRST, FIRST));
     assert_eq!(card.read(0x100), 1 << 12);
     card.write(0x40_0100, 1);
+    assert_eq!(card.read(0x40_0108), 0);
+    // There is a notification, and the program waits for it. The driver clears the first.
+    assert_eq!(card.read(0x40_0718), 1 << 20 | 1 << 16);
+    card.write(0x40_0718, 1 << 20);
+    assert_eq!(card.read(0x40_0718), 1 << 20);
+    card.assert_fine();
+    // Another object has the subchannel for a while. The XP driver does that.
+    card.object(0, 0, 0x62);
+    card.push(0, 0, 0x184, &[0xBEEF_0001, 0xBEEF_0001]);
+    card.push(0, 0, 0, &[0x39]);
+    card.push(0, 0, 0x30C, &[0x100, 0x3000, 16, 64, 8, 1, 0x101, 0]);
+    assert_eq!(
+        [0x3000, 0x3007].map(|at| card.vga.nv_memory_read(at)),
+        [1, 8]
+    );
     card.assert_fine();
     // Beyond the end of the object
     card.push(0, 0, 0x30C, &[0x7_FFFF, 0, 16, 64, 8, 2, 0x101, 0]);
@@ -574,6 +639,37 @@ fn a_channel_waits_for_a_semaphore_of_another() {
     assert_eq!(card.ram.0[0x8_0040], 5);
     assert_eq!(card.read(0x80_0048), 1);
     card.assert_fine();
+}
+
+/// The XP driver turns the graphics engine off and on after an error, and goes on with the
+/// channels that it has.
+#[test]
+fn channels_live_on_when_the_engine_has_been_off() {
+    let mut card = Card::new();
+    for channel in 0..2 {
+        card.object(channel, 0, 0x39);
+        card.push(channel, 0, 0x180, &[0xBEEF_0002]);
+    }
+    // Both have been saved, and the first one is in the engine.
+    card.push(0, 0, 0x100, &[0]);
+    card.push(1, 0, 0x100, &[0]);
+    card.push(0, 0, 0x100, &[0]);
+    card.write(0x200, !(1 << 12));
+    card.write(0x200, !0);
+    card.write(0x40_0780, CONTEXTS >> 4);
+    for channel in [1, 0] {
+        card.ram.write_memory(0x8_000C, &[0xFF; 4]);
+        card.push(channel, 0, 0x104, &[0]);
+        card.push(channel, 0, 0x100, &[0]);
+        assert_eq!(card.ram.0[0x8_000C..][..4], [0; 4]);
+        card.assert_fine();
+    }
+    // A new channel has nothing from an old one with its number.
+    card.push(0, 0, 0x100, &[0]);
+    card.instance(0x3_4004, 0);
+    card.push(1, 0, 0x104, &[0]);
+    card.push(1, 0, 0x100, &[0]);
+    assert_eq!(card.read(0x40_0100), 1 << 20);
 }
 
 /// The Linux driver takes a channel away and turns off the pusher, but never turns it
@@ -684,6 +780,16 @@ fn channel_switch_reloads_the_dma_descriptor() {
     card.push(1, 0, 0x50, &[2]);
     assert_eq!(card.read(0x3230), 0x8003_3000);
     assert_eq!(card.read(0x3234), 0x3_FFFF);
+}
+
+/// The XP driver waits for this bit before it takes the drawing engine for itself.
+#[test]
+fn the_pusher_says_that_its_buffer_is_empty() {
+    let mut card = Card::new();
+    for v in [0, 1] {
+        card.write(0x3220, v);
+        assert_eq!(card.read(0x3220), v | 1 << 8);
+    }
 }
 
 #[test]
