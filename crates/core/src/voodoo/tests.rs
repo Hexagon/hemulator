@@ -673,12 +673,12 @@ fn blitter_fills_copies_and_expands() {
     assert_eq!(filled, expected);
 }
 
-/// Threads must give the same picture as drawing in one go
+/// Threads and a graphics card must give the same picture as drawing in one go
 #[test]
-fn threads_draw_the_same_picture() {
-    let picture = |threads: usize| {
+fn others_draw_the_same_picture() {
+    let picture = |set_up: &dyn Fn(&mut Card)| {
         let mut card = Card::new(Model::Voodoo2);
-        card.0.chip.get_mut().pool.set_threads(threads);
+        set_up(&mut card);
         card.set(TEXTURE_MODE, LOCAL | 3 << 8 | 6 | 1);
         card.set(TEXTURE_LOD, 0x20 << 6);
         for t in 0..64 {
@@ -728,9 +728,164 @@ fn threads_draw_the_same_picture() {
         }
         (card.memory(), card.get(PIXELS_OUT), card.get(DEPTH_FAIL))
     };
-    let one = picture(0);
+    let threads = |count| move |card: &mut Card| card.0.chip.get_mut().pool.set_threads(count);
+    let one = picture(&threads(0));
     assert!(one.1 > 10_000);
-    assert!(picture(3) == one);
+    assert!(picture(&threads(3)) == one);
+    #[cfg(feature = "gpu")]
+    if let Some(gpu) = emu_gpu::for_tests() {
+        assert!(picture(&|card| card.0.set_gpu(Some(gpu.clone()))) == one);
+    }
+}
+
+/// The processor draws until the graphics card is ready
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_takes_over_when_it_is_ready() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut card = Card::new(Model::Voodoo2);
+    card.0.offer_gpu(Some(gpu.clone()));
+    card.flat([(0, 0), (64, 0), (0, 64)], [255, 0, 0]);
+    while card.0.gpu().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        card.0.offer_gpu(Some(gpu.clone()));
+    }
+    card.flat([(64, 0), (64, 64), (0, 64)], [0, 0, 255]);
+    assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0xF800, 0x1F));
+    card.0.offer_gpu(None);
+    assert!(card.0.gpu().is_none());
+    assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0xF800, 0x1F));
+}
+
+/// Work with random settings, for cards that must do the same with it
+#[cfg(feature = "gpu")]
+pub(super) struct RandomWork(u64);
+
+#[cfg(feature = "gpu")]
+impl RandomWork {
+    /// Rounds to test. HEMU_TEST_ROUNDS asks for a longer test.
+    pub fn rounds(&self) -> usize {
+        std::env::var("HEMU_TEST_ROUNDS").map_or(60, |rounds| rounds.parse().unwrap())
+    }
+
+    pub fn new() -> Self {
+        Self(1)
+    }
+
+    pub fn next(&mut self) -> u32 {
+        self.0 = (self.0.wrapping_mul(6_364_136_223_846_793_005))
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 32) as u32
+    }
+
+    /// Registers of the pixel pipeline and the TMUs, apart from where buffers and textures
+    /// are
+    pub fn settings(&mut self, write: &mut dyn FnMut(u32, u32)) {
+        let mut set = |register: usize, value: u32| write(register as u32 * 4, value);
+        set(FBZ_COLOR_PATH, self.next() | (self.next() & 1) << 27);
+        set(FOG_MODE, self.next() & 0xFF);
+        // The alpha test every other time
+        set(ALPHA_MODE, self.next() & !(self.next() & 1));
+        // Without the clip rectangle the buffers run into each other, in any order. The
+        // processor draws the stipple that turns, so it comes with the pattern.
+        let mode = (self.next() & 0x1F_FFFF & !(1 << 1)) | COLOR_ON | 1;
+        set(FBZ_MODE, mode | (mode >> 2 & 1) << 12);
+        for register in [
+            ZA_COLOR,
+            FOG_COLOR,
+            CHROMA_KEY,
+            CHROMA_RANGE,
+            STIPPLE,
+            COLOR0,
+            COLOR1,
+        ] {
+            set(register, self.next());
+        }
+        for register in FOG_TABLE..FOG_TABLE_END {
+            set(register, self.next());
+        }
+        for tmu in [0x800 / 4, 0x1000 / 4] {
+            set(tmu + TEXTURE_MODE, self.next());
+            set(tmu + TEXTURE_LOD, self.next() & 0x7DF_FFFF & !(1 << 24));
+            set(tmu + TEXTURE_DETAIL, self.next());
+            set(tmu + NCC_TABLE + self.next() as usize % 12, self.next());
+        }
+    }
+
+    /// A triangle, and sometimes pixels from the processor or a cleared buffer
+    pub fn drawing(&mut self, write: &mut dyn FnMut(u32, u32)) {
+        let mut set = |register: usize, value: u32| write(register as u32 * 4, value);
+        let mut corners = [(); 3].map(|_| {
+            let place = [3200, 2400].map(|size| (self.next() % size).wrapping_sub(200));
+            (place[1] as i32, place[0])
+        });
+        corners.sort_by_key(|corner| corner.0);
+        for (index, (y, x)) in corners.into_iter().enumerate() {
+            set(VERTEX_AX + index * 2, x);
+            set(VERTEX_AX + index * 2 + 1, y as u32);
+        }
+        for register in START_R..START_R + 24 {
+            // Gradients are smaller than start values.
+            let least = if register < START_R + 8 { 2 } else { 6 };
+            let value = (self.next() as i32) >> (self.next() % 16 + least);
+            set(register, value as u32);
+        }
+        set(TRIANGLE_CMD, 0);
+        let mut pixel = || (self.next() % 200) << 11 | (self.next() % 200) << 2;
+        match pixel() >> 2 & 7 {
+            0 => {
+                set(LFB_MODE, 1 << 8);
+                for _ in 0..4 {
+                    write(FRAME_WINDOW | pixel(), pixel().wrapping_mul(0x0013_5791));
+                }
+            }
+            1 => set(LFB_MODE, 0),
+            2 => write(FRAME_WINDOW | pixel(), pixel().wrapping_mul(0x0013_5791)),
+            3 => set(FASTFILL_CMD, 0),
+            4 => write(TEXTURE_WINDOW | pixel(), pixel().wrapping_mul(0x0013_5791)),
+            _ => {}
+        }
+    }
+}
+
+/// A graphics card must do the same as the processor with any settings
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_draws_the_same_with_any_settings() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut cards = [(); 2].map(|_| Card::new(Model::Voodoo2));
+    cards[1].0.set_gpu(Some(gpu));
+    let mut work = RandomWork::new();
+    for index in 0..0x4000 {
+        let value = work.next();
+        for card in &mut cards {
+            card.write(TEXTURE_WINDOW | (index * 0x80) & 0x7F_FFFC, value);
+        }
+    }
+    for round in 0..work.rounds() {
+        let mut write = |offset: u32, value: u32| {
+            for card in &mut cards {
+                card.write(offset, value);
+            }
+        };
+        work.settings(&mut write);
+        for tmu in [0x800, 0x1000] {
+            write(tmu + TEXTURE_BASE as u32 * 4, work.next() & 0xFFFF);
+        }
+        for _ in 0..6 {
+            work.drawing(&mut write);
+        }
+        let [one, other] = [&cards[0], &cards[1]].map(|card| {
+            let counters = [PIXELS_IN, CHROMA_FAIL, DEPTH_FAIL, ALPHA_FAIL, PIXELS_OUT];
+            (card.memory(), counters.map(|counter| card.get(counter)))
+        });
+        assert!(one == other, "round {round}, {:?} {:?}", one.1, other.1);
+    }
+    assert!(cards[1].0.gpu().is_some());
 }
 
 /// A card that is saved in the middle of its work, with a swap that waits,

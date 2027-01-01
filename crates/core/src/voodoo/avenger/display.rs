@@ -107,6 +107,9 @@ impl Chip {
     }
 
     fn draw_desktop(&mut self, y: usize, out: &mut [u32]) {
+        if y == 0 {
+            self.pool.show();
+        }
         let at = self.desktop_byte(y);
         let parts = self.v3.as_ref().expect("a Voodoo3 has it");
         let config = parts.io[VIDEO_CONFIG];

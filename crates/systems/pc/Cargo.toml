@@ -6,7 +6,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
-emu_core = { path = "../../core", features = ["x86-jit"] }
+emu_core = { path = "../../core", features = ["x86-jit", "gpu"] }
+emu_gpu = { path = "../../gpu" }
 chrono = "0.4"
 emu_dialup = { path = "../../dialup" }
 emu_nat = { path = "../../nat" }

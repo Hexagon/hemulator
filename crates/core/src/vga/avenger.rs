@@ -246,6 +246,21 @@ impl Vga {
         true
     }
 
+    /// Let the Voodoo3 draw with the graphics card of the computer when it is ready, or with
+    /// the processor
+    #[cfg(feature = "gpu")]
+    pub fn offer_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        if let Some(v3) = &mut self.v3 {
+            v3.chip.offer_gpu(gpu);
+        }
+    }
+
+    /// The graphics card of the computer that draws for the Voodoo3
+    #[cfg(feature = "gpu")]
+    pub fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
+        self.v3.as_ref()?.chip.gpu()
+    }
+
     /// Read the first region of the card, or its ports, which are the start of it.
     pub fn v3_register_read(&self, offset: u32) -> u8 {
         if VGA_PORTS.contains(&offset) {

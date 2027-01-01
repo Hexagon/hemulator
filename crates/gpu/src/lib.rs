@@ -1,0 +1,206 @@
+//! The graphics card of the computer, for the 3D of emulated cards.
+//!
+//! [`Gpu`] is a connection of its own, without a window, so that the emulator's thread can
+//! use it while the window draws, and tests can use it without a screen. What is drawn is up
+//! to the emulated card, which brings its programs.
+//!
+//! Emulated cards draw with the processor when there is no [`Gpu`].
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
+use std::sync::{Arc, Once, OnceLock};
+
+pub use wgpu;
+
+static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Whether emulated cards may draw with the graphics card of the computer. They may not
+/// until a program says so, so that tests give the same everywhere.
+pub fn allow(is_allowed: bool) {
+    IS_ALLOWED.store(is_allowed, Ordering::Relaxed);
+}
+
+/// An open graphics card
+pub struct Gpu {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    name: String,
+    /// Why it stopped working
+    lost: Arc<OnceLock<String>>,
+}
+
+impl std::fmt::Debug for Gpu {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Gpu").field(&self.name).finish()
+    }
+}
+
+/// Which cards [`Gpu::open`] takes
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A real one. Programs that act as a card are slower than drawing with the processor.
+    Real,
+    /// Any, for tests
+    Any,
+}
+
+impl Gpu {
+    /// Open the fastest card. The environment variable WGPU_BACKEND can choose the interface:
+    /// `vulkan`, `dx12` or `metal`.
+    pub fn open(kind: Kind) -> Result<Arc<Self>, String> {
+        let instance = wgpu::Instance::default();
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
+        let rank = |info: &wgpu::AdapterInfo| match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Other => 3,
+            wgpu::DeviceType::Cpu => 4,
+        };
+        let adapter = pollster::block_on(instance.enumerate_adapters(backends))
+            .into_iter()
+            .filter(|a| kind == Kind::Any || a.get_info().device_type != wgpu::DeviceType::Cpu)
+            // The same card can be there twice. Vulkan builds programs faster than Direct3D.
+            .min_by_key(|a| {
+                (
+                    rank(&a.get_info()),
+                    a.get_info().backend != wgpu::Backend::Vulkan,
+                )
+            })
+            .ok_or("no graphics card with Vulkan, Direct3D 12 or Metal")?;
+        let info = adapter.get_info();
+        let descriptor = wgpu::DeviceDescriptor {
+            label: Some("hemulator"),
+            ..Default::default()
+        };
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&descriptor)).map_err(|e| e.to_string())?;
+        let lost = Arc::new(OnceLock::new());
+        let flag = lost.clone();
+        device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+            let _ = flag.set(error.to_string());
+        }));
+        let flag = lost.clone();
+        device.set_device_lost_callback(move |_, text| {
+            let _ = flag.set(text);
+        });
+        Ok(Arc::new(Self {
+            device,
+            queue,
+            name: format!("{} ({})", info.name, info.backend),
+            lost,
+        }))
+    }
+
+    /// The card for the emulated cards: the fastest real one, if the user lets them have it
+    /// and it works. The first call starts to open it, which takes a moment, so later calls
+    /// have it.
+    pub fn chosen() -> Option<Arc<Self>> {
+        static CARD: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
+        static OPENING: Once = Once::new();
+        if !IS_ALLOWED.load(Ordering::Relaxed) {
+            return None;
+        }
+        OPENING.call_once(|| {
+            std::thread::spawn(|| CARD.set(Self::open(Kind::Real)));
+        });
+        let gpu = CARD.get()?.as_ref().ok()?;
+        gpu.lost().is_none().then(|| gpu.clone())
+    }
+
+    /// The name for the user, with the interface
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Why the card has stopped working, such as when its driver is replaced. What it has
+    /// drawn since the last [`Gpu::read`] is gone.
+    pub fn lost(&self) -> Option<&str> {
+        self.lost.get().map(String::as_str)
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    /// A buffer filled with zeros
+    pub fn buffer(&self, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+        self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: usage | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    /// Wait until the commands before are carried out, and give the contents of parts of
+    /// buffers, one after the other. Offsets and sizes are in bytes and divisible by 4.
+    /// Nothing if the card is lost.
+    pub fn read(&self, parts: &[(&wgpu::Buffer, std::ops::Range<u64>)]) -> Option<Vec<u8>> {
+        let size: u64 = parts.iter().map(|(_, range)| range.end - range.start).sum();
+        if size == 0 {
+            return Some(Vec::new());
+        }
+        let target = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read"),
+            size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut commands = self.device.create_command_encoder(&Default::default());
+        let mut at = 0;
+        for (buffer, range) in parts {
+            let size = range.end - range.start;
+            commands.copy_buffer_to_buffer(buffer, range.start, &target, at, size);
+            at += size;
+        }
+        self.queue.submit([commands.finish()]);
+        let (sender, receiver) = channel();
+        target.map_async(wgpu::MapMode::Read, .., move |result| {
+            // Nobody listens if the wait below failed.
+            let _ = sender.send(result);
+        });
+        self.device.poll(wgpu::PollType::wait_indefinitely()).ok()?;
+        receiver.recv().ok()?.ok()?;
+        let bytes = target.get_mapped_range(..).ok()?.to_vec();
+        self.lost().is_none().then_some(bytes)
+    }
+}
+
+/// The card for tests. Computers without any skip them, unless HEMU_TEST_GPU says that
+/// there must be one, as in CI.
+pub fn for_tests() -> Option<Arc<Gpu>> {
+    match Gpu::open(Kind::Any) {
+        Ok(gpu) => Some(gpu),
+        Err(error) => {
+            let needed = std::env::var("HEMU_TEST_GPU").is_ok_and(|value| !value.is_empty());
+            assert!(!needed, "{error}");
+            None
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_opened_before_the_program_allows_it() {
+        assert!(Gpu::chosen().is_none());
+    }
+
+    #[test]
+    fn what_is_written_can_be_read() {
+        let Some(gpu) = for_tests() else { return };
+        assert!(!gpu.name().is_empty());
+        let buffer = gpu.buffer("test", 64, wgpu::BufferUsages::COPY_SRC);
+        gpu.queue().write_buffer(&buffer, 8, &[1, 2, 3, 4]);
+        let bytes = gpu.read(&[(&buffer, 4..16), (&buffer, 8..12)]).unwrap();
+        assert_eq!(bytes, [0, 0, 0, 0, 1, 2, 3, 4, 0, 0, 0, 0, 1, 2, 3, 4]);
+        assert_eq!(gpu.lost(), None);
+    }
+}

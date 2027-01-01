@@ -13,6 +13,7 @@ enum Setting {
     Filter,
     Scaling,
     SquarePixels,
+    Gpu,
     Volume,
     Mute,
     Mouse,
@@ -25,7 +26,7 @@ enum Setting {
 }
 
 /// Group, name, description, and other words that find it
-const SETTINGS: [(Setting, &str, &str, &str, &str); 12] = [
+const SETTINGS: [(Setting, &str, &str, &str, &str); 13] = [
     (
         Setting::Filter,
         "Display",
@@ -46,6 +47,13 @@ const SETTINGS: [(Setting, &str, &str, &str, &str); 12] = [
         "Square pixels",
         "Fit without the pixel shape of the original TV or monitor.",
         "aspect ratio",
+    ),
+    (
+        Setting::Gpu,
+        "Display",
+        "3D with the graphics card",
+        "Voodoo cards in a PC are drawn by the graphics card of this computer instead of its processor. The picture is the same. Games with much 3D can get faster, simple ones slower.",
+        "gpu 3dfx accelerator vulkan direct3d metal hardware",
     ),
     (Setting::Volume, "Sound", "Volume", "", "audio loud"),
     (Setting::Mute, "Sound", "Mute", "", "audio silent off"),
@@ -213,6 +221,11 @@ fn control(
             let done = !slider.dragged();
             let changed = slider.changed() || slider.drag_stopped();
             changed.then_some(Command::SetVolume(volume, done))
+        }
+        Setting::Gpu => {
+            let mut on = menu.use_gpu;
+            let changed = ui.checkbox(&mut on, "Use the graphics card").changed();
+            changed.then_some(Command::ToggleGpu)
         }
         Setting::Mute => {
             let mut on = menu.muted;

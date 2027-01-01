@@ -61,6 +61,7 @@ pub enum Command {
     Screenshot,
     SetScaling(ScalingMode),
     ToggleSquarePixels,
+    ToggleGpu,
     Fullscreen,
     FullscreenWithGui,
     ToggleInspector,
@@ -126,7 +127,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 40] = [
+pub static COMMANDS: [Entry; 41] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -278,6 +279,12 @@ pub static COMMANDS: [Entry; 40] = [
         Needs::Nothing,
         "Square Pixels",
         "Fit without the pixel shape of the original TV or monitor",
+    ),
+    entry(
+        Command::ToggleGpu,
+        Needs::Nothing,
+        "3D with the Graphics Card",
+        "Let emulated 3D cards draw with the graphics card of this computer, or not",
     ),
     entry(
         Command::NextFilter,

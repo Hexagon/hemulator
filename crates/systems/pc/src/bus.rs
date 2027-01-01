@@ -1124,6 +1124,25 @@ impl PcBus {
         self.set_pci(self.pci.is_some());
     }
 
+    /// Let the 3D cards draw with the graphics card of the computer if it can be used.
+    /// Cards from a saved state come without it.
+    pub(crate) fn choose_gpu(&mut self) {
+        if self.voodoo.is_none() && !self.has_voodoo3() {
+            return;
+        }
+        let gpu = emu_gpu::Gpu::chosen();
+        if let Some(card) = &mut self.voodoo {
+            card.offer_gpu(gpu.clone());
+        }
+        self.vga.offer_gpu(gpu);
+    }
+
+    /// The graphics card of the computer that draws for a 3D card
+    pub(crate) fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
+        let card = self.voodoo.as_ref().and_then(|card| card.gpu());
+        card.or_else(|| self.vga.gpu())
+    }
+
     /// The 3D card if the monitor shows its picture
     fn displayed_card(&self) -> Option<&Voodoo> {
         self.voodoo.as_deref().filter(|card| card.drives_display())

@@ -60,6 +60,12 @@ A swap can wait for a number of retraces. The commands after it wait too, in a F
 
 Triangles are drawn by up to six threads that take turns by line, or fewer on computers with fewer cores. Reads of the frame buffer and downloads of textures wait for them. A unit test checks that the picture is the same as without threads.
 
+## The Graphics Card of the Computer
+
+With the feature `gpu` of `emu_core`, `set_gpu` gives the card a graphics card to draw with, through Vulkan, Direct3D 12 or Metal. A compute program goes through the same steps with whole numbers, so the picture is the same bit for bit. Unit tests compare it with the threads, with random settings. Textures, pixels from the processor and reads of the picture keep their order. If the graphics card stops, the threads go on.
+
+The emulator does this when a setting is on, see [3D Card](../user/systems/pc.md#3d-card). `cargo run --release -p emu_core --features gpu --example voodoo_speed` measures both ways.
+
 ## Using the Card from Rust
 
 ```rust

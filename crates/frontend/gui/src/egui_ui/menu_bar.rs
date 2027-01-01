@@ -53,6 +53,8 @@ pub struct MenuBar {
     pub save_slots_of: Option<String>,
     /// The machines are opened again at the next start
     pub reopen_machines: bool,
+    /// Emulated 3D cards draw with the graphics card of this computer
+    pub use_gpu: bool,
     pub inspector_beside: bool,
     /// In percent
     pub interface_size: u16,
@@ -81,6 +83,7 @@ impl MenuBar {
             single_mount_system: false,
             save_slots_of: None,
             reopen_machines: true,
+            use_gpu: false,
             inspector_beside: false,
             interface_size: 100,
             save_slots: None,

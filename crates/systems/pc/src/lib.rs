@@ -1291,6 +1291,18 @@ impl System for PcSystem {
         if card != AcceleratorType::None && self.cpu.bus().pci.is_some() {
             components.insert(2, C::lle("3D card", card.name()));
         }
+        if let Some(gpu) = self.cpu.bus().gpu() {
+            // That of the 3D card, or of a Voodoo3
+            let role = match card {
+                AcceleratorType::None => "Video",
+                _ => "3D card",
+            };
+            let note = format!("3D drawn by {}", gpu.name());
+            let drawn = components.iter_mut().find(|c| c.role == role);
+            if let Some(component) = drawn {
+                component.note = note.into();
+            }
+        }
         EmulationInfo::new(components)
     }
 
@@ -1318,6 +1330,7 @@ impl System for PcSystem {
             self.cpu.bus_mut().pit.start_frame();
             return Ok(frame);
         }
+        self.cpu.bus_mut().choose_gpu();
 
         // Calculate cycles per frame based on CPU speed
         let cpu_speed_mhz = self.cpu_speed_mhz();
