@@ -6,8 +6,14 @@ use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use std::time::Instant;
 
 #[repr(align(4096))]
-pub struct Page { _bytes: [u8; 4096] }
-impl Default for Page { fn default() -> Self { Self { _bytes: [0; 4096] } } }
+pub struct Page {
+    _bytes: [u8; 4096],
+}
+impl Default for Page {
+    fn default() -> Self {
+        Self { _bytes: [0; 4096] }
+    }
+}
 
 pub fn available() -> Result<(), String> {
     let kvm = Kvm::new().map_err(|e| format!("KVM is unavailable: {e}"))?;
@@ -18,12 +24,24 @@ pub fn available() -> Result<(), String> {
     }
 }
 
-pub fn thread_cycles() -> u64 { 0 }
+pub fn thread_cycles() -> u64 {
+    0
+}
 
-fn error(what: &str, e: impl std::fmt::Display) -> String { format!("{what}: {e}") }
+fn error(what: &str, e: impl std::fmt::Display) -> String {
+    format!("{what}: {e}")
+}
 
 fn segment(s: &SegmentCache, v86: bool) -> kvm_segment {
-    let access = if v86 { if s.access & 8 != 0 { 0xFB } else { 0xF3 } } else { s.access };
+    let access = if v86 {
+        if s.access & 8 != 0 {
+            0xFB
+        } else {
+            0xF3
+        }
+    } else {
+        s.access
+    };
     kvm_segment {
         base: s.base as u64,
         limit: s.limit,
@@ -55,7 +73,11 @@ fn cache(s: kvm_segment) -> SegmentCache {
 }
 
 fn table(t: (u32, u16)) -> kvm_dtable {
-    kvm_dtable { base: t.0 as u64, limit: t.1, padding: [0; 3] }
+    kvm_dtable {
+        base: t.0 as u64,
+        limit: t.1,
+        padding: [0; 3],
+    }
 }
 
 pub struct Processor {
@@ -73,10 +95,21 @@ impl Processor {
     pub fn new() -> Result<Self, String> {
         available()?;
         let kvm = Kvm::new().map_err(|e| error("opening KVM", e))?;
-        let vm = kvm.create_vm().map_err(|e| error("creating KVM machine", e))?;
-        let vcpu = vm.create_vcpu(0).map_err(|e| error("creating KVM processor", e))?;
+        let vm = kvm
+            .create_vm()
+            .map_err(|e| error("creating KVM machine", e))?;
+        let vcpu = vm
+            .create_vcpu(0)
+            .map_err(|e| error("creating KVM processor", e))?;
         let now = Instant::now();
-        Ok(Self { _kvm: kvm, vm, vcpu, started: now, last_run: now, slot: 0 })
+        Ok(Self {
+            _kvm: kvm,
+            vm,
+            vcpu,
+            started: now,
+            last_run: now,
+            slot: 0,
+        })
     }
 
     pub unsafe fn claim_memory(&self, _page: *mut Page) -> Result<(), String> { Ok(()) }
@@ -99,7 +132,10 @@ impl Processor {
 
     pub fn set_state(&mut self, state: &CpuState, _notify: bool) -> Result<(), String> {
         let v86 = state.flags & 0x2_0000 != 0;
-        let mut s = self.vcpu.get_sregs().map_err(|e| error("reading KVM segments", e))?;
+        let mut s = self
+            .vcpu
+            .get_sregs()
+            .map_err(|e| error("reading KVM segments", e))?;
         s.es = segment(&state.segments[0], v86);
         s.cs = segment(&state.segments[1], v86);
         s.ss = segment(&state.segments[2], v86);
@@ -114,23 +150,36 @@ impl Processor {
         s.cr2 = state.cr2 as u64;
         s.cr3 = state.cr3 as u64;
         s.cr4 = state.cr4 as u64;
-        self.vcpu.set_sregs(&s).map_err(|e| error("setting KVM segments", e))?;
+        self.vcpu
+            .set_sregs(&s)
+            .map_err(|e| error("setting KVM segments", e))?;
 
-        let mut r = self.vcpu.get_regs().map_err(|e| error("reading KVM registers", e))?;
+        let mut r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
         [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi] =
             state.regs.map(u64::from);
         r.rip = state.ip as u64;
         r.rflags = state.flags as u64;
-        self.vcpu.set_regs(&r).map_err(|e| error("setting KVM registers", e))?;
+        self.vcpu
+            .set_regs(&r)
+            .map_err(|e| error("setting KVM registers", e))?;
         Ok(())
     }
 
     pub fn state(&self, state: &mut CpuState) -> Result<(), String> {
-        let r = self.vcpu.get_regs().map_err(|e| error("reading KVM registers", e))?;
+        let r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
         state.regs = [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi].map(|v| v as u32);
         state.ip = r.rip as u32;
         state.flags = r.rflags as u32;
-        let s = self.vcpu.get_sregs().map_err(|e| error("reading KVM segments", e))?;
+        let s = self
+            .vcpu
+            .get_sregs()
+            .map_err(|e| error("reading KVM segments", e))?;
         state.segments = [s.es, s.cs, s.ss, s.ds, s.fs, s.gs].map(cache);
         state.ldt = cache(s.ldt);
         state.task = cache(s.tr);
@@ -151,12 +200,21 @@ impl Processor {
             }
         }
         f.mxcsr = state.mxcsr;
-        self.vcpu.set_fpu(&f).map_err(|e| error("setting KVM FPU", e))
+        self.vcpu
+            .set_fpu(&f)
+            .map_err(|e| error("setting KVM FPU", e))
     }
 
     pub fn fpu_state(&self) -> Result<FpuState, String> {
-        let f = self.vcpu.get_fpu().map_err(|e| error("reading KVM FPU", e))?;
-        let mut state = FpuState { image: [0; 160], mxcsr: f.mxcsr, xmm: [[0; 4]; 8] };
+        let f = self
+            .vcpu
+            .get_fpu()
+            .map_err(|e| error("reading KVM FPU", e))?;
+        let mut state = FpuState {
+            image: [0; 160],
+            mxcsr: f.mxcsr,
+            xmm: [[0; 4]; 8],
+        };
         for (i, xmm) in state.xmm.iter_mut().enumerate() {
             for (n, part) in xmm.iter_mut().enumerate() {
                 *part = u32::from_le_bytes(f.xmm[i][n * 4..n * 4 + 4].try_into().unwrap());
@@ -165,15 +223,26 @@ impl Processor {
         Ok(state)
     }
 
-    pub fn set_memory_types(&self, _types: &[u64; 29]) -> Result<(), String> { Ok(()) }
-    pub fn memory_types(&self) -> Result<[u64; 29], String> { Ok([0; 29]) }
-    pub fn notify(&self) -> Result<(), String> { Ok(()) }
+    pub fn set_memory_types(&self, _types: &[u64; 29]) -> Result<(), String> {
+        Ok(())
+    }
+    pub fn memory_types(&self) -> Result<[u64; 29], String> {
+        Ok([0; 29])
+    }
+    pub fn notify(&self) -> Result<(), String> {
+        Ok(())
+    }
 
     pub fn after_port(&mut self, ip: u32, value: Option<u32>) -> Result<(), String> {
-        let mut r = self.vcpu.get_regs().map_err(|e| error("reading KVM registers", e))?;
+        let mut r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
         r.rip = ip as u64;
         if let Some(value) = value { r.rax = value as u64; }
-        self.vcpu.set_regs(&r).map_err(|e| error("continuing KVM after port", e))
+        self.vcpu
+            .set_regs(&r)
+            .map_err(|e| error("continuing KVM after port", e))
     }
 
     pub fn run_time_since_last(&mut self) -> u64 {
@@ -187,12 +256,17 @@ impl Processor {
         let exit = self.vcpu.run().map_err(|e| error("running KVM", e))?;
         match exit {
             VcpuExit::IoIn(port, data) => {
-                let r = self.vcpu.get_regs().map_err(|e| error("reading KVM registers", e))?;
-                Ok(Stop::Port(Port { number: port, size: data.len() as u8, is_write: false,
-                    eax: r.rax as u32, ip: r.rip as u32, length: 0, can_interrupt: r.rflags & 0x200 != 0 }))
+                let r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
+
             }
             VcpuExit::IoOut(port, data) => {
-                let r = self.vcpu.get_regs().map_err(|e| error("reading KVM registers", e))?;
+                let r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
                 let eax = data.iter().enumerate().fold(0, |v, (i, b)| v | (*b as u32) << (i * 8));
                 Ok(Stop::Port(Port { number: port, size: data.len() as u8, is_write: true,
                     eax, ip: r.rip as u32, length: 0, can_interrupt: r.rflags & 0x200 != 0 }))
