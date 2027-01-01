@@ -83,7 +83,6 @@ Good to know:
 
 - We have tried it on an installed Windows 98 SE with 64 MB and the Virtual CPU. The tests of DirectDraw and Direct3D in `dxdiag` pass with the DirectX 6.1 that comes with Windows 98 SE, and 3dfx's Glide test programs run. Games have not been tried
 - On the laptop where we tried it, Glide programs ran about 1.6 times as fast with the Virtual CPU as with the emulated processor
-- Windows can stand still with the Virtual CPU while other programs use all of your computer's processor. It goes on when they are done ([#1439](https://github.com/Hexagon/hemulator/issues/1439))
 
 Without 3D, keep the SVGA adapter: Windows 98 has a driver for it.
 

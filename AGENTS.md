@@ -419,7 +419,7 @@ When building release artifacts:
 `packaging/windows/` has the WiX 5 source and the scripts. It installs for one user in `%LOCALAPPDATA%\Programs\Hemulator`, without administrator rights.
 - **Upgrades**: a newer MSI replaces the installed version. Never change `UpgradeCode` in `hemulator.wxs`. `msi-version.ps1` turns the release version into one that Windows Installer can compare (`0.0.40-5` is `0.0.4005`, `0.0.40` is `0.0.4099`).
 - **User data**: the installer adds `installed.txt`, which makes `storage.rs` use `%APPDATA%\Hemulator` instead of the program's folder. The installer never touches that folder.
-- **Test**: `test-msi.ps1` installs, upgrades and uninstalls. It runs in `.github/workflows/windows-installer.yml`.
+- **Test**: `test-msi.ps1` installs, upgrades and uninstalls. `test-package.ps1` starts Hemulator from the finished zip and MSI. Both run in `.github/workflows/windows-installer.yml`, and the second also in the release, before the files are attached.
 
 ### Making a release
 
