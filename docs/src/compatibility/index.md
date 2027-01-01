@@ -48,7 +48,7 @@ The performance is that of the player's computer. How well each system works in 
 | **[Atari 7800](atari-7800.md)** | 5 | [About the emulation](../user/systems/atari-7800.md) |
 | **[Atari 400/800, XL and XE](atari-800.md)** | 5 | [About the emulation](../user/systems/atari-800.md) |
 | **[PlayStation](playstation.md)** | 7 | [About the emulation](../user/systems/playstation.md) |
-| **[PC Engine / TurboGrafx-16](pc-engine.md)** | 2 | [About the emulation](../user/systems/pc-engine.md) |
+| **[PC Engine / TurboGrafx-16](pc-engine.md)** | 13 | [About the emulation](../user/systems/pc-engine.md) |
 | **[ColecoVision](colecovision.md)** | 3 | [About the emulation](../user/systems/colecovision.md) |
 | **[Commodore 64](c64.md)** | 5 | [About the emulation](../user/systems/c64.md) |
 | **[MSX / MSX2](msx.md)** | 6 | [About the emulation](../user/systems/msx.md) |

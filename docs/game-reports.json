@@ -268,7 +268,8 @@
     "speed": "Full speed",
     "version": "a587ac4",
     "reports": [
-      1080
+      1080,
+      1428
     ]
   },
   {
@@ -286,7 +287,8 @@
     "speed": "Full speed",
     "version": "a587ac4",
     "reports": [
-      1080
+      1080,
+      1428
     ]
   },
   {
@@ -331,7 +333,8 @@
     "speed": "Full speed",
     "version": "a587ac4",
     "reports": [
-      1080
+      1080,
+      1428
     ]
   },
   {
@@ -358,7 +361,8 @@
     "speed": "Full speed",
     "version": "a587ac4",
     "reports": [
-      1080
+      1080,
+      1428
     ]
   },
   {
@@ -2221,11 +2225,110 @@
   },
   {
     "system": "PC Engine / TurboGrafx-16",
+    "title": "Ankoku Densetsu",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Ballistix",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Barunba",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Batman",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Be Ball",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Bloody Wolf",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Busou Keiji Cyber Cross",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Populous",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Power Golf",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Pro Tennis World Court",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
     "title": "Street Fighter II': Champion Edition",
     "speed": "Full speed",
     "version": "0.0.45",
     "reports": [
       1161
+    ]
+  },
+  {
+    "system": "PC Engine / TurboGrafx-16",
+    "title": "Taito Chase H.Q.",
+    "speed": "Full speed",
+    "version": "3826dc4",
+    "reports": [
+      1423
     ]
   },
   {
