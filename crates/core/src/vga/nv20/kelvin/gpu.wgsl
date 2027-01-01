@@ -372,32 +372,49 @@ fn wrap_pixel(wrap: u32, i: i32, size: i32) -> i32 {
     }
 }
 
+/// Two pixels next to each other along an axis, and the share of the second one
+struct Pair {
+    near: i32,
+    far: i32,
+    rest: f32,
+}
+
+fn pair(axis: u32, at: f32, size: u32, is_smooth: bool) -> Pair {
+    let wrap = data[t + T_WRAP + axis];
+    var v: f32;
+    if has(t_flags, RECTANGLE) {
+        v = clamp(at, -1.0, 8192.0);
+    } else {
+        v = wrap_scale(wrap, at, f32(size));
+    }
+    if is_smooth {
+        v -= 0.5;
+    }
+    let whole = floor(v);
+    return Pair(
+        wrap_pixel(wrap, i32(whole), i32(size)),
+        wrap_pixel(wrap, i32(whole) + 1, i32(size)),
+        v - whole,
+    );
+}
+
 /// Read a level with a filter. Programs for graphics cards have no calls, so each function
 /// that reads is used in one place only.
 fn read_level(side: u32, level: u32, at: vec3<f32>, is_smooth: bool) -> vec4<f32> {
     let place = t + T_LEVELS + level * 4u;
     let base = data[place] + side * data[t + T_SIDE];
     let size = vec3(data[place + 1u], data[place + 2u], data[place + 3u]);
-    var near = vec3(0);
-    var far = vec3(0);
-    var rest = vec3(0.0);
-    let axes = select(2u, 3u, has(t_flags, VOLUME));
-    for (var i = 0u; i < axes; i++) {
-        let wrap = data[t + T_WRAP + i];
-        var v: f32;
-        if has(t_flags, RECTANGLE) {
-            v = clamp(at[i], -1.0, 8192.0);
-        } else {
-            v = wrap_scale(wrap, at[i], f32(size[i]));
-        }
-        if is_smooth {
-            v -= 0.5;
-        }
-        let whole = floor(v);
-        near[i] = wrap_pixel(wrap, i32(whole), i32(size[i]));
-        far[i] = wrap_pixel(wrap, i32(whole) + 1, i32(size[i]));
-        rest[i] = v - whole;
+    // No loop that writes to `v[i]`: Direct3D's compiler gives up on those.
+    let x = pair(0u, at.x, size.x, is_smooth);
+    let y = pair(1u, at.y, size.y, is_smooth);
+    var z = Pair();
+    if has(t_flags, VOLUME) {
+        z = pair(2u, at.z, size.z, is_smooth);
     }
+    let axes = select(2u, 3u, has(t_flags, VOLUME));
+    let near = vec3(x.near, y.near, z.near);
+    let far = vec3(x.far, y.far, z.far);
+    let rest = vec3(x.rest, y.rest, z.rest);
     var sum = vec4(0.0);
     for (var i = 0u; i < select(1u, 1u << axes, is_smooth); i++) {
         let corner = vec3((i & 1u) != 0u, (i & 2u) != 0u, (i & 4u) != 0u);
