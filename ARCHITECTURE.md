@@ -473,7 +473,7 @@ Every system draws on the CPU, with one exception, and returns a `Frame` from `s
 - **With the `Renderer` trait**: NES and SNES (`ppu_renderer.rs`), Master System (`vdp.rs`), Saturn and PlayStation. It gives the frame, and clears, resets and resizes it
 - **Chips in `emu_core`**: the adapters of the PC (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, the Voodoo3 `avenger` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`), the TMS9918A, the V9938, ANTIC with GTIA, and the HuC6270 draw as the beam moves
 - **N64**: the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
-- **The exception**: the Voodoo cards can draw with the graphics card of the computer if a setting is on, see below
+- **The exception**: the Voodoo cards and the GeForce 3 can draw with the graphics card of the computer, see below
 - **Other systems** have their video chip in their own crate
 
 ### Drawing with the Graphics Card of the Computer
@@ -486,7 +486,7 @@ Every system draws on the CPU, with one exception, and returns a `Frame` from `s
 - Without a graphics card, or if it stops or does not answer for 10 seconds, threads draw as before. Only the picture that it works on is missing then. Save states are the same in both cases
 - A picture from the card has a fixed cost, so `emu_gpu::Choice` times the processor and the card and takes the faster one. It tries the other again when the scene changes, and seldom otherwise. `voodoo/pool.rs` notes what the processor draws, so that only that goes to the card at a change
 - The picture is on its way back from the swap of the buffers on, before it is shown
-- The user's setting calls `emu_gpu::allow`. Until then nothing is opened, so tests and programs without a window use the processor
+- The user's setting, on from the start, calls `emu_gpu::allow`. Until then nothing is opened, so tests and programs without a window use the processor
 
 ## Data Flow
 
