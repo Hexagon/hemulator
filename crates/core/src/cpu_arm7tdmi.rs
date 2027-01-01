@@ -49,7 +49,7 @@
 
 use crate::breakpoints::BreakpointManager;
 use crate::data_watch::{impl_watched, Watched};
-use crate::logging::{log, LogCategory, LogLevel};
+use crate::logging::{log, LogCategory, LogConfig, LogLevel};
 
 // =============================================================================
 // Data structures
@@ -570,6 +570,42 @@ impl_watched!(
     ]
 );
 
+/// Chooses between the functions that the compiler makes of a generic one for some numbers.
+macro_rules! handlers {
+    ($bits:expr, $function:ident: $($number:literal)+) => {
+        match $bits {
+            $($number => Self::$function::<$number>,)+
+            _ => panic!("no function for these bits"),
+        }
+    };
+}
+
+/// Which of bits 27-20 and 7-4 of an ARM instruction tell what it does, and not with what.
+/// None for the ones that are rare, or that only ARMv5 has.
+const fn arm_kind(bits: u32) -> u32 {
+    let is_compare_without_flags = bits >> 4 & 0x19 == 0x10;
+    match bits >> 9 {
+        0b000 | 0b001 if is_compare_without_flags => 0,
+        0b000 if bits & 1 == 0 => 0xFF7,
+        0b000 if bits & 8 == 0 => 0xFF9,
+        0b001 | 0b010 => 0xFF0,
+        0b011 if bits & 1 == 0 => 0xFF1,
+        0b100 => 0xE00,
+        0b101 => 0xF00,
+        _ => 0,
+    }
+}
+
+/// Which of the top 10 bits of a Thumb instruction tell what it does, and not with what
+const fn thumb_kind(top: u32) -> u32 {
+    match top >> 2 {
+        0x40..=0x47 => 0x3FF,
+        0x18..=0x1F | 0x50..=0x5F => 0x3F8,
+        0xB0..=0xBF | 0xD0..=0xDF => 0x3FC,
+        _ => 0x3E0,
+    }
+}
+
 impl<M: MemoryArm7> Arm7Tdmi<M> {
     /// Create a new ARM7TDMI CPU in Supervisor mode (post-reset state).
     ///
@@ -789,18 +825,14 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     #[inline]
     fn set_flag(&mut self, flag: u32, val: bool) {
-        if val {
-            self.cpsr |= flag;
-        } else {
-            self.cpsr &= !flag;
-        }
+        self.cpsr = self.cpsr & !flag | if val { flag } else { 0 };
     }
 
     /// Set N and Z flags based on a 32-bit result
     #[inline]
     fn set_nz(&mut self, result: u32) {
-        self.set_flag(FLAG_N, result & 0x80000000 != 0);
-        self.set_flag(FLAG_Z, result == 0);
+        let zero = if result == 0 { FLAG_Z } else { 0 };
+        self.cpsr = self.cpsr & !(FLAG_N | FLAG_Z) | result & FLAG_N | zero;
     }
 
     // ---- SPSR access ----
@@ -1121,6 +1153,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     ///
     /// Immediate barrel shift (used for immediate-specified shift amounts in ARM instructions).
     /// Handles special encodings: LSR #0 → LSR #32, ASR #0 → ASR #32, ROR #0 → RRX.
+    #[inline(always)]
     fn barrel_shift_immediate(
         &self,
         value: u32,
@@ -1251,6 +1284,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// Calculate the shifter operand for a data processing instruction.
     /// Returns (value, carry_out).
+    #[inline(always)]
     fn shifter_operand(&self, instr: u32) -> (u32, bool) {
         let carry_in = self.flag_c();
 
@@ -1520,7 +1554,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         if M::ABORTS {
             self.step_with_aborts();
         } else {
-            self.execute();
+            self.execute::<true>();
         }
 
         (self.cycles - start_cycles) as u32
@@ -1538,6 +1572,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     #[inline(always)]
     pub fn run_until(&mut self, cycles: u64) {
         const { assert!(!M::ABORTS) };
+        let is_logged = LogConfig::global().should_log(LogCategory::CPU, LogLevel::Trace);
         while self.cycles < cycles {
             self.memory.take_changed();
             self.step();
@@ -1553,7 +1588,11 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
             // Without interrupts and waits only the instructions are left.
             while self.cycles < cycles && !self.halted && self.intr_wait_flags == 0 {
                 self.fill_pipeline();
-                self.execute();
+                if is_logged {
+                    self.execute::<true>();
+                } else {
+                    self.execute::<false>();
+                }
                 if self.memory.take_changed() {
                     break;
                 }
@@ -1585,12 +1624,12 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
     }
 
-    #[inline]
-    fn execute(&mut self) {
+    #[inline(always)]
+    fn execute<const LOGGED: bool>(&mut self) {
         if self.is_thumb() {
-            self.step_thumb();
+            self.step_thumb::<LOGGED>();
         } else {
-            self.step_arm();
+            self.step_arm::<LOGGED>();
         }
     }
 
@@ -1603,7 +1642,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
         let before = self.get_state();
         let instr = self.pipeline[0];
-        self.execute();
+        self.execute::<true>();
         if self.memory.take_abort() {
             self.handle_data_abort(instr, &before);
             self.cycles += 1;
@@ -1615,13 +1654,15 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     // =========================================================================
 
     /// Execute one ARM (32-bit) instruction
-    fn step_arm(&mut self) {
+    fn step_arm<const LOGGED: bool>(&mut self) {
         let pc = self.gpr[15];
         let instr = self.next_instruction(pc.wrapping_add(8));
 
-        log(LogCategory::CPU, LogLevel::Trace, || {
-            format!("ARM: PC={:08X} instr={:08X}", pc, instr)
-        });
+        if LOGGED {
+            log(LogCategory::CPU, LogLevel::Trace, || {
+                format!("ARM: PC={:08X} instr={:08X}", pc, instr)
+            });
+        }
 
         // Advance PC past this instruction (pipeline)
         self.gpr[15] = pc.wrapping_add(4);
@@ -1635,6 +1676,67 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         if !self.check_condition(cond) {
             return;
         }
+        Self::ARM[(instr >> 16 & 0xFF0 | instr >> 4 & 0xF) as usize](self, instr);
+    }
+
+    /// What to call for bits 27-20 and 7-4 of every ARM instruction
+    const ARM: [fn(&mut Self, u32); 4096] = {
+        let mut table: [fn(&mut Self, u32); 4096] = [Self::arm_other; 4096];
+        let mut bits = 0;
+        while bits < 4096 {
+            let kind = arm_kind(bits);
+            if kind != 0 {
+                table[bits as usize] = Self::arm_handler(bits & kind);
+            }
+            bits += 1;
+        }
+        table
+    };
+
+    /// The function for the bits in [`arm_kind`] of an ARM instruction.
+    /// The compiler stops if one is missing.
+    const fn arm_handler(bits: u32) -> fn(&mut Self, u32) {
+        handlers!(
+            bits, arm_decoded:
+            0x000 0x001 0x002 0x004 0x006 0x010 0x011 0x012 0x014 0x016 0x020 0x021
+            0x022 0x024 0x026 0x030 0x031 0x032 0x034 0x036 0x040 0x041 0x042 0x044
+            0x046 0x050 0x051 0x052 0x054 0x056 0x060 0x061 0x062 0x064 0x066 0x070
+            0x071 0x072 0x074 0x076 0x080 0x081 0x082 0x084 0x086 0x090 0x091 0x092
+            0x094 0x096 0x0A0 0x0A1 0x0A2 0x0A4 0x0A6 0x0B0 0x0B1 0x0B2 0x0B4 0x0B6
+            0x0C0 0x0C1 0x0C2 0x0C4 0x0C6 0x0D0 0x0D1 0x0D2 0x0D4 0x0D6 0x0E0 0x0E1
+            0x0E2 0x0E4 0x0E6 0x0F0 0x0F1 0x0F2 0x0F4 0x0F6 0x110 0x111 0x112 0x114
+            0x116 0x130 0x131 0x132 0x134 0x136 0x150 0x151 0x152 0x154 0x156 0x170
+            0x171 0x172 0x174 0x176 0x180 0x181 0x182 0x184 0x186 0x190 0x191 0x192
+            0x194 0x196 0x1A0 0x1A1 0x1A2 0x1A4 0x1A6 0x1B0 0x1B1 0x1B2 0x1B4 0x1B6
+            0x1C0 0x1C1 0x1C2 0x1C4 0x1C6 0x1D0 0x1D1 0x1D2 0x1D4 0x1D6 0x1E0 0x1E1
+            0x1E2 0x1E4 0x1E6 0x1F0 0x1F1 0x1F2 0x1F4 0x1F6 0x200 0x210 0x220 0x230
+            0x240 0x250 0x260 0x270 0x280 0x290 0x2A0 0x2B0 0x2C0 0x2D0 0x2E0 0x2F0
+            0x310 0x330 0x350 0x370 0x380 0x390 0x3A0 0x3B0 0x3C0 0x3D0 0x3E0 0x3F0
+            0x400 0x410 0x420 0x430 0x440 0x450 0x460 0x470 0x480 0x490 0x4A0 0x4B0
+            0x4C0 0x4D0 0x4E0 0x4F0 0x500 0x510 0x520 0x530 0x540 0x550 0x560 0x570
+            0x580 0x590 0x5A0 0x5B0 0x5C0 0x5D0 0x5E0 0x5F0 0x600 0x610 0x620 0x630
+            0x640 0x650 0x660 0x670 0x680 0x690 0x6A0 0x6B0 0x6C0 0x6D0 0x6E0 0x6F0
+            0x700 0x710 0x720 0x730 0x740 0x750 0x760 0x770 0x780 0x790 0x7A0 0x7B0
+            0x7C0 0x7D0 0x7E0 0x7F0 0x800 0xA00 0xB00
+        )
+    }
+
+    /// Execute an instruction whose bits in [`arm_kind`] are those of `BITS`, so that the
+    /// compiler decodes them.
+    fn arm_decoded<const BITS: u32>(&mut self, instr: u32) {
+        let place = |bits: u32| (bits & 0xFF0) << 16 | (bits & 0xF) << 4;
+        self.execute_arm(place(BITS) | instr & !place(arm_kind(BITS)));
+    }
+
+    /// Execute one of the instructions that are not worth a function of their own.
+    fn arm_other(&mut self, instr: u32) {
+        self.execute_arm(instr);
+    }
+
+    /// Execute an ARM instruction that is out of the pipeline, and whose condition is true.
+    #[inline(always)]
+    fn execute_arm(&mut self, instr: u32) {
+        let pc = self.gpr[15].wrapping_sub(4);
         if M::ARMV5 && self.step_armv5(instr) {
             return;
         }
@@ -1738,6 +1840,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// ARM data-processing instructions (AND, EOR, SUB, RSB, ADD, ADC, SBC, RSC,
     /// TST, TEQ, CMP, CMN, ORR, MOV, BIC, MVN)
+    #[inline(always)]
     fn arm_data_processing(&mut self, instr: u32) {
         let opcode = (instr >> 21) & 0xF;
         let set_flags = instr & (1 << 20) != 0;
@@ -1873,6 +1976,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     // ---- ARM: Branch ----
 
     /// ARM branch (B) and branch with link (BL)
+    #[inline(always)]
     fn arm_branch(&mut self, instr: u32) {
         let link = instr & (1 << 24) != 0;
         // 24-bit signed offset, shifted left 2
@@ -1914,6 +2018,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
 
     /// ARMv5TE instructions that the ARMv4T decoder does not know. Returns
     /// whether `instr` was one.
+    #[inline(always)]
     fn step_armv5(&mut self, instr: u32) -> bool {
         let rd = ((instr >> 12) & 0xF) as usize;
         let rn = ((instr >> 16) & 0xF) as usize;
@@ -2146,6 +2251,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     // ---- ARM: Single Data Transfer (LDR/STR) ----
 
     /// ARM single data transfer (LDR, STR, LDRB, STRB)
+    #[inline(always)]
     fn arm_single_data_transfer(&mut self, instr: u32) {
         let immediate = instr & (1 << 25) == 0; // Bit 25=0 means immediate offset
         let pre_index = instr & (1 << 24) != 0;
@@ -2488,17 +2594,61 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     // =========================================================================
 
     /// Execute one Thumb (16-bit) instruction
-    fn step_thumb(&mut self) {
+    #[inline(always)]
+    fn step_thumb<const LOGGED: bool>(&mut self) {
         let pc = self.gpr[15];
         let instr = self.next_instruction(pc.wrapping_add(4));
 
-        log(LogCategory::CPU, LogLevel::Trace, || {
-            format!("THUMB: PC={:08X} instr={:04X}", pc, instr)
-        });
+        if LOGGED {
+            log(LogCategory::CPU, LogLevel::Trace, || {
+                format!("THUMB: PC={:08X} instr={:04X}", pc, instr)
+            });
+        }
 
         // Advance PC
         self.gpr[15] = pc.wrapping_add(2);
+        // MSR can leave a fetched ARM instruction here, of which the low half counts.
+        Self::THUMB[(instr >> 6 & 0x3FF) as usize](self, instr);
+    }
 
+    /// What to call for the top 10 bits of every Thumb instruction
+    const THUMB: [fn(&mut Self, u32); 1024] = {
+        let mut table: [fn(&mut Self, u32); 1024] = [Self::thumb_decoded::<0>; 1024];
+        let mut top = 0;
+        while top < 1024 {
+            table[top as usize] = Self::thumb_handler(top & thumb_kind(top));
+            top += 1;
+        }
+        table
+    };
+
+    /// The function for the bits in [`thumb_kind`] of a Thumb instruction.
+    /// The compiler stops if one is missing.
+    const fn thumb_handler(bits: u32) -> fn(&mut Self, u32) {
+        handlers!(
+            bits, thumb_decoded:
+            0x000 0x020 0x040 0x060 0x068 0x070 0x078 0x080 0x0A0 0x0C0 0x0E0 0x100
+            0x101 0x102 0x103 0x104 0x105 0x106 0x107 0x108 0x109 0x10A 0x10B 0x10C
+            0x10D 0x10E 0x10F 0x110 0x111 0x112 0x113 0x114 0x115 0x116 0x117 0x118
+            0x119 0x11A 0x11B 0x11C 0x11D 0x11E 0x11F 0x120 0x140 0x148 0x150 0x158
+            0x160 0x168 0x170 0x178 0x180 0x1A0 0x1C0 0x1E0 0x200 0x220 0x240 0x260
+            0x280 0x2A0 0x2C0 0x2C4 0x2C8 0x2CC 0x2D0 0x2D4 0x2D8 0x2DC 0x2E0 0x2E4
+            0x2E8 0x2EC 0x2F0 0x2F4 0x2F8 0x2FC 0x300 0x320 0x340 0x344 0x348 0x34C
+            0x350 0x354 0x358 0x35C 0x360 0x364 0x368 0x36C 0x370 0x374 0x378 0x37C
+            0x380 0x3A0 0x3C0 0x3E0
+        )
+    }
+
+    /// Execute an instruction whose bits in [`thumb_kind`] are those of `TOP`, so that the
+    /// compiler decodes them.
+    fn thumb_decoded<const TOP: u32>(&mut self, instr: u32) {
+        self.execute_thumb(TOP << 6 | instr & !(thumb_kind(TOP) << 6));
+    }
+
+    /// Execute a Thumb instruction that is out of the pipeline.
+    #[inline(always)]
+    fn execute_thumb(&mut self, instr: u32) {
+        let pc = self.gpr[15].wrapping_sub(2);
         // Decode based on bits 15:8
         let bits_15_8 = (instr >> 8) & 0xFF;
 
@@ -2601,6 +2751,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 1: Move shifted register ----
+    #[inline(always)]
     fn thumb_move_shifted(&mut self, instr: u32) {
         let op = (instr >> 11) & 0x3;
         let offset = (instr >> 6) & 0x1F;
@@ -2615,6 +2766,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 2: Add/Subtract ----
+    #[inline(always)]
     fn thumb_add_sub(&mut self, instr: u32) {
         let is_immediate = instr & (1 << 10) != 0;
         let is_sub = instr & (1 << 9) != 0;
@@ -2647,6 +2799,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 3: Move/Compare/Add/Subtract immediate ----
+    #[inline(always)]
     fn thumb_imm_ops(&mut self, instr: u32) {
         let op = (instr >> 11) & 0x3;
         let rd = ((instr >> 8) & 0x7) as usize;
@@ -2689,6 +2842,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 4: ALU operations ----
+    #[inline(always)]
     fn thumb_alu(&mut self, instr: u32) {
         let op = (instr >> 6) & 0xF;
         let rs = ((instr >> 3) & 0x7) as usize;
@@ -2832,6 +2986,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 5: Hi register operations / Branch exchange ----
+    #[inline(always)]
     fn thumb_hi_reg_bx(&mut self, instr: u32) {
         let op = (instr >> 8) & 0x3;
         let h1 = (instr >> 7) & 1; // High bit of Rd
@@ -2889,6 +3044,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 6: PC-relative load ----
+    #[inline(always)]
     fn thumb_pc_relative_load(&mut self, instr: u32) {
         let rd = ((instr >> 8) & 0x7) as usize;
         let imm = (instr & 0xFF) << 2;
@@ -2899,6 +3055,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 7/8: Load/Store with register offset ----
+    #[inline(always)]
     fn thumb_load_store_reg(&mut self, instr: u32) {
         let op = (instr >> 10) & 0x3;
         let byte_or_sign = (instr >> 10) & 1;
@@ -2959,6 +3116,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 9: Load/Store with immediate offset ----
+    #[inline(always)]
     fn thumb_load_store_imm(&mut self, instr: u32) {
         let byte = instr & (1 << 12) != 0;
         let is_load = instr & (1 << 11) != 0;
@@ -2989,6 +3147,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 10: Load/Store halfword ----
+    #[inline(always)]
     fn thumb_load_store_halfword(&mut self, instr: u32) {
         let is_load = instr & (1 << 11) != 0;
         let offset = ((instr >> 6) & 0x1F) << 1;
@@ -3006,6 +3165,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 11: SP-relative Load/Store ----
+    #[inline(always)]
     fn thumb_sp_relative_load_store(&mut self, instr: u32) {
         let is_load = instr & (1 << 11) != 0;
         let rd = ((instr >> 8) & 0x7) as usize;
@@ -3022,6 +3182,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 12: Load address ----
+    #[inline(always)]
     fn thumb_load_address(&mut self, instr: u32) {
         let use_sp = instr & (1 << 11) != 0;
         let rd = ((instr >> 8) & 0x7) as usize;
@@ -3036,6 +3197,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 13: Add offset to SP ----
+    #[inline(always)]
     fn thumb_add_offset_sp(&mut self, instr: u32) {
         let negative = instr & (1 << 7) != 0;
         let imm = (instr & 0x7F) << 2;
@@ -3134,6 +3296,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 16: Conditional branch ----
+    #[inline(always)]
     fn thumb_conditional_branch(&mut self, instr: u32) {
         let cond = (instr >> 8) & 0xF;
 
@@ -3147,6 +3310,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 18: Unconditional branch ----
+    #[inline(always)]
     fn thumb_unconditional_branch(&mut self, instr: u32) {
         // 11-bit signed offset, shifted left 1
         let offset = ((instr & 0x7FF) << 21) as i32 >> 20;
@@ -3155,6 +3319,7 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
     }
 
     // ---- Thumb Format 19: Long branch with link (two-instruction sequence) ----
+    #[inline(always)]
     fn thumb_long_branch_link(&mut self, instr: u32) {
         let h = (instr >> 11) & 0x1;
 
@@ -3199,6 +3364,11 @@ mod tests {
             Self {
                 data: vec![0; 0x10000],
             }
+        }
+
+        /// A few bytes, for a test that makes many of them
+        fn small() -> Self {
+            Self { data: vec![0; 256] }
         }
 
         fn write_word_at(&mut self, addr: u32, val: u32) {
@@ -4330,5 +4500,69 @@ mod tests {
             assert_eq!(cpu.gpr[6], after);
         }
         assert_eq!(cpu.gpr[5], 2);
+    }
+
+    /// The functions in the tables do the same as decoding each instruction on its own.
+    fn check_tables<M: MemoryArm7>(new_memory: fn() -> M) {
+        let mut random = 1u32;
+        let mut next = || {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random
+        };
+        for n in 0..0x40000u32 {
+            // Both CPUs start with the same registers
+            let is_thumb = n % 2 == 0;
+            let mut cpus = [(); 2].map(|_| Arm7Tdmi::new(new_memory()));
+            let mut state = cpus[0].get_state();
+            state.gpr = std::array::from_fn(|_| next());
+            state.cpsr = next() & 0xF000_0000 | MODE_SYSTEM;
+            if is_thumb {
+                state.cpsr |= FLAG_T;
+            }
+            state.gpr[15] &= !3;
+            cpus.iter_mut().for_each(|cpu| cpu.set_state(&state));
+            let [table, direct] = &mut cpus;
+            let instr = if is_thumb {
+                let instr = (n / 2) & 0xFFFF;
+                Arm7Tdmi::<M>::THUMB[(instr >> 6) as usize](table, instr);
+                direct.execute_thumb(instr);
+                instr
+            } else {
+                let bits = (n / 2) & 0xFFF;
+                let instr = next() & 0x000F_FF0F | (bits & 0xFF0) << 16 | (bits & 0xF) << 4;
+                Arm7Tdmi::<M>::ARM[bits as usize](table, instr);
+                direct.execute_arm(instr);
+                instr
+            };
+            let [table, direct] = cpus.map(|cpu| format!("{:?}", cpu.get_state()));
+            assert_eq!(table, direct, "{instr:08X}, Thumb: {is_thumb}");
+        }
+    }
+
+    #[test]
+    fn tables_do_what_the_decoder_does() {
+        check_tables(TestMemory::small);
+    }
+
+    #[test]
+    fn tables_do_what_the_decoder_does_on_armv5() {
+        check_tables(|| V5Memory {
+            mem: TestMemory::small(),
+            cp15: 0,
+        });
+    }
+
+    #[test]
+    fn msr_to_thumb_leaves_a_fetched_arm_instruction() {
+        let mut cpu = Arm7Tdmi::new(TestMemory::new());
+        cpu.cpsr = MODE_SYSTEM;
+        cpu.gpr[0] = MODE_SYSTEM | FLAG_T;
+        cpu.memory.write_word_at(0, 0xE121_F000); // MSR CPSR_c, R0
+        cpu.memory.write_word_at(4, 0xFFFF_2155); // Low half: MOV R1, #$55
+        cpu.step();
+        cpu.step();
+        assert_eq!(cpu.gpr[1], 0x55);
     }
 }
