@@ -20,7 +20,7 @@ capture, save states.
 | SPI bus | `spi.rs` | Touch screen, the firmware's flash memory (user and Wi-Fi settings, writes last until the console is switched off), power management registers |
 | Sound | `sound.rs` | 16 channels (PCM, ADPCM, square waves, noise) and the mixer at 32768 Hz; no sound capture |
 | Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
-| 3D engine | `gpu3d.rs` | Matrices and their stacks, lights, clipping, all kinds of polygons, texture formats and coordinates, depth by Z or W, alpha test, blending. No toon or highlight shading, fog, edges, shadows, wireframes or clear image |
+| 3D engine | `gpu3d.rs` | Matrices and their stacks, lights, clipping, all kinds of polygons, texture formats and coordinates, depth by Z or W, alpha test, blending, toon and highlight shading, shadows, wireframes, edge marking, fog and the rear plane as a picture. No anti-aliasing |
 | Display capture | `gpu.rs` | The picture of engine A or the 3D engine, mixed with one in VRAM |
 | Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
 | 2D engines | `gpu2d.rs` | A line at a time, with the registers as they are at its HBlank. Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps), the large bitmap; sprites (tiles and bitmaps, affine); extended palettes; windows; blending and brightness, also by sprites and the alpha of the 3D picture; mosaic; master brightness. No display from main memory |

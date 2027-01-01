@@ -5,10 +5,9 @@
 //! Geometry is as the hardware does it, in 20.12 fixed point: the matrix
 //! stacks, vertices, lighting and texture coordinates. Polygons are clipped
 //! to the view volume, and drawn at VBlank after SWAP_BUFFERS with a depth
-//! buffer (Z or W), Gouraud shading, all texture formats, alpha test and
-//! blending. Not done: edge marking, fog, toon and highlight tables (toon
-//! polygons are shaded as modulated), shadow polygons, anti-aliasing,
-//! wireframe and the clear image.
+//! buffer (Z or W), Gouraud shading, all texture formats, toon and highlight
+//! shading, shadows, wireframes, alpha test and blending. Edge marking and fog
+//! follow on the finished picture. Not done: anti-aliasing.
 //!
 //! Source: GBATEK, "DS 3D Video".
 
@@ -120,7 +119,33 @@ impl Polygon {
 
     fn translucent(&self) -> bool {
         let alpha = self.alpha();
-        (alpha != 0 && alpha != 31) || matches!((self.teximage >> 26) & 7, 1 | 6)
+        (alpha != 0 && alpha != 31)
+            || matches!((self.teximage >> 26) & 7, 1 | 6)
+            || self.mode() == SHADOW
+    }
+
+    fn mode(&self) -> u32 {
+        self.attr >> 4 & 3
+    }
+
+    fn id(&self) -> u32 {
+        self.attr >> 24 & 0x3F
+    }
+
+    /// The hardware draws in this order, by the last and the first line.
+    fn order(&self) -> (u32, u32) {
+        let lines = || self.vertices.iter().map(|v| v.y.max(0.0) as u32);
+        (lines().max().unwrap_or(0), lines().min().unwrap_or(0))
+    }
+
+    /// Whether a point inside is at most a pixel from an edge
+    fn is_at_edge(&self, x: f32, y: f32) -> bool {
+        let next = self.vertices.iter().cycle().skip(1);
+        self.vertices.iter().zip(next).any(|(a, b)| {
+            let (dx, dy) = (b.x - a.x, b.y - a.y);
+            let distance = (dx * (y - a.y) - dy * (x - a.x)).abs();
+            distance < dx.abs().max(dy.abs())
+        })
     }
 }
 
@@ -172,8 +197,8 @@ pub struct Gpu3d {
     polygons: Vec<Polygon>,
     vertex_count: usize,
     /// The polygons of the last SWAP_BUFFERS, to be drawn at VBlank, and
-    /// whether that frame uses the W-buffer
-    swapped: Option<(Vec<Polygon>, bool)>,
+    /// the command's settings
+    swapped: Option<(Vec<Polygon>, u32)>,
 
     box_test: bool,
     position_result: [i64; 4],
@@ -573,7 +598,7 @@ impl Gpu3d {
             0x50 => {
                 let polygons = std::mem::take(&mut self.polygons);
                 self.vertex_count = 0;
-                self.swapped = Some((polygons, p[0] & 2 != 0));
+                self.swapped = Some((polygons, p[0]));
             }
             0x60 => self.viewport = p[0].to_le_bytes(),
             0x70 => self.box_test = true,
@@ -756,37 +781,52 @@ impl Gpu3d {
 
     /// [`Self::render`] with threads if there are `threads_from` pixels or more to draw
     fn render_from(&mut self, io: &[u8], vram: &Vram, threads_from: f32) {
-        let Some((polygons, w_buffer)) = self.swapped.take() else {
+        let Some((polygons, settings)) = self.swapped.take() else {
             return;
         };
+        let w_buffer = settings & 2 != 0;
         let reg16 = |at: usize| u16::from_le_bytes([io[at], io[at + 1]]);
         let reg32 = |at: usize| u32::from_le_bytes(io[at..at + 4].try_into().unwrap());
         let disp3dcnt = reg16(0x60);
         let clear = reg32(0x350);
-        let clear_depth = f32::from(reg16(0x354) & 0x7FFF);
-        let clear_alpha = (clear >> 16) & 0x1F;
-        let clear_pixel = if clear_alpha == 0 {
-            0
-        } else {
-            clear & 0x7FFF | clear_alpha << 16
+        let clear_id = clear >> 24 & 0x3F;
+        // A depth of 15 bits as either buffer sees it: Z/W from -1 to 1, or W
+        let depth_of = |depth: u16| match (depth & 0x7FFF, w_buffer) {
+            (0x7FFF, true) => f32::MAX,
+            (depth, true) => f32::from(depth) * W_STEP,
+            (depth, false) => f32::from(depth) / MOST_DEPTH * 2.0 - 1.0,
         };
-        self.picture.fill(clear_pixel);
-        // The clear depth as either buffer sees it: Z/W from -1 to 1, or W
-        let far = if w_buffer {
-            f32::MAX
-        } else {
-            (clear_depth / 0x7FFF as f32) * 2.0 - 1.0
-        };
-        let mut depth = vec![far; WIDTH * HEIGHT];
+        let mut depth = vec![depth_of(reg16(0x354)); WIDTH * HEIGHT];
+        let mut marks = vec![clear_id | ((clear >> 15 & 1) * HAS_FOG); WIDTH * HEIGHT];
+        self.picture.fill(clear & 0x1F_7FFF);
+        if disp3dcnt & 0x4000 != 0 {
+            // A picture and its depth from texture slots 2 and 3
+            let (left, top) = (usize::from(io[0x356]), usize::from(io[0x357]));
+            for i in 0..WIDTH * HEIGHT {
+                let (x, y) = ((i % WIDTH + left) & 0xFF, (i / WIDTH + top) & 0xFF);
+                let at = 2 * (y * 256 + x) as u32;
+                let color = u32::from(vram.read16(Region::Tex, 0x4_0000 + at));
+                let far = vram.read16(Region::Tex, 0x6_0000 + at);
+                self.picture[i] = color & 0x7FFF | ((color >> 15) * (31 << 16));
+                depth[i] = depth_of(far);
+                marks[i] = clear_id | (u32::from(far >> 15) * HAS_FOG);
+            }
+        }
         let ctx = Context {
             vram,
             textures: disp3dcnt & 1 != 0,
             alpha_test: (disp3dcnt & 4 != 0).then(|| u32::from(io[0x340] & 0x1F)),
             blending: disp3dcnt & 8 != 0,
             w_buffer,
+            highlights: disp3dcnt & 2 != 0,
+            toon: std::array::from_fn(|i| rgb(reg16(0x380 + 2 * i).into()).map(u32::from)),
         };
-        let (mut order, translucent): (Vec<&Polygon>, Vec<&Polygon>) =
+        let (mut order, mut translucent): (Vec<&Polygon>, Vec<&Polygon>) =
             polygons.iter().partition(|p| !p.translucent());
+        order.sort_by_key(|p| p.order());
+        if settings & 1 == 0 {
+            translucent.sort_by_key(|p| p.order());
+        }
         order.extend(translucent);
         // Threads draw a part of the lines each, if there is enough to draw.
         let rows = if order.iter().map(|p| p.area()).sum::<f32>() < threads_from {
@@ -794,26 +834,139 @@ impl Gpu3d {
         } else {
             HEIGHT.div_ceil(THREADS)
         };
-        let draw = |part: usize, picture: &mut [u32], depth: &mut [f32]| {
+        let draw = |mut part: Part| {
+            let mut was_mask = false;
             for polygon in &order {
-                draw_polygon(&ctx, polygon, part * rows, picture, depth);
+                let is_mask = polygon.mode() == SHADOW && polygon.id() == 0;
+                if is_mask && !was_mask {
+                    part.marks.iter_mut().for_each(|marks| *marks &= !IN_SHADOW);
+                }
+                was_mask = is_mask;
+                draw_polygon(&ctx, polygon, &mut part);
             }
         };
         let size = rows * WIDTH;
-        let parts = self.picture.chunks_mut(size).zip(depth.chunks_mut(size));
+        let depths = depth.chunks_mut(size).zip(marks.chunks_mut(size));
+        let parts = self.picture.chunks_mut(size).zip(depths).enumerate();
+        let mut parts = parts.map(|(part, (picture, (depth, marks)))| Part {
+            top: part * rows,
+            picture,
+            depth,
+            marks,
+        });
         std::thread::scope(|scope| {
-            let mut own = None;
-            for (part, (picture, depth)) in parts.enumerate() {
-                if part == 0 {
-                    own = Some((picture, depth));
-                } else {
-                    scope.spawn(move || draw(part, picture, depth));
+            let own = parts.next();
+            for part in parts {
+                scope.spawn(move || draw(part));
+            }
+            own.map(draw);
+        });
+        if disp3dcnt & 0x20 != 0 {
+            let colors = std::array::from_fn(|i| reg16(0x330 + 2 * i).into());
+            mark_edges(&colors, clear_id, &depth, &marks, &mut self.picture);
+        }
+        if disp3dcnt & 0x80 != 0 {
+            let fog = Fog {
+                color: reg32(0x358),
+                only_alpha: disp3dcnt & 0x40 != 0,
+                offset: f32::from(reg16(0x35C) & 0x7FFF),
+                step: f32::from(0x400u16 >> (disp3dcnt >> 8 & 0xF)),
+                table: std::array::from_fn(|i| f32::from(io[0x360 + i] & 0x7F)),
+            };
+            for (i, pixel) in self.picture.iter_mut().enumerate() {
+                if marks[i] & HAS_FOG != 0 {
+                    let depth = if w_buffer {
+                        depth[i] / W_STEP
+                    } else {
+                        (depth[i] + 1.0) / 2.0 * MOST_DEPTH
+                    };
+                    *pixel = fog.over(*pixel, depth.min(MOST_DEPTH));
                 }
             }
-            if let Some((picture, depth)) = own {
-                draw(0, picture, depth);
-            }
+        }
+    }
+}
+
+/// The mode of shadow polygons in POLYGON_ATTR
+const SHADOW: u32 = 3;
+/// The most that CLEAR_DEPTH and the fog count to, and the part of W that is a step there
+const MOST_DEPTH: f32 = 0x7FFF as f32;
+const W_STEP: f32 = 512.0;
+
+// What is known of each pixel besides color and depth. The ID of the last opaque polygon
+// is in the lowest bits.
+const OPAQUE_ID: u32 = 0x3F;
+/// The ID of the last translucent polygon, with the bit above it if there is one
+const TRANSLUCENT_ID: u32 = 0x7F << 6;
+const HAS_FOG: u32 = 1 << 13;
+/// Where a shadow polygon is drawn: its mask was behind something here.
+const IN_SHADOW: u32 = 1 << 14;
+
+/// Some lines of the picture, from the line `top`
+struct Part<'a> {
+    top: usize,
+    picture: &'a mut [u32],
+    depth: &'a mut [f32],
+    marks: &'a mut [u32],
+}
+
+/// Draw lines where polygons with different IDs meet, on the one in front.
+fn mark_edges(colors: &[u32; 8], clear_id: u32, depth: &[f32], marks: &[u32], picture: &mut [u32]) {
+    for i in 0..WIDTH * HEIGHT {
+        if marks[i] & TRANSLUCENT_ID != 0 || picture[i] >> 16 == 0 {
+            continue;
+        }
+        let id = marks[i] & OPAQUE_ID;
+        let (x, y) = (i % WIDTH, i / WIDTH);
+        let neighbours = [
+            (x > 0).then(|| i - 1),
+            (x + 1 < WIDTH).then(|| i + 1),
+            (y > 0).then(|| i - WIDTH),
+            (y + 1 < HEIGHT).then(|| i + WIDTH),
+        ];
+        let is_edge = neighbours.iter().any(|&n| match n {
+            Some(n) => marks[n] & OPAQUE_ID != id && depth[i] < depth[n],
+            None => clear_id != id,
         });
+        if is_edge {
+            picture[i] = picture[i] & !0x7FFF | colors[id as usize >> 3] & 0x7FFF;
+        }
+    }
+}
+
+struct Fog {
+    /// With its alpha from bit 16
+    color: u32,
+    only_alpha: bool,
+    /// The depth where it starts, and what is between two entries of the table
+    offset: f32,
+    step: f32,
+    table: [f32; 32],
+}
+
+impl Fog {
+    /// A pixel at a depth of 15 bits
+    fn over(&self, pixel: u32, depth: f32) -> u32 {
+        let place = if self.step > 0.0 {
+            ((depth - self.offset) / self.step - 1.0).clamp(0.0, 31.0)
+        } else if depth > self.offset {
+            31.0
+        } else {
+            0.0
+        };
+        let entry = place as usize;
+        let (this, next) = (self.table[entry], self.table[(entry + 1).min(31)]);
+        let density = (this + (next - this) * place.fract()) as u32;
+        let density = if density == 127 { 128 } else { density };
+        let mix = |at: u32| {
+            let (from, to) = (pixel >> at & 31, self.color >> at & 31);
+            ((to * density + from * (128 - density)) / 128) << at
+        };
+        if self.only_alpha {
+            pixel & 0x7FFF | mix(16)
+        } else {
+            mix(0) | mix(5) | mix(10) | mix(16)
+        }
     }
 }
 
@@ -858,21 +1011,26 @@ struct Context<'a> {
     alpha_test: Option<u32>,
     blending: bool,
     w_buffer: bool,
+    /// Toon polygons are lit by the table, and do not take their color from it
+    highlights: bool,
+    toon: [[u32; 3]; 32],
 }
 
-/// Draw a polygon in a part of the picture that starts with the line `top`.
-fn draw_polygon(
-    ctx: &Context,
-    polygon: &Polygon,
-    top: usize,
-    picture: &mut [u32],
-    depth: &mut [f32],
-) {
-    let alpha = polygon.alpha();
-    let mode = (polygon.attr >> 4) & 3;
-    if alpha == 0 || mode == 3 {
-        return; // Wireframe and shadow polygons: not yet
-    }
+/// Draw a polygon in a part of the picture.
+fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
+    let Part {
+        top,
+        picture,
+        depth,
+        marks,
+    } = part;
+    let top = *top;
+    let is_wireframe = polygon.alpha() == 0;
+    let alpha = if is_wireframe { 31 } else { polygon.alpha() };
+    let mode = polygon.mode();
+    let id = polygon.id();
+    let is_mask = mode == SHADOW && id == 0;
+    let has_fog = polygon.attr & 0x8000 != 0;
     let textured = ctx.textures && (polygon.teximage >> 26) & 7 != 0;
     let translucent = polygon.translucent();
     let depth_write = !translucent || polygon.attr & 0x800 != 0;
@@ -909,16 +1067,33 @@ fn draw_polygon(
                 } else {
                     z < depth[i]
                 };
-                if !pass {
+                if is_mask {
+                    if !pass {
+                        marks[i] |= IN_SHADOW;
+                    }
                     continue;
                 }
-                // Perspective-correct color and texture coordinates
+                if !pass || is_wireframe && !polygon.is_at_edge(px, py) {
+                    continue;
+                }
+                let is_own = marks[i] & OPAQUE_ID == id;
+                if mode == SHADOW && (marks[i] & IN_SHADOW == 0 || is_own) {
+                    continue;
+                }
+                // Perspective-correct color and texture coordinates. Rounding must not
+                // take a number that is whole to the one below.
                 let pc = |va: f32, vb: f32, vc: f32| {
-                    (w0 * va * a.inv_w + w1 * vb * b.inv_w + w2 * vc * c.inv_w) / inv_w
+                    (w0 * va * a.inv_w + w1 * vb * b.inv_w + w2 * vc * c.inv_w) / inv_w + 1.0 / 64.0
                 };
                 let color: [u32; 3] = std::array::from_fn(|k| {
                     pc(a.color[k], b.color[k], c.color[k]).clamp(0.0, 31.0) as u32
                 });
+                let toon = ctx.toon[color[0] as usize];
+                let color = match (mode, ctx.highlights) {
+                    (2, false) => toon,
+                    (2, true) => [color[0]; 3],
+                    _ => color,
+                };
                 let (mut out, mut out_alpha) = (color, alpha);
                 if textured {
                     let s = pc(a.tex[0], b.tex[0], c.tex[0]);
@@ -935,13 +1110,28 @@ fn draw_polygon(
                             (tc[k] * texel_alpha + color[k] * (31 - texel_alpha)) / 31
                         });
                     } else {
-                        // Modulation (toon and highlight as well, for now)
                         out = std::array::from_fn(|k| ((tc[k] + 1) * (color[k] + 1) - 1) / 32);
                         out_alpha = ((texel_alpha + 1) * (alpha + 1) - 1) / 32;
                     }
                 }
+                if mode == 2 && ctx.highlights {
+                    out = std::array::from_fn(|k| (out[k] + toon[k]).min(31));
+                }
                 if out_alpha == 0 || ctx.alpha_test.is_some_and(|r| out_alpha <= r) {
                     continue;
+                }
+                if out_alpha < 31 {
+                    // Translucent polygons with the same ID do not shine through each other.
+                    let mark = (id | 0x40) << 6;
+                    if marks[i] & TRANSLUCENT_ID == mark {
+                        continue;
+                    }
+                    marks[i] = marks[i] & !TRANSLUCENT_ID | mark;
+                    if !has_fog {
+                        marks[i] &= !HAS_FOG;
+                    }
+                } else {
+                    marks[i] = id | if has_fog { HAS_FOG } else { 0 };
                 }
                 let dst = picture[i];
                 let dst_alpha = dst >> 16;
@@ -1193,6 +1383,132 @@ mod tests {
             .filter(|(a, b)| **a != *b)
             .count();
         assert_eq!(different, 0, "relative and absolute triangle pixels differ");
+    }
+
+    /// A square with the sides -size to size, in units of 1/4096 of the screen, at a depth
+    fn square(gpu: &mut Gpu3d, attr: u32, color: u32, size: i16, z: i16) {
+        gpu.write(0x4A4, attr | 0xC0);
+        gpu.write(0x500, 1); // BEGIN_VTXS: quads
+        gpu.write(0x480, color);
+        for (x, y) in [(-size, -size), (size, -size), (size, size), (-size, size)] {
+            gpu.write(0x48C, u32::from(x as u16) | u32::from(y as u16) << 16);
+            gpu.write(0x48C, u32::from(z as u16));
+        }
+    }
+
+    /// The pixel in the middle, its alpha and the picture, after the squares that `draw` sends
+    fn drawn(io: &[u8], draw: impl Fn(&mut Gpu3d)) -> (u32, Vec<u32>) {
+        let mut gpu = Gpu3d::default();
+        draw(&mut gpu);
+        gpu.write(0x540, 0);
+        gpu.render(io, &Vram::default());
+        (gpu.picture[96 * WIDTH + 128], gpu.picture)
+    }
+
+    const SOLID: u32 = 31 << 16;
+    const RED: u32 = 0x1F | SOLID;
+
+    #[test]
+    fn toon_polygons_take_their_color_from_a_table() {
+        let mut io = io();
+        io[0x380 + 2 * 20..][..2].copy_from_slice(&0x03E4u16.to_le_bytes());
+        let toon = |gpu: &mut Gpu3d| square(gpu, SOLID | 2 << 4, 20, 0x800, 0);
+        assert_eq!(drawn(&io, toon).0, 0x03E4 | SOLID);
+        io[0x60] = 2; // highlights: the color in gray, and that of the table
+        assert_eq!(drawn(&io, toon).0, 24 | 31 << 5 | 20 << 10 | SOLID);
+    }
+
+    #[test]
+    fn translucent_polygons_of_one_id_do_not_add_up() {
+        let mut io = io();
+        io[0x60] = 8;
+        let half = |id: u32| 15 << 16 | id << 24;
+        let (one, picture) = drawn(&io, |gpu| square(gpu, half(1), 31, 0x800, 0));
+        assert_eq!(one, 15 | SOLID);
+        // Not where the two triangles of the square meet either
+        assert!(picture.iter().all(|&pixel| pixel == SOLID || pixel == one));
+        let two = |second: u32| {
+            drawn(&io, |gpu| {
+                square(gpu, half(1), 31, 0x800, 0);
+                square(gpu, half(second), 31, 0x800, -0x100);
+            })
+            .0
+        };
+        assert_eq!(two(1), one);
+        assert_eq!(two(2), 22 | SOLID);
+    }
+
+    #[test]
+    fn shadows_fall_on_what_is_inside_their_mask() {
+        let mut io = io();
+        io[0x60] = 8;
+        let (middle, picture) = drawn(&io, |gpu| {
+            square(gpu, SOLID | 5 << 24, 31, 0xC00, 0); // the ground
+                                                        // The mask, which is behind it, and the shadow in front
+            square(gpu, 15 << 16 | 3 << 4, 0, 0x400, 0x200);
+            square(gpu, 15 << 16 | 3 << 4 | 1 << 24, 0, 0x800, -0x200);
+        });
+        assert_eq!(middle, 16 | SOLID);
+        assert_eq!(picture[96 * WIDTH + 70], RED, "outside the mask");
+        // Not on the thing that throws it, which has the same ID
+        let own = drawn(&io, |gpu| {
+            square(gpu, SOLID | 1 << 24, 31, 0xC00, 0);
+            square(gpu, 15 << 16 | 3 << 4, 0, 0x400, 0x200);
+            square(gpu, 15 << 16 | 3 << 4 | 1 << 24, 0, 0x800, -0x200);
+        });
+        assert_eq!(own.0, RED);
+    }
+
+    #[test]
+    fn wireframes_and_edges_are_lines() {
+        let mut io = io();
+        let count = |picture: &[u32], color: u32| picture.iter().filter(|&&p| p == color).count();
+        let (middle, picture) = drawn(&io, |gpu| square(gpu, 0, 31, 0x800, 0));
+        assert_eq!(middle, SOLID);
+        // A square of 128 x 96 pixels
+        assert_eq!(count(&picture, RED), 2 * 128 + 2 * 94);
+        // Edges in the color of the polygon's ID
+        io[0x60] = 0x20;
+        io[0x332..0x334].copy_from_slice(&0x3E0u16.to_le_bytes());
+        let (middle, picture) = drawn(&io, |gpu| square(gpu, SOLID | 9 << 24, 31, 0x800, 0));
+        assert_eq!(middle, RED);
+        assert_eq!(count(&picture, 0x3E0 | SOLID), 2 * 128 + 2 * 94);
+    }
+
+    #[test]
+    fn fog_hides_what_is_far_away() {
+        let mut io = io();
+        io[0x60] = 0x80; // steps of 400h
+        io[0x358..0x35C].copy_from_slice(&(0x7C00 | SOLID).to_le_bytes());
+        io[0x35C..0x35E].copy_from_slice(&0x3800u16.to_le_bytes());
+        for i in 0..32 {
+            io[0x360 + i] = (i * 8).min(127) as u8;
+        }
+        let at =
+            |z: i16, fog: u32| drawn(&io, |gpu| square(gpu, SOLID | fog << 15, 31, 0x800, z)).0;
+        assert_eq!(at(0, 0), RED);
+        assert_eq!(at(-0x800, 1), RED, "nearer than the fog");
+        // A depth of 4000h is one step behind the first entry of the table.
+        assert_eq!(at(0x1, 1), 29 | 1 << 10 | SOLID);
+        assert_eq!(at(0xF80, 1), 0x7C00 | SOLID);
+    }
+
+    #[test]
+    fn the_rear_can_be_a_picture() {
+        let mut vram = Vram::default();
+        vram.set_control(2, 0x80);
+        vram.set_control(3, 0x80);
+        for (at, value) in [(0x684_0000, 0x1Fu8), (0x684_0001, 0x80), (0x686_0001, 0x7F)] {
+            vram.write(at, value);
+        }
+        vram.set_control(2, 0x80 | 2 << 3 | 3); // C: texture slot 2
+        vram.set_control(3, 0x80 | 3 << 3 | 3); // D: slot 3
+        let mut io = io();
+        io[0x61] = 0x40;
+        let mut gpu = Gpu3d::default();
+        gpu.write(0x540, 0);
+        gpu.render(&io, &vram);
+        assert_eq!(gpu.picture[..2], [RED, 0]);
     }
 
     #[test]
