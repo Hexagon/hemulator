@@ -5,6 +5,7 @@ mod arguments;
 mod catalog;
 mod machine;
 mod machines;
+mod menu;
 mod player;
 
 use arguments::{Command, Serve};

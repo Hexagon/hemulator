@@ -8,7 +8,7 @@ use serde::Deserialize;
 use std::io::BufReader;
 use std::net::{IpAddr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -68,6 +68,8 @@ pub struct Session {
     /// The sound has a connection of its own, so that it never waits for a picture
     sound: Mutex<Option<Sound>>,
     pace: Mutex<Pace>,
+    /// For [`Stream::input`], until the client is gone
+    input: Mutex<Option<Sender<Input>>>,
     closed: AtomicBool,
 }
 
@@ -84,6 +86,8 @@ impl Session {
     pub fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         self.socket.close();
+        // Not when the thread that reads notices, which can take until [`SILENCE`] on Windows
+        lock(&self.input).take();
         if let Some(sound) = lock(&self.sound).take() {
             sound.socket.close();
         }
@@ -214,15 +218,16 @@ pub fn play(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Res
     let Some(mut reader) = let_in(stream, &socket, shared) else {
         return Ok(());
     };
+    let (sender, input) = channel();
     let session = Arc::new(Session {
         client,
         socket,
         sound: Mutex::default(),
         pace: Mutex::new(Pace::new()),
+        input: Mutex::new(Some(sender)),
         closed: AtomicBool::new(false),
     });
     shared.set_session(Some(session.clone()));
-    let (sender, input) = channel();
     shared.host.connect(Stream {
         screen: Screen {
             session: session.clone(),
@@ -237,6 +242,9 @@ pub fn play(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Res
         match serde_json::from_str(&text) {
             Ok(Said::Shown { shown }) => lock(&session.pace).shown(shown, Instant::now()),
             Ok(Said::Input(input)) => {
+                let Some(sender) = &*lock(&session.input) else {
+                    break;
+                };
                 let _ = sender.send(input);
             }
             Ok(Said::Other(_)) => {}
@@ -258,8 +266,6 @@ pub fn listen(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::R
     };
     let hello = serde_json::json!({ "rate": shared.options.sound_rate }).to_string();
     socket.write(hello.as_bytes(), true);
-    // It has nothing to say, and is closed together with the session
-    stream.set_read_timeout(None)?;
     let (parts, to_send) = sync_channel::<Vec<u8>>(MOST_SOUND);
     let socket = Arc::new(socket);
     *lock(&session.sound) = Some(Sound {
@@ -278,6 +284,17 @@ pub fn listen(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::R
         }
         socket.close();
     })?;
-    while let Ok(Some(_)) = web_socket::read(&mut reader, |_| Ok(())) {}
-    Ok(())
+    // It has nothing to say, and ends with the session
+    loop {
+        match web_socket::read(&mut reader, |_| Ok(())) {
+            Ok(Some(_)) => {}
+            Err(error) if is_timeout(&error) && session.is_open() => {}
+            _ => return Ok(()),
+        }
+    }
+}
+
+fn is_timeout(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    matches!(error.kind(), TimedOut | WouldBlock)
 }

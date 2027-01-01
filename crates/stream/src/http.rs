@@ -7,6 +7,8 @@
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
 //! | `GET /api/apps` | `{"apps": [{"id", "title"}], "running": id or null}` |
 //! | `POST /api/start` with `{"app"}` | Starts an app, or goes on with it if it runs |
+//! | `GET /api/menu` | `{"choices": [...]}` of the app that runs, see [`crate::Choice`] |
+//! | `POST /api/choose` with `{"id"}` | `{"text"}` for the player |
 //! | `POST /api/quit` | Ends the app that runs |
 //! | `/play`, `/sound` | A WebSocket each, see [`crate::session`] |
 //!
@@ -143,6 +145,20 @@ fn answer(request: &Request, client: IpAddr, shared: &Shared) -> Answer {
                 }
             }
             Answer::json(&json!({}))
+        }
+        ("GET", "/api/menu") => Answer::json(&json!({ "choices": host.menu() })),
+        ("POST", "/api/choose") => {
+            #[derive(Deserialize)]
+            struct Choose {
+                id: String,
+            }
+            let Ok(Choose { id }) = serde_json::from_slice(&request.body) else {
+                return Answer::error("400 Bad Request", "Which one?");
+            };
+            match host.choose(&id) {
+                Ok(text) => Answer::json(&json!({ "text": text })),
+                Err(error) => Answer::error("409 Conflict", error),
+            }
         }
         ("POST", "/api/quit") => {
             shared.set_session(None);

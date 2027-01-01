@@ -30,7 +30,6 @@ h1 { font-size: 1.56em; line-height: 1.2; color: #fff; }
 
 #note { min-height: 1.4em; color: #A7AEB9; white-space: pre-line; }
 #note.error { color: #FF7A7D; }
-#note .pin { display: block; font-size: 3.89em; letter-spacing: .15em; color: #fff; font-weight: 700; }
 
 #items { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .39em; padding: .17em; scrollbar-width: none; }
 #items::-webkit-scrollbar { display: none; }
@@ -46,4 +45,5 @@ button:focus small { color: #E2E5EA; }
 footer { white-space: pre; font-size: .78em; color: #A7AEB9; }
 
 #facts { position: fixed; top: 0; left: 0; padding: .2em .5em; font: 16px/1.4 monospace; color: #fff; background: rgba(0, 0, 0, .7); white-space: pre; pointer-events: none; }
-#facts[hidden] { display: none; }
+#said { position: fixed; left: 50%; bottom: 2em; transform: translateX(-50%); padding: .33em .89em; color: #fff; background: rgba(21, 24, 28, .88); border-radius: .33em; pointer-events: none; }
+#facts[hidden], #said[hidden] { display: none; }
