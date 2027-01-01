@@ -1,5 +1,6 @@
 //! What the ARM9 (ARM946E-S) sees, and its system control coprocessor (CP15).
 
+use crate::gpu2d::{Engine2d, Sources};
 use crate::gpu3d::Gpu3d;
 use crate::io::{self, Io, Shared, ARM9, DMA_ARM9};
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
@@ -31,6 +32,8 @@ pub struct Arm9Bus {
     /// borrows them in between
     pub(crate) shared: Shared,
     pub(crate) io: Io,
+    /// Engine A and B
+    pub(crate) gpu2d: [Engine2d; 2],
     pub(crate) gpu3d: Gpu3d,
     pub(crate) palette: Vec<u8>,
     pub(crate) oam: Vec<u8>,
@@ -42,7 +45,20 @@ pub struct Arm9Bus {
     dtcm_region: u32,
     /// CP15 register 9,1,1: ITCM size (its base is always 0)
     itcm_region: u32,
+    /// Where the TCMs are now, worked out from the registers above
+    tcm: Tcm,
     pub(crate) halt_request: bool,
+    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`]
+    changed: bool,
+}
+
+/// Where the TCMs are. Every access to the memory looks here first.
+#[derive(Debug, Default)]
+struct Tcm {
+    /// ITCM starts at 0. No bytes if it is off.
+    itcm_size: u32,
+    dtcm_base: u32,
+    dtcm_size: u32,
 }
 
 /// Size of a TCM region register's area: 512 bytes shifted by bits 1-5
@@ -55,6 +71,7 @@ impl Arm9Bus {
         Self {
             shared,
             io: Io::new(ARM9, IO_SIZE),
+            gpu2d: [Engine2d::new(false), Engine2d::new(true)],
             gpu3d: Gpu3d::default(),
             palette: vec![0; PALETTE_SIZE],
             oam: vec![0; OAM_SIZE],
@@ -64,7 +81,9 @@ impl Arm9Bus {
             control: 0x0000_0078,
             dtcm_region: 0,
             itcm_region: 0,
+            tcm: Tcm::default(),
             halt_request: false,
+            changed: false,
         }
     }
 
@@ -77,7 +96,24 @@ impl Arm9Bus {
             0x0000_0078 | control::HIGH_VECTORS | control::DTCM_ENABLE | control::ITCM_ENABLE;
         self.dtcm_region = 0x0300_000A;
         self.itcm_region = 0x0000_0020;
+        self.place_tcm();
         self.io.set_reg32(0x304, 0x820F);
+    }
+
+    /// Follow the CP15 registers of the TCMs.
+    fn place_tcm(&mut self) {
+        let size = |enable, region| {
+            if self.control & enable != 0 {
+                region_size(region)
+            } else {
+                0
+            }
+        };
+        self.tcm = Tcm {
+            itcm_size: size(control::ITCM_ENABLE, self.itcm_region),
+            dtcm_base: self.dtcm_region & 0xFFFF_F000,
+            dtcm_size: size(control::DTCM_ENABLE, self.dtcm_region),
+        };
     }
 
     /// The CP15 control register
@@ -93,6 +129,29 @@ impl Arm9Bus {
     /// Main RAM, from $02000000
     pub fn main_ram(&self) -> &[u8] {
         &self.shared.main_ram
+    }
+
+    /// Draw a line of both engines' pictures. Lines below the picture only matter for the
+    /// windows.
+    pub(crate) fn draw_line(&mut self, line: u16) {
+        let io = &self.io.regs;
+        let from = Sources {
+            io,
+            palette: &self.palette,
+            oam: &self.oam,
+            vram: &self.shared.vram,
+            three_d: &self.gpu3d.picture,
+        };
+        for engine in &mut self.gpu2d {
+            if line == 0 {
+                engine.place(0, io);
+                engine.place(1, io);
+            }
+            engine.follow_windows(line, io);
+            if line < io::VISIBLE_LINES {
+                engine.draw_line(line.into(), &from);
+            }
+        }
     }
 
     /// Run the DMA channels that wait for `when`
@@ -165,6 +224,11 @@ impl Arm9Bus {
         }
         self.io.write(offset, bytes, &mut self.shared);
         let len = bytes.len() as u32;
+        // Where affine backgrounds begin: BG2X to BG2Y and BG3X to BG3Y
+        if offset & 0xFE8 == 0x28 {
+            let engine = &mut self.gpu2d[(offset >> 12 & 1) as usize];
+            engine.place((offset >> 4 & 1) as usize, &self.io.regs);
+        }
         for (i, at) in (offset..offset + len).enumerate() {
             let bank = match at {
                 0x240..=0x246 => at - 0x240,
@@ -187,25 +251,19 @@ impl Arm9Bus {
         }
     }
 
+    #[inline(always)]
     fn in_itcm(&self, addr: u32) -> bool {
-        self.control & control::ITCM_ENABLE != 0 && addr < region_size(self.itcm_region)
+        addr < self.tcm.itcm_size
     }
 
+    #[inline(always)]
     fn in_dtcm(&self, addr: u32) -> bool {
-        let base = self.dtcm_region & 0xFFFF_F000;
-        self.control & control::DTCM_ENABLE != 0
-            && addr.wrapping_sub(base) < region_size(self.dtcm_region)
+        addr.wrapping_sub(self.tcm.dtcm_base) < self.tcm.dtcm_size
     }
 
+    /// The memory at an address, besides main RAM and the TCMs
     fn memory(&self, addr: u32) -> Option<(&[u8], usize)> {
-        if self.in_itcm(addr) {
-            return Some((&self.itcm, addr as usize & (ITCM_SIZE - 1)));
-        }
-        if self.in_dtcm(addr) {
-            return Some((&self.dtcm, addr as usize & (DTCM_SIZE - 1)));
-        }
         let ram: &[u8] = match addr >> 24 {
-            0x02 => &self.shared.main_ram,
             0x03 => {
                 let at = self.shared.wram_offset(ARM9, addr)?;
                 return Some((&self.shared.wram, at));
@@ -223,14 +281,7 @@ impl Arm9Bus {
     }
 
     fn memory_mut(&mut self, addr: u32) -> Option<(&mut [u8], usize)> {
-        if self.in_itcm(addr) {
-            return Some((&mut self.itcm, addr as usize & (ITCM_SIZE - 1)));
-        }
-        if self.in_dtcm(addr) {
-            return Some((&mut self.dtcm, addr as usize & (DTCM_SIZE - 1)));
-        }
         let ram = match addr >> 24 {
-            0x02 => &mut self.shared.main_ram,
             0x03 => {
                 let at = self.shared.wram_offset(ARM9, addr)?;
                 return Some((&mut self.shared.wram, at));
@@ -243,26 +294,40 @@ impl Arm9Bus {
         Some((ram, addr as usize & mask))
     }
 
+    #[inline(always)]
     fn read<const N: usize>(&self, addr: u32) -> [u8; N] {
         let addr = addr & !(N as u32 - 1);
-        if !self.in_itcm(addr) && !self.in_dtcm(addr) {
-            match addr >> 24 {
-                0x04 => {
-                    let offset = addr & 0xFF_FFFF;
-                    if let Some(mut word) = self.gpu3d.read(offset & !3) {
-                        if offset & !3 == GXSTAT {
-                            // When the FIFO interrupts, as the program chose it
-                            word |= self.io.reg32(GXSTAT) & 0xC000_0000;
-                        }
-                        let word = word.to_le_bytes();
-                        let at = (offset & 3) as usize;
-                        return std::array::from_fn(|i| word[(at + i) % 4]);
+        // Where nearly all accesses go
+        let ram: &[u8] = if self.in_itcm(addr) {
+            &self.itcm
+        } else if self.in_dtcm(addr) {
+            &self.dtcm
+        } else if addr >> 24 == 0x02 {
+            &self.shared.main_ram
+        } else {
+            return self.read_rest(addr);
+        };
+        io::read_ram(ram, addr)
+    }
+
+    #[inline(never)]
+    fn read_rest<const N: usize>(&self, addr: u32) -> [u8; N] {
+        match addr >> 24 {
+            0x04 => {
+                let offset = addr & 0xFF_FFFF;
+                if let Some(mut word) = self.gpu3d.read(offset & !3) {
+                    if offset & !3 == GXSTAT {
+                        // When the FIFO interrupts, as the program chose it
+                        word |= self.io.reg32(GXSTAT) & 0xC000_0000;
                     }
-                    return self.io.read(offset, &self.shared);
+                    let word = word.to_le_bytes();
+                    let at = (offset & 3) as usize;
+                    return std::array::from_fn(|i| word[(at + i) % 4]);
                 }
-                0x06 => return std::array::from_fn(|i| self.shared.vram.read(addr + i as u32)),
-                _ => {}
+                return self.io.read(offset, &self.shared);
             }
+            0x06 => return std::array::from_fn(|i| self.shared.vram.read(addr + i as u32)),
+            _ => {}
         }
         let mut bytes = [0; N];
         if let Some((ram, offset)) = self.memory(addr) {
@@ -271,19 +336,33 @@ impl Arm9Bus {
         bytes
     }
 
+    #[inline(always)]
     fn write<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
         let addr = addr & !(N as u32 - 1);
-        if !self.in_itcm(addr) && !self.in_dtcm(addr) {
-            match addr >> 24 {
-                0x04 => return self.write_io(addr & 0xFF_FFFF, &bytes),
-                0x06 => {
-                    for (i, &b) in bytes.iter().enumerate() {
-                        self.shared.vram.write(addr + i as u32, b);
-                    }
-                    return;
+        let ram: &mut [u8] = if self.in_itcm(addr) {
+            &mut self.itcm
+        } else if self.in_dtcm(addr) {
+            &mut self.dtcm
+        } else if addr >> 24 == 0x02 {
+            &mut self.shared.main_ram
+        } else {
+            return self.write_rest(addr, bytes);
+        };
+        io::write_ram(ram, addr, bytes);
+    }
+
+    #[inline(never)]
+    fn write_rest<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        self.changed = true;
+        match addr >> 24 {
+            0x04 => return self.write_io(addr & 0xFF_FFFF, &bytes),
+            0x06 => {
+                for (i, &b) in bytes.iter().enumerate() {
+                    self.shared.vram.write(addr + i as u32, b);
                 }
-                _ => {}
+                return;
             }
+            _ => {}
         }
         if let Some((ram, offset)) = self.memory_mut(addr) {
             ram[offset..offset + N].copy_from_slice(&bytes);
@@ -319,10 +398,17 @@ impl MemoryArm7 for Arm9Bus {
         io::take_interrupts(self, self.bios_irq_flags(), flags)
     }
 
+    #[inline]
+    fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    #[inline]
     fn irq_pending(&self) -> bool {
         self.io.irq_pending()
     }
 
+    #[inline]
     fn halt_irq_pending(&self) -> bool {
         self.io.halt_irq_pending()
     }
@@ -361,9 +447,15 @@ impl MemoryArm7 for Arm9Bus {
             (9, 1, 0) => self.dtcm_region = val,
             (9, 1, 1) => self.itcm_region = val & 0x3E,
             // Wait for interrupt
-            (7, 0, 4) | (7, 8, 2) => self.halt_request = true,
+            (7, 0, 4) | (7, 8, 2) => {
+                self.halt_request = true;
+                self.changed = true;
+            }
             // Caches, write buffer and protection unit: not emulated
             _ => {}
+        }
+        if matches!(crn, 1 | 9) {
+            self.place_tcm();
         }
         true
     }

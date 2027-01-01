@@ -24,6 +24,8 @@ pub struct Arm7Bus {
     bios: Vec<u8>,
     wram: Vec<u8>,
     pub(crate) halt_request: bool,
+    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`]
+    changed: bool,
 }
 
 impl Arm7Bus {
@@ -34,6 +36,7 @@ impl Arm7Bus {
             bios: io::bios_stub(false),
             wram: vec![0; WRAM_SIZE],
             halt_request: false,
+            changed: false,
         }
     }
 
@@ -119,8 +122,20 @@ impl Arm7Bus {
         Some((ram, addr as usize & mask))
     }
 
+    #[inline(always)]
     fn read<const N: usize>(&self, addr: u32) -> [u8; N] {
         let addr = addr & !(N as u32 - 1);
+        // Where nearly all accesses go
+        let ram = match addr >> 23 {
+            0x04 | 0x05 => &self.shared.main_ram,
+            0x07 => &self.wram,
+            _ => return self.read_rest(addr),
+        };
+        io::read_ram(ram, addr)
+    }
+
+    #[inline(never)]
+    fn read_rest<const N: usize>(&self, addr: u32) -> [u8; N] {
         if addr >> 24 == 0x04 {
             return self.io.read(addr & 0xFF_FFFF, &self.shared);
         }
@@ -134,8 +149,20 @@ impl Arm7Bus {
         bytes
     }
 
+    #[inline(always)]
     fn write<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
         let addr = addr & !(N as u32 - 1);
+        let ram = match addr >> 23 {
+            0x04 | 0x05 => &mut self.shared.main_ram,
+            0x07 => &mut self.wram,
+            _ => return self.write_rest(addr, bytes),
+        };
+        io::write_ram(ram, addr, bytes);
+    }
+
+    #[inline(never)]
+    fn write_rest<const N: usize>(&mut self, addr: u32, bytes: [u8; N]) {
+        self.changed = true;
         if addr >> 24 == 0x04 {
             let offset = addr & 0xFF_FFFF;
             self.io.write(offset, &bytes, &mut self.shared);
@@ -207,10 +234,17 @@ impl MemoryArm7 for Arm7Bus {
         io::take_interrupts(self, self.bios_irq_flags(), flags)
     }
 
+    #[inline]
+    fn take_changed(&mut self) -> bool {
+        std::mem::take(&mut self.changed)
+    }
+
+    #[inline]
     fn irq_pending(&self) -> bool {
         self.io.irq_pending()
     }
 
+    #[inline]
     fn halt_irq_pending(&self) -> bool {
         self.io.halt_irq_pending()
     }

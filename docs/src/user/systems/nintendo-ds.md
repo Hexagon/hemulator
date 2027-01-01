@@ -19,18 +19,17 @@ Simple games can be played, and some commercial games start and can be played to
 ## What Works
 
 - Both CPUs, their timers, DMA and the communication between them
-- 2D graphics on both screens: text, rotated and extended backgrounds, and sprites
-- 3D graphics, with textures, lights and see-through polygons
+- 2D graphics on both screens: text, rotated and extended backgrounds, sprites, windows, blending and mosaic
+- 3D graphics, with textures, lights, see-through polygons, cartoon shading, shadows, outlines and fog
 - Sound: samples, square waves and noise
 - The buttons and the touch screen
 - The save chip of the cartridge. A save file (`.sav`, `.srm`) can be mounted
 
 ## Known Limitations
 
-- 3D graphics have no cartoon shading, fog, outlines, shadows or smooth edges
+- 3D graphics have no smooth edges
 - 3D games may be slower than the real console
 - No sound capture, which some games use for echo and surround effects
-- No windows, blending or mosaic
 - The console's settings (language, name) cannot be changed
 - No save states
 
