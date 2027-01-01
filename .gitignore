@@ -51,6 +51,7 @@ debug_run.txt
 !packaging/windows/installed.txt
 !packaging/licenses/third-party.txt
 !crates/frontend/gui/tests/packages/*.txt
+!CMakeLists.txt
 
 # Backup files
 *.backup
