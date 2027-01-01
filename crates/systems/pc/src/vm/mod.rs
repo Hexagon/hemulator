@@ -68,6 +68,7 @@ struct Port {
 #[derive(Debug, Clone, Copy)]
 enum Stop {
     /// It has run for a while.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Timer,
     Port(Port),
     /// Another instruction that the emulator has to execute
