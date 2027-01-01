@@ -271,6 +271,50 @@ fn second_clip_can_keep_an_area() {
     );
 }
 
+/// The threads share the lines, also those of pixels beyond the right edge.
+#[test]
+fn pixels_beyond_the_edge_keep_their_turn() {
+    let mut card = Card::scene();
+    card.0.chip.get_mut().pool.set_threads(3);
+    // Pixel 1024 of line 0 is pixel 384 of line 32.
+    for _ in 0..100 {
+        for color in [0xFF, 0] {
+            card.set(COLOR1, color);
+            card.set(FASTFILL_CMD, 0);
+        }
+        card.write(PIXELS + 2048, 0xF800_F800);
+        card.set(COLOR1, 0x00FF_FFFF);
+        card.set(FASTFILL_CMD, 0);
+        card.write(PIXELS + 2052, 0xF800_F800);
+        let at = |x| card.short(in_tiles(2 << 20, x, 32));
+        assert_eq!([at(384), at(386)], [0xFFFF, 0xF800]);
+    }
+}
+
+#[test]
+fn range_of_a_texture_has_every_level_that_is_used() {
+    let range = |base: u32, lod: u32| {
+        let mut card = Card::new();
+        card.set(TEXTURE_MODE, 10 << 8);
+        card.set(TEXTURE_BASE, base);
+        card.set(TEXTURE_LOD, lod);
+        let chip = card.0.chip.borrow();
+        chip.tmus[0].registers.range()
+    };
+    let level = |level: u32| 2 * (256 >> level) * (256 >> level);
+    let after = 0x10_0000 + level(0) as usize;
+    // Levels 1 to 2, and the other way around, which means level 1
+    let end = after + (level(1) + level(2)) as usize;
+    assert_eq!(range(0x10_0000, 2 << 8 | 1 << 2), after..end);
+    assert_eq!(
+        range(0x10_0000, 1 << 8 | 2 << 2),
+        after..after + level(1) as usize
+    );
+    // Two tiles in a row: level 0 takes two rows for 32 lines, and level 1 starts after it.
+    let tiles = range(0x10_0000 | 1 | 2 << 25, 8 << 8);
+    assert!(tiles.end >= 0x10_0000 + tiled(512 + 255, 255, 2));
+}
+
 /// Color 1 for a triangle over the corner of the picture
 fn draw_corner(card: &mut Card) {
     for (register, value) in [

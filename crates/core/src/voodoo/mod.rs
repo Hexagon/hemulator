@@ -1234,11 +1234,12 @@ impl Chip {
         if line < 0 {
             return;
         }
-        // Pixels beyond the pitch are on the next line
-        let owner = line + x / (base.width() as i32).max(1);
+        // Pixels beyond the pitch are on the next line, or in the next row of tiles.
+        let next = if base.tiled { 32 } else { 1 };
+        let owner = line + x / (base.width() as i32).max(1) * next;
         let mut store = |buffer: Surface, value: u16| {
             let store = render::Store {
-                line: if base.tiled { line } else { owner },
+                line: owner,
                 address: buffer.at(x, line),
                 value,
             };

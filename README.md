@@ -51,7 +51,7 @@ The name leads to the page for players, with status, files and known limitations
 
 | System | What it is | Code |
 |--------|------------|------|
-| **[Starling-16](https://hemulator.56k.guru/user/systems/starling-16/)** | A 16-bit console made up for Hemulator from real chips. Write games for it in Lua or C: **[starling.56k.guru](https://starling.56k.guru)** | [`starling`](crates/systems/starling/) |
+| **[Starling-16](https://hemulator.56k.guru/user/systems/starling-16/)** | **Preview.** A 16-bit console made up for Hemulator from real chips. Write games for it in Lua or C: **[starling.56k.guru](https://starling.56k.guru)** | [`starling`](crates/systems/starling/) |
 | **[CHIP-8](https://hemulator.56k.guru/user/systems/chip-8/)** | A virtual machine from the 1970s for simple games, with its later variants | [`chip8`](crates/systems/chip8/) |
 
 ## Build and Run
