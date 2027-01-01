@@ -1,31 +1,42 @@
 # emu_stream
 
-Streams picture and sound to clients on the network, and takes their input. It speaks the protocol of [Moonlight](https://moonlight-stream.org), so that Moonlight's own clients work too.
+Shows pictures and plays sound in a browser on the network, and takes its input. The client is a web page that the server itself has (`web/`), so any device with a browser can play.
 
-It knows nothing about emulators. A `Host` has the apps to choose from, and gets a `Stream` when a client is ready: give it H.264 and stereo sound with 48,000 frames per second, and read what the player does.
+It knows nothing about emulators. A `Host` has the apps to choose from, and gets a `Stream` when a client is ready: give it pictures of any size and stereo sound, and read what the player does.
 
-| What | How |
-| --- | --- |
-| Pairing, list of apps, launch | HTTP on port 47989, HTTPS with the certificate of the client on 47984 |
-| Settings of the stream | RTSP on TCP port 48010 |
-| Picture | H.264 in RTP on UDP port 47998, 20 % extra packets that replace lost ones |
-| Sound | Opus, 128 kbit/s, in RTP on UDP port 48000, encrypted if the client wants, 2 extra packets for each 4 |
-| Input and rumble | ENet on UDP port 47999, always encrypted |
+All of it goes over one TCP port, 8640 if nothing else is chosen: the page, a few requests with JSON, and a WebSocket each for picture with input and for sound. `http.rs` has the list.
 
-The picture is not encrypted. One client at a time. No HEVC, AV1, HDR, surround sound, touch or motion yet, and clients do not find the server by themselves.
+## The picture
 
-## Testing it with a Moonlight client
+No video codec: the picture is sent as the machine made it, in its own resolution, and the device scales it. `picture.rs` describes the format.
 
-```text
-cargo run -p emu_stream --example pattern -- keys
-```
+- Only what has changed is sent, in tiles of 32 x 32 pixels. Areas that moved are found again and not sent, so scrolling and windows cost little. This is exact, to the last bit.
+- When that is more than the connection carries in time, the heaviest tiles are sent as JPEG, with a quality that follows the connection. They are sent once more, exactly, when they stand still.
+- The client tells which pictures it has shown. `pace.rs` measures the speed with that, and leaves pictures out rather than let them wait in a queue.
 
-Add the computer in the client, and type its PIN in the terminal. The client shows colors with a line that moves and plays a tone, and the terminal shows what you press. Tried with Moonlight Embedded 2.7.1 on Linux: pairing, a wrong PIN, 720p and 1080p, keyboard and mouse, resume and quit, and lost packets (5 % of the picture, every third packet of the sound). Not tried: a real gamepad, and other clients.
+Measured on a server with four cores at 2.1 GHz and Chromium on the same computer:
+
+| Picture | Mbit/s | Pack, ms |
+| --- | --- | --- |
+| NES, text | under 1 | 0.2 |
+| SNES, the whole picture turns | 8 | 0.6 |
+| Desktop 1024 x 768, a window is dragged | 13 | 3 |
+| 3D game 640 x 480 | 9 to 31 | 5 |
+| 3D game 1024 x 768 | 19 to 27 | 6 |
+
+The page takes 0.1 to 6 ms to show one of them.
+
+## Who may play
+
+A new client types the code of six digits that the server shows, and gets a key of its own, which it keeps. Nothing is encrypted, so use it in a network that you trust. One client plays at a time.
+
+## Testing
+
+`cargo test -p emu_stream` plays over a real connection, and runs the code of the page that unpacks the picture in Node.js.
 
 ## References
 
-- [Protocol documentation of Wolf](https://games-on-whales.github.io/wolf/stable/protocols/index.html) (MIT)
-- [Moonshine](https://github.com/hgaiser/moonshine) (BSD-2-Clause), for the facts that Wolf's documentation leaves out: the fields of the packets, and the matrix for the parity of the sound
-- AES: NIST SP 800-38A and 800-38D. Certificates: RFC 5280
-
-Moonlight and Sunshine have the GPL. Run them to compare, but never read their source code for this crate.
+- [RFC 6455](https://www.rfc-editor.org/rfc/rfc6455), the WebSocket protocol
+- [The QOI format](https://qoiformat.org) by Dominic Szablewski (the specification is in the public domain), for the idea of short steps from the color before
+- [jpeg-encoder](https://crates.io/crates/jpeg-encoder) (MIT or Apache-2.0, and the IJG license)
+- [Gamepad API](https://www.w3.org/TR/gamepad/) and [Web Audio API](https://www.w3.org/TR/webaudio/)

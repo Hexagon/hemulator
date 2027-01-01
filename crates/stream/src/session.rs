@@ -1,43 +1,23 @@
-//! One client that is let in, from its launch until it leaves
+//! One client that plays, from when it comes until it leaves
 
-use crate::audio::Audio;
-use crate::crypto::{self, Key};
 use crate::input::Input;
-use crate::video::Video;
-use crate::{lock, spawn, Shared};
-use std::io;
-use std::net::{IpAddr, SocketAddr, UdpSocket};
+use crate::pace::Pace;
+use crate::picture::Encoder;
+use crate::{lock, web_socket, Shared};
+use serde::Deserialize;
+use std::io::BufReader;
+use std::net::{IpAddr, Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-/// What the client wants to get
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Config {
-    pub width: u32,
-    pub height: u32,
-    pub fps: u32,
-    /// For picture and sound together
-    pub kilobits: u32,
-    pub colors: Colors,
-}
-
-/// How the client turns the picture into red, green and blue
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Colors {
-    /// As for HD television (BT.709), and otherwise for the older kind (BT.601)
-    pub hd: bool,
-    /// Brightness goes from 0 to 255, and otherwise from 16 to 235
-    pub full: bool,
-}
-
-/// What comes from the client
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    Input(Input),
-    /// It cannot show the picture until it gets one that does not build on others
-    NeedsKeyFrame,
-}
+/// A client says something at least every second. One that is silent for so long is gone.
+const SILENCE: Duration = Duration::from_secs(6);
+/// A picture that takes longer does not arrive any more
+const STUCK: Duration = Duration::from_secs(10);
+/// Parts of sound that wait for the network, each as long as a picture. More are left out.
+const MOST_SOUND: usize = 30;
 
 /// Shake a gamepad, from 0 to 65535 for the slow and the fast motor
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,12 +28,117 @@ pub struct Rumble {
 
 /// A client that is ready. The parts can go to different threads.
 pub struct Stream {
-    pub config: Config,
-    pub video: Video,
-    pub audio: Audio,
+    pub screen: Screen,
+    pub speaker: Speaker,
     /// Has no more when the client is gone
-    pub events: Receiver<Event>,
+    pub input: Receiver<Input>,
     pub connection: Connection,
+}
+
+/// A WebSocket that several threads write to
+struct Socket {
+    stream: Mutex<TcpStream>,
+    /// Ends all that waits for it
+    handle: TcpStream,
+}
+
+impl Socket {
+    fn new(stream: &TcpStream) -> std::io::Result<Self> {
+        stream.set_nodelay(true)?;
+        stream.set_read_timeout(Some(SILENCE))?;
+        stream.set_write_timeout(Some(SILENCE))?;
+        Ok(Self {
+            stream: Mutex::new(stream.try_clone()?),
+            handle: stream.try_clone()?,
+        })
+    }
+
+    fn write(&self, data: &[u8], is_text: bool) -> bool {
+        web_socket::write(&mut *lock(&self.stream), data, is_text).is_ok()
+    }
+
+    fn close(&self) {
+        let _ = self.handle.shutdown(Shutdown::Both);
+    }
+}
+
+pub struct Session {
+    pub client: IpAddr,
+    socket: Socket,
+    /// The sound has a connection of its own, so that it never waits for a picture
+    sound: Mutex<Option<Sound>>,
+    pace: Mutex<Pace>,
+    closed: AtomicBool,
+}
+
+struct Sound {
+    parts: SyncSender<Vec<u8>>,
+    socket: Arc<Socket>,
+}
+
+impl Session {
+    pub fn is_open(&self) -> bool {
+        !self.closed.load(Ordering::Relaxed)
+    }
+
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Relaxed);
+        self.socket.close();
+        if let Some(sound) = lock(&self.sound).take() {
+            sound.socket.close();
+        }
+    }
+}
+
+/// Sends the picture to a client
+pub struct Screen {
+    session: Arc<Session>,
+    encoder: Encoder,
+}
+
+impl Screen {
+    /// Whether the client has shown enough of what it got. A picture that comes too early is
+    /// better left out than sent, as it would only wait.
+    pub fn is_ready(&self) -> bool {
+        let pace = lock(&self.session.pace);
+        if pace.silence(Instant::now()) > STUCK {
+            log::warn!("The client {} does not answer", self.session.client);
+            self.session.close();
+        }
+        pace.is_ready()
+    }
+
+    /// Whether the last picture is worth showing again, since the client does not have it
+    /// exactly yet
+    pub fn wants_more(&self) -> bool {
+        self.encoder.is_rough()
+    }
+
+    /// Show a picture with 0xRRGGBB pixels. `pixel_aspect` is the width of a pixel divided by
+    /// its height.
+    pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
+        let budget = lock(&self.session.pace).budget();
+        let message = self.encoder.encode(pixels, size, pixel_aspect, budget);
+        if let Some((number, message)) = message {
+            lock(&self.session.pace).sent(number, message.len(), Instant::now());
+            if !self.session.socket.write(&message, false) {
+                self.session.close();
+            }
+        }
+    }
+}
+
+/// Sends the sound to a client
+pub struct Speaker(Arc<Session>);
+
+impl Speaker {
+    /// Play stereo samples with the rate from [`crate::Options`]. It never waits.
+    pub fn play(&self, samples: &[i16]) {
+        if let Some(sound) = &*lock(&self.0.sound) {
+            let data = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
+            let _ = sound.parts.try_send(data);
+        }
+    }
 }
 
 /// The client is let go when this is dropped
@@ -61,7 +146,24 @@ pub struct Connection(Arc<Session>);
 
 impl Connection {
     pub fn rumble(&self, rumble: Rumble) {
-        let _ = self.0.outgoing.send(Outgoing::Rumble(rumble));
+        let [slow, fast] = rumble.strength;
+        self.tell(&serde_json::json!({
+            "kind": "rumble", "pad": rumble.pad, "slow": slow, "fast": fast,
+        }));
+    }
+
+    /// End it, and show the player why
+    pub fn end(&self, reason: &str) {
+        self.tell(&serde_json::json!({ "kind": "end", "reason": reason }));
+        // The client closes the connection, or else the time is up
+        let start = Instant::now();
+        while self.is_open() && start.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn tell(&self, message: &serde_json::Value) {
+        self.0.socket.write(message.to_string().as_bytes(), true);
     }
 
     /// Whether the client is still there
@@ -81,132 +183,101 @@ impl Drop for Connection {
     }
 }
 
-/// What the control stream sends
-pub enum Outgoing {
-    Rumble(Rumble),
+/// What a client says
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Said {
+    Shown { shown: u32 },
+    Input(Input),
+    // Anything else says that it is there
+    Other(serde::de::IgnoredAny),
 }
 
-/// What the client and the server agreed on in [`crate::rtsp`]
-#[derive(Debug, Clone, Copy)]
-pub struct Agreed {
-    pub config: Config,
-    /// The size of a video packet, without the headers of RTP
-    pub packet_size: usize,
-    pub least_parity: usize,
-    pub encrypt_audio: bool,
-    /// Milliseconds of sound in a packet
-    pub audio_packet: u32,
+/// What a client says first
+#[derive(Deserialize)]
+struct Hello {
+    token: String,
 }
 
-/// Where a stream goes: the client shows it with a packet from there
-pub struct Route {
-    /// What the client sends, so that nobody else can take the stream
-    pub password: String,
-    pub address: Mutex<Option<SocketAddr>>,
+/// Read the first message, and check that the client may come in
+fn let_in(stream: &TcpStream, socket: &Socket, shared: &Shared) -> Option<BufReader<TcpStream>> {
+    let mut reader = BufReader::new(stream.try_clone().ok()?);
+    let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&socket.stream), data);
+    let hello = web_socket::read(&mut reader, pong).ok()??;
+    let hello: Hello = serde_json::from_str(&hello).ok()?;
+    shared.pairings.is_known(&hello.token).then_some(reader)
 }
 
-impl Route {
-    fn new() -> Self {
-        Self {
-            password: crypto::hex(&crypto::random::<8>()),
-            address: Mutex::default(),
-        }
-    }
-
-    pub fn address(&self) -> Option<SocketAddr> {
-        *lock(&self.address)
-    }
-}
-
-pub struct Session {
-    pub client: IpAddr,
-    pub key: Key,
-    pub key_id: u32,
-    pub video: Route,
-    pub audio: Route,
-    /// What the client sends when it connects the control stream
-    pub password: u32,
-    pub agreed: Mutex<Option<Agreed>>,
-    /// For the control stream, until the client leaves
-    pub events: Mutex<Option<Sender<Event>>>,
-    pub outgoing: Sender<Outgoing>,
-    pub to_send: Mutex<Receiver<Outgoing>>,
-    closed: AtomicBool,
-}
-
-impl Session {
-    pub fn new(client: IpAddr, key: Option<Vec<u8>>, key_id: Option<&str>) -> Option<Self> {
-        let (outgoing, to_send) = channel();
-        Some(Self {
-            client,
-            key: key?.try_into().ok()?,
-            // Clients write it with a sign
-            key_id: key_id?.parse::<i64>().ok()? as u32,
-            video: Route::new(),
-            audio: Route::new(),
-            // Clients read it as a positive i32, and 0 means none
-            password: u32::from_le_bytes(crypto::random()) >> 1 | 1,
-            agreed: Mutex::default(),
-            events: Mutex::default(),
-            outgoing,
-            to_send: Mutex::new(to_send),
-            closed: AtomicBool::new(false),
-        })
-    }
-
-    pub fn is_open(&self) -> bool {
-        !self.closed.load(Ordering::Relaxed)
-    }
-
-    pub fn close(&self) {
-        self.closed.store(true, Ordering::Relaxed);
-        *lock(&self.events) = None;
-    }
-
-    /// The client is ready: tell the host. `None` if it is not agreed what to send.
-    pub fn start(self: &Arc<Self>, shared: &Shared) -> Option<Stream> {
-        let agreed = (*lock(&self.agreed))?;
-        let (sender, events) = channel();
-        *lock(&self.events) = Some(sender);
-        Some(Stream {
-            config: agreed.config,
-            video: Video::new(self.clone(), shared.video.try_clone().ok()?, agreed),
-            audio: Audio::new(self.clone(), shared.audio.try_clone().ok()?, agreed),
-            events,
-            connection: Connection(self.clone()),
-        })
-    }
-
-    pub fn tell(&self, event: Event) {
-        if let Some(events) = &*lock(&self.events) {
-            let _ = events.send(event);
-        }
-    }
-}
-
-/// The client sends packets to the ports of picture and sound, also through a router. They
-/// say where its streams go.
-pub fn listen_for_pings(shared: &Arc<Shared>) -> io::Result<()> {
-    type Of = fn(&Session) -> &Route;
-    let listen = |socket: &UdpSocket, route: Of| -> io::Result<()> {
-        let (socket, shared) = (socket.try_clone()?, shared.clone());
-        spawn("pings", move || loop {
-            let mut packet = [0; 64];
-            let Ok((length, from)) = socket.recv_from(&mut packet) else {
-                // Windows reports here that an earlier packet did not arrive
-                std::thread::sleep(std::time::Duration::from_millis(1));
-                continue;
-            };
-            let Some(session) = shared.session() else {
-                continue;
-            };
-            let route = route(&session);
-            if packet[..length].starts_with(route.password.as_bytes()) {
-                *lock(&route.address) = Some(from);
-            }
-        });
-        Ok(())
+/// A client wants the picture of the app that runs. Returns when it is gone.
+pub fn play(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Result<()> {
+    let socket = Socket::new(stream)?;
+    let Some(mut reader) = let_in(stream, &socket, shared) else {
+        return Ok(());
     };
-    listen(&shared.video, |session| &session.video)?;
-    listen(&shared.audio, |session| &session.audio)
+    let session = Arc::new(Session {
+        client,
+        socket,
+        sound: Mutex::default(),
+        pace: Mutex::new(Pace::new()),
+        closed: AtomicBool::new(false),
+    });
+    shared.set_session(Some(session.clone()));
+    let (sender, input) = channel();
+    shared.host.connect(Stream {
+        screen: Screen {
+            session: session.clone(),
+            encoder: Encoder::new(),
+        },
+        speaker: Speaker(session.clone()),
+        input,
+        connection: Connection(session.clone()),
+    });
+    let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&session.socket.stream), data);
+    while let Ok(Some(text)) = web_socket::read(&mut reader, pong) {
+        match serde_json::from_str(&text) {
+            Ok(Said::Shown { shown }) => lock(&session.pace).shown(shown, Instant::now()),
+            Ok(Said::Input(input)) => {
+                let _ = sender.send(input);
+            }
+            Ok(Said::Other(_)) => {}
+            Err(_) => break,
+        }
+    }
+    session.close();
+    Ok(())
+}
+
+/// The client that plays wants the sound too. Returns when it is gone.
+pub fn listen(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Result<()> {
+    let socket = Socket::new(stream)?;
+    let Some(mut reader) = let_in(stream, &socket, shared) else {
+        return Ok(());
+    };
+    let Some(session) = shared.session().filter(|session| session.client == client) else {
+        return Ok(());
+    };
+    let hello = serde_json::json!({ "rate": shared.options.sound_rate }).to_string();
+    socket.write(hello.as_bytes(), true);
+    // It has nothing to say, and is closed together with the session
+    stream.set_read_timeout(None)?;
+    let (parts, to_send) = sync_channel::<Vec<u8>>(MOST_SOUND);
+    let socket = Arc::new(socket);
+    *lock(&session.sound) = Some(Sound {
+        parts,
+        socket: socket.clone(),
+    });
+    // The session may have ended in the meantime
+    if !session.is_open() {
+        session.close();
+    }
+    crate::spawn("sound", move || {
+        for part in to_send {
+            if !socket.write(&part, false) {
+                break;
+            }
+        }
+        socket.close();
+    })?;
+    while let Ok(Some(_)) = web_socket::read(&mut reader, |_| Ok(())) {}
+    Ok(())
 }
