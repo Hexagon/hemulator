@@ -16,6 +16,8 @@ use batch::Batch;
 mod batch;
 #[cfg(test)]
 mod fuzz;
+#[cfg(feature = "gpu")]
+pub(crate) mod sharp;
 
 static BLENDER_LUT: &[u8; 0x8000] = include_bytes!("blender_lut.dat");
 
@@ -1153,16 +1155,8 @@ impl Renderer {
         }
     }
 
-    /// Rasterize a triangle/rectangle (parallel-rdp
-    /// `draw_shaded_primitive` + span setup + shading + depth/blend) in the
-    /// lines that [`Self::own_lines`] has for it.
-    pub(super) fn draw_primitive(
-        &mut self,
-        setup: &mut TriangleSetup,
-        attr: &mut AttributeSetup,
-        lines: Lines,
-        rdram: &mut [u8],
-    ) {
+    /// Complete the shape and the gradients with the state.
+    fn prepare(&self, setup: &mut TriangleSetup, attr: &mut AttributeSetup) -> Prim {
         // fixup_triangle_setup
         let start_y = setup.yh & !3;
         if setup.ym < start_y {
@@ -1182,6 +1176,20 @@ impl Renderer {
             attr.dstzw_de[2] = 0;
             attr.dstzw_dy[2] = 0;
         }
+        prim
+    }
+
+    /// Rasterize a triangle/rectangle (parallel-rdp
+    /// `draw_shaded_primitive` + span setup + shading + depth/blend) in the
+    /// lines that [`Self::own_lines`] has for it.
+    pub(super) fn draw_primitive(
+        &mut self,
+        setup: &mut TriangleSetup,
+        attr: &mut AttributeSetup,
+        lines: Lines,
+        rdram: &mut [u8],
+    ) {
+        let prim = self.prepare(setup, attr);
         let (setup, attr) = (&*setup, &*attr);
 
         let fb = self.fb_info();

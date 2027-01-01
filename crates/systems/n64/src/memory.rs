@@ -225,6 +225,16 @@ impl Rdram {
         }
     }
 
+    /// The contents of a range and its 9th bits
+    #[cfg(feature = "gpu")]
+    pub(crate) fn with_hidden(&self, start: usize, len: usize) -> (&[u8], &[u8]) {
+        self.wait_read(start, len);
+        (
+            &self.bytes[start..start + len],
+            self.hidden_bits(start, len),
+        )
+    }
+
     /// Whether a range noted by [`Self::read_later`] has not changed since.
     pub fn is_unchanged(&self, number: usize) -> bool {
         self.later[number].kept.is_none()

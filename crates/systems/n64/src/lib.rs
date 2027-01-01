@@ -319,6 +319,19 @@ impl N64System {
         self.cpu.bus().rdp().threads()
     }
 
+    /// Time for collecting the draws, for the card and for the picture since the start
+    #[cfg(feature = "gpu")]
+    pub fn sharp_times(&self) -> [std::time::Duration; 3] {
+        (self.cpu.bus().rdp().sharp.as_ref()).map_or_else(Default::default, |sharp| sharp.times)
+    }
+
+    /// Show the picture in 2 or 4 times the resolution, drawn by the graphics card.
+    #[cfg(feature = "gpu")]
+    pub fn set_sharpness(&mut self, scale: u32, gpu: std::sync::Arc<emu_gpu::Gpu>) {
+        let sharp = rdp::Sharp::new(gpu, scale);
+        self.cpu.bus_mut().rdp_mut().sharp = Some(Box::new(sharp));
+    }
+
     /// Set the number of RDP rasterizer threads (see [`Self::rdp_threads`]).
     pub fn set_rdp_threads(&mut self, threads: usize) {
         self.cpu.bus_mut().rdp_mut().set_threads(threads);

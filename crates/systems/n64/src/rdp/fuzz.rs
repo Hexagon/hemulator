@@ -350,3 +350,169 @@ fn fuzz_threads() {
         );
     }
 }
+
+/// Replace what `sharp.wgsl` leaves out: the combiner's color of the pixel before, and the
+/// conversion of a texture that has been filtered.
+#[cfg(feature = "gpu")]
+fn drawn_alike(modes: &mut [u32]) {
+    let mut first = vec![
+        (0, 20, 15),
+        (0, 12, 7),
+        (1, 28, 15),
+        (1, 15, 7),
+        (1, 12, 7),
+        (1, 9, 7),
+    ];
+    if modes[0] >> 10 & 1 != 0 {
+        modes[0] &= !(1 << 9);
+    }
+    let mut scales = vec![15];
+    if modes[0] >> 20 & 3 != 1 {
+        first.extend([
+            (0, 5, 15),
+            (1, 24, 15),
+            (1, 21, 7),
+            (1, 6, 7),
+            (1, 3, 7),
+            (1, 0, 7),
+        ]);
+        scales.push(0);
+    }
+    for (word, shift, mask) in first {
+        if modes[2 + word] >> shift & mask == 0 {
+            modes[2 + word] |= 4 << shift;
+        }
+    }
+    for shift in scales {
+        if matches!(modes[2] >> shift & 31, 0 | 7) {
+            modes[2] ^= 4 << shift;
+            modes[2] |= 1 << shift;
+        }
+    }
+}
+
+/// The pictures of the graphics card in the resolution of the console are those in RDRAM.
+#[cfg(feature = "gpu")]
+#[test]
+fn fuzz_sharp() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let range = chosen("SHARP_FUZZ").unwrap_or(0..200);
+    let mut sharp = Some(Box::new(Sharp::new(gpu, 2)));
+    let mut bad = 0;
+    for seed in range.clone() {
+        let mut rng = Rng(!seed);
+        let mut ram = vec![0; RAM];
+        ram[RAM / 2..].fill_with(|| rng.next() as u8);
+        let mut scene = Scene::new(rng);
+        scene.images = [0x8000, 0x18000, 0x50000];
+        let size = scene.rng.pick(&[2, 2, 3]);
+        let check_all = range.end - range.start == 1;
+        let mut lists = vec![Vec::new()];
+        {
+            let format = if size == 2 {
+                scene.rng.pick(&[0, 0, 3])
+            } else {
+                0
+            };
+            scene.words.clear();
+            scene.command(0x2F, 3 << 20, 0);
+            scene.command(0x3E, 0, 0x18000);
+            scene.command(0x2D, 0, 1023 << 14 | 1023 << 2);
+            for (size, address) in [(2, 0x18000), (size, 0x8000)] {
+                scene.command(0x3F, format << 21 | size << 19 | 63, address);
+                scene.command(0x36, 63 << 14 | 199 << 2, 0);
+            }
+            scene.scissor();
+            lists.push(scene.words.clone());
+            scene.words.clear();
+            scene.modes();
+            drawn_alike(&mut scene.words);
+            lists.push(scene.words.clone());
+        }
+        for _ in 0..60 {
+            scene.words.clear();
+            match scene.rng.below(20) {
+                0 => scene.scissor(),
+                1..=3 => {
+                    scene.modes();
+                    drawn_alike(&mut scene.words);
+                }
+                4..=6 => scene.color(),
+                7..=9 => scene.texture(),
+                10..=12 => scene.rectangle(),
+                _ => scene.triangle(),
+            }
+            lists.push(scene.words.clone());
+        }
+        let mut rdp = Rdp::new();
+        rdp.set_threads(0);
+        let mut rdram = Rdram::new(RAM, rdp.queue(), rdp.hidden_ram());
+        rdram.all_mut().copy_from_slice(&ram);
+        sharp.as_mut().unwrap().forget();
+        rdp.sharp = sharp.take();
+        'lists: for (n, list) in lists.iter().enumerate() {
+            let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_be_bytes()).collect();
+            rdram
+                .get_mut(0, bytes.len())
+                .unwrap()
+                .copy_from_slice(&bytes);
+            rdp.write_register(0x0C, 1);
+            rdp.write_register(0x00, 0);
+            if rdp.write_register(0x04, bytes.len() as u32) {
+                rdp.process_commands(&mut rdram, &[0; 4096]);
+            }
+            while rdp.cmd.has_more() {
+                rdp.tick(100_000, &mut rdram, &[0; 4096]);
+            }
+            if !check_all && n + 1 < lists.len() {
+                continue;
+            }
+            for (address, bytes) in [(0x8000, 1 << (size - 1)), (0x18000, 2)] {
+                let Some(pixels) = rdp.sharp.as_mut().unwrap().drawn(address) else {
+                    continue;
+                };
+                let (memory, hidden) = rdram.with_hidden(address as usize, 64 * 200 * 4);
+                let mut wrong = 0;
+                for at in 0..64 * 200 {
+                    let here = match bytes {
+                        2 => {
+                            u32::from(u16::from_be_bytes([memory[at * 2], memory[at * 2 + 1]]))
+                                | u32::from(hidden[at]) << 16
+                        }
+                        _ => u32::from_be_bytes(*memory[at * 4..].first_chunk().unwrap()),
+                    };
+                    if here != pixels[at] {
+                        wrong += 1;
+                        if check_all && wrong < 20 {
+                            let (x, y) = (at % 64, at / 64);
+                            eprintln!("{address:X} {x},{y}: {:X}, not {here:X}", pixels[at]);
+                        }
+                    }
+                }
+                if wrong != 0 {
+                    bad += 1;
+                    eprintln!("{seed}: {wrong} pixels of {address:X} after {n}: {list:08X?}");
+                    if check_all {
+                        let r = &rdp.front;
+                        eprintln!(
+                            "flags {:X} db {:X} cvg {} z {} blend {:?} dither {:X} {:?}",
+                            r.static_flags,
+                            r.depth_blend_flags,
+                            r.coverage_mode,
+                            r.z_mode,
+                            r.blend_modes,
+                            r.dither,
+                            r.combiner
+                        );
+                        eprintln!("{:?}", r.tiles);
+                    }
+                    break 'lists;
+                }
+            }
+        }
+        sharp = rdp.sharp.take();
+    }
+    assert_eq!(bad, 0);
+}

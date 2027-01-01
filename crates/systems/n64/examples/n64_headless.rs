@@ -12,6 +12,15 @@ fn main() {
     let out = args.get(3).cloned().unwrap_or_else(|| "out.ppm".into());
     let mut sys = N64System::new_for_test();
     sys.mount("Cartridge", &rom).expect("mount");
+    // N64_SHARP=2|4: show the picture in that resolution (feature `gpu`).
+    #[cfg(feature = "gpu")]
+    if let Some(scale) = std::env::var("N64_SHARP").ok().and_then(|v| v.parse().ok()) {
+        let gpu = emu_gpu::Gpu::open(emu_gpu::Kind::Real)
+            .or_else(|_| emu_gpu::Gpu::open(emu_gpu::Kind::Any))
+            .expect("graphics card");
+        eprintln!("{}", gpu.name());
+        sys.set_sharpness(scale, gpu);
+    }
     let t = std::time::Instant::now();
     let mut frame = None;
     let trace = std::env::var("N64_PC").is_ok();
@@ -68,6 +77,8 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0);
     let mut window_start = std::time::Instant::now();
+    #[cfg(feature = "gpu")]
+    let mut window_times = [std::time::Duration::ZERO; 3];
     for i in 0..frames {
         if !peek.is_empty() {
             let ram = sys.rdram();
@@ -159,6 +170,15 @@ fn main() {
                 i,
                 n as f64 / (now - window_start).as_secs_f64()
             );
+            #[cfg(feature = "gpu")]
+            {
+                let times = sys.sharp_times();
+                let [draws, card, picture] = std::array::from_fn(|i| {
+                    (times[i] - window_times[i]).as_secs_f64() * 1000.0 / n as f64
+                });
+                eprintln!("  draws {draws:.2} ms, card {card:.2} ms, picture {picture:.2} ms");
+                window_times = times;
+            }
             window_start = now;
         }
     }

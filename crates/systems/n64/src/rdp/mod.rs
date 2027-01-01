@@ -39,8 +39,10 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 
 use super::dpc::CommandInterface;
 use crate::memory::Rdram;
-use queue::Queue;
+pub(crate) use queue::Queue;
 pub(crate) use raster::noise;
+#[cfg(feature = "gpu")]
+pub(crate) use raster::sharp::Sharp;
 use texture::{LoadTileInfo, TileInfo, Tmem, UploadMode};
 
 /// Sign-extend the low `bits` bits of `v`.
@@ -678,9 +680,7 @@ impl Renderer {
             }
         }
         match cmd_id {
-            0x08..=0x0F => self.op_triangle(cmd_id, w, rdram),
-            0x24 => self.op_texture_rectangle(w, false, rdram),
-            0x25 => self.op_texture_rectangle(w, true, rdram),
+            0x08..=0x0F | 0x24 | 0x25 | 0x36 => self.op_draw(cmd_id, w, rdram),
             0x26..=0x29 => {} // SYNC_LOAD/PIPE/TILE/FULL
             // TODO(N64 M3): chroma key (KEY_EN) is not applied, only the
             // combiner KEY_CENTER/KEY_SCALE inputs are (parallel-rdp neither).
@@ -734,7 +734,6 @@ impl Renderer {
                 t.thi = w[1] & 0xFFF;
             }
             0x35 => self.op_set_tile(w),
-            0x36 => self.op_fill_rectangle(w, rdram),
             0x37 => self.constants.fill_color = w[1],
             0x38 => self.constants.fog_color = w[1],
             0x39 => self.constants.blend_color = w[1],
@@ -960,31 +959,32 @@ impl Renderer {
         }
     }
 
-    fn op_triangle(&mut self, cmd_id: u32, w: &[u32], rdram: &mut [u8]) {
-        let mut setup = self.triangle_edges(w);
-        let Some(lines) = self.own_lines(&setup) else {
-            return;
-        };
-        let shade = cmd_id & 4 != 0;
-        let texture = cmd_id & 2 != 0;
-        let zbuf = cmd_id & 1 != 0;
+    /// The shape and the gradients of a draw command
+    fn decode(&self, cmd_id: u32, w: &[u32]) -> (TriangleSetup, AttributeSetup) {
         let mut attr = AttributeSetup::default();
+        if !matches!(cmd_id, 0x08..=0x0F) {
+            let mut setup = self.rect_coords(w);
+            if cmd_id != 0x36 {
+                self.decode_rectangle(w, cmd_id == 0x25, &mut setup, &mut attr);
+            }
+            return (setup, attr);
+        }
         let mut off = 8;
-        if shade {
+        if cmd_id & 4 != 0 {
             decode_rgba(&mut attr, &w[off..off + 16]);
             off += 16;
         }
-        if texture {
+        if cmd_id & 2 != 0 {
             decode_tex(&mut attr, &w[off..off + 16]);
             off += 16;
         }
-        if zbuf {
+        if cmd_id & 1 != 0 {
             attr.stzw[2] = w[off] as i32;
             attr.dstzw_dx[2] = w[off + 1] as i32;
             attr.dstzw_de[2] = w[off + 2] as i32;
             attr.dstzw_dy[2] = w[off + 3] as i32;
         }
-        self.draw_primitive(&mut setup, &mut attr, lines, rdram);
+        (self.triangle_edges(w), attr)
     }
 
     fn rect_coords(&self, w: &[u32]) -> TriangleSetup {
@@ -1007,18 +1007,24 @@ impl Renderer {
         }
     }
 
-    fn op_fill_rectangle(&mut self, w: &[u32], rdram: &mut [u8]) {
-        let mut setup = self.rect_coords(w);
-        if let Some(lines) = self.own_lines(&setup) {
-            self.draw_primitive(&mut setup, &mut AttributeSetup::default(), lines, rdram);
+    fn op_draw(&mut self, cmd_id: u32, w: &[u32], rdram: &mut [u8]) {
+        let edges = match cmd_id {
+            0x08..=0x0F => self.triangle_edges(w),
+            _ => self.rect_coords(w),
+        };
+        if let Some(lines) = self.own_lines(&edges) {
+            let (mut setup, mut attr) = self.decode(cmd_id, w);
+            self.draw_primitive(&mut setup, &mut attr, lines, rdram);
         }
     }
 
-    fn op_texture_rectangle(&mut self, w: &[u32], flip_st: bool, rdram: &mut [u8]) {
-        let mut setup = self.rect_coords(w);
-        let Some(lines) = self.own_lines(&setup) else {
-            return;
-        };
+    fn decode_rectangle(
+        &self,
+        w: &[u32],
+        flip_st: bool,
+        setup: &mut TriangleSetup,
+        attr: &mut AttributeSetup,
+    ) {
         setup.tile = ((w[1] >> 24) & 7) as u8;
         if self.static_flags & RAST_COPY != 0 {
             setup.flags |= TRI_SKIP_XFRAC;
@@ -1027,7 +1033,6 @@ impl Renderer {
         let t = (w[2] & 0xFFFF) as i32;
         let dsdx = sext(((w[3] >> 16) & 0xFFFF) as i32, 16);
         let dtdy = sext((w[3] & 0xFFFF) as i32, 16);
-        let mut attr = AttributeSetup::default();
         attr.stzw[0] = s << 16;
         attr.stzw[1] = t << 16;
         if flip_st {
@@ -1039,7 +1044,6 @@ impl Renderer {
             attr.dstzw_de[1] = dtdy << 11;
             attr.dstzw_dy[1] = dtdy << 11;
         }
-        self.draw_primitive(&mut setup, &mut attr, lines, rdram);
     }
 }
 
@@ -1069,6 +1073,9 @@ pub struct Rdp {
     pool: Option<worker::Pool>,
     threads: usize,
     queue: Arc<Queue>,
+    /// Draws the picture again, in a higher resolution.
+    #[cfg(feature = "gpu")]
+    pub(crate) sharp: Option<Box<Sharp>>,
 }
 
 impl Default for Rdp {
@@ -1087,6 +1094,8 @@ impl Rdp {
             pool: None,
             threads: 0,
             queue: Queue::new(),
+            #[cfg(feature = "gpu")]
+            sharp: None,
         }
     }
 
@@ -1305,6 +1314,10 @@ impl Rdp {
     /// Execute a command or, with workers, do the front end's part of it and
     /// queue the rest.
     fn run_command(&mut self, cmd_id: u32, w: &[u32], rdram: &mut Rdram) {
+        #[cfg(feature = "gpu")]
+        if let Some(sharp) = self.sharp.as_mut().filter(|_| Renderer::is_draw(cmd_id)) {
+            sharp.draw(&self.front, cmd_id, w, rdram);
+        }
         let threaded = self.pool.is_some();
         if Renderer::is_draw(cmd_id) {
             // Before the command is in the queue: marking a page can mean
@@ -1334,6 +1347,10 @@ impl Rdp {
             if !matches!(cmd_id, 0x26..=0x29) {
                 self.queue.push(w);
             }
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(sharp) = &mut self.sharp {
+            sharp.changed(cmd_id);
         }
     }
 }

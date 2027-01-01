@@ -1228,6 +1228,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "emu_core",
+ "emu_gpu",
  "serde",
  "serde_json",
  "thiserror 1.0.69",

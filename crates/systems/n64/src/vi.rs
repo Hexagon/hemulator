@@ -551,6 +551,143 @@ impl VideoInterface {
         rdram.forget_later();
     }
 
+    /// The field in a higher resolution, from the picture that the graphics card has drawn.
+    /// Where that is another one than in RDRAM, RDRAM is shown.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn sharp_field(
+        &mut self,
+        sharp: &mut crate::rdp::Sharp,
+        rdram: &Rdram,
+    ) -> Option<emu_core::types::Frame> {
+        use crate::rdp::{HiddenRam, Queue};
+        let look = Look::new(self.status, self.filters)?;
+        let bytes = look.bytes_per_pixel;
+        let origin = self.origin & 0x7F_FFFF & !(bytes as u32 - 1);
+        let area = self.area();
+        // One more at each end for the filters
+        let lines = (self.y_scale & 0xFFF) * (area.lines as u32 / 2) / 1024 + 4;
+        let picture = sharp.read(origin, self.width, bytes as u32, lines, rdram)?;
+        let begin = std::time::Instant::now();
+        let (width, scale) = (self.width as usize, sharp.scale() as usize);
+        let wide = width * scale;
+        let size = (wide * picture.lines as usize * scale * bytes).next_power_of_two();
+        let (mut shown, mut bits) = (vec![0u8; size], vec![3u8; size / 2]);
+        let pixels = picture.pixels.as_chunks::<4>().0.iter();
+        if bytes == 2 {
+            let to = shown.as_chunks_mut::<2>().0.iter_mut().zip(&mut bits);
+            for (&[low, high, hidden, _], (to, bit)) in pixels.zip(to) {
+                (*to, *bit) = ([high, low], hidden);
+            }
+        } else {
+            for (word, to) in pixels.zip(shown.as_chunks_mut::<4>().0) {
+                *to = u32::from_le_bytes(*word).to_be_bytes();
+            }
+        }
+        let mut shown_ram = Rdram::new(size, Queue::new(), HiddenRam::from_bytes(bits.into()));
+        shown_ram.all_mut().copy_from_slice(&shown);
+
+        let (columns, rows) = (SCREEN_W * scale / 2, area.lines / 2 * scale);
+        let mut frame = emu_core::types::Frame::new(columns as u32, rows as u32);
+        let offset = picture.before as usize;
+        let offset = (
+            (offset % width * scale) as i32,
+            (offset / width * scale) as i32,
+        );
+        let mut noted = Noted::default();
+        for (row, out) in frame.pixels.chunks_mut(columns).enumerate() {
+            out.fill(0xFF00_0000);
+            let line = self.sharp_line(look, scale as i32, row as i32, offset, &mut |x, y, len| {
+                let at = (y * wide as i32 + x) * bytes as i32;
+                let missing = (-at).clamp(0, len as i32 * bytes as i32);
+                let from = (at + missing) as usize;
+                let len = (len * bytes - missing as usize).min(size.saturating_sub(from));
+                Source {
+                    number: match len {
+                        0 => None,
+                        _ => noted.number(from, len, &mut shown_ram),
+                    },
+                    missing: missing as usize / bytes,
+                }
+            });
+            if let Some(line) = line {
+                self.workspace.draw(&line, out, &shown_ram);
+            }
+        }
+        sharp.times[2] += begin.elapsed();
+        self.workspace.forget();
+        Some(frame)
+    }
+
+    /// [`Self::line`] for the lines of a higher resolution
+    #[cfg(feature = "gpu")]
+    fn sharp_line(
+        &self,
+        look: Look,
+        scale: i32,
+        row: i32,
+        offset: (i32, i32),
+        source: &mut dyn FnMut(i32, i32, usize) -> Source,
+    ) -> Option<Line> {
+        let area = self.area();
+        let high = |register: u32, mask: u32| (register >> 16 & mask) as i32;
+        let low = |register: u32, mask: u32| (register & mask) as i32;
+        let limit = (area.top + area.lines as i32) | 1;
+        let start = high(self.v_start, 0x3FF).min(limit);
+        let end = match low(self.v_start, 0x3FF) {
+            end if end < start => limit,
+            end => end.min(limit),
+        };
+        let height = (end - start) / 2 * scale;
+        let top = (start - area.top) / 2 * scale;
+        let (step_y, mut y) = (low(self.y_scale, 0xFFF), high(self.y_scale, 0xFFF) * scale);
+        y -= step_y * top.min(0);
+        let n = row - top.max(0);
+        if !(0..height).contains(&n) {
+            return None;
+        }
+        y += step_y * n + (offset.1 << 10);
+        let half = scale / 2;
+        let mut start = (high(self.h_start, 0x3FF) - area.left) * half;
+        let end = (low(self.h_start, 0x3FF) - area.left) * half;
+        let (step, mut x) = (
+            low(self.x_scale, 0xFFF) * 2,
+            high(self.x_scale, 0xFFF) * scale,
+        );
+        let mut left = start + 8 * half;
+        if start < 0 {
+            x -= step * start;
+            (start, left) = (0, 0);
+        }
+        let right = match end > SCREEN_W as i32 * half {
+            true => SCREEN_W as i32 * half,
+            false => end - 7 * half,
+        };
+        if left >= right {
+            return None;
+        }
+        x += step * (left - start) + (offset.0 << 10);
+        let first = (x >> 10) - MARGIN as i32;
+        let last = ((x + step * (right - left - 1)) >> 10) + 1 + MARGIN as i32;
+        let len = (last - first + 1) as usize;
+        let part = if look.smooth { (y >> 5 & 31) as u8 } else { 0 };
+        Some(Line {
+            look,
+            left: left as usize,
+            right: right as usize,
+            x: (x & 0x3FF) as u32,
+            step: step as u32,
+            sources: std::array::from_fn(|i| source(first, (y >> 10) + i as i32 - 1, len)),
+            len,
+            part,
+            is_repeated: false,
+            noise: Noise {
+                line: n as u32,
+                field: self.fields,
+                skip: 0,
+            },
+        })
+    }
+
     /// Get the framebuffer origin address
     #[allow(dead_code)]
     pub fn get_framebuffer_origin(&self) -> u32 {
