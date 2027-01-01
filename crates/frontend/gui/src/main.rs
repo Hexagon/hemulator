@@ -1741,6 +1741,8 @@ fn main() {
     egui_app.choose_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
     egui_app.menu_bar.reopen_machines = settings.reopen_machines;
+    egui_app.menu_bar.use_gpu = settings.use_gpu;
+    emu_gpu::allow(settings.use_gpu);
     egui_app.menu_bar.inspector_beside = settings.inspector_beside;
     egui_app.menu_bar.interface_size = settings.interface_size;
     egui_backend.set_interface_size(settings.interface_size);
@@ -2545,6 +2547,21 @@ fn main() {
                     egui_app
                         .status_bar
                         .set_message(format!("Filter: {}", filter.name()));
+                }
+                Command::ToggleGpu => {
+                    settings.use_gpu = !settings.use_gpu;
+                    egui_app.menu_bar.use_gpu = settings.use_gpu;
+                    emu_gpu::allow(settings.use_gpu);
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
+                    let does = if settings.use_gpu {
+                        "the graphics card, if it can be used"
+                    } else {
+                        "the processor"
+                    };
+                    let message = format!("3D is drawn by {does}");
+                    egui_app.status_bar.set_message(message);
                 }
                 Command::ToggleReopenMachines => {
                     settings.reopen_machines = !settings.reopen_machines;

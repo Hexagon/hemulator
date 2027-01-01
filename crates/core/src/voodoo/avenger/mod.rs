@@ -417,6 +417,18 @@ impl Avenger {
         self.chip.borrow().screen()
     }
 
+    /// Draw with the graphics card of the computer, or with the processor again
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        self.chip.get_mut().pool.set_gpu(gpu);
+    }
+
+    /// The graphics card of the computer that draws
+    #[cfg(feature = "gpu")]
+    pub fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
+        self.chip.borrow().pool.gpu()
+    }
+
     /// Draw line `y` of the picture as 0xAARRGGBB
     pub fn draw_line(&self, y: usize, out: &mut [u32]) {
         self.chip.borrow_mut().draw_line(y, out);
@@ -587,8 +599,8 @@ impl Chip {
         let second = &self.parts().second_fifo;
         let is_second = second.watches(short);
         if !is_second && !self.fifo.watches(short) {
-            // What the threads draw may be there.
-            self.pool.sync();
+            // Something that is being drawn may be there.
+            self.pool.before_write(address / 2..address / 2 + 1);
             return self.pool.shared.set_byte(address, value);
         }
         self.pool.shared.set_byte(address, value);
@@ -726,8 +738,8 @@ impl Chip {
     /// The bytes of a double word that `bytes` has a bit for, in the memory as its
     /// window shows it
     pub(super) fn write_dword(&mut self, offset: u32, value: u32, bytes: u8) {
-        self.pool.sync();
         let address = self.parts().address(offset);
+        self.pool.before_write(address / 2..address / 2 + 2);
         for (lane, byte) in value.to_le_bytes().into_iter().enumerate() {
             if bytes >> lane & 1 != 0 {
                 self.pool.shared.set_byte(address + lane, byte);
@@ -819,7 +831,7 @@ impl Chip {
             let bytes = tmu.registers.range();
             let texture = bytes.start / 2..bytes.end.div_ceil(2);
             if targets.iter().any(|(_, target)| meet(target, &texture)) {
-                self.pool.sync();
+                self.pool.finish_before_next();
                 targets.retain(|(_, target)| !meet(target, &texture));
             }
         }
@@ -829,7 +841,7 @@ impl Chip {
                 .iter()
                 .any(|(other, target)| *other == surface && target.end >= range.end);
             if !known {
-                self.pool.sync();
+                self.pool.finish_before_next();
                 targets.retain(|(_, target)| !meet(target, &range));
                 targets.push((surface, range));
             }

@@ -192,7 +192,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
 
 - **Document development references**: All technical references, datasheets, wikis, and documentation used during system development MUST be tracked in each system's README.md "References" section. When implementing or debugging system features, add references to the sources consulted. This helps future developers understand the technical basis for implementation decisions and locate authoritative documentation. See PC and SMS READMEs for examples of well-documented reference sections.
 
-- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat`, `crates/bridge` and `crates/dialup` for the network of emulated computers.
+- **Project structure**: workspace with `crates/core`, `crates/systems/*`, `crates/frontend/common`, `crates/frontend/gui`, and `crates/nat`, `crates/bridge` and `crates/dialup` for the network of emulated computers, and `crates/gpu` for the graphics card of the host.
   - **Binary**: The GUI crate builds as `hemu` (not `emu_gui`)
   - **One frontend**: there is no separate CLI. `--no-gui` shows only the picture, and only [debug dumps](#command-line-debug-dump) run without a window
   - **Core architecture**: Reusable CPU implementations in `crates/core/` (e.g., `cpu_6502`)
@@ -373,7 +373,7 @@ For detailed renderer patterns, see **[ARCHITECTURE.md](ARCHITECTURE.md#renderer
 1. Give the video chip a module of its own that draws into a `Frame`, which `step_frame` returns. A chip that several systems have belongs in `emu_core`
 2. Draw as the beam moves, line by line or dot by dot, so that registers written in the middle of a picture work. See `crates/core/src/cga.rs` for an example
 3. The `emu_core::renderer::Renderer` trait is optional. NES, SNES, Master System, Saturn and PlayStation implement it, and nothing in the frontend needs it
-4. Draw on the CPU. Scaling and display filters are the frontend's work, on the GPU (`crates/frontend/gui/src/screen/`)
+4. Draw on the CPU. A 3D chip that is too slow there can also have a compute program for the graphics card of the computer (`crates/gpu`), which must give the same picture, with a test that compares them. Scaling and display filters are the frontend's work, on the GPU (`crates/frontend/gui/src/screen/`)
 5. Implement `System::pixel_aspect` unless the pixels were square; `emu_core::pixel_aspect` has the calculations
 6. The N64 RDP is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), and the VI makes the picture from it
 

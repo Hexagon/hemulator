@@ -34,6 +34,8 @@ pub mod avenger;
 mod blit;
 mod dac;
 mod fifo;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod pool;
 mod registers;
 mod render;
@@ -224,6 +226,18 @@ impl Voodoo {
     /// The displayed buffer as 0xAARRGGBB
     pub fn render(&self, pixels: &mut Vec<u32>) -> (usize, usize) {
         self.chip.borrow_mut().render(pixels)
+    }
+
+    /// Draw with the graphics card of the computer, or with the processor again
+    #[cfg(feature = "gpu")]
+    pub fn set_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        self.chip.get_mut().pool.set_gpu(gpu);
+    }
+
+    /// The graphics card of the computer that draws
+    #[cfg(feature = "gpu")]
+    pub fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
+        self.chip.borrow().pool.gpu()
     }
 
     /// Pictures shown so far
@@ -1057,6 +1071,13 @@ impl Chip {
             (self.triangle).draw(&state, shared, &textures, share, &mut tally, rotating);
         }
         tally.add_to(&shared.counters);
+        #[cfg(feature = "gpu")]
+        for surface in [Some(state.layout.color), state.layout.aux] {
+            let lines = state.layout.lines as usize;
+            shared
+                .changed
+                .mark_all(surface.map_or(0..0, |surface| surface.range(lines)));
+        }
         self.registers[STIPPLE] = pattern;
     }
 
@@ -1065,13 +1086,16 @@ impl Chip {
         let Some(tmu) = self.tmus.get(index) else {
             return;
         };
-        self.pool.sync();
         if self.v3.is_some() {
             let (address, value) = tmu.registers.port(offset & 0x1F_FFFF, value);
+            self.pool.before_write(address / 2..address / 2 + 2);
             return self.pool.shared.set_dword(address, value);
         }
+        self.pool.before_texture_write();
         let mut memory = self.pool.shared.texture[index].write().unwrap();
-        tmu.registers.download(&mut memory, offset, value);
+        let address = tmu.registers.download(&mut memory, offset, value);
+        drop(memory);
+        self.pool.texture_written(index, address);
     }
 
     // Linear frame buffer, section 9

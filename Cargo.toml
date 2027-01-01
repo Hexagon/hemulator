@@ -5,6 +5,7 @@ members = [
   "crates/dialup",
   "crates/nat",
   "crates/bridge",
+  "crates/gpu",
   "crates/systems/nes",
   "crates/systems/gb",
   "crates/systems/gba",

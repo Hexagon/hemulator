@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 emu_frontend = { path = "../common" }
 emu_core = { path = "../../core" }
+emu_gpu = { path = "../../gpu" }
 emu_nes = { path = "../../systems/nes" }
 emu_gb = { path = "../../systems/gb" }
 hemu_gba = { path = "../../systems/gba" }

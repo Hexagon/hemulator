@@ -16,6 +16,9 @@ on:
 jobs:
   test:
     needs: licenses
+    env:
+      # There must be a graphics card for the tests that use one
+      HEMU_TEST_GPU: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
     if: ${{ !contains(github.event.pull_request.title, '[ci none]') }}
     strategy:
       matrix:
@@ -49,7 +52,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libasound2-dev libwayland-dev pkg-config
+          # Mesa's drivers have a graphics card in software, for the tests of emu_gpu
+          sudo apt-get install -y libasound2-dev libwayland-dev pkg-config mesa-vulkan-drivers
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable

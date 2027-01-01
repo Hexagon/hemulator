@@ -10,6 +10,8 @@ serde = { version = "1.0", features = ["derive"] }
 # float_roundtrip: audio filters in save states must read back exactly
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 chrono = "0.4"
+# Drawing with the graphics card of the computer, see the feature `gpu`
+emu_gpu = { path = "../gpu", optional = true }
 base64 = "0.23"
 flate2 = "1"
 # Compressed disc images (optical/chd.rs). Their subcode is not used
@@ -36,6 +38,8 @@ cranelift = [
 ]
 vr4300-jit = ["cranelift"]
 x86-jit = ["cranelift"]
+# The Voodoo cards can draw with the graphics card of the computer.
+gpu = ["dep:emu_gpu"]
 
 [dev-dependencies]
 criterion = { version = "0.8", features = ["html_reports"] }
@@ -43,6 +47,10 @@ criterion = { version = "0.8", features = ["html_reports"] }
 [[bench]]
 name = "cpu_6502"
 harness = false
+
+[[example]]
+name = "voodoo_speed"
+required-features = ["gpu"]
 
 [lints]
 workspace = true

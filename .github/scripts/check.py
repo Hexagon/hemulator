@@ -10,7 +10,7 @@ that are not committed. A module is named like its place in the repository:
     pc/disk_image      a module in a system
     core/cpu_6502     a module in emu_core
     core/apu/pokey    a module in a group of emu_core
-    frontend, gui, nat, bridge, dialup, core   the other crates
+    frontend, gui, nat, bridge, dialup, gpu, core   the other crates
 
 It runs rustfmt, Clippy and the tests of the modules. For a module in emu_core
 that also means the modules and systems that use it. The code is searched for
@@ -32,13 +32,14 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 FOLDERS = {
     "core": "crates/core",
     "dialup": "crates/dialup",
+    "gpu": "crates/gpu",
     "nat": "crates/nat",
     "bridge": "crates/bridge",
     "frontend": "crates/frontend/common",
     "gui": "crates/frontend/gui",
 }
-# The recompilers of emu_core and their tests are only built with these
-CORE_FEATURES = "emu_core/x86-jit,emu_core/vr4300-jit"
+# The recompilers and the graphics card drawing of emu_core are only built with these
+CORE_FEATURES = "emu_core/x86-jit,emu_core/vr4300-jit,emu_core/gpu"
 EVERYTHING = ("Cargo.toml", "Cargo.lock", ".cargo/config.toml")
 # Files of the systems that emu_core and the frontend test with too
 SHARED_TEST_FILES = "test_roms/"

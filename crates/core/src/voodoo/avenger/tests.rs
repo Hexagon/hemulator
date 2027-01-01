@@ -580,3 +580,84 @@ fn save_state_keeps_memory_and_registers() {
     assert_eq!(card.pixel(3, 3), 0x77);
     assert_eq!(card.read(BLIT_REGISTERS + 0x19 * 4), 0x77);
 }
+
+/// Any settings, with textures in buffers that were drawn in
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_draws_the_same_in_any_buffers() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut cards = [(); 2].map(|_| Card::scene());
+    cards[1].0.set_gpu(Some(gpu));
+    let mut work = crate::voodoo::tests::RandomWork::new();
+    for index in 0..0x8000 {
+        let value = work.next();
+        for card in &mut cards {
+            card.poke((8 << 20) + index * 0x100, value);
+        }
+    }
+    let mut pictures = Vec::new();
+    for round in 0..work.rounds() {
+        let mut write = |offset: u32, value: u32| {
+            for card in &mut cards {
+                match offset {
+                    TEXTURE_WINDOW.. => card.write(TEXTURES + offset - TEXTURE_WINDOW, value),
+                    FRAME_WINDOW.. => card.write(PIXELS + offset - FRAME_WINDOW, value),
+                    _ => card.write(REGISTERS_3D + offset, value),
+                }
+            }
+        };
+        work.settings(&mut write);
+        // Draw in one of two buffers, in lines or tiles, with textures from the other one or
+        // from far away
+        let mut set = |register: usize, value: u32| write(register as u32 * 4, value);
+        let kind = work.next();
+        let pitch = [1 << 15 | 10, 1280][(kind & 1) as usize];
+        let buffers = [2 << 20, 4 << 20];
+        set(COLOR_ADDRESS, buffers[(kind >> 1 & 1) as usize]);
+        set(COLOR_ADDRESS + 1, pitch);
+        set(AUX_ADDRESS, 6 << 20);
+        set(AUX_ADDRESS + 1, pitch);
+        set(WINDOW_LEFT_RIGHT, (kind >> 3 & 1) << 31 | 50 << 16 | 500);
+        set(WINDOW_LOW_HIGH, (kind >> 4 & 1) << 31 | 60 << 16 | 400);
+        for tmu in [0x800 / 4, 0x1000 / 4] {
+            let far = 8 << 20 | work.next() & 0x3F_FFF0;
+            let base = if work.next() & 1 == 0 {
+                far
+            } else {
+                buffers[(!kind >> 1 & 1) as usize]
+            };
+            // In lines, or with tiles of this stride
+            let tiles = (work.next() & 1) * (1 | (work.next() % 12 + 4) << 25);
+            set(tmu + TEXTURE_BASE, base | tiles);
+        }
+        for _ in 0..4 {
+            work.drawing(&mut write);
+        }
+        // Writes and reads beside what is drawn
+        let at = (2 << 20) + ((work.next() % (6 << 20)) & !3);
+        let value = work.next();
+        for card in &mut cards {
+            card.poke(at, value);
+        }
+        assert_eq!(
+            cards[0].peek(at ^ 64),
+            cards[1].peek(at ^ 64),
+            "round {round}"
+        );
+        if round % 4 == 3 {
+            pictures.clear();
+            pictures.extend(cards.iter().map(|card| {
+                let mut chip = card.0.chip.borrow_mut();
+                chip.pool.sync();
+                let shared = &chip.pool.shared;
+                (0..shared.frame.len())
+                    .map(|at| shared.load(at))
+                    .collect::<Vec<u16>>()
+            }));
+            assert!(pictures[0] == pictures[1], "round {round}");
+        }
+    }
+    assert!(cards[1].0.gpu().is_some());
+}

@@ -245,11 +245,11 @@ impl Registers {
         (base + tiled(left + s, top + t, stride), value)
     }
 
-    /// Store a 32-bit write to the texture port
-    pub fn download(&self, memory: &mut [u8], offset: u32, value: u32) {
+    /// Store a 32-bit write to the texture port. Gives the address of its first byte.
+    pub fn download(&self, memory: &mut [u8], offset: u32, value: u32) -> usize {
         let level = (offset >> 17 & 15) as usize;
         if level > LAST_LEVEL {
-            return;
+            return 0;
         }
         let value = reorder(value, self.lod & SWIZZLE != 0, self.lod & SWAP != 0);
         let (width, _) = self.size(level);
@@ -266,6 +266,7 @@ impl Registers {
         for (index, byte) in value.to_le_bytes().into_iter().take(count).enumerate() {
             memory[(address + index) & mask] = byte;
         }
+        address & mask
     }
 }
 
@@ -539,6 +540,66 @@ pub(super) fn tiled(x: usize, y: usize, stride: usize) -> usize {
 fn log2(value: f32) -> i32 {
     let bits = value.abs().to_bits();
     let exponent = (bits >> 23) as i32 - 127;
-    let m = f32::from_bits(bits & 0x7F_FFFF | 0x3F80_0000) - 1.0;
-    exponent * 256 + ((m + 0.3466 * m * (1.0 - m)) * 256.0) as i32
+    // m + 0.3466 m (1 - m) for the mantissa with 16 fraction bits, in whole numbers so
+    // that gpu.wgsl gets the same
+    let m = (bits & 0x7F_FFFF) >> 7;
+    let curve = (((m * (0x1_0000 - m)) >> 14) * 22715) >> 18;
+    exponent * 256 + ((m + curve) >> 8) as i32
+}
+
+/// Words of a sampler for the graphics card
+#[cfg(feature = "gpu")]
+pub(super) const ENCODED_SAMPLER: usize = 61;
+
+#[cfg(feature = "gpu")]
+impl Sampler {
+    pub fn colors(&self) -> &Arc<[Argb; 256]> {
+        &self.colors
+    }
+
+    /// In the order that gpu.wgsl reads. The colors are at `colors`, and the memory has
+    /// `bytes` bytes from `base`.
+    pub fn encode(&self, out: &mut Vec<u32>, colors: u32, base: u32, bytes: usize) {
+        let start = out.len();
+        let alpha = self.alpha_bilinear;
+        let flags = [
+            self.mirror[0],
+            self.mirror[1],
+            self.zero_fraction,
+            self.config.is_some(),
+            self.bilinear[0],
+            self.bilinear[1],
+            alpha.is_some(),
+            alpha.is_some_and(|alpha| alpha[0]),
+            alpha.is_some_and(|alpha| alpha[1]),
+            self.split.is_some(),
+            self.split == Some(1),
+        ];
+        let flags =
+            (flags.iter().enumerate()).fold(0, |all, (i, &flag)| all | u32::from(flag) << i);
+        out.extend([
+            self.mode,
+            self.format,
+            colors,
+            self.stride as u32,
+            flags,
+            self.lod_min as u32,
+            self.lod_max as u32,
+            self.lod_bias as u32,
+            self.detail_max as u32,
+            self.detail_bias as u32,
+            self.detail_scale,
+            self.color.bits(),
+            self.alpha.bits(),
+            self.config.unwrap_or(0),
+            base,
+            bytes as u32 - 1,
+        ]);
+        out.extend(self.levels);
+        out.extend(self.width_mask.map(|mask| mask as u32));
+        out.extend(self.height_mask.map(|mask| mask as u32));
+        out.extend(self.places.map(|(left, _)| left as u32));
+        out.extend(self.places.map(|(_, top)| top as u32));
+        debug_assert_eq!(out.len() - start, ENCODED_SAMPLER);
+    }
 }

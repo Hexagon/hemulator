@@ -4,6 +4,7 @@
 //! threads can draw them. Each thread takes its own lines of the picture.
 
 use super::texture::{Sampler, Texels};
+use std::ops::Range;
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -108,6 +109,18 @@ impl Combine {
             invert: bit(8),
         }
     }
+
+    /// The nine bits again
+    #[cfg(feature = "gpu")]
+    pub fn bits(&self) -> u32 {
+        u32::from(self.zero_other)
+            | u32::from(self.subtract_local) << 1
+            | self.select << 2
+            | u32::from(self.reverse) << 5
+            | u32::from(self.add_local) << 6
+            | u32::from(self.add_alpha) << 7
+            | u32::from(self.invert) << 8
+    }
 }
 
 #[inline]
@@ -171,7 +184,7 @@ impl Surface {
     }
 
     /// Memory of the first `lines` lines
-    pub fn range(&self, lines: usize) -> std::ops::Range<usize> {
+    pub fn range(&self, lines: usize) -> Range<usize> {
         let lines = if self.tiled {
             lines.next_multiple_of(32)
         } else {
@@ -304,6 +317,9 @@ pub(super) struct Shared {
     /// Empty if the textures are in the frame buffer memory
     pub texture: Vec<RwLock<Vec<u8>>>,
     pub counters: Counters,
+    /// Parts of `frame` that a graphics card has not seen
+    #[cfg(feature = "gpu")]
+    pub changed: super::gpu::Changed,
 }
 
 impl Shared {
@@ -314,6 +330,8 @@ impl Shared {
                 .map(|_| RwLock::new(vec![0; texture_bytes]))
                 .collect(),
             counters: Counters::default(),
+            #[cfg(feature = "gpu")]
+            changed: Default::default(),
         }
     }
 
@@ -337,6 +355,8 @@ impl Shared {
                 alpha_fail: count(&counters.alpha_fail),
                 pixels_out: count(&counters.pixels_out),
             },
+            #[cfg(feature = "gpu")]
+            changed: Default::default(),
         }
     }
 
@@ -345,9 +365,18 @@ impl Shared {
         self.frame[address & (self.frame.len() - 1)].load(Ordering::Relaxed)
     }
 
+    /// Write by a thread that draws
+    #[inline]
+    pub fn draw(&self, address: usize, value: u16) {
+        self.frame[address & (self.frame.len() - 1)].store(value, Ordering::Relaxed);
+    }
+
+    /// Write by anything else. A graphics card that draws hears of it.
     #[inline]
     pub fn store(&self, address: usize, value: u16) {
-        self.frame[address & (self.frame.len() - 1)].store(value, Ordering::Relaxed);
+        self.draw(address, value);
+        #[cfg(feature = "gpu")]
+        self.changed.mark(address & (self.frame.len() - 1));
     }
 
     /// Byte of the frame buffer memory. Only while the threads rest.
@@ -435,7 +464,7 @@ pub(super) fn draw<T: Texels>(job: &Job, shared: &Shared, textures: &[T], share:
         },
         Job::Stores(stores) => {
             for store in stores.iter().filter(|store| share.has(store.line)) {
-                shared.store(store.address, store.value);
+                shared.draw(store.address, store.value);
             }
         }
     }
@@ -456,10 +485,10 @@ fn clear(state: &State, shared: &Shared, share: Share, tally: &mut Tally) {
                 continue;
             }
             if mode & WRITE_COLOR != 0 {
-                shared.store(state.layout.color.at(x, line), color[(x & 3) as usize]);
+                shared.draw(state.layout.color.at(x, line), color[(x & 3) as usize]);
             }
             if let (Some(aux), true) = (state.layout.aux, mode & WRITE_AUX != 0) {
-                shared.store(aux.at(x, line), state.za_color as u16);
+                shared.draw(aux.at(x, line), state.za_color as u16);
             }
         }
         tally.pixels_out += (right - left).max(0) as u32;
@@ -477,57 +506,63 @@ fn first_pixel(x0: i32, y0: i32, x1: i32, y1: i32, y: i32) -> i32 {
     -(-x).div_euclid(16 * height) as i32
 }
 
-impl Triangle {
-    /// Draw the lines of a share. A stipple that turns is given in `rotating`,
-    /// which needs all pixels in order and thus a single thread.
-    pub fn draw<T: Texels>(
-        &self,
-        state: &State,
-        shared: &Shared,
-        textures: &[T],
-        share: Share,
-        tally: &mut Tally,
-        mut rotating: Option<&mut u32>,
-    ) {
-        let ([ax, bx, cx], [ay, by, cy]) = (self.x, self.y);
-        // The long edge is on the left if B is to the right of it
-        let cross =
-            i64::from(cx - ax) * i64::from(by - ay) - i64::from(bx - ax) * i64::from(cy - ay);
-        if cross == 0 || cy <= ay {
-            return;
-        }
-        let long_left = cross < 0;
+/// What the pixels of a triangle need, with all corrections
+pub(super) struct Prepared {
+    pub color: [Gradient; 4],
+    pub z: Gradient,
+    pub w: Gradient,
+    pub texture: [[Gradient; 3]; 2],
+    /// Level of detail for each TMU, without W
+    pub lod: [i32; 2],
+}
 
+impl Triangle {
+    pub fn prepared(&self, state: &State) -> Prepared {
         let fix = |gradient: Gradient| {
             if state.color_path & SUBPIXEL != 0 {
-                gradient.corrected(ax, ay)
+                gradient.corrected(self.x[0], self.y[0])
             } else {
                 gradient
             }
         };
-        let color = self.color.map(fix);
-        let (z, w) = (fix(self.z), fix(self.w));
         let texture = self.texture.map(|gradients| gradients.map(fix));
-        let textured = state.color_path & TEXTURE != 0;
-        let count = if textured { state.samplers.len() } else { 0 };
         let mut lod = [0; 2];
-        for (index, sampler) in state.samplers.iter().enumerate().take(count) {
-            let [s, t, _] = texture[index];
-            lod[index] = sampler.base_lod([s.dx, t.dx, s.dy, t.dy]);
+        if state.color_path & TEXTURE != 0 {
+            for ((lod, sampler), [s, t, _]) in lod.iter_mut().zip(&state.samplers).zip(texture) {
+                *lod = sampler.base_lod([s.dx, t.dx, s.dy, t.dy]);
+            }
         }
+        Prepared {
+            color: self.color.map(fix),
+            z: fix(self.z),
+            w: fix(self.w),
+            texture,
+            lod,
+        }
+    }
 
+    /// The lines with the pixels of each, within the clip rectangle. They can be empty.
+    pub fn rows(&self, state: &State) -> impl Iterator<Item = (i32, Range<i32>)> {
+        let ([ax, bx, cx], [ay, by, cy]) = (self.x, self.y);
+        // The long edge is on the left if B is to the right of it
+        let cross =
+            i64::from(cx - ax) * i64::from(by - ay) - i64::from(bx - ax) * i64::from(cy - ay);
+        let long_left = cross < 0;
         // With clipping off the drawing must still stay on the screen
         let [left, right, top, bottom] = if state.fbz_mode & CLIP != 0 {
             state.clip
         } else {
             [0, state.layout.color.width() as i32, 0, state.layout.lines]
         };
-        let (first, last) = ((ay + 7) >> 4, (cy + 7) >> 4);
-        for y in first..last {
-            let line = state.line(y);
-            if line < top || line >= bottom || !share.has(line) {
-                continue;
-            }
+        let (mut first, mut end) = ((ay + 7) >> 4, (cy + 7) >> 4);
+        // Lines of the memory from top to bottom
+        let (a, b) = (state.line(top), state.line(bottom));
+        let inside = if a <= b { a..b } else { b + 1..a + 1 };
+        (first, end) = (first.max(inside.start), end.min(inside.end));
+        if cross == 0 || cy <= ay {
+            end = first;
+        }
+        (first..end).map(move |y| {
             let middle = y * 16 + 8;
             let long = first_pixel(ax, ay, cx, cy, middle);
             let short = if middle < by {
@@ -540,8 +575,41 @@ impl Triangle {
             } else {
                 (short, long)
             };
-            let (from, to) = (from.max(left), to.min(right));
-            if from >= to {
+            (y, from.max(left)..to.min(right))
+        })
+    }
+
+    /// Draw the lines of a share. A stipple that turns is given in `rotating`,
+    /// which needs all pixels in order and thus a single thread.
+    pub fn draw<T: Texels>(
+        &self,
+        state: &State,
+        shared: &Shared,
+        textures: &[T],
+        share: Share,
+        tally: &mut Tally,
+        mut rotating: Option<&mut u32>,
+    ) {
+        let (ax, ay) = (self.x[0], self.y[0]);
+        let Prepared {
+            color,
+            z,
+            w,
+            texture,
+            lod,
+        } = self.prepared(state);
+        let textured = state.color_path & TEXTURE != 0;
+        let count = if textured { state.samplers.len() } else { 0 };
+        for (
+            y,
+            Range {
+                start: from,
+                end: to,
+            },
+        ) in self.rows(state)
+        {
+            let line = state.line(y);
+            if from >= to || !share.has(line) {
                 continue;
             }
             tally.pixels_in += (to - from) as u32;
@@ -984,11 +1052,11 @@ impl State {
             color = self.blend(color, before_fog, target);
         }
         if mode & WRITE_COLOR != 0 {
-            shared.store(address, self.pixel(color, pixel.x, pixel.y));
+            shared.draw(address, self.pixel(color, pixel.x, pixel.y));
         }
         if let (Some(aux), true) = (self.layout.aux, mode & WRITE_AUX != 0) {
             let value = if planes { color[0] } else { depth };
-            shared.store(aux.at(pixel.x, pixel.line), value as u16);
+            shared.draw(aux.at(pixel.x, pixel.line), value as u16);
         }
         tally.pixels_out += 1;
     }

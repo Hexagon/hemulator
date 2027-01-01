@@ -468,12 +468,23 @@ The systems themselves draw on the CPU. Their video chips depend on timing withi
 
 ## Renderer Architecture
 
-Every system draws on the CPU and returns a `Frame` from `step_frame()`. The frontend needs nothing more, so how a system is divided inside is its own choice. Scaling and filters come after that, on the GPU, and are the same for all systems.
+Every system draws on the CPU, with one exception, and returns a `Frame` from `step_frame()`. The frontend needs nothing more, so how a system is divided inside is its own choice. Scaling and filters come after that, on the GPU, and are the same for all systems.
 
 - **With the `Renderer` trait**: NES and SNES (`ppu_renderer.rs`), Master System (`vdp.rs`), Saturn and PlayStation. It gives the frame, and clears, resets and resizes it
 - **Chips in `emu_core`**: the adapters of the PC (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, the Voodoo3 `avenger` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`), the TMS9918A, the V9938, ANTIC with GTIA, and the HuC6270 draw as the beam moves
 - **N64**: the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
+- **The exception**: the Voodoo cards can draw with the graphics card of the computer, see below
 - **Other systems** have their video chip in their own crate
+
+### Drawing with the Graphics Card of the Computer
+
+`crates/gpu` (`emu_gpu`) opens the card with wgpu, without a window, and shares it between machines. An emulated card brings its own compute programs. Today that is the Voodoo family (`emu_core` with the feature `gpu`):
+
+- `voodoo/gpu.wgsl` is the pixel pipeline of `render.rs` and `texture.rs`, in whole numbers. It gives the same picture bit for bit, so a change in one belongs in the other. Random settings are compared in the tests
+- `voodoo/gpu.rs` sends batches of jobs. The picture is divided into squares of 16 pixels with a list of triangles each, which keeps the order of overlapping triangles
+- The frame buffer memory of the emulated card stays in `Shared`. What the program changes goes to the graphics card before the next batch, and what the graphics card draws is read back when the program or the monitor needs it
+- Without a graphics card, or if it stops, threads draw as before. Save states are the same in both cases
+- The user's setting calls `emu_gpu::allow`. Until then nothing is opened, so tests and programs without a window use the processor
 
 ## Data Flow
 
