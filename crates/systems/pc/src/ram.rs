@@ -41,11 +41,8 @@ impl Ram {
     }
 
     #[cfg(any(
-
         all(windows, target_arch = "x86_64"),
-
         all(target_os = "linux", target_arch = "x86_64")
-
     ))]
     fn next_id() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
@@ -54,11 +51,8 @@ impl Ram {
     }
 
     #[cfg(any(
-
         all(windows, target_arch = "x86_64"),
-
         all(target_os = "linux", target_arch = "x86_64")
-
     ))]
     pub fn id(&self) -> u64 {
         self.id
