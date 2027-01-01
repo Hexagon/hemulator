@@ -3,7 +3,7 @@
 use super::*;
 use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
 use emu_core::breakpoints::Breakpoint;
-use emu_core::cpu_huc6280::BusHuc6280;
+use emu_core::cpu_huc6280::{BusHuc6280, Timer};
 use emu_core::debug::Debugger;
 use emu_core::sound_check::assert_tone;
 use emu_core::state_check::{check_reset, check_save_file, check_save_state};
@@ -466,6 +466,41 @@ fn timer_interrupt() {
     // 6 frames of 262 lines of 455 cycles
     let count = system.cpu.bus.ram[0] - start;
     assert!((174..=175).contains(&count), "{count}");
+}
+
+#[test]
+fn timer_shows_7f_before_it_is_loaded() {
+    // Battle Royale waits for another value than 0 with 0 as the reload value.
+    let mut timer = Timer::default();
+    timer.write(0, 0);
+    timer.write(1, 1);
+    for _ in 0..3 {
+        let values: Vec<_> = (0..1024).map(|_| (timer.read(), timer.run(1))).collect();
+        assert!(values[..1019].iter().all(|&value| value == (0, false)));
+        assert!(values[1019..1023]
+            .iter()
+            .all(|&value| value == (0x7F, false)));
+        assert_eq!(values[1023], (0x7F, true));
+    }
+    // A timer that stands still keeps its value.
+    timer.run(1020);
+    timer.write(1, 0);
+    assert_eq!(timer.read(), 0);
+
+    #[rustfmt::skip]
+    let program = card(&[&START[..], &[
+        0x64, 0x00,       // STZ $00
+        0x9C, 0x00, 0x0C, // STZ $0C00
+        0xA9, 0x01,       // LDA #1
+        0x8D, 0x01, 0x0C, // STA $0C01
+        0xAD, 0x00, 0x0C, // LDA $0C00
+        0xF0, 0xFB,       // BEQ *-3
+        0x85, 0x00,       // STA $00
+        0x80, 0xFE,       // BRA *
+    ]].concat());
+    let mut system = with_card(&program);
+    run(&mut system, 2);
+    assert_eq!(system.cpu.bus.ram[0], 0x7F);
 }
 
 #[test]

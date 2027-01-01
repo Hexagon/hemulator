@@ -944,6 +944,10 @@ impl Interrupts {
 /// Cycles at 7.16 MHz for each step of the timer
 const TIMER_STEP: u32 = 1024;
 
+/// Cycles between the step of the timer below 0 and the reload. The exact time
+/// has not been measured on a real chip.
+const TIMER_RELOAD_DELAY: u32 = 5;
+
 /// The timer of the chip: $0C00 and $0C01
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timer {
@@ -987,8 +991,15 @@ impl Timer {
     }
 
     /// The value of the counter, in either register. Bit 7 is not driven.
+    ///
+    /// The counter steps from 0 to $7F and is then loaded, so a program can see
+    /// $7F for a moment. With 0 as the reload value that is the only other value.
     pub fn read(&self) -> u8 {
-        self.counter
+        if self.running && self.counter == 0 && self.prescaler <= TIMER_RELOAD_DELAY {
+            0x7F
+        } else {
+            self.counter
+        }
     }
 
     pub fn write(&mut self, address: u8, val: u8) {
