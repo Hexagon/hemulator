@@ -7,6 +7,7 @@
 use super::output::Output;
 use super::raster::{Batch, Fill, Scene, Work, NUMBERS};
 use super::Registers;
+use crate::logging::{log, LogCategory, LogLevel};
 use emu_gpu::{span, wgpu, Changed, Choice, Gpu, Reading, Tiles};
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -238,6 +239,11 @@ impl Card {
     fn replace(&mut self, gpu: Option<Arc<Gpu>>, memory: &mut [u8]) {
         if gpu.as_ref().map(Arc::as_ptr) != self.gpu().as_ref().map(Arc::as_ptr) {
             self.bring_back(&(0..memory.len()), memory);
+            if let Some(reason) = self.gpu().as_ref().and_then(|gpu| gpu.lost()) {
+                log(LogCategory::PPU, LogLevel::Error, || {
+                    format!("The graphics card stopped, drawing with the processor: {reason}")
+                });
+            }
             self.painter = gpu.map(|gpu| Painter::new(gpu, memory.len()));
         }
     }
@@ -431,7 +437,7 @@ impl Painter {
         if lists.squares != 0 {
             self.dispatch(&words, &planes, lists);
         }
-        true
+        self.gpu.lost().is_none()
     }
 
     fn send_changes(&mut self, card: &[u8]) {

@@ -759,6 +759,64 @@ fn a_graphics_card_takes_over_when_it_is_ready() {
     assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0xF800, 0x1F));
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn the_processor_goes_on_when_the_graphics_card_stops() {
+    emu_gpu::test_alone("voodoo::tests::alone_the_graphics_card_stops");
+}
+
+/// Only the picture that the graphics card works on is missing.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "takes the graphics card away: run by the test above"]
+fn alone_the_graphics_card_stops() {
+    const WHOLE: [[(i32, i32); 3]; 2] = [[(0, 0), (64, 0), (0, 64)], [(64, 0), (64, 64), (0, 64)]];
+    let gpu = emu_gpu::for_tests().unwrap();
+    let draw = |card: &mut Card, color| {
+        for corners in WHOLE {
+            card.flat(corners, color);
+        }
+    };
+    let show = |card: &Card| {
+        let mut pixels = Vec::new();
+        card.0.render(&mut pixels);
+    };
+    let mut cards: Vec<_> = (0..5)
+        .map(|_| {
+            let mut card = Card::new(Model::Voodoo2);
+            card.0.chip.get_mut().pool.set_threads(3);
+            draw(&mut card, [0, 255, 0]);
+            assert_eq!(card.pixel(1, 1), 0x7E0);
+            card.0.set_gpu(Some(gpu.clone()));
+            card
+        })
+        .collect();
+    draw(&mut cards[0], [255, 0, 0]);
+    assert_eq!(cards[0].pixel(1, 1), 0xF800);
+    // It has the work, but nobody has read the result.
+    draw(&mut cards[1], [255, 0, 0]);
+    cards[1].0.chip.get_mut().pool.submit();
+    // The result is on its way.
+    draw(&mut cards[2], [255, 0, 0]);
+    cards[2].set(SWAP_BUFFER_CMD, 0);
+    // The work is not handed over yet.
+    draw(&mut cards[3], [255, 0, 0]);
+    gpu.device().destroy();
+    for card in &mut cards {
+        // Twice, as nothing may wait for what will not come.
+        show(card);
+        show(card);
+        // That it has stopped may be found when this is read.
+        draw(card, [255, 255, 255]);
+        show(card);
+        draw(card, [0, 0, 255]);
+        show(card);
+        assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0x1F, 0x1F));
+        assert!(card.0.gpu().is_none());
+    }
+    assert!(gpu.lost().is_some());
+}
+
 /// Work with random settings, for cards that must do the same with it
 #[cfg(feature = "gpu")]
 pub(super) struct RandomWork(u64);

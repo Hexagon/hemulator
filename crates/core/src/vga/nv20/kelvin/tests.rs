@@ -1392,6 +1392,51 @@ fn what_a_graphics_card_has_drawn_is_shown_and_saved() {
     assert_eq!(t.card.pixel(1, 1), RED);
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn the_processor_goes_on_when_the_graphics_card_stops() {
+    emu_gpu::test_alone("vga::nv20::kelvin::tests::alone_the_graphics_card_stops");
+}
+
+/// Only the picture that the graphics card works on is missing.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "takes the graphics card away: run by the test above"]
+fn alone_the_graphics_card_stops() {
+    let gpu = emu_gpu::for_tests().unwrap();
+    let clear = |t: &mut Test, color| {
+        t.set(0x1D90, &[color]);
+        t.set(0x1D94, &[0xF0]);
+    };
+    let mut tests = [(); 3].map(|_| {
+        let mut t = Test::new();
+        t.card.vga.set_nv_gpu(Some(gpu.clone()));
+        clear(&mut t, RED);
+        assert!(t.card.vga.nv_is_ahead());
+        t
+    });
+    // One has been read, one is on its way, and one is only on the graphics card.
+    assert_eq!(tests[0].card.pixel(1, 1), RED);
+    tests[1].card.write(0x60_0800, 0);
+    gpu.device().destroy();
+    for t in &mut tests {
+        t.card.vga.render(&mut Vec::new());
+        // That it has stopped may be found when this is read.
+        clear(t, RED);
+        t.card.pixel(1, 1);
+        clear(t, BLUE);
+        t.rectangle([0.0, 0.0], [8.0, 8.0], 0.0, RED);
+        t.kick();
+        assert_eq!((t.card.pixel(1, 1), t.card.pixel(62, 62)), (RED, BLUE));
+        t.card.assert_fine();
+        // The next picture asks which card there is.
+        t.card.vga.offer_gpu(None);
+        assert!(t.card.vga.gpu().is_none());
+        assert_eq!((t.card.pixel(1, 1), t.card.pixel(62, 62)), (RED, BLUE));
+    }
+    assert!(gpu.lost().is_some());
+}
+
 /// Random scenes in different buffers, which are textures for others, and the memory after
 fn scenes_in_all_places(mut t: Test, seed: u64) -> Vec<u8> {
     let mut next = random(seed);
