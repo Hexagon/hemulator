@@ -23,7 +23,10 @@
 //! - 0x04400030: VI_X_SCALE - Horizontal scale
 //! - 0x04400034: VI_Y_SCALE - Vertical scale
 
+mod filter;
+
 use crate::memory::Rdram;
+use filter::{Look, Noise, Pixels, MARGIN};
 use serde::{Deserialize, Serialize};
 
 /// VI register offsets (relative to 0x04400000)
@@ -42,21 +45,8 @@ const VI_V_BURST: u32 = 0x2C;
 const VI_X_SCALE: u32 = 0x30;
 const VI_Y_SCALE: u32 = 0x34;
 
-/// VI_STATUS register bits
-#[allow(dead_code)]
-const VI_STATUS_TYPE_16: u32 = 0x02; // 16-bit color mode
-#[allow(dead_code)]
-const VI_STATUS_TYPE_32: u32 = 0x03; // 32-bit color mode
-#[allow(dead_code)]
-const VI_STATUS_GAMMA_DITHER: u32 = 0x04;
-#[allow(dead_code)]
-const VI_STATUS_GAMMA: u32 = 0x08;
-#[allow(dead_code)]
-const VI_STATUS_DIVOT: u32 = 0x10;
-#[allow(dead_code)]
+/// VI_STATUS register bits ([`Look`] has those for the picture)
 const VI_STATUS_SERRATE: u32 = 0x40;
-#[allow(dead_code)]
-const VI_STATUS_AA_MODE_SHIFT: u32 = 8;
 
 /// Inspector snapshot of all VI register values.
 #[derive(Debug, Clone)]
@@ -107,22 +97,94 @@ pub struct VideoInterface {
     /// there yet. Empty between fields.
     #[serde(skip)]
     lines: Vec<Option<Line>>,
+    #[serde(skip)]
+    noted: Noted,
+    #[serde(skip)]
+    workspace: Workspace,
+    /// Fields shown so far, for the noise.
+    #[serde(default)]
+    fields: u32,
+    /// Whether the picture goes through the filters. It is a choice of the
+    /// user and not a part of the machine, so a saved state leaves it alone.
+    #[serde(skip, default = "on")]
+    pub filters: bool,
 }
 
-/// An output line that shows a line of the picture in RDRAM.
+/// A line of the picture in RDRAM, or nothing if it is not needed or not in
+/// RDRAM.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+struct Source {
+    /// Number in [`Rdram::read_later`]
+    number: Option<usize>,
+    /// Pixels before the first one that is in RDRAM
+    missing: usize,
+}
+
+/// An output line that shows something.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Line {
-    /// The pixels `left..right` show it, the others are black.
+    look: Look,
+    /// The places `left..right` show it, the others are black.
     left: usize,
     right: usize,
-    /// Position of the first one in the source (22.10 fixed point), and the
-    /// distance between two.
-    x0: u32,
+    /// Position of the first one in the source lines (22.10 fixed point),
+    /// and the distance between two.
+    x: u32,
     step: u32,
-    bytes_per_pixel: u32,
-    /// Number of the source in [`Rdram::read_later`], from the first pixel
-    /// to the last.
-    source: usize,
+    /// The line above the one to show, that line and the two below
+    sources: [Source; 4],
+    /// Pixels in each of them
+    len: usize,
+    /// How much of the second line to mix in, in 1/32
+    part: u8,
+    /// This shows the same line as the one before, and the next one shows
+    /// another (see [`Pixels::filter`]).
+    is_repeated: bool,
+    noise: Noise,
+}
+
+/// Lines of the picture in RDRAM that have been noted.
+#[derive(Clone, Default)]
+struct Noted {
+    /// Address, length and number of the last ones
+    last: [Option<(usize, usize, usize)>; 4],
+    next: usize,
+}
+
+impl Noted {
+    /// The number of a line in [`Rdram::read_later`]. Output lines need the
+    /// same ones: it is noted only once as long as it does not change.
+    fn number(&mut self, start: usize, len: usize, rdram: &mut Rdram) -> Option<usize> {
+        for &(at, length, number) in self.last.iter().flatten() {
+            if (at, length) == (start, len) && rdram.is_unchanged(number) {
+                return Some(number);
+            }
+        }
+        let number = rdram.read_later(start, len)?;
+        self.last[self.next] = Some((start, len, number));
+        self.next = (self.next + 1) % self.last.len();
+        Some(number)
+    }
+}
+
+/// Which line has been read, how, and how many pixels
+type Read = (Source, Look, usize);
+
+/// Space for filtering, and what it still holds from the line before.
+#[derive(Clone, Default)]
+struct Workspace {
+    /// Lines as they are in memory, with how they were read
+    read: [(Option<Read>, Pixels); 4],
+    /// Filtered lines: the one to show and the one below, which often is the
+    /// next to show
+    filtered: [(Option<Around>, Pixels); 2],
+    /// The one of them that was used last
+    last: usize,
+    mixed: Pixels,
+}
+
+fn on() -> bool {
+    true
 }
 
 /// Width of the output picture in half-pixels.
@@ -177,6 +239,10 @@ impl VideoInterface {
             field: 0,
             screen: vec![0xFF00_0000; SCREEN_W * NTSC_AREA.lines],
             lines: Vec::new(),
+            noted: Noted::default(),
+            workspace: Workspace::default(),
+            fields: 0,
+            filters: on(),
         }
     }
 
@@ -243,8 +309,8 @@ impl VideoInterface {
             VI_H_START => self.h_start = value,
             VI_V_START => self.v_start = value,
             VI_V_BURST => self.v_burst = value,
-            VI_X_SCALE => self.x_scale = value & 0xFFF,
-            VI_Y_SCALE => self.y_scale = value & 0xFFF,
+            VI_X_SCALE => self.x_scale = value & 0x0FFF_0FFF,
+            VI_Y_SCALE => self.y_scale = value & 0x0FFF_0FFF,
             _ => {}
         }
     }
@@ -294,6 +360,7 @@ impl VideoInterface {
     pub fn update_scanline(&mut self, scanline: u32) -> bool {
         if scanline == 0 && self.vcounter != 0 {
             // New field.
+            self.fields = self.fields.wrapping_add(1);
             if self.is_interlaced() {
                 self.field ^= 1;
             } else {
@@ -321,9 +388,10 @@ impl VideoInterface {
     /// during vertical blank.
     pub fn scan_out(&mut self, scanline: u32, rdram: &mut Rdram) {
         let area = self.area();
-        let row = scanline as i32 * 2 - area.top;
-        if (0..area.lines as i32).contains(&row) {
-            self.scan_rows(row as usize..row as usize + 2, rdram);
+        let line = scanline as i32 - area.top / 2;
+        if (0..area.lines as i32 / 2).contains(&line) {
+            self.fit_screen();
+            self.scan_line(line, rdram);
         }
     }
 
@@ -331,126 +399,137 @@ impl VideoInterface {
     /// short for the whole picture shows the rest as it is now.
     pub fn finish_field(&mut self, scanlines: u32, rdram: &mut Rdram) -> emu_core::types::Frame {
         let area = self.area();
-        let row = (scanlines as i32 * 2 - area.top).max(0) as usize;
-        if row < area.lines {
-            self.scan_rows(row..area.lines, rdram);
-        }
         self.fit_screen();
+        let first = (scanlines as i32 - area.top / 2).max(0);
+        for line in first..area.lines as i32 / 2 {
+            self.scan_line(line, rdram);
+        }
         self.read_lines(rdram);
         let mut frame = emu_core::types::Frame::new(SCREEN_W as u32, area.lines as u32);
         frame.pixels.copy_from_slice(&self.screen);
         frame
     }
 
-    /// Scan out `rows` of the output picture, honouring H/V
-    /// start/end, X/Y scale and subpixel offsets and interlaced fields
-    /// (port of the ares software VI, without the VI filters). This only
-    /// notes what the lines show: see [`Self::read_lines`].
-    ///
-    /// TODO: VI anti-aliasing / divot / dither filter and gamma (VI_STATUS
-    /// bits 2..9) are not applied. The AA filter needs the coverage bits,
-    /// which live in the RDP (`rdp::HiddenRam`) and are written by the RDP
-    /// workers: `Rdram::read_later` would have to look after them too.
-    fn scan_rows(&mut self, rows: std::ops::Range<usize>, rdram: &mut Rdram) {
-        self.fit_screen();
-        let area = self.area();
-        let depth = self.status & 3;
-        if depth < 2 {
-            rows.for_each(|row| self.blank(row));
-            return;
-        }
-        let hscan_stop = area.left + SCREEN_W as i32;
-        let vscan_stop = area.top + area.lines as i32;
-        let serrate = self.status & 0x40 != 0;
-        let vstart = ((self.v_start >> 16) & 0x3FF) as i32;
-        let vend = (self.v_start & 0x3FF) as i32;
-        let hstart = ((self.h_start >> 16) & 0x3FF) as i32;
-        let hend = (self.h_start & 0x3FF) as i32;
-        let dy0 = vstart.max(area.top);
-        let dy1 = if vend < vstart { vscan_stop } else { vend }.min(vscan_stop);
-        let mut dx0 = hstart.max(area.left);
-        let mut dx1 = hend.min(hscan_stop);
-        // Undocumented guard band (matches parallel-RDP and ares).
-        if dx0 >= area.left {
-            dx0 += 8;
-        }
-        if dx1 < hscan_stop {
-            dx1 -= 7;
-        }
-        let xscale = self.x_scale & 0xFFF;
-        let xsub = (self.x_scale >> 16) & 0xFFF;
-        let yscale = self.y_scale & 0xFFF;
-        let ysub = (self.y_scale >> 16) & 0xFFF;
-        let pitch = self.width & 0xFFF;
-        let bpp = if depth == 2 { 2 } else { 4 };
-        let origin = self.origin & 0x00FF_FFFF;
-        let left = ((dx0 - area.left) as usize).min(SCREEN_W);
-        let right = (dx1 - area.left).max(left as i32) as usize;
-        let x0 = xsub.wrapping_add(xscale.wrapping_mul((dx0 - hstart).max(0) as u32));
-        // The address of the line before this one, and what shows it.
-        let mut previous: Option<(u32, Line)> = None;
-        for row in rows {
-            let dy = row as i32 + area.top;
-            if serrate && (dy & 1) != (self.field ^ 1) as i32 {
+    /// Scan out one of the lines of a field that a television shows. It fills
+    /// two lines of the output picture, or one of them when the fields are
+    /// shown between each other.
+    fn scan_line(&mut self, line: i32, rdram: &mut Rdram) {
+        let shown = self.line(line, rdram);
+        let is_woven = self.status & VI_STATUS_SERRATE != 0;
+        for half in 0..2 {
+            if is_woven && half == self.field as usize {
                 continue;
             }
-            // Lines outside the active window are black.
-            if dy < dy0 || dy >= dy1 || left == right {
-                self.blank(row);
-                continue;
-            }
-            let y = ysub.wrapping_add(yscale.wrapping_mul((dy - vstart) as u32));
-            let line_addr = origin.wrapping_add((y >> 11) * pitch * bpp);
-            if let Some((_, line)) = previous.filter(|&(addr, _)| addr == line_addr) {
-                self.lines[row] = Some(line);
-                continue;
-            }
-            let address = |x: u32| line_addr.wrapping_add((x >> 10) * bpp);
-            let last_x = x0.wrapping_add(xscale.wrapping_mul((right - left) as u32 - 1));
-            let first = address(x0);
-            let source = (address(last_x) + bpp)
-                .checked_sub(first)
-                .filter(|&len| len <= (4 * SCREEN_W as u32 + 1) * bpp)
-                .and_then(|len| rdram.read_later(first as usize, len as usize));
-            if let Some(source) = source {
-                let line = Line {
-                    left,
-                    right,
-                    x0,
-                    step: xscale,
-                    bytes_per_pixel: bpp,
-                    source,
-                };
-                self.lines[row] = Some(line);
-                previous = Some((line_addr, line));
-            } else {
-                // Some of it is not in RDRAM: that part is black.
-                self.blank(row);
-                let ram = rdram.all();
-                for (n, out) in (0..).zip(&mut self.screen[row * SCREEN_W..][left..right]) {
-                    let at = address(x0.wrapping_add(xscale.wrapping_mul(n))) as usize;
-                    if let Some(pixel) = ram.get(at..at + bpp as usize) {
-                        *out = match bpp {
-                            2 => color::<2>(pixel),
-                            _ => color::<4>(pixel),
-                        };
-                    }
-                }
+            let row = line as usize * 2 + half;
+            self.lines[row] = shown;
+            if shown.is_none() {
+                self.screen[row * SCREEN_W..][..SCREEN_W].fill(0xFF00_0000);
             }
         }
     }
 
-    /// Show nothing on an output line.
-    fn blank(&mut self, row: usize) {
-        self.lines[row] = None;
-        self.screen[row * SCREEN_W..][..SCREEN_W].fill(0xFF00_0000);
+    /// What line `line` of the area shows, if anything: the registers decide
+    /// (`decode_vi_registers` in parallel-rdp). This only notes it, see
+    /// [`Self::read_lines`].
+    fn line(&mut self, line: i32, rdram: &mut Rdram) -> Option<Line> {
+        let look = Look::new(self.status, self.filters)?;
+        let area = self.area();
+        let high = |register: u32, mask: u32| (register >> 16 & mask) as i32;
+        let low = |register: u32, mask: u32| (register & mask) as i32;
+
+        // Height in half-lines, counted from the area's first one
+        let limit = (area.top + area.lines as i32) | 1;
+        let start = high(self.v_start, 0x3FF).min(limit);
+        let end = match low(self.v_start, 0x3FF) {
+            // Never reached (as in ares)
+            end if end < start => limit,
+            end => end.min(limit),
+        };
+        let height = (end - start) / 2;
+        let top = (start - area.top) / 2;
+        let (step_y, mut y) = (low(self.y_scale, 0xFFF), high(self.y_scale, 0xFFF));
+        y -= step_y * top.min(0);
+        let n = line - top.max(0);
+        if !(0..height).contains(&n) {
+            return None;
+        }
+        y += step_y * n;
+        // Does the line before show the same one, and the line after not?
+        let is_repeated = step_y < 0x400
+            && n != 0
+            && y >> 10 == (y - step_y) >> 10
+            && y >> 10 != (y + step_y) >> 10;
+
+        // Width in half-pixels. The VI leaves out some at both ends if they
+        // are inside the area.
+        let (mut start, mut end) = (
+            high(self.h_start, 0x3FF) - area.left,
+            low(self.h_start, 0x3FF) - area.left,
+        );
+        let (step, mut x) = (low(self.x_scale, 0xFFF), high(self.x_scale, 0xFFF));
+        let mut left = start + 8;
+        if start < 0 {
+            x -= step * start;
+            (start, left) = (0, 0);
+        }
+        let mut right = end - 7;
+        if end > SCREEN_W as i32 {
+            (end, right) = (SCREEN_W as i32, SCREEN_W as i32);
+        }
+        if left >= right || start >= end {
+            return None;
+        }
+        x += step * (left - start);
+
+        // The lines to read, from `MARGIN` pixels before the first one
+        let first = (x >> 10) - MARGIN as i32;
+        let last = ((x + step * (right - left - 1)) >> 10) + 1 + MARGIN as i32;
+        let len = (last - first + 1) as usize;
+        let bytes = look.bytes_per_pixel as i32;
+        let origin = (self.origin & 0xFF_FFFF) as i32 & !(bytes - 1);
+        let part = if look.smooth { (y >> 5 & 31) as u8 } else { 0 };
+        let around = look.looks_around();
+        let is_needed = [around, true, around || part != 0, around && part != 0];
+        let sources = std::array::from_fn(|i| {
+            if !is_needed[i] {
+                return Source::default();
+            }
+            let y = (y >> 10) + i as i32 - 1;
+            let start = origin + (y * self.width as i32 + first) * bytes;
+            let end = (start + len as i32 * bytes).min(rdram.len() as i32);
+            let missing = (-start).max(0);
+            let start = start + missing;
+            if start >= end {
+                return Source::default();
+            }
+            let range = (start as usize, (end - start) as usize);
+            Source {
+                number: self.noted.number(range.0, range.1, rdram),
+                missing: (missing / bytes) as usize,
+            }
+        });
+        Some(Line {
+            look,
+            left: left as usize,
+            right: right as usize,
+            x: (x & 0x3FF) as u32,
+            step: step as u32,
+            sources,
+            len,
+            part,
+            is_repeated,
+            noise: Noise {
+                line: n as u32,
+                field: self.fields,
+                skip: (left - start) as u32,
+            },
+        })
     }
 
     /// Draw the lines noted in this field. Waiting for the RDP to finish them
     /// takes less time now than when they were scanned out.
     fn read_lines(&mut self, rdram: &mut Rdram) {
         let mut previous: Option<(usize, Line)> = None;
-        let mut colors = [0; 4 * SCREEN_W + 1];
         for (row, line) in self.lines.iter_mut().enumerate() {
             let Some(line) = line.take() else {
                 continue;
@@ -462,15 +541,13 @@ impl VideoInterface {
                 }
                 _ => {
                     let out = &mut self.screen[start..start + SCREEN_W];
-                    let pixels = rdram.later(line.source);
-                    match line.bytes_per_pixel {
-                        2 => line.draw::<2>(out, pixels, &mut colors),
-                        _ => line.draw::<4>(out, pixels, &mut colors),
-                    }
+                    self.workspace.draw(&line, out, rdram);
                 }
             }
             previous = Some((start, line));
         }
+        self.workspace.forget();
+        self.noted = Noted::default();
         rdram.forget_later();
     }
 
@@ -559,60 +636,81 @@ impl Default for VideoInterface {
     }
 }
 
-/// Color of a pixel in RDRAM, 5-5-5-1 or 8-8-8-8 bits.
-fn color<const BYTES: usize>(pixel: &[u8]) -> u32 {
-    0xFF00_0000
-        | if BYTES == 2 {
-            let p = u32::from(u16::from_be_bytes([pixel[0], pixel[1]]));
-            let (r, g, b) = (p >> 11 & 0x1F, p >> 6 & 0x1F, p >> 1 & 0x1F);
-            (r << 3 | r >> 2) << 16 | (g << 3 | g >> 2) << 8 | (b << 3 | b >> 2)
-        } else {
-            u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2])
-        }
-}
+/// What a filtered line depends on: the lines above, at and below it, if
+/// that can be read, and how.
+type Around = (Source, Source, Option<Source>, Look, usize);
 
-/// Colours of the pixels of a line, in memory's order. A step to the next
-/// place of the output is less than 4 pixels.
-type Colors = [u32; 4 * SCREEN_W + 1];
+impl Workspace {
+    /// Draw an output line.
+    fn draw(&mut self, line: &Line, out: &mut [u32], rdram: &Rdram) {
+        let [above, shown, below, last] = line.sources;
+        let top = self.filter(line, [above, shown, below], false, rdram);
+        let bottom = (line.part != 0)
+            .then(|| self.filter(line, [shown, below, last], line.is_repeated, rdram));
+        let mut shown = &self.filtered[top].1;
+        if let Some(bottom) = bottom {
+            self.mixed.mix(shown, &self.filtered[bottom].1, line.part);
+            shown = &self.mixed;
+        }
+        out[..line.left].fill(0xFF00_0000);
+        out[line.right..].fill(0xFF00_0000);
+        let out = &mut out[line.left..line.right];
+        let x = line.x + ((MARGIN as u32) << 10);
+        shown.scale(line.look, x, line.step, out, line.noise);
+    }
 
-impl Line {
-    /// Draw the line from its `pixels`, with `BYTES` each. `colors` is only
-    /// space to work in.
-    fn draw<const BYTES: usize>(&self, out: &mut [u32], pixels: &[u8], colors: &mut Colors) {
-        out[..self.left].fill(0xFF00_0000);
-        out[self.right..].fill(0xFF00_0000);
-        let mut out = &mut out[self.left..self.right];
-        // Pixels mostly fill more than one place of the output: convert them
-        // only once.
-        for (color_of, pixel) in colors.iter_mut().zip(pixels.as_chunks::<BYTES>().0) {
-            *color_of = color::<BYTES>(pixel);
+    /// Forget the lines, before the memory changes.
+    fn forget(&mut self) {
+        self.read.iter_mut().for_each(|(key, _)| *key = None);
+        self.filtered.iter_mut().for_each(|(key, _)| *key = None);
+    }
+
+    /// Where the filtered pixels of the middle one of three lines are. The
+    /// result of the call before stays.
+    fn filter(
+        &mut self,
+        line: &Line,
+        [above, shown, below]: [Source; 3],
+        is_repeated: bool,
+        rdram: &Rdram,
+    ) -> usize {
+        let down = (!is_repeated).then_some(below);
+        let around = Some((above, shown, down, line.look, line.len));
+        if let Some(at) = self.filtered.iter().position(|(has, _)| *has == around) {
+            self.last = at;
+            return at;
         }
-        let mut colors = &colors[..];
-        let mut x = self.x0 & 0x3FF;
-        // The usual one: every pixel twice, but for the first one maybe
-        if self.step == 0x200 && x & 0x1FF == 0 {
-            if x != 0 && !out.is_empty() {
-                out[0] = colors[0];
-                (out, colors) = (&mut out[1..], &colors[1..]);
-            }
-            let last = out.len() / 2;
-            let (pairs, rest) = out.as_chunks_mut();
-            for (pair, &color) in pairs.iter_mut().zip(colors) {
-                *pair = [color; 2];
-            }
-            rest.fill(colors[last]);
-            return;
+        let sources = [above, shown, below].map(|source| self.read(line, source, rdram));
+        let [above, shown, below] = sources.map(|at| &self.read[at].1);
+        self.last ^= 1;
+        let (has, pixels) = &mut self.filtered[self.last];
+        *has = around;
+        pixels.filter(line.look, [above, shown], down.map(|_| below));
+        self.last
+    }
+
+    /// Where the pixels of a source line are. This leaves the others of the
+    /// output line in place.
+    fn read(&mut self, line: &Line, source: Source, rdram: &Rdram) -> usize {
+        let key = |source| Some((source, line.look, line.len));
+        if let Some(at) = self.read.iter().position(|(has, _)| *has == key(source)) {
+            return at;
         }
-        for out in out {
-            *out = colors[(x >> 10) as usize];
-            x += self.step;
-        }
+        let is_free = |(has, _): &(_, Pixels)| !line.sources.iter().any(|&s| *has == key(s));
+        let at = self.read.iter().position(is_free).unwrap_or(0);
+        let (bytes, hidden) = source.number.map_or((&[][..], &[][..]), |n| rdram.later(n));
+        self.read[at].0 = key(source);
+        let pixels = &mut self.read[at].1;
+        pixels.read(line.look, line.len, source.missing, bytes, hidden);
+        at
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random::{mix, Rng};
+    use crate::rdp::HiddenRam;
 
     #[test]
     fn test_vi_creation() {
@@ -667,11 +765,11 @@ mod tests {
         let mut vi = VideoInterface::new();
         assert!(!vi.is_enabled());
 
-        vi.write_register(VI_STATUS, VI_STATUS_TYPE_16);
+        vi.write_register(VI_STATUS, 2);
         assert!(vi.is_enabled());
         assert_eq!(vi.get_color_depth(), 2);
 
-        vi.write_register(VI_STATUS, VI_STATUS_TYPE_32);
+        vi.write_register(VI_STATUS, 3);
         assert_eq!(vi.get_color_depth(), 3);
     }
 
@@ -804,7 +902,8 @@ mod tests {
                 }
             }
             let mut vi = VideoInterface::new();
-            vi.write_register(VI_STATUS, if bytes == 2 { 2 } else { 3 });
+            // Without mixing of neighbours
+            vi.write_register(VI_STATUS, if bytes == 2 { 0x302 } else { 0x303 });
             vi.write_register(VI_ORIGIN, 0x1000);
             vi.write_register(VI_WIDTH, 320);
             vi.write_register(VI_V_SYNC, v_sync);
@@ -818,13 +917,12 @@ mod tests {
             assert_eq!(frame.height as usize, area.lines);
             for (i, &px) in frame.pixels.iter().enumerate() {
                 let (x, y) = (i % SCREEN_W, i / SCREEN_W);
-                // The first 8 columns are blanked (guard band).
-                let want = if x < 8 {
+                // The VI leaves out columns at both ends (guard band).
+                let want = if !(8..SCREEN_W - 7).contains(&x) {
                     0
                 } else {
                     let (r, g) = (((x / 2) & 31) as u32, ((y / 2) & 31) as u32);
-                    let wide = |c: u32| if bytes == 2 { c << 3 | c >> 2 } else { c << 3 };
-                    wide(r) << 16 | wide(g) << 8
+                    r << 19 | g << 11
                 };
                 assert_eq!(px, 0xFF00_0000 | want, "{bytes} bytes, {x},{y}");
             }
@@ -854,7 +952,7 @@ mod tests {
     fn drawing_in_vertical_blank() {
         let mut rdram = Rdram::alone(0x10_0000);
         let mut vi = VideoInterface::new();
-        vi.write_register(VI_STATUS, 2);
+        vi.write_register(VI_STATUS, 0x302);
         vi.write_register(VI_WIDTH, 320);
         vi.write_register(VI_H_START, 108 << 16 | 748);
         vi.write_register(VI_V_START, 34 << 16 | 514);
@@ -871,6 +969,149 @@ mod tests {
             }
             shown.push(vi.finish_field(263, &mut rdram).pixels[200 * SCREEN_W + 200]);
         }
-        assert_eq!(shown, [0xFF00_0000, 0xFFFF_0000]);
+        assert_eq!(shown, [0xFF00_0000, 0xFFF8_0000]);
+    }
+
+    /// Random memory and registers, with everything `VI_STATUS` can ask for.
+    /// Returns the registers in the order of their addresses.
+    fn random_case(rng: &mut Rng, ram: &mut Rdram) -> ([u32; 14], Vec<u8>) {
+        // Few colours that lie close, and mostly covered pixels, make the
+        // filters do more than noise does.
+        let wide = rng.chance(50);
+        for bytes in ram.all_mut().as_chunks_mut::<4>().0 {
+            let word = rng.word();
+            *bytes = match wide {
+                true => word,
+                false => word & 0x1943_1943 | 0x4210_4210 | (0xE0 * (word >> 31)),
+            }
+            .to_be_bytes();
+        }
+        let hidden: Vec<u8> = (0..ram.len() / 2)
+            .map(|_| (rng.word() & 3) as u8 | (3 * u8::from(rng.chance(60))))
+            .collect();
+        let pal = rng.chance(30);
+        let area = if pal { PAL_AREA } else { NTSC_AREA };
+        let mut near = |middle: i32| match rng.below(4) {
+            0 => middle,
+            1 => middle + rng.below(90) as i32 - 45,
+            _ => middle + rng.below(7) as i32 - 3,
+        } as u32;
+        let (h0, h1) = (near(area.left), near(area.left + 640));
+        let (v0, v1) = (near(area.top), near(area.top + area.lines as i32));
+        let scale = |rng: &mut Rng, usual: [u32; 3]| {
+            let step = match rng.below(4) {
+                0 => rng.below(0x1000),
+                _ => rng.pick(&usual),
+            };
+            let any = rng.word() & 0xFFF;
+            rng.pick(&[0, 0x100, 0x200, any]) << 16 | step
+        };
+        let mut status = rng.word() & 0x1_031C | rng.pick(&[2, 3]);
+        status |= if rng.chance(25) { 0x40 } else { 0 };
+        let width = rng.pick(&[320, 640, 100, 321]);
+        let (scale_x, mut scale_y) = (
+            scale(rng, [0x200, 0x400, 0x1F3]),
+            scale(rng, [0x400, 0x800, 0x380]),
+        );
+        // What is after the end of RDRAM is not the same there.
+        while 320 * (scale_y & 0xFFF) / 1024 * width * 4 > 0xA_0000 {
+            scale_y -= 0x80;
+        }
+        let registers = [
+            status,
+            0x4_0000 + 2 * rng.below(0x800),
+            width,
+            0,
+            rng.below(2),
+            0,
+            if pal { 625 } else { 525 },
+            0,
+            0,
+            h0 << 16 | h1,
+            v0 << 16 | v1,
+            0,
+            scale_x,
+            scale_y,
+        ];
+        (registers, hidden)
+    }
+
+    /// The pictures of random memory and registers are those of parallel-rdp:
+    /// the hashes are of pictures that were compared with its own.
+    #[test]
+    fn same_as_parallel_rdp() {
+        let mut rng = Rng(1);
+        let hashes: [u64; 12] = std::array::from_fn(|field| {
+            let mut ram = Rdram::alone(1 << 20);
+            let (registers, hidden) = random_case(&mut rng, &mut ram);
+            ram.set_hidden(HiddenRam::from_bytes(hidden.into()));
+            let mut vi = VideoInterface::new();
+            for (n, value) in (0..).zip(registers) {
+                vi.write_register(4 * n, value);
+            }
+            vi.field = registers[4];
+            vi.fields = field as u32;
+            let frame = vi.finish_field(0, &mut ram);
+            let pixels = frame.pixels.iter();
+            pixels.fold(0, |hash, &pixel| mix(hash ^ u64::from(pixel)))
+        });
+        let theirs = [
+            0x041A_97A6_CDA0_E08C,
+            0xA068_7205_785B_75C7,
+            0xB314_ABC8_B27C_96DF,
+            0x57E0_8F60_0196_00F6,
+            0x1C85_AA3B_CE16_DD22,
+            0xEE84_296B_A0EF_3207,
+            0x06C5_9F87_37AD_4623,
+            0xE3F6_8741_6FC1_9D11,
+            0x25BD_AEA6_5F03_FE2C,
+            0xD41D_3E72_8815_8386,
+            0xA655_D529_7210_83EE,
+            0xED60_A754_39CA_F900,
+        ];
+        assert_eq!(hashes, theirs);
+    }
+
+    /// Memory with random pixels, and a VI that shows it with all filters.
+    fn random_picture(seed: u64) -> (Rdram, VideoInterface) {
+        let mut ram = Rdram::alone(1 << 20);
+        let (_, hidden) = random_case(&mut Rng(seed), &mut ram);
+        ram.set_hidden(HiddenRam::from_bytes(hidden.into()));
+        let mut vi = VideoInterface::new();
+        vi.write_register(VI_STATUS, 0x1_0012);
+        vi.write_register(VI_ORIGIN, 0x1000);
+        (ram, vi)
+    }
+
+    /// Pictures of a few pixels are done as wide ones.
+    #[test]
+    fn narrow_pictures() {
+        let (mut ram, mut vi) = random_picture(2);
+        vi.write_register(VI_X_SCALE, 0x400);
+        vi.write_register(VI_H_START, 208 << 16 | 748);
+        let wide = vi.finish_field(0, &mut ram);
+        for width in 16..60 {
+            vi.write_register(VI_H_START, 208 << 16 | (208 + width));
+            let narrow = vi.finish_field(0, &mut ram);
+            let rows = narrow.pixels.chunks(SCREEN_W);
+            for (narrow, wide) in rows.zip(wide.pixels.chunks(SCREEN_W)) {
+                let end = 100 + width as usize - 7;
+                assert_eq!(narrow[..end], wide[..end], "{width}");
+                assert!(narrow[end..].iter().all(|&p| p == 0xFF00_0000), "{width}");
+            }
+        }
+    }
+
+    /// Without the filters the picture shows the pixels of the memory.
+    #[test]
+    fn filters_can_be_off() {
+        let (mut ram, mut vi) = random_picture(3);
+        vi.filters = false;
+        let frame = vi.finish_field(0, &mut ram);
+        let p = u32::from(ram.read_u16(0x1000 + 2 * (100 * 320 + 50)));
+        let want = 0xFF00_0000 | (p >> 11) << 19 | (p >> 6 & 31) << 11 | (p >> 1 & 31) << 3;
+        assert_eq!(frame.pixels[200 * SCREEN_W + 100], want);
+        vi.filters = true;
+        assert_ne!(vi.finish_field(0, &mut ram).pixels, frame.pixels);
     }
 }

@@ -28,12 +28,12 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
   - SP DMA (pending/current registers, count/skip, transfer time), status/signals/semaphore, SP_PC
   - Passes all RSP and SP tests in n64-systemtest
 - ✅ **DP command interface** (`dpc.rs`) - DPC_START/END/CURRENT/STATUS/CLOCK semantics, XBUS (commands from DMEM), SYNC_FULL raises the DP interrupt
+- ✅ **VI filters** (`vi/filter.rs`) - anti-aliasing by coverage, dither filter, divot filter, scaling, gamma and gamma noise, the same bit for bit as parallel-rdp; the machine option `picture_filters` turns them off
 - ✅ **Test ROMs** - Multiple test ROMs for validation
 
 ### What's Missing for Full Compatibility
 
 - ⏳ **RDP edge cases** - see TODO.md: 1-cycle LOD_FRAC (taken from the 2-cycle path), unsupported TMEM load size combinations (hardware gives garbage), chroma key not applied
-- ⏳ **VI filters** - VI anti-alias/divot/dither filters and gamma are not applied at scanout
 - ✅ **Save System** - EEPROM, SRAM (32 and 96 KB), FlashRAM and a Controller Pak in each controller, stored per game by the GUI (`saves/<rom hash>/saveram.srm` and `controller_pak1.mpk` to `controller_pak4.mpk`). The kind of chip shows in how the game uses it; only cartridges with a 16 Kbit EEPROM are listed (`cartridge.rs`), because games ask for the size. Homebrew ROMs can name it in the header
 - ⚠️ **Timing** - cache misses, uncached reads and RDP drawing take estimated, not measured, times
 
@@ -112,8 +112,8 @@ with every one of the [switches](#performance) below. Of its additional timing t
 krom's `HelloWorld/*/HelloWorldRDP320x240` shows only the last letter: it rewrites one command buffer for each letter
 without waiting, while the RDP is still filling the screen. That is a race in the ROM, not an RDP fault.
 krom's RDP test ROMs
-(PeterLemon/N64 `RDP/`) match the reference captures in shape (the captures include VI filtering,
-so exact colours differ slightly). The headless runner can dump the VI framebuffer straight from RDRAM:
+(PeterLemon/N64 `RDP/`) match the reference captures in shape (not compared
+pixel by pixel since the VI filters were added). The headless runner can dump the VI framebuffer straight from RDRAM:
 `N64_FB=out.ppm:240 n64_headless rom.z64 60 /dev/null`; `N64_SNAP=100` writes every 100th frame; `N64_WAV=out.wav` records the audio.
 
 ### Test ROM

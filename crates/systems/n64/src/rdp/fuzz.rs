@@ -236,7 +236,7 @@ fn run(seed: u64, threads: usize, steps: u32) -> u64 {
     let mut rdp = Rdp::new();
     rdp.set_threads(threads);
     rdp.queue.dawdle(threads != 0);
-    let mut ram = Rdram::new(RAM, rdp.queue());
+    let mut ram = Rdram::new(RAM, rdp.queue(), rdp.hidden_ram());
     for word in ram.all_mut().as_chunks_mut().0 {
         *word = rng.next().to_le_bytes();
     }
@@ -302,9 +302,10 @@ fn run(seed: u64, threads: usize, steps: u32) -> u64 {
             }
             _ if rng.chance(50) => {
                 for (number, now) in later.drain(..) {
-                    let bytes = ram.later(number);
+                    let (bytes, hidden) = ram.later(number);
                     assert!(now.is_none_or(|now| now == bytes), "{seed}: step {step}");
                     seen.bytes(bytes);
+                    seen.bytes(hidden);
                 }
                 ram.forget_later();
             }
@@ -312,6 +313,12 @@ fn run(seed: u64, threads: usize, steps: u32) -> u64 {
                 // Continue from a saved state, maybe with fewer threads.
                 let state = rdp.save_state();
                 rdp.load_state(state);
+                for (number, _) in later.drain(..) {
+                    let (bytes, hidden) = ram.later(number);
+                    seen.bytes(bytes);
+                    seen.bytes(hidden);
+                }
+                ram.set_hidden(rdp.hidden_ram());
                 let fewer = rng.below(3) as usize;
                 if threads != 0 {
                     rdp.set_threads(threads.saturating_sub(fewer).max(1));

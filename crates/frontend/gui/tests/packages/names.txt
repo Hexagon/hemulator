@@ -46,6 +46,7 @@ default n64 accessory1 ControllerPak
 default n64 accessory2 ControllerPak
 default n64 accessory3 ControllerPak
 default n64 accessory4 ControllerPak
+default n64 picture_filters on
 default nes audio_filter Off
 default nes cheats
 default nes controllers Automatic
@@ -468,6 +469,8 @@ option n64 accessory3 ControllerPak
 option n64 accessory3 RumblePak
 option n64 accessory4 ControllerPak
 option n64 accessory4 RumblePak
+option n64 picture_filters off
+option n64 picture_filters on
 option nes audio_filter Famicom
 option nes audio_filter Nes
 option nes audio_filter Off

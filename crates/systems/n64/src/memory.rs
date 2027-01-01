@@ -30,6 +30,7 @@ use std::cell::Cell;
 use std::sync::Arc;
 
 use crate::rdp::queue::Queue;
+use crate::rdp::HiddenRam;
 
 /// Fence granularity: 4 KiB pages.
 const PAGE_SHIFT: u32 = 12;
@@ -60,6 +61,9 @@ struct Later {
 /// N64 main memory with the RDP page fence.
 pub struct Rdram {
     bytes: Vec<u8>,
+    /// The 9th bits, of which two belong to every two bytes. Only the RDP
+    /// changes them, together with the bytes.
+    hidden: HiddenRam,
     queue: Arc<Queue>,
     /// Commands before this position are done, as far as noticed here.
     done: Cell<u64>,
@@ -79,11 +83,12 @@ pub struct Rdram {
 }
 
 impl Rdram {
-    pub(crate) fn new(size: usize, queue: Arc<Queue>) -> Self {
+    pub(crate) fn new(size: usize, queue: Arc<Queue>, hidden: HiddenRam) -> Self {
         assert!(size.is_power_of_two());
         let pages = size >> PAGE_SHIFT;
         Self {
             bytes: vec![0; size],
+            hidden,
             queue,
             done: Cell::new(0),
             marked: 0,
@@ -99,7 +104,19 @@ impl Rdram {
     /// Memory without an RDP.
     #[cfg(test)]
     pub(crate) fn alone(size: usize) -> Self {
-        Self::new(size, Queue::new())
+        Self::new(size, Queue::new(), HiddenRam::new(size / 2))
+    }
+
+    /// The RDP has other storage for the 9th bits now.
+    pub(crate) fn set_hidden(&mut self, hidden: HiddenRam) {
+        self.forget_later();
+        self.hidden = hidden;
+    }
+
+    /// The 9th bits of `[off, off + len)`, after the RDP has written them.
+    fn hidden_bits(&self, off: usize, len: usize) -> &[u8] {
+        let (start, end) = (off / 2, (off + len).div_ceil(2));
+        self.hidden.get(start, end - start)
     }
 
     #[inline]
@@ -189,16 +206,28 @@ impl Rdram {
         Some(self.later.len() - 1)
     }
 
-    /// The contents of a range when [`Self::read_later`] was called for it.
-    pub fn later(&self, number: usize) -> &[u8] {
-        let range = &self.later[number];
-        match range.kept {
-            Some(at) => &self.kept[at..at + range.len],
+    /// The contents of a range when [`Self::read_later`] was called for it,
+    /// and its 9th bits, two for every two bytes.
+    pub fn later(&self, number: usize) -> (&[u8], &[u8]) {
+        let &Later { start, len, kept } = &self.later[number];
+        match kept {
+            Some(at) => {
+                let hidden = (start + len).div_ceil(2) - start / 2;
+                self.kept[at..at + len + hidden].split_at(len)
+            }
             None => {
-                self.wait_read(range.start, range.len);
-                &self.bytes[range.start..range.start + range.len]
+                self.wait_read(start, len);
+                (
+                    &self.bytes[start..start + len],
+                    self.hidden_bits(start, len),
+                )
             }
         }
+    }
+
+    /// Whether a range noted by [`Self::read_later`] has not changed since.
+    pub fn is_unchanged(&self, number: usize) -> bool {
+        self.later[number].kept.is_none()
     }
 
     /// No range noted by [`Self::read_later`] will be read any more.
@@ -219,8 +248,12 @@ impl Rdram {
             if range.kept.is_none() && touches(range) {
                 self.wait_read(range.start, range.len);
                 range.kept = Some(self.kept.len());
-                let end = range.start + range.len;
-                self.kept.extend_from_slice(&self.bytes[range.start..end]);
+                let Later { start, len, .. } = *range;
+                self.kept.extend_from_slice(&self.bytes[start..start + len]);
+                let hidden = self
+                    .hidden
+                    .get(start / 2, (start + len).div_ceil(2) - start / 2);
+                self.kept.extend_from_slice(hidden);
             }
         }
         self.later = later;
@@ -351,7 +384,7 @@ mod tests {
         let queue = Queue::new();
         let go = Arc::new(AtomicBool::new(false));
         let worker = slow_worker(&queue, &go);
-        let mut ram = Rdram::new(1 << 16, queue.clone());
+        let mut ram = Rdram::new(1 << 16, queue.clone(), HiddenRam::new(1 << 15));
         ram.mark(0x1000, 0x10, true, 1);
         ram.mark(0x3000, 0x10, false, 1);
         queue.push(&[0]);
@@ -407,9 +440,17 @@ mod tests {
         ram.write_u8(0x1005, 0);
         ram.get_mut(0x1FFF, 2).unwrap().fill(0);
         for (number, (start, len)) in numbers.into_iter().zip(ranges) {
-            assert_eq!(ram.later(number), &before[start..start + len], "{start:X}");
+            assert_eq!(
+                ram.later(number).0,
+                &before[start..start + len],
+                "{start:X}"
+            );
         }
-        assert_eq!(ram.later(same_place)[4..8], [!0; 4], "noted after a change");
+        assert_eq!(
+            ram.later(same_place).0[4..8],
+            [!0; 4],
+            "noted after a change"
+        );
         assert_eq!(ram.read_u8(0x1005), 0);
         ram.forget_later();
         assert_eq!(ram.guarded, 0, "writes are quick again");
@@ -417,7 +458,7 @@ mod tests {
         let all = ram.read_later(0, 1 << 16).unwrap();
         let before = ram.all().to_vec();
         ram.all_mut().fill(0x55);
-        assert!(ram.later(all) == before);
+        assert!(ram.later(all).0 == before);
     }
 
     /// A draw into a range to be read later waits until it has been copied,
@@ -427,7 +468,7 @@ mod tests {
         let queue = Queue::new();
         let go = Arc::new(AtomicBool::new(false));
         let worker = slow_worker(&queue, &go);
-        let mut ram = Rdram::new(1 << 16, queue.clone());
+        let mut ram = Rdram::new(1 << 16, queue.clone(), HiddenRam::new(1 << 15));
         ram.mark(0x1000, 0x100, true, 1);
         queue.push(&[0]);
         let number = ram.read_later(0x1000, 0x10).unwrap();

@@ -133,7 +133,7 @@ impl N64Bus {
         rdp.set_threads(default_rdp_threads());
 
         let mut bus = Self {
-            rdram: Rdram::new(RDRAM_SIZE, rdp.queue()),
+            rdram: Rdram::new(RDRAM_SIZE, rdp.queue(), rdp.hidden_ram()),
             pif: Pif::new(),
             cartridge: None,
             save_type: SaveType::None,
@@ -346,6 +346,7 @@ impl N64Bus {
     /// plugged into the console stay.
     pub fn power_on(&mut self) {
         self.rdp.reset();
+        self.rdram.set_hidden(self.rdp.hidden_ram());
         self.rdram.all_mut().fill(0);
         self.pif.power_on();
         if let Some(flash) = &mut self.flash {
@@ -353,7 +354,9 @@ impl N64Bus {
         }
         self.pi_target = PiTarget::None;
         self.rsp.reset();
+        let filters = self.vi.filters;
         self.vi = VideoInterface::new();
+        self.vi.filters = filters;
         self.mi = MipsInterface::new();
         self.ai = AudioInterface::new();
         self.pi = PeripheralInterface::new();
@@ -544,6 +547,7 @@ impl N64Bus {
     /// files follow.
     pub fn load_state(&mut self, state: BusState) {
         self.rdp.load_state(state.rdp);
+        self.rdram.set_hidden(self.rdp.hidden_ram());
         self.rdram.all_mut().copy_from_slice(&state.rdram);
         self.pending_cycles = state.pending_cycles;
         self.io_count = state.io_count;
@@ -561,7 +565,9 @@ impl N64Bus {
         }
         self.pi_target = state.pi_target;
         self.rsp.load_state(state.rsp);
+        let filters = self.vi.filters;
         self.vi = state.vi;
+        self.vi.filters = filters;
         self.mi = state.mi;
         self.ai = state.ai;
         self.pi = state.pi;
