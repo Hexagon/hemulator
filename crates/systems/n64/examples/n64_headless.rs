@@ -77,9 +77,11 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .filter(|&n| n > 0);
     let mut window_start = std::time::Instant::now();
+    let mut longest = std::time::Duration::ZERO;
     #[cfg(feature = "gpu")]
     let mut window_times = [std::time::Duration::ZERO; 3];
     for i in 0..frames {
+        let frame_start = std::time::Instant::now();
         if !peek.is_empty() {
             let ram = sys.rdram();
             let words: Vec<String> = peek
@@ -161,14 +163,16 @@ fn main() {
             f.pixels.hash(hasher);
         }
         frame = Some(f);
+        longest = longest.max(frame_start.elapsed());
         // N64_FPS=<n>: print the speed of every n frames (find slow scenes).
         if let Some(n) = fps_every.filter(|&n| (i + 1) % n == 0) {
             let now = std::time::Instant::now();
             eprintln!(
-                "frames {}-{}: {:.1} fps",
+                "frames {}-{}: {:.1} fps, longest {:.0?}",
                 i + 1 - n,
                 i,
-                n as f64 / (now - window_start).as_secs_f64()
+                n as f64 / (now - window_start).as_secs_f64(),
+                std::mem::take(&mut longest)
             );
             #[cfg(feature = "gpu")]
             {

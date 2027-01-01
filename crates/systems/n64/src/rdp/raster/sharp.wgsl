@@ -989,9 +989,13 @@ fn filled(format: u32, x: i32, y: i32) -> u32 {
 }
 
 /// The pixel of a primitive, for `pixels`
-fn shade(place: u32, resolution: u32, pixel: vec2<u32>) -> vec2<u32> {
+fn shade(place: u32, resolution: u32, is_native: bool, pixel: vec2<u32>) -> vec2<u32> {
     let nothing = vec2<u32>(0u);
     let at = use_primitive(place, resolution, pixel);
+    if !is_native {
+        // All lines, where the console draws every second one
+        shape &= ~ONE_FIELD;
+    }
     let x = at.x;
     let y = at.y;
     let lines = data[place + 3u];
@@ -1186,9 +1190,10 @@ fn shade_tile(
 ) {
     let square = job.start + group.x * 3u;
     let corner = data[square];
-    let resolution = select(job.scale, 1u, (corner & IS_NATIVE) != 0u);
+    let is_native = (corner & IS_NATIVE) != 0u;
+    let resolution = select(job.scale, 1u, is_native);
     let at = vec2<u32>(corner & 0x7FFFu, (corner >> 15u) & 0x7FFFu) * TILE + local.xy;
-    pixels[data[square + 2u] * 256u + index] = shade(data[square + 1u], resolution, at);
+    pixels[data[square + 2u] * 256u + index] = shade(data[square + 1u], resolution, is_native, at);
 }
 
 /// Blend the pixels of all primitives in a square.
@@ -1215,6 +1220,7 @@ fn blend_tile(
     if HAS_DEPTH {
         depth = image[depth_at];
     }
+    let depth_before = depth;
     let coarse = pixel / resolution;
     let coarse_index = (coarse.y & 15u) * TILE + (coarse.x & 15u);
     for (var n = first; n < end; n++) {
@@ -1246,7 +1252,8 @@ fn blend_tile(
         );
     }
     image[color_at] = color;
-    if HAS_DEPTH {
+    // It can be the same image if nothing in the pass uses it.
+    if HAS_DEPTH && depth != depth_before {
         image[depth_at] = depth;
     }
 }

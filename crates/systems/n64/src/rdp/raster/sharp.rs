@@ -7,7 +7,9 @@
 
 use super::*;
 use emu_gpu::{wgpu, Gpu};
-use std::collections::HashMap;
+use programs::{Blend, Kind, Program, Programs, GENERIC};
+
+mod programs;
 
 /// Pixels of a square in each direction
 const TILE: i32 = 16;
@@ -45,8 +47,10 @@ struct Image {
     pixel_bytes: u32,
     height: u32,
     /// Pixels in each direction for one of the console. Images that are already wide have half
-    /// as many, and the card does not draw them if that is 1.
+    /// as many.
     scale: u32,
+    /// The card does not draw images that it could not improve.
+    is_drawn: bool,
     /// Where the copy in the resolution of the console starts. The other one is behind it.
     at: u32,
 }
@@ -76,24 +80,6 @@ struct Target {
     has_depth: bool,
     format: u32,
 }
-
-/// What primitives have in common that are shaded by the same program
-type Kind = [u32; 8];
-const GENERIC: Kind = [u32::MAX; 8];
-const KIND: [&str; 8] = [
-    "FIXED_FLAGS",
-    "FIXED_DITHER",
-    "FIXED_RGB0",
-    "FIXED_ALPHA0",
-    "FIXED_RGB1",
-    "FIXED_ALPHA1",
-    "FIXED_RECTANGLE",
-    "FIXED_TILE",
-];
-
-/// What the passes have in common that are blended by the same program
-type Blend = [u32; 3];
-const BLEND: [&str; 3] = ["FORMAT_OF_IMAGE", "HAS_DEPTH", "HAS_TWO_BLENDS"];
 
 /// A primitive in a square of the picture
 #[derive(Clone, Copy)]
@@ -130,14 +116,10 @@ enum Work {
 pub(crate) struct Sharp {
     gpu: Arc<Gpu>,
     scale: u32,
-    module: wgpu::ShaderModule,
-    pipeline_layout: wgpu::PipelineLayout,
-    shading: HashMap<Kind, wgpu::ComputePipeline>,
+    programs: Programs,
     /// Use the same program for all kinds.
     pub is_generic: bool,
-    blending: HashMap<Blend, wgpu::ComputePipeline>,
     pixels: wgpu::Buffer,
-    taking: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     image: wgpu::Buffer,
     tables: wgpu::Buffer,
@@ -196,32 +178,6 @@ fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     }
 }
 
-fn pipeline(
-    gpu: &Gpu,
-    module: &wgpu::ShaderModule,
-    layout: &wgpu::PipelineLayout,
-    entry: &str,
-    constants: &[(&str, f64)],
-) -> wgpu::ComputePipeline {
-    let options = wgpu::PipelineCompilationOptions {
-        constants,
-        ..Default::default()
-    };
-    let start = std::time::Instant::now();
-    let made = (gpu.device()).create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some(entry),
-        layout: Some(layout),
-        module,
-        entry_point: Some(entry),
-        compilation_options: options,
-        cache: None,
-    });
-    if std::env::var("N64_SHARP_LOG").is_ok() {
-        eprintln!("program in {:.0?}: {constants:X?}", start.elapsed());
-    }
-    made
-}
-
 impl Sharp {
     pub fn new(gpu: Arc<Gpu>, scale: u32) -> Self {
         use wgpu::BufferUsages as Usage;
@@ -256,7 +212,7 @@ impl Sharp {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let taking = pipeline(&gpu, &module, &pipeline_layout, "take_memory", &[]);
+        let programs = Programs::new(gpu.clone(), module, pipeline_layout);
         let mut table: Vec<u32> = (PERSPECTIVE_TABLE.iter())
             .map(|&(base, slope)| base as u32 | (slope as u32) << 16)
             .collect();
@@ -268,13 +224,9 @@ impl Sharp {
         let both = Usage::STORAGE | Usage::COPY_SRC;
         Self {
             scale,
-            module,
-            pipeline_layout,
-            shading: Default::default(),
             is_generic: false,
-            blending: Default::default(),
             pixels: gpu.buffer("pixels", MOST_JOBS as u64 * 256 * 8, Usage::STORAGE),
-            taking,
+            programs,
             layout,
             image: gpu.buffer("images", u64::from(IMAGE) * 4, both),
             tables,
@@ -296,6 +248,14 @@ impl Sharp {
             state: None,
             tile_infos: None,
             tmem: None,
+        }
+    }
+
+    /// Wait for the programs that can draw everything.
+    #[cfg(test)]
+    pub fn wait(&self) {
+        while !self.programs.is_ready() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -359,20 +319,27 @@ impl Sharp {
         (self.used, self.cleared) = (0, 0);
     }
 
-    fn image(&mut self, address: u32, width: u32, pixel_bytes: u32) -> Image {
+    /// `is_field`: only every second line is drawn, but the card draws them all.
+    fn image(&mut self, address: u32, width: u32, pixel_bytes: u32, is_field: bool) -> Image {
         let same = |image: &&Image| {
             (image.address, image.width, image.pixel_bytes) == (address, width, pixel_bytes)
         };
-        if let Some(image) = self.images.iter().find(same) {
-            return *image;
+        if let Some(at) = self.images.iter().position(|image| same(&image)) {
+            let image = self.images[at];
+            if image.is_drawn || !is_field {
+                return image;
+            }
+            self.images.remove(at);
+            self.copies.retain(|copy| copy.image != image);
         }
         let (height, scale) = match width {
             0..=400 => (MOST_LINES / 2, self.scale),
             _ => (MOST_LINES, self.scale / 2),
         };
-        let size = match scale {
-            1 => 0,
-            _ => width * height * (1 + scale * scale),
+        let is_drawn = scale != 1 || is_field;
+        let size = match is_drawn {
+            false => 0,
+            true => width * height * (1 + scale * scale),
         };
         if self.used + size > IMAGE {
             self.send();
@@ -384,6 +351,7 @@ impl Sharp {
             pixel_bytes,
             height,
             scale,
+            is_drawn,
             at: self.used,
         };
         self.used += size;
@@ -393,6 +361,9 @@ impl Sharp {
 
     /// See a draw that `front` is about to execute.
     pub fn draw(&mut self, front: &Renderer, cmd_id: u32, w: &[u32], rdram: &Rdram) {
+        if !self.programs.is_ready() {
+            return;
+        }
         let start = std::time::Instant::now();
         self.collect(front, cmd_id, w, rdram);
         self.times[0] += start.elapsed();
@@ -412,14 +383,15 @@ impl Sharp {
         }
         let prim = front.prepare(&mut setup, &mut attr);
         let address = front.fb_addr & !(fb.pixel_bytes() as u32 - 1);
-        let color = self.image(address, fb.width, fb.pixel_bytes() as u32);
-        if color.scale == 1 {
+        let is_field = front.static_flags & RAST_INTERLACE_FIELD != 0;
+        let color = self.image(address, fb.width, fb.pixel_bytes() as u32, is_field);
+        if !color.is_drawn {
             return;
         }
-        let depth = self.image(front.depth_addr & !1, fb.width, 2);
+        let depth = self.image(front.depth_addr & !1, fb.width, 2, is_field);
         // The second one can have made place for itself.
         let color = if depth.at == 0 && color.at != 0 {
-            self.image(address, fb.width, fb.pixel_bytes() as u32)
+            self.image(address, fb.width, fb.pixel_bytes() as u32, is_field)
         } else {
             color
         };
@@ -556,7 +528,7 @@ impl Sharp {
                 };
                 if is_fill && is_in(&x, &inner.0) && is_in(&y, &inner.1) {
                     job.pixels = Pixels::Filled;
-                } else if native == 0 {
+                } else if native == 0 && !is_field {
                     let square =
                         (x.start / TILE) as u32 | ((y.start / TILE) as u32) << 15 | IS_NATIVE;
                     let other = natives.binary_search_by_key(&square, |job| job.square);
@@ -935,54 +907,6 @@ impl Sharp {
                     whole(4, &self.pixels),
                 ],
             });
-        for (_, work) in &passes {
-            let make = |entry, constants: &[(&str, f64)]| {
-                pipeline(
-                    &self.gpu,
-                    &self.module,
-                    &self.pipeline_layout,
-                    entry,
-                    constants,
-                )
-            };
-            match work {
-                Work::Shade(_, kind) => {
-                    self.shading.entry(*kind).or_insert_with(|| {
-                        if *kind == GENERIC {
-                            return make("shade_tile", &[]);
-                        }
-                        let values = KIND.into_iter().zip(kind.map(f64::from));
-                        let constants: Vec<_> = values.chain([("IS_FIXED", 1.0)]).collect();
-                        make("shade_tile", &constants)
-                    });
-                }
-                Work::Blend(_, blend) => {
-                    self.blending.entry(*blend).or_insert_with(|| {
-                        let values = BLEND.into_iter().zip(blend.map(f64::from));
-                        make("blend_tile", &values.collect::<Vec<_>>())
-                    });
-                }
-                Work::Take => {}
-            }
-        }
-        if std::env::var("N64_SHARP_LOG").is_ok() {
-            let count = |work: &Work| match work {
-                Work::Shade(n, _) => [*n, 0],
-                Work::Blend(n, _) => [0, *n],
-                Work::Take => [0, 0],
-            };
-            let sum = passes
-                .iter()
-                .map(|pass| count(&pass.1))
-                .fold([0, 0], |a, b| [a[0] + b[0], a[1] + b[1]]);
-            eprintln!(
-                "{} passes, {}+{} programs, {sum:?} squares, {} words",
-                passes.len(),
-                self.shading.len(),
-                self.blending.len(),
-                self.words.len()
-            );
-        }
         let mut commands = (self.gpu.device()).create_command_encoder(&Default::default());
         let new = u64::from(self.cleared) * 4..u64::from(self.used) * 4;
         if !new.is_empty() {
@@ -992,16 +916,15 @@ impl Sharp {
         {
             let mut compute = commands.begin_compute_pass(&Default::default());
             for (index, (pass, work)) in passes.iter().enumerate() {
-                let (pipeline, x, y) = match *work {
-                    Work::Shade(count, kind) => (&self.shading[&kind], count, 1),
-                    Work::Blend(count, blend) => (&self.blending[&blend], count, 1),
-                    Work::Take => (
-                        &self.taking,
-                        pass[4].div_ceil(TILE as u32),
-                        pass[5].div_ceil(TILE as u32),
-                    ),
+                let (program, x, y) = match *work {
+                    Work::Shade(count, kind) => (Program::Shade(kind), count, 1),
+                    Work::Blend(count, blend) => (Program::Blend(blend), count, 1),
+                    Work::Take => {
+                        let [x, y] = [pass[4], pass[5]].map(|n| n.div_ceil(TILE as u32));
+                        (Program::Take, x, y)
+                    }
                 };
-                compute.set_pipeline(pipeline);
+                compute.set_pipeline(&self.programs.get(program));
                 compute.set_bind_group(0, &group, &[(index * PASS_DISTANCE) as u32]);
                 compute.dispatch_workgroups(x, y, 1);
             }
@@ -1031,7 +954,7 @@ impl Sharp {
         self.send();
         let number = match self.copies.iter().position(|copy| copy.image == image) {
             Some(number) => number,
-            None if image.scale == 1 => {
+            None if !image.is_drawn => {
                 self.copies.push(Copy {
                     image,
                     is_old: false,
@@ -1044,7 +967,7 @@ impl Sharp {
             }
             None => return None,
         };
-        if image.scale == 1 {
+        if !image.is_drawn {
             let copy = &mut self.copies[number];
             copy.there = lines;
             copy.pixels.resize((width * lines * 8) as usize, 0);

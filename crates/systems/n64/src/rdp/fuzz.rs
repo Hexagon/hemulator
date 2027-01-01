@@ -400,6 +400,7 @@ fn fuzz_sharp() {
     };
     let range = chosen("SHARP_FUZZ").unwrap_or(0..200);
     let mut sharp = Some(Box::new(Sharp::new(gpu, 2)));
+    sharp.as_ref().unwrap().wait();
     let mut bad = 0;
     for seed in range.clone() {
         let mut rng = Rng(!seed);
