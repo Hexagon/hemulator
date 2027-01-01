@@ -2,10 +2,12 @@
 
 use super::output::{load, store, ColorFormat, Output};
 use super::shader::Shader;
+use super::texture::Blocks;
 use super::{Registers, Vertex, COLOR, FOG, TEXTURE};
 use crate::vga::nv20::graph::Refused;
 use crate::vga::nv20::memory::{DmaObject, Memory};
 use crate::vga::nv20::two_d::swizzle;
+use std::cell::RefCell;
 use std::ops::Range;
 use std::sync::Mutex;
 
@@ -15,8 +17,9 @@ pub(super) const SUBPIXELS: i64 = 16;
 const FAR_AWAY: f64 = 1e6;
 /// Most threads that draw
 const MOST_THREADS: usize = 6;
-/// Fewer pixels than this are drawn faster by one thread.
-const FEW_PIXELS: i64 = 20_000;
+/// Less work than this is done faster by one thread: pixels, and three more for each that is
+/// read from a texture.
+const LITTLE_WORK: i64 = 20_000;
 
 /// The numbers that are interpolated, all divided by W: one, the colors, the texture
 /// coordinates and the distance for the fog
@@ -320,6 +323,11 @@ struct Band<'a> {
     depth: &'a mut [u8],
 }
 
+thread_local! {
+    /// Kept, since many small things are drawn
+    static BLOCKS: RefCell<Box<Blocks>> = RefCell::new(Blocks::new());
+}
+
 struct Target {
     /// Left and right, and top and bottom
     width: [i32; 2],
@@ -509,9 +517,10 @@ pub(super) fn draw(
     let textures = Shader::describe(r, &used, memory)?;
 
     let is_split = target.swizzle.is_none() && color.layout.pitch != 0;
+    let work = 1 + 3 * textures.iter().flatten().count() as i64;
     let threads = match threads {
         _ if !is_split => 1,
-        0 if shapes.iter().map(Shape::size).sum::<i64>() < FEW_PIXELS => 1,
+        0 if shapes.iter().map(Shape::size).sum::<i64>() * work < LITTLE_WORK => 1,
         0 => std::thread::available_parallelism()
             .map_or(1, |cores| cores.get() - 1)
             .clamp(1, MOST_THREADS),
@@ -576,7 +585,11 @@ pub(super) fn draw(
 }
 
 impl Scene<'_> {
-    fn draw(&self, mut band: Band) {
+    fn draw(&self, band: Band) {
+        BLOCKS.with_borrow_mut(|blocks| self.draw_band(band, blocks));
+    }
+
+    fn draw_band(&self, mut band: Band, blocks: &mut Blocks) {
         for shape in self.shapes {
             for clip in &self.clips {
                 let start = shape.rows.start.max(band.rows.start).max(clip.rows.start);
@@ -586,7 +599,7 @@ impl Scene<'_> {
                     for columns in &clip.columns {
                         let columns = span.start.max(columns.start)..span.end.min(columns.end);
                         if !columns.is_empty() {
-                            self.draw_row(&mut band, shape, y, columns);
+                            self.draw_row(&mut band, shape, y, columns, blocks);
                         }
                     }
                 }
@@ -594,7 +607,14 @@ impl Scene<'_> {
         }
     }
 
-    fn draw_row(&self, band: &mut Band, shape: &Shape, y: i32, columns: Range<i32>) {
+    fn draw_row(
+        &self,
+        band: &mut Band,
+        shape: &Shape,
+        y: i32,
+        columns: Range<i32>,
+        blocks: &mut Blocks,
+    ) {
         let row = (y - shape.first[1]) as f32;
         let start: Numbers = std::array::from_fn(|i| shape.start[i] + shape.dy[i] * row);
         let depth_start = shape.depth[0] + shape.depth[2] * (y - shape.first[1]) as f64;
@@ -626,7 +646,7 @@ impl Scene<'_> {
                 continue;
             }
             let numbers: Numbers = std::array::from_fn(|i| start[i] + shape.dx[i] * column as f32);
-            let Some((color, new_depth)) = self.shader.run(&numbers, shape) else {
+            let Some((color, new_depth)) = self.shader.run(&numbers, shape, blocks) else {
                 continue;
             };
             if !self.is_early {

@@ -1179,3 +1179,198 @@ fn draw_nonsense(mut seed: u32, count: usize) {
 fn nonsense_does_no_harm() {
     draw_nonsense(1, 6000);
 }
+
+/// Sum of the pictures with random settings, to compare two versions of the code
+#[test]
+#[ignore = "prints a number"]
+fn random_pictures() {
+    let mut seed = 1u64;
+    let mut next = move |most: u32| {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 33) as u32 % most
+    };
+    let mut sum = 0xCBF2_9CE4_8422_2325u64;
+    let mut colors = 0;
+    for round in 0..400 {
+        let mut t = Test::new();
+        let words: Vec<u32> = (0..0x8000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
+        t.words(TEXTURES, &words);
+        t.set(0x30C, &[next(2)]);
+        t.set(0x354, &[[0x203, 0x204, 0x206, 0x207][next(4) as usize]]);
+        t.set(0x304, &[next(2)]);
+        t.set(0x344, &[0x300 + next(8), 0x300 + next(8)]);
+        t.set(0x300, &[next(4) / 3]);
+        t.set(0x33C, &[0x204, next(200)]);
+        t.set(0x2A4, &[next(2)]);
+        t.set(0x29C, &[[0x2601, 0x800, 0x801, 0x802][next(4) as usize]]);
+        t.floats(0x9C0, &[1.5, -0.001]);
+        t.set(0x2A8, &[next(1 << 24)]);
+        t.set(0x43C, &[8]);
+        let formats = [
+            0, 1, 2, 3, 4, 5, 6, 7, 0xC, 0xE, 0xF, 0x1A, 0x28, 0x2A, 0x2C, 0x33, 0x44, 0x45, 0xC,
+            0xE, 0xF, 0x12, 0x11,
+        ];
+        for unit in 0..4 {
+            let format = formats[next(formats.len() as u32) as usize];
+            let log = next(7);
+            let other = if next(3) == 0 { next(7) } else { log };
+            let cube = if log == other && next(4) == 0 { 4 } else { 0 };
+            let volume = if cube == 0 && next(5) == 0 { 1 } else { 0 };
+            let kind = 0x29 + cube + volume * 0x10;
+            let format = volume << 29
+                | other << 24
+                | log << 20
+                | next(2) << 19
+                | 7 << 16
+                | format << 8
+                | kind;
+            let wraps = (next(5) + 1) | (next(5) + 1) << 8 | (next(5) + 1) << 16;
+            let filter = (next(2) + 1) << 24 | (next(6) + 1) << 16 | next(0x2000);
+            let at = 0x1B00 + unit * 0x40;
+            let enable = 1 << 30 | next(3) << 26 | next(9) << 14;
+            t.set(
+                at,
+                &[
+                    TEXTURES + next(64) * 64,
+                    format,
+                    wraps,
+                    enable,
+                    64 << 16,
+                    filter,
+                ],
+            );
+            t.set(at + 0x1C, &[20 << 16 | 20]);
+            t.set(at + 0x24, &[next(1 << 31)]);
+        }
+        let operations = [0, 1, 1, 1, 1, 4, 1, 6, 9, 0xF, 0x10, 0x11];
+        let operations = (0..4)
+            .map(|i| operations[next(12) as usize] << (i * 5))
+            .sum();
+        t.set(0x1E70, &[operations]);
+        t.set(0x1E78, &[next(2) << 16 | next(3) << 20]);
+        t.set(0x1E60, &[1 + next(4)]);
+        for i in 0..4 {
+            let mut inputs = || {
+                let registers = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13];
+                (0..4).fold(0, |v, _| {
+                    v << 8 | next(16) << 4 | registers[next(12) as usize]
+                })
+            };
+            t.set(0xAC0 + i * 4, &[inputs()]);
+            t.set(0x260 + i * 4, &[inputs()]);
+            for results in [0x1E40, 0xAA0] {
+                let places = [next(2) * 12, 13, 12].iter().fold(0, |v, r| v << 4 | r);
+                t.set(results + i * 4, &[next(4) << 16 | next(16) << 12 | places]);
+            }
+            t.set(0xA60 + i * 4, &[next(1 << 31)]);
+            t.set(0xA80 + i * 4, &[next(1 << 31)]);
+        }
+        t.set(0x288, &[0x0C04_0E0D, 0x0C0D_1C00 | next(2) << 7]);
+        if next(4) == 0 {
+            t.target(0x123, 256);
+        }
+        t.set(0x17FC, &[TRIANGLES]);
+        for _ in 0..24 {
+            t.color(next(1 << 31) << 1);
+            for unit in 0..4 {
+                let v = [(); 4].map(|_| next(3000) as f32 / 1000.0 - 0.7);
+                let most = if next(2) == 0 { 1.0 } else { 20.0 };
+                let v = v.map(|v| v * most);
+                t.floats(0x1A90 + unit * 0x10, &[v[0], v[1], v[2], v[3].abs() + 0.5]);
+            }
+            t.floats(
+                0x1500,
+                &[
+                    next(80) as f32 - 8.0,
+                    next(80) as f32 - 8.0,
+                    next(1 << 24) as f32,
+                ],
+            );
+        }
+        t.set(0x17FC, &[0]);
+        let picture = t.picture();
+        colors += usize::from(picture.iter().any(|v| v << 8 != 0));
+        let depth = (0..64).flat_map(|y| t.card.pixels(256 + y, 0..64));
+        let before = sum;
+        for v in picture.iter().copied().chain(depth) {
+            sum = (sum ^ u64::from(v)).wrapping_mul(0x100_0000_01B3);
+        }
+        if round < 3 {
+            println!("{round}: {:x}", before ^ sum);
+        }
+    }
+    println!("{colors} pictures with something in them: {sum:016x}");
+}
+
+/// How fast scenes as in games are drawn:
+/// `cargo test --release -p emu_core --lib nv20::kelvin::tests::speed -- --ignored --nocapture`
+#[test]
+#[ignore = "measures and checks nothing"]
+fn speed() {
+    const SIZE: [u32; 2] = [800, 600];
+    for (name, textures, square) in [
+        ("one color", 0, 200.0),
+        ("one texture", 1, 200.0),
+        ("one texture, small triangles", 1, 20.0),
+        ("two textures", 2, 200.0),
+    ] {
+        let mut t = Test::new();
+        let [w, h] = SIZE;
+        let pitch = ((w * 4) << 16) | (w * 4);
+        t.set(0x200, &[w << 16, h << 16, 0x128, pitch, 0, 0x40_0000]);
+        t.set(0x2C0, &[(w - 1) << 16]);
+        t.set(0x2E0, &[(h - 1) << 16]);
+        t.set(0x30C, &[1]);
+        t.set(0x354, &[0x207]);
+        // Compressed, with levels, and smooth between them
+        let (at, logs) = (0x80_0000, 8);
+        for i in 0..0x4000 {
+            t.words(at + i * 4, &[i.wrapping_mul(0x4321_4567)]);
+        }
+        for unit in 0..textures {
+            let format = logs << 24 | logs << 20 | 9 << 16 | 0xC << 8 | 0x29;
+            let enable = 1 << 30 | 8 << 14;
+            t.set(
+                0x1B00 + unit * 0x40,
+                &[at, format, 0x1_0101, enable, 0, 0x0206_0000],
+            );
+        }
+        t.set(0x1E70, &[[0, 1, 0x21][textures as usize]]);
+        if textures > 0 {
+            // The textures and the color of the vertices multiplied
+            let second = if textures > 1 { 9 } else { 0x20 };
+            t.set(0xAC0, &[0x0800_0000 | second << 16]);
+            t.set(0x260, &[0x1800_0000 | (second | 0x10) << 16]);
+            t.set(0xAA0, &[0xC0]);
+            t.set(0x1E40, &[0xC0]);
+            t.set(0x288, &[0x0C04_0000, 0x1C00]);
+        }
+        let start = std::time::Instant::now();
+        let mut pictures = 0;
+        while start.elapsed().as_secs_f32() < 1.5 {
+            for y in 0..(h as f32 / square) as u32 {
+                t.set(0x17FC, &[QUADS]);
+                for x in 0..(w as f32 / square) as u32 {
+                    for (dx, dy) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
+                        let at = [(x + dx) as f32 * square, (y + dy) as f32 * square];
+                        for unit in 0..textures {
+                            t.floats(0x1590 + unit * 0x28, &at.map(|v| v / 200.0));
+                        }
+                        t.floats(0x1500, &[at[0], at[1], 0.0]);
+                    }
+                }
+                t.set(0x17FC, &[0]);
+            }
+            pictures += 1;
+        }
+        let time = start.elapsed().as_secs_f32() / pictures as f32;
+        let pixels = (w * h) as f32 / time / 1e6;
+        println!(
+            "{name}: {:.1} ms, {pixels:.0} million pixels a second",
+            time * 1e3
+        );
+        t.card.assert_fine();
+    }
+}

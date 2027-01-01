@@ -104,7 +104,7 @@ The object of class 97h ("Kelvin") takes vertices between two writes of method 1
 3. The final combiner mixes the color with the fog
 4. Alpha, stencil and depth decide whether the pixel is drawn, and it is blended with the old one
 
-The picture is divided into bands that several threads draw. It is the same for any number of threads.
+The picture is divided into bands that several threads draw. It is the same for any number of threads. Compressed textures are read in blocks, of which the last ones are kept. Two tests that only run when asked for help with changes here: `random_pictures` prints a sum of 400 pictures with random settings, and `speed` the time for scenes as in games.
 
 These are not in the documentation, and are taken from how drivers use the chip or from other generations:
 
