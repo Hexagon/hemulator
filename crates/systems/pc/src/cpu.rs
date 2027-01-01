@@ -2389,8 +2389,6 @@ impl PcCpu {
     /// Handle INT 09h - Keyboard Hardware Interrupt
     /// Called by keyboard hardware when a key is pressed or released
     #[allow(dead_code)] // Called dynamically based on interrupt number
-                        // TODO: after exiting Windows 3.1 the shift flags at 0040:0017 stay set
-                        // until Shift is pressed again (see TODO.md)
     fn handle_int09h(&mut self) -> u32 {
         // Skip the INT 09h instruction (2 bytes: 0xCD 0x09)
         self.cpu.ip = self.cpu.ip.wrapping_add(2);

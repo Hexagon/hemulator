@@ -2436,6 +2436,18 @@ fn main() {
                             .set_message("Ctrl+Alt+Delete sent to the PC".to_string());
                     }
                 }
+                Command::PowerButton => {
+                    if let (true, EmulatorSystem::PC(pc)) = (session.loaded, &mut session.sys) {
+                        let message = if pc.is_off() {
+                            "The PC is off. Reset starts it"
+                        } else if pc.press_power_button() {
+                            "The power button was pressed"
+                        } else {
+                            "No system in the PC listens to the power button. Shut it down there"
+                        };
+                        egui_app.status_bar.set_message(message.to_string());
+                    }
+                }
                 Command::Pause | Command::Resume | Command::PauseResume => {
                     let pause = match action {
                         Command::Pause => true,

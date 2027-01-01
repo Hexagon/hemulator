@@ -332,6 +332,7 @@ impl MenuBar {
                     self.entry_named(ui, "Reset", Command::Reset);
                     if self.is_pc {
                         self.entry(ui, Command::SendCtrlAltDelete);
+                        self.entry(ui, Command::PowerButton);
                     }
                     self.entry_named(ui, "Pause", Command::Pause);
                     self.entry_named(ui, "Resume", Command::Resume);

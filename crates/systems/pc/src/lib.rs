@@ -297,6 +297,23 @@ impl PcSystem {
         self.cpu.bus().is_off()
     }
 
+    /// Whether the operating system does something when the power button is pressed. It needs
+    /// a motherboard with ACPI, and has to use that.
+    pub fn hears_power_button(&self) -> bool {
+        !self.is_off() && self.cpu.bus().hears_power_button()
+    }
+
+    /// Press the power button for a moment, which asks the operating system to shut down.
+    /// Returns false, and does nothing, if it does not listen: a real PC would go off at once
+    /// then, and lose what is not saved.
+    pub fn press_power_button(&mut self) -> bool {
+        let is_heard = self.hears_power_button();
+        if is_heard {
+            self.cpu.bus_mut().press_power_button();
+        }
+        is_heard
+    }
+
     /// Create a new PC system of a certain type. The parts have to fit it.
     pub fn with_machine(
         machine: MachineType,
@@ -4592,8 +4609,6 @@ mod freedos_regression {
             eprintln!("x86boot.img not found, skipping");
             return;
         };
-        // Letters only after the ':' (Shift can stay latched in DOS, see
-        // "Shift stays down" in TODO.md; it does not matter for letters)
         type_text(&mut sys, "c:\r");
         type_text(&mut sys, "md hemu\r");
         type_text(&mut sys, "dir\r");
