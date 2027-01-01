@@ -200,7 +200,7 @@ The project uses a documentation site built with [ombryt](https://ombryt.56k.gur
   - **GUI Framework**: egui-based immediate-mode UI with system-aware Inspector dock
 
 - **GUI Inspector System**:
-  - **Inspector Dock** (`crates/frontend/gui/src/egui_ui/inspector_tabs.rs`): Bottom dockable panel with debugging tools
+  - **Inspector Dock** (`crates/frontend/gui/src/egui_ui/inspector_tabs.rs`): Panel with debugging tools, below the picture or beside it
     - **Generic tabs** (always available): Log, Debug, Memory, and Cartridge or Mounts with the files of the system
     - **System-specific tabs** (dynamic): Tiles, Palettes, Nametables (NES), BDA/EBDA (PC), etc. `get_tabs_for_system` has the list
     - Tabs automatically update based on loaded ROM/system
@@ -319,7 +319,7 @@ For system-specific implementation details, see each system's README:
 - **[NES](crates/systems/nes/README.md)** - PPU, APU, mappers
 - **[Game Boy](crates/systems/gb/README.md)** - PPU, APU, MBCs
 - **[GBA](crates/systems/gba/README.md)** - ARM7TDMI CPU, PPU, saves
-- **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D engines, cartridge, saves
+- **[Nintendo DS](crates/systems/nds/README.md)** - ARM9 and ARM7, 2D and 3D engines, sound, cartridge, saves
 - **[Atari 2600](crates/systems/atari2600/README.md)** - TIA, RIOT, cartridges
 - **[Atari 5200](crates/systems/atari5200/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY
 - **[Atari 800](crates/systems/atari800/README.md)** - 6502C CPU, ANTIC, GTIA, POKEY, PIA, disks, tapes, cartridges
@@ -338,7 +338,7 @@ For system-specific implementation details, see each system's README:
 - **[N64](crates/systems/n64/README.md)** - RDP renderer, RSP
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards, CD-ROM² units
-- **[PC](crates/systems/pc/README.md)** - 8086 to Pentium MMX, motherboards, BIOS, video and 3D cards, sound, network, disks
+- **[PC](crates/systems/pc/README.md)** - 8086 to Pentium III and AMD K6-2, virtual CPU, motherboards, BIOS, video and 3D cards, sound, network, disks
 
 **Core Components** (`crates/core/`):
 - CPUs: listed with the systems that use them in [ARCHITECTURE.md](ARCHITECTURE.md#cpu-implementations)
@@ -370,17 +370,12 @@ For detailed audio implementation patterns, see **[ARCHITECTURE.md](ARCHITECTURE
 For detailed renderer patterns, see **[ARCHITECTURE.md](ARCHITECTURE.md#renderer-architecture)**.
 
 **Quick Pattern**:
-All systems with graphics follow this pattern:
-```
-System (state management) -> Renderer trait -> implementations
-```
-
-1. Follow the `emu_core::renderer::Renderer` trait pattern
-2. Implement core methods: `get_frame()`, `clear()`, `reset()`, `resize()`, `name()`
-3. Add system-specific extensions as needed (e.g., `draw_triangle()` for 3D systems)
+1. Give the video chip a module of its own that draws into a `Frame`, which `step_frame` returns. A chip that several systems have belongs in `emu_core`
+2. Draw as the beam moves, line by line or dot by dot, so that registers written in the middle of a picture work. See `crates/core/src/cga.rs` for an example
+3. The `emu_core::renderer::Renderer` trait is optional. NES, SNES, Master System, Saturn and PlayStation implement it, and nothing in the frontend needs it
 4. Draw on the CPU. Scaling and display filters are the frontend's work, on the GPU (`crates/frontend/gui/src/screen/`)
 5. Implement `System::pixel_aspect` unless the pixels were square; `emu_core::pixel_aspect` has the calculations
-6. See `crates/core/src/cga.rs` for an example that draws line by line. The N64 RDP is an exception: it is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), so it has no renderer trait
+6. The N64 RDP is a low-level rasterizer that writes into emulated RDRAM (`crates/systems/n64/src/rdp/`), and the VI makes the picture from it
 
 ### System-Specific Components
 

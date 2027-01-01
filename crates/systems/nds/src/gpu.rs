@@ -5,7 +5,8 @@
 //! far: the display modes (off, graphics, VRAM display), text backgrounds
 //! with 16 or 256 colors, affine and extended backgrounds (tiles or
 //! bitmaps), sprites (tiles or bitmaps, affine too), extended palettes and
-//! master brightness. Not yet: windows, blending, mosaic and 3D.
+//! master brightness. The 3D engine is in `gpu3d`. Not yet:
+//! windows, blending and mosaic.
 
 use crate::bgr555;
 

@@ -127,7 +127,7 @@ This file stores your preferences. It is in the data folder, together with `save
       ...
     },
     "host_modifier": "RightCtrl",
-    "mouse_enabled": false,
+    "mouse_enabled": true,
     "mouse_sensitivity": 1.0
   },
   "window_width": 1100,
@@ -138,7 +138,7 @@ This file stores your preferences. It is in the data folder, together with `save
 
 **Customization**: 
 - Edit this file to change key bindings for any player
-- Set `mouse_enabled` to `true` to enable mouse input (for compatible systems)
+- Set `mouse_enabled` to `false` to turn off mouse input
 - Adjust `mouse_sensitivity` to control mouse movement speed (default: 1.0)
 - Set `display_filter` to `"SonyTrinitron"` or another of the values below for visual effects
 
@@ -201,7 +201,7 @@ The easiest way to change bindings is **View → Input Configuration...** in the
 - Valid `display_filter` values: "None", "PhosphorPersistence", "SonyTrinitron", "Ibm5151", "Commodore1702", "VgaMonitor", "SharpLcd", "RcaVictor", "SonyPvm", "ArcadeMonitor", "AmberMonitor", "AtariSm124", "PlasmaDisplay", "CompositeTv", "AntennaTv", "VhsTape", "GameBoy", "GameBoyPocket", "GameBoyColor", "GameGear", "DstnLaptop", "VirtualBoy"
 
 **Valid Key Names**: 
-A-Z, Space, Enter, LeftShift, RightShift, LeftCtrl, RightCtrl, Up, Down, Left, Right, LeftBracket, RightBracket
+A-Z, 0-9, F1-F12, Up, Down, Left, Right, Space, Enter, Escape, Tab, Backspace, PageUp, PageDown, LeftShift, RightShift, LeftCtrl, RightCtrl, LeftAlt, RightAlt, Comma, Period, Slash, Semicolon, Apostrophe, LeftBracket, RightBracket, Backslash, Minus, Equals, Backtick
 
 **Backward Compatibility**: If you have an old `config.json` with a `keyboard` field instead of `input`, it will be automatically migrated to `input.player1` on first load.
 

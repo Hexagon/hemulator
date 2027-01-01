@@ -738,8 +738,9 @@ impl System for NdsSystem {
             Component::processor("CPU", "ARM7TDMI", Execution::Interpreter)
                 .with_note("the GBA's core; GBA BIOS calls stand in"),
             Component::lle("Video", "2D engines A and B")
-                .with_note("backgrounds only: no sprites, effects or 3D yet"),
-            Component::stub("Video", "3D engine"),
+                .with_note("no windows, blending or mosaic yet"),
+            Component::lle("Video", "3D engine")
+                .with_note("no toon shading, fog, edges or shadows yet"),
             Component::lle("Audio", "16-channel sound").with_note("no sound capture yet"),
         ])
     }
