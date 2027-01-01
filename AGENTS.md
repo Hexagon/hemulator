@@ -16,7 +16,7 @@
 - **User Manual** (`docs/src/user/`): [Getting Started](https://hemulator.56k.guru/user/getting-started/), [Controls](https://hemulator.56k.guru/user/controls/), [Configuration](https://hemulator.56k.guru/user/configuration/), [Save States](https://hemulator.56k.guru/user/save-states/), [Supported Systems](https://hemulator.56k.guru/user/systems/), [Advanced Features](https://hemulator.56k.guru/user/advanced/), [Troubleshooting](https://hemulator.56k.guru/user/troubleshooting/)
 - **Game Compatibility** (`docs/src/compatibility/`): [Overview](https://hemulator.56k.guru/compatibility/), with a page for each system that has reports, and [Operating Systems](https://hemulator.56k.guru/compatibility/operating-systems/) for the PC
 - **Guides** (`docs/src/guides/`): [Overview](https://hemulator.56k.guru/guides/), one page for each task that people search for
-- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/), [Package Format](https://hemulator.56k.guru/developer/package-format/)
+- **Developer Guides** (`docs/src/developer/`): [Architecture Overview](https://hemulator.56k.guru/developer/architecture/), [Contributing Guide](https://hemulator.56k.guru/developer/contributing/), [N64 Status](https://hemulator.56k.guru/developer/n64-status/), [Package Format](https://hemulator.56k.guru/developer/package-format/), [PC Hardware and 3D Plan](https://hemulator.56k.guru/developer/pc-hardware/)
 - **CPU/Hardware References** (`docs/src/references/`): one page for each CPU and chip, listed in the [index](https://hemulator.56k.guru/references/)
 
 **Systems**: each one has a `README.md` in its folder in `crates/systems/`. They are listed under [Architecture Quick Reference](#architecture-quick-reference).
@@ -71,6 +71,15 @@ Take open issues in this order, by their labels:
 Skip issues labelled `blocked`, and issues assigned to someone else. If an issue depends on another open issue, take that one first.
 
 **Always assign an issue before you start work on it**, so that nobody else takes it. An agent assigns it to the person it works for. Never work on an issue that is assigned to someone else. Look at the open pull requests first: one may already solve it, or change the same code.
+
+### PC hardware: start from the recommended PC
+
+Each era has one recommended PC, in `docs/src/developer/pc-hardware.md`. Before adding a motherboard, processor or card to the PC:
+
+- It belongs to the recommended PC of an era, or a named program needs it and does not work well with what is there. Say which in the issue
+- Faults in the recommended PCs come first. Stability goes before more hardware
+- Check that the settings stay sensible: no impossible combinations, and no setting that follows from another
+- Update the tables in that page when a goal works, or when a part is added as an exception
 
 ### Game report review (Genomgång av spelrapporter)
 
