@@ -208,11 +208,16 @@ impl Registers {
         if stride != 0 {
             let first = levels.iter().copied().map(start).min().unwrap_or(0);
             let last = levels.iter().copied().map(start).max().unwrap_or(0);
-            return first..last + stride * 4096 * 8;
+            // 256 lines. The levels beside each other can go on in the tiles below.
+            return first..last + (stride * 8 + 6) * 4096;
         }
-        let used = (self.lod >> 2 & 15) as usize..=(self.lod >> 8 & 15) as usize;
+        // The largest number wins if the smallest one is above it, and a split texture
+        // takes the next level for one that it does not have.
+        let largest = ((self.lod >> 8 & 15) as usize).min(LAST_LEVEL);
+        let smallest = ((self.lod >> 2 & 15) as usize).min(largest);
+        let split = usize::from(self.lod & LOD_SPLIT != 0);
         let (mut first, mut end) = (usize::MAX, 0);
-        for level in used.filter(|&level| level <= LAST_LEVEL) {
+        for level in smallest..=(largest + split).min(LAST_LEVEL) {
             let (width, height) = self.size(level);
             let place = start(levels[level]);
             first = first.min(place);
