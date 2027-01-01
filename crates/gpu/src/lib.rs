@@ -22,6 +22,9 @@ pub use work::{span, Changed, Lists, Tiles, TILE};
 /// A card that takes longer than this has stopped. Operating systems restart it after a few
 /// seconds.
 const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// The same for a program that acts as a card, in tests. That of Direct3D can need a quarter
+/// of a minute for the first picture.
+const LONGEST_WAIT_IN_TESTS: Duration = Duration::from_secs(600);
 
 static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
 
@@ -36,6 +39,8 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     name: String,
+    /// It has stopped if it does not answer for so long.
+    longest_wait: Duration,
     /// Why it stopped working
     lost: Arc<OnceLock<String>>,
 }
@@ -106,6 +111,10 @@ impl Gpu {
             device,
             queue,
             name: format!("{} ({})", info.name, info.backend),
+            longest_wait: match info.device_type {
+                wgpu::DeviceType::Cpu => LONGEST_WAIT_IN_TESTS,
+                _ => LONGEST_WAIT,
+            },
             lost,
         }))
     }
@@ -212,12 +221,12 @@ impl Gpu {
     pub fn finish_read(&self, reading: Reading) -> Option<Vec<u8>> {
         let wait = wgpu::PollType::Wait {
             submission_index: Some(reading.submission),
-            timeout: Some(LONGEST_WAIT),
+            timeout: Some(self.longest_wait),
         };
         let bytes = self.device.poll(wait).map_err(|e| e.to_string());
         let bytes = bytes.and_then(|_| {
             // Another thread that waits for the card may be the one that says so.
-            let result = reading.done.recv_timeout(LONGEST_WAIT);
+            let result = reading.done.recv_timeout(self.longest_wait);
             let result = result.map_err(|e| e.to_string())?;
             result.map_err(|e| e.to_string())?;
             let bytes = reading.target.get_mapped_range(..);
