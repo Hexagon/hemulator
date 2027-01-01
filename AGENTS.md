@@ -419,7 +419,7 @@ When building release artifacts:
 `packaging/windows/` has the WiX 5 source and the scripts. It installs for one user in `%LOCALAPPDATA%\Programs\Hemulator`, without administrator rights.
 - **Upgrades**: a newer MSI replaces the installed version. Never change `UpgradeCode` in `hemulator.wxs`. `msi-version.ps1` turns the release version into one that Windows Installer can compare (`0.0.40-5` is `0.0.4005`, `0.0.40` is `0.0.4099`).
 - **User data**: the installer adds `installed.txt`, which makes `storage.rs` use `%APPDATA%\Hemulator` instead of the program's folder. The installer never touches that folder.
-- **Test**: `test-msi.ps1` installs, upgrades and uninstalls. It runs in `.github/workflows/windows-installer.yml`.
+- **Test**: `test-msi.ps1` installs, upgrades and uninstalls. `test-package.ps1` starts Hemulator from the finished zip and MSI. Both run in `.github/workflows/windows-installer.yml`, and the second also in the release, before the files are attached.
 
 ### Making a release
 
@@ -430,7 +430,12 @@ Releases are fully automated by `.github/workflows/release.yml`:
 4. The version shown by `hemu --version` is taken from the tag at build time.
 5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change.
 
-Release notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries. The words from [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request) are removed.
+**Release notes are for users.** For a regular release, write them in `.github/release-notes/v0.0.40.md` before you start it. Begin with the generated list, then:
+- Merge the pull requests about the same thing into one line, with the names of all authors and links to all of them
+- Leave out what only concerns the repository: tests, dependencies, README and agent instructions, download links, and updates of report lists. Keep guides for users
+- Leave out faults that no release had
+
+Without that file, the notes are built from merged PR titles, grouped by label (see `.github/release.yml`): label PRs `enhancement`, `bug`, `documentation` or `dependencies` to get them into the right section, or `ignore-for-release` to leave them out. Write PR titles as user-facing changelog entries. The words from [Choosing the CI for a pull request](#choosing-the-ci-for-a-pull-request) are removed.
 
 ## Settings System
 

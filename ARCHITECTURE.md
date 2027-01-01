@@ -478,7 +478,7 @@ Every system draws on the CPU, with one exception, and returns a `Frame` from `s
 
 ### Drawing with the Graphics Card of the Computer
 
-`crates/gpu` (`emu_gpu`) opens the card with wgpu, without a window, and shares it between machines. An emulated card brings its own compute programs. Today that is the Voodoo family (`emu_core` with the feature `gpu`):
+`crates/gpu` (`emu_gpu`) opens the card with wgpu, without a window, and shares it between machines. An emulated card brings its own compute programs. Today that is the Voodoo family, described here, and the GeForce 3 (`vga/nv20/kelvin/gpu.rs` and `gpu.wgsl`), both in `emu_core` with the feature `gpu`:
 
 - `voodoo/gpu.wgsl` is the pixel pipeline of `render.rs` and `texture.rs`, in whole numbers. It gives the same picture bit for bit, so a change in one belongs in the other. Random settings are compared in the tests
 - `voodoo/gpu.rs` sends batches of jobs. The picture is divided into squares of 16 pixels with a list of triangles each, which keeps the order of overlapping triangles

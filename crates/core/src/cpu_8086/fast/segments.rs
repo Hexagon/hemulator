@@ -53,22 +53,13 @@ impl<M: Memory8086> Cpu8086<M> {
             return Some(SegmentCache::v86(sel, false));
         }
         if self.paragraphs() {
-            return Some(SegmentCache {
-                selector: sel,
-                base: (sel as u32) << 4,
-                valid: true,
-                real_mode: true,
-                ..self.seg_cache[idx]
-            });
+            return Some(self.seg_cache[idx].with_paragraph(sel));
         }
         if !self.in_protected_mode() {
             return None;
         }
         if sel & !3 == 0 {
-            return (idx != SEG_SS).then(|| SegmentCache {
-                selector: sel,
-                ..SegmentCache::default()
-            });
+            return (idx != SEG_SS).then(|| self.seg_cache[idx].without_segment(sel));
         }
         let d = self.fast_descriptor(sel)?;
         let (cpl, rpl) = (self.cpl(), (sel & 3) as u8);

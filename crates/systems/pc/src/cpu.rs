@@ -952,6 +952,8 @@ impl PcCpu {
         self.init_bda();
         self.set_hard_disk_tables();
         self.vga_set_mode(0x03);
+        let ram = self.cpu.memory.memory_kb() * 1024;
+        self.cpu.set_up_memory_types(ram);
     }
 
     /// How to reach a hard disk without the BIOS, for INT 13h AH=48h (the device

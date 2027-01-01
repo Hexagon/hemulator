@@ -6,8 +6,8 @@ name: Release
 #   2. Push a tag: git tag v0.0.40 && git push origin v0.0.40
 #
 # The workflow then:
-#   - creates a draft GitHub release with auto-generated release notes
-#     (grouped according to .github/release.yml),
+#   - creates a draft GitHub release with the notes in .github/release-notes/<tag>.md, or
+#     else with generated ones (grouped according to .github/release.yml),
 #   - builds Windows (.msi and .zip), Linux (x86_64, i686, aarch64) and .deb packages
 #     and attaches them,
 #   - publishes the release once every build has succeeded,
@@ -110,6 +110,13 @@ jobs:
           fi
           FLAGS=""
           case "$TAG" in *-*) FLAGS="--prerelease" ;; esac
+          # Notes written by hand, see AGENTS.md "Making a release"
+          NOTES=".github/release-notes/$TAG.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --notes-file "$NOTES" --title "$TAG" $FLAGS
+            exit 0
+          fi
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --generate-notes --title "$TAG" $FLAGS
           # Remove the words that choose the CI from the PR titles, see ci.yml
@@ -182,6 +189,12 @@ jobs:
           wix extension add --global WixToolset.UI.wixext/5.0.2
           packaging/windows/build-msi.ps1 -Version $env:VERSION -Arch ${{ matrix.target.arch }} `
             -FilesDir release-package -Output hemu-windows-${{ matrix.target.arch }}.msi
+
+      - name: Start the packages
+        shell: pwsh
+        run: |
+          packaging/windows/test-package.ps1 -Version $env:VERSION `
+            -Zip "hemu-$env:TAG-windows-${{ matrix.target.arch }}.zip" -Msi hemu-windows-${{ matrix.target.arch }}.msi
 
       - name: Upload release assets
         shell: bash

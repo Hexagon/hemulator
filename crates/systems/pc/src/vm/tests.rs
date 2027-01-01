@@ -182,6 +182,60 @@ fn asks_the_machine() {
     }
 }
 
+/// The BIOS has turned the memory types on, and those that a program changes stay when the
+/// emulator goes on for a while. Windows 98 stopped with a driver for the Voodoo3 on a
+/// Pentium II when they were off.
+#[test]
+fn has_memory_types() {
+    // mov ecx,2FFh; rdmsr; mov [604h],eax; mov ecx,201h; rdmsr; mov [608h],eax;
+    // mov [60Ch],edx; mov ecx,202h; mov eax,0E8000001h; xor edx,edx; wrmsr;
+    // mov [0A0000h],eax; xor eax,eax; rdmsr; mov [610h],eax
+    let program = [
+        0xB9, 0xFF, 2, 0, 0, 0x0F, 0x32, 0xA3, 4, 6, 0, 0, 0xB9, 1, 2, 0, 0, 0x0F, 0x32, 0xA3, 8,
+        6, 0, 0, 0x89, 0x15, 0x0C, 6, 0, 0, 0xB9, 2, 2, 0, 0, 0xB8, 1, 0, 0, 0xE8, 0x31, 0xD2,
+        0x0F, 0x30, 0xA3, 0, 0, 0x0A, 0, 0x31, 0xC0, 0x0F, 0x32, 0xA3, 0x10, 6, 0, 0,
+    ];
+    if let Some(results) = both(&program, &[0x604, 0x608, 0x60C, 0x610]) {
+        assert_eq!(results, [0xC00, 0xFF00_0800, 0xF, 0xE800_0001]);
+    }
+    let program = [&program[..], &END].concat();
+    let Some(mut pc) = boot(&program, ProcessorMode::Virtual) else {
+        return;
+    };
+    run(&mut pc);
+    assert_eq!(pc.cpu.cpu.memory_types().unwrap()[3], 0xE800_0001);
+}
+
+/// A program goes back to real mode with the interrupt table that it had at the start, and
+/// calls an interrupt there. The PC restarted in Setup of Windows 98.
+#[test]
+fn calls_interrupts_in_real_mode() {
+    let program = [
+        // sidt [604h]; mov dword [180h],7C82h; lgdt [7C89h]; lidt [604h]; jmp 8:7C5Bh
+        0x0F, 0x01, 0x0D, 4, 6, 0, 0, 0xC7, 0x05, 0x80, 1, 0, 0, 0x82, 0x7C, 0, 0, 0x0F, 0x01, 0x15,
+        0x89, 0x7C, 0, 0, 0x0F, 0x01, 0x1D, 4, 6, 0, 0, 0xEA, 0x5B, 0x7C, 0, 0, 8, 0,
+        // 7C5B, 16 bits: mov ax,10h; mov ds,ax; mov ss,ax; mov eax,cr0; and al,0FEh;
+        // mov cr0,eax; jmp 0:7C6Fh
+        0xB8, 0x10, 0, 0x8E, 0xD8, 0x8E, 0xD0, 0x0F, 0x20, 0xC0, 0x24, 0xFE, 0x0F, 0x22, 0xC0, 0xEA,
+        0x6F, 0x7C, 0, 0,
+        // 7C6F, real mode: xor ax,ax; mov ds,ax; mov ss,ax; mov sp,7000h; int 60h;
+        // mov word [600h],1; jmp $
+        0x31, 0xC0, 0x8E, 0xD8, 0x8E, 0xD0, 0xBC, 0, 0x70, 0xCD, 0x60, 0xC7, 6, 0, 6, 1, 0, 0xEB,
+        0xFE, // 7C82, the interrupt: mov word [610h],1234h; iret
+        0xC7, 6, 0x10, 6, 0x34, 0x12, 0xCF, // 7C89, the segments
+        0x17, 0, 0x8F, 0x7C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF, 0, 0, 0, 0x9B, 0, 0, 0xFF,
+        0xFF, 0, 0, 0, 0x93, 0, 0,
+    ];
+    for mode in [ProcessorMode::Virtual, ProcessorMode::Emulated] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        run(&mut pc);
+        assert_eq!(word(&pc, 0x604), 0x3FF, "{mode:?}");
+        assert_eq!(word(&pc, 0x610), 0x1234, "{mode:?}");
+    }
+}
+
 /// The user changes between the two while a program counts.
 #[test]
 fn changes_while_it_runs() {
@@ -330,4 +384,61 @@ fn a_second_pc_says_that_the_virtual_cpu_is_taken() {
     drop(pc);
     second.set_processor_mode(ProcessorMode::Virtual).unwrap();
     assert_eq!(second.processor_mode(), ProcessorMode::Virtual);
+}
+
+/// 16-bit Windows goes back and forth between protected and real mode, and the processor of
+/// the host does both. In real mode the program calls the BIOS, uses a port and the memory of
+/// a device, and takes interrupts.
+#[test]
+fn real_mode_in_the_virtual_machine() {
+    let program = [
+        0xFC, // cld
+        0x0F, 0x01, 0x15, 0xAA, 0x7C, 0x00, 0x00, // lgdt [gdtr]
+        0xC7, 0x05, 0x0C, 0x06, 0x00, 0x00, 0xF4, 0x01, 0x00, 0x00, // mov dword [60Ch],500
+        0xEA, 0x4E, 0x7C, 0x00, 0x00, 0x18, 0x00, // l: jmp 18h:pm16
+        0xB8, 0x20, 0x00, // pm16: mov ax,20h
+        0x8E, 0xD8, // mov ds,ax
+        0x8E, 0xC0, // mov es,ax
+        0x8E, 0xD0, // mov ss,ax
+        0x0F, 0x20, 0xC0, // mov eax,cr0
+        0x24, 0xFE, // and al,0FEh
+        0x0F, 0x22, 0xC0, // mov cr0,eax
+        0xEA, 0x64, 0x7C, 0x00, 0x00, // jmp 0:rm
+        0x31, 0xC0, // rm: xor ax,ax
+        0x8E, 0xD8, // mov ds,ax
+        0x8E, 0xD0, // mov ss,ax
+        0xB0, 0x60, // mov al,60h
+        0x8E, 0xC0, // mov es,ax
+        0x26, 0xFF, 0x06, 0x20, 0x00, // inc word [es:20h]
+        0xCD, 0x12, // int 12h
+        0xA3, 0x08, 0x06, // mov [608h],ax
+        0xE4, 0x61, // in al,61h
+        0xB8, 0x00, 0xA0, // mov ax,0A000h
+        0x8E, 0xC0, // mov es,ax
+        0x26, 0xA2, 0x00, 0x00, // mov [es:0],al
+        0xFB, // sti
+        0x90, // nop
+        0xFA, // cli
+        0x0F, 0x20, 0xC0, // mov eax,cr0
+        0x0C, 0x01, // or al,1
+        0x0F, 0x22, 0xC0, // mov cr0,eax
+        0x66, 0xEA, 0x96, 0x7C, 0x00, 0x00, 0x08, 0x00, // jmp dword 8:back
+        0x66, 0xB8, 0x10, 0x00, // back: mov ax,10h
+        0x8E, 0xD8, // mov ds,ax
+        0x8E, 0xC0, // mov es,ax
+        0x8E, 0xD0, // mov ss,ax
+        0xFF, 0x0D, 0x0C, 0x06, 0x00, 0x00, // dec dword [60Ch]
+        0x75, 0x9F, // jnz l
+        0xEB, 0x2E, // jmp done
+        0x27, 0x00, // gdtr: dw 27h
+        0xB0, 0x7C, 0x00, 0x00, // dd gdt
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, //
+        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x9B, 0xCF, 0x00, //
+        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x93, 0xCF, 0x00, //
+        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x9B, 0x00, 0x00, //
+        0xFF, 0xFF, 0x00, 0x00, 0x00, 0x93, 0x00, 0x00, //
+    ];
+    if let Some(results) = both(&program, &[0x620, 0x608]) {
+        assert_eq!(results[0] & 0xFFFF, 500);
+    }
 }

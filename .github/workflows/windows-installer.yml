@@ -58,6 +58,12 @@ jobs:
       - name: Build MSI to try
         run: packaging/windows/build-msi.ps1 -Version 0.0.1-1 -Arch x86_64 -FilesDir package -Output hemu-windows-x86_64.msi
 
+      # As in release.yml
+      - name: Start the packages
+        run: |
+          Compress-Archive -Path package/* -DestinationPath hemu.zip
+          packaging/windows/test-package.ps1 -Zip hemu.zip -Msi hemu-windows-x86_64.msi
+
       - uses: actions/upload-artifact@v7
         with:
           name: hemu-windows-x86_64-test

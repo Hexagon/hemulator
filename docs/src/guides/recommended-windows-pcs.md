@@ -12,9 +12,9 @@ These are the settings that we have tried and recommend. You need your own Windo
 
 | | Windows XP with 3D | Windows 98 SE with 3D | Windows 95 with 3D |
 |---|---|---|---|
-| **Motherboard** | 430TX (Pentium, ACPI) | 430VX (Pentium) | 430VX (Pentium) |
-| **Processor** | Pentium MMX, as Virtual CPU | Pentium MMX, as Virtual CPU | Pentium MMX |
-| **Memory** | 256 MB | 128 MB | 64 MB |
+| **Motherboard** | 440BX (Pentium II and III, AGP) | 440BX (Pentium II and III, AGP) | 430VX (Pentium) |
+| **Processor** | Pentium III, as Virtual CPU | Pentium II, as Virtual CPU | Pentium MMX |
+| **Memory** | 512 MB | 128 MB | 64 MB |
 | **Video adapter** | GeForce 3 | Voodoo3 | Voodoo3 |
 | **3D card** | None | The Voodoo3 is one | The Voodoo3 is one |
 | **Sound card** | Sound Blaster 16 | Sound Blaster 16 | Sound Blaster 16 |
@@ -22,9 +22,9 @@ These are the settings that we have tried and recommend. You need your own Windo
 | **3D driver** | Comes with Windows XP | 3dfx driver kit 1.02.18 | 3dfx driver kit 1.02.18 |
 | **DirectX** | Comes with Windows XP | Comes with Windows 98 SE | DirectX 7 |
 
-Everything is in **View → Machine**. Keep a copy of the hard disk image before you change the hardware of an installed Windows.
+The PCs for Windows XP and 98 need Hemulator 0.0.53 or later. Everything is in **View → Machine**. Keep a copy of the hard disk image before you change the hardware of an installed Windows.
 
-The **Virtual CPU** lets the processor of your own computer run Windows, which is much faster. It needs 64-bit Windows on your computer, and **Windows Hypervisor Platform** turned on: see [Virtual CPU](../user/systems/pc.md#virtual-cpu). Without it, choose the emulated Pentium MMX. Everything works in the same way, but slower.
+The **Virtual CPU** lets the processor of your own computer run Windows, which is much faster. It needs 64-bit Windows on your computer, and **Windows Hypervisor Platform** turned on: see [Virtual CPU](../user/systems/pc.md#virtual-cpu). Without it, an emulated Pentium MMX is the better choice, as a Pentium II or III needs a faster computer. Use it with the motherboard **430TX (Pentium, ACPI)** and 256 MB for Windows XP, and with **430VX (Pentium)** and 128 MB for Windows 98. Everything works in the same way, but slower.
 
 ## Drivers
 
@@ -44,8 +44,8 @@ To get them into Windows, put the unpacked files in a folder and use it as [driv
 
 The GeForce 3 is the card to choose. Windows XP has a driver for it, so there is nothing to download, and it has Direct3D 7, 8 and 9 with vertex and pixel shaders.
 
-1. **Make the PC**: choose **File → New PC...** and **Pentium II PC**, which has a hard disk of 4 GB. Choose the image of your Windows XP CD as the CD-ROM, and press **Create and Start...**.
-2. **Change the hardware** in **View → Machine** before you install: the motherboard **430TX (Pentium, ACPI)**, the processor **Pentium MMX**, 256 MB of memory, and the video adapter **SVGA**. Then choose **Virtual CPU** in the list of processors. Press **Apply and restart**.
+1. **Make the PC**: choose **File → New PC...** and **Pentium III PC**, which has the right motherboard, 512 MB of memory and a hard disk of 16 GB. Choose the image of your Windows XP CD as the CD-ROM, and press **Create and Start...**.
+2. **Choose Virtual CPU** in the list of processors in **View → Machine** before you install. Press **Apply and restart**.
 3. **Install Windows XP** from the CD, and let it start to the desktop. Shut it down.
 4. **Change the video adapter** to **GeForce 3**, and press **Apply and restart**. Windows XP finds the card and installs its own driver.
 5. **Choose the size of the picture**: right-click the desktop, and choose **Properties → Settings**. 1024x768 with the highest color quality (32 bit) is a good start.
@@ -53,10 +53,11 @@ The GeForce 3 is the card to choose. Windows XP has a driver for it, so there is
 
 Good to know:
 
-- We have installed Windows XP Professional SP3 with the SVGA adapter, and then changed to the GeForce 3. Setup with the GeForce 3 from the start has not been tried
+- We have tried Windows XP Professional SP3. It was installed on the motherboard 430TX with the SVGA adapter, and then moved to this PC. Setup on this PC, with the GeForce 3 from the start, has been tried as far as the license agreement. The steps above, with SVGA first, have been tried on the 430TX but not on this PC
+- If you move an installed Windows XP to this PC, wait until it has found its new parts and asks for a restart. If the picture turns black and stays so, choose **Emulation → Reset**
 - The tests of DirectDraw and Direct3D in `dxdiag` pass. Games have not been tried systematically
 - Keep the driver that comes with Windows XP. Those from NVIDIA have not been tried
-- The processor of your computer draws the 3D. If a game is slow, choose a smaller picture in it
+- Your computer draws the 3D with its processor or its [graphics card](../user/systems/pc.md#3d-card). If a game is slow, choose a smaller picture in it
 - A PC with a hard disk of 2 GB or more [cannot save states](../user/save-states.md). Shut Windows down instead
 
 ### Glide in Windows XP
@@ -67,12 +68,14 @@ Glide is the 3D interface of 3dfx, which some games from 1996 to 2000 need. Choo
 2. **Run `install.exe`** in the folder of 3dfx's driver for Windows 2000. Choose **Continue Anyway** when Windows XP says that it has not been tested, and **Yes** when it asks whether to replace a newer file.
 3. **Restart Windows XP.** Glide programs then work.
 
+We have tried this on the motherboard 430TX, not yet on the 440BX.
+
 ## Windows 98 SE with 3D
 
 The **Voodoo3** is one card for both the desktop and 3D, with Direct3D and Glide.
 
-1. **Make the PC** with the preset **Windows 95 3D**, which has the right motherboard. Choose a hard disk of 2 GB or more. Before you install, change the memory to 128 MB, the video adapter to **SVGA** and the 3D card to **None** in **View → Machine**.
-2. **Install Windows 98** from its CD, and let it start to the desktop. Shut it down.
+1. **Make the PC** with the preset **Pentium II PC**, which has the right motherboard, 128 MB of memory and a hard disk of 4 GB. Choose the image of your Windows 98 CD as the CD-ROM. Choose **Virtual CPU** in the list of processors in **View → Machine** before you install.
+2. **Install Windows 98** from its CD, and let it start to the desktop. If the PC starts from the CD again after the first part of Setup, choose **Hard disk, then floppy, then CD** under **Start from**. Shut Windows down when it is done.
 3. **Put the driver kit**, unpacked, in the folder that is drive D:.
 4. **Change the video adapter** to **Voodoo3**, and press **Apply and restart**. Windows finds a **Standard PCI Graphics Adapter (VGA)**, and asks for a driver.
 5. **Give it the folder `driver`** of the kit, and choose **3dfx Voodoo3**. If it asks whether to keep a newer file, choose **Yes**. Restart when it asks.
@@ -81,9 +84,9 @@ The **Voodoo3** is one card for both the desktop and 3D, with Direct3D and Glide
 
 Good to know:
 
-- We have tried it on an installed Windows 98 SE with 64 MB and the Virtual CPU. The tests of DirectDraw and Direct3D in `dxdiag` pass with the DirectX 6.1 that comes with Windows 98 SE, and 3dfx's Glide test programs run. Games have not been tried
+- We have tried it on an installed Windows 98 SE, which was moved to this PC from the motherboard 430VX. Setup on this PC, with the Voodoo3 from the start, has been tried as far as the license agreement. The steps above, with SVGA first, have not been tried on this PC
+- The tests of DirectDraw and Direct3D in `dxdiag` pass with the DirectX 6.1 that comes with Windows 98 SE, and 3dfx's Glide test programs run. Games have not been tried
 - On the laptop where we tried it, Glide programs ran about 1.6 times as fast with the Virtual CPU as with the emulated processor
-- Windows can stand still with the Virtual CPU while other programs use all of your computer's processor. It goes on when they are done ([#1439](https://github.com/Hexagon/hemulator/issues/1439))
 
 Without 3D, keep the SVGA adapter: Windows 98 has a driver for it.
 

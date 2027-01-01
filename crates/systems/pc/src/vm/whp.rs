@@ -144,6 +144,12 @@ mod register {
     pub const EIP: u32 = 0x10;
     pub const TIME_STAMP: u32 = 0x2000;
     pub const SYSENTER: [u32; 3] = [0x2005, 0x2007, 0x2006];
+    /// Those of [`emu_core::cpu_8086::MEMORY_TYPE_REGISTERS`], in the same order
+    pub const MEMORY_TYPES: [u32; 29] = [
+        0x200E, 0x2010, 0x2040, 0x2011, 0x2041, 0x2012, 0x2042, 0x2013, 0x2043, 0x2014, 0x2044,
+        0x2015, 0x2045, 0x2016, 0x2046, 0x2017, 0x2047, 0x2070, 0x2071, 0x2072, 0x2073, 0x2074,
+        0x2075, 0x2076, 0x2077, 0x2078, 0x2079, 0x207A, 0x2004,
+    ];
     /// Bit 0: no interrupts until the next instruction is done, as after STI
     pub const INTERRUPT_STATE: u32 = 0x8000_0001;
     pub const NOTIFY: u32 = 0x8000_0004;
@@ -449,6 +455,19 @@ impl Processor {
         Ok(state)
     }
 
+    pub fn set_memory_types(&self, types: &[u64; 29]) -> Result<(), String> {
+        let mut values = Values([0; 40]);
+        let all = types.iter().map(|v| *v as u128);
+        values.0.iter_mut().zip(all).for_each(|(to, v)| *to = v);
+        self.set(&register::MEMORY_TYPES, &values)
+    }
+
+    pub fn memory_types(&self) -> Result<[u64; 29], String> {
+        let mut values = Values([0; 40]);
+        self.get(&register::MEMORY_TYPES, &mut values)?;
+        Ok(std::array::from_fn(|i| values.0[i] as u64))
+    }
+
     /// Stop when the program can take an interrupt.
     pub fn notify(&self) -> Result<(), String> {
         let mut values = Values([0; 40]);
@@ -474,6 +493,11 @@ impl Processor {
         self.u32_at(exit::EXECUTION_STATE) & 0x40 != 0
     }
 
+    /// Whether the last instruction was an STI or a load of SS
+    fn holds_interrupts(&self) -> bool {
+        self.u32_at(exit::EXECUTION_STATE) & 0x1000 != 0
+    }
+
     /// How long the program has run since the last call, in units of 100 ns. The time in
     /// which the host gave its processor to other programs is not in it. 0 in old Windows
     pub fn run_time_since_last(&mut self) -> u64 {
@@ -497,9 +521,12 @@ impl Processor {
             let place = self.context.0.as_mut_ptr().cast();
             // SAFETY: the context has room for all that the function writes
             let status = unsafe { (self.api.run)(self.partition, 0, place, 256) };
-            // The timer can come while an exception is on its way to the program. The
-            // emulator would not know of it.
-            if status < 0 || self.u32_at(0) != 0x2001 || !self.is_in_exception() {
+            // The timer can come while an exception is on its way to the program, or between
+            // the loads of SS and SP. The emulator would not know of it.
+            if status < 0
+                || self.u32_at(0) != 0x2001
+                || !(self.is_in_exception() || self.holds_interrupts())
+            {
                 break status;
             }
         };
@@ -521,7 +548,7 @@ impl Processor {
                     ip: self.u32_at(exit::EIP),
                     length: self.context.0[exit::LENGTH] & 15,
                     can_interrupt: self.u32_at(exit::EFLAGS) & 0x200 != 0
-                        && self.u32_at(exit::EXECUTION_STATE) & 0x1000 == 0,
+                        && !self.holds_interrupts(),
                 })
             }
             4 => Stop::Shutdown,
