@@ -19,7 +19,6 @@
 //! - When samples stop arriving (pause, menu) the stream fades out, and it
 //!   fades back in once the buffer has refilled.
 
-use crate::rom_detect::SystemType;
 use rodio::Source;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -56,42 +55,6 @@ const LOW_GAIN: f64 = 0.5;
 /// alone, below and above.
 const LOW_BAND: f64 = 0.25;
 const HIGH_BAND: f64 = 0.5;
-
-/// Gain that makes a system about as loud as the others.
-///
-/// The target is an integrated loudness (ITU-R BS.1770) of -18 LUFS for a typical
-/// game, which is where systems that play recorded music at full scale end up by
-/// themselves. The gains come from the median of several games for each system.
-/// They are a little lower where the target would clip the loudest game measured.
-pub fn system_gain(system: SystemType) -> f32 {
-    match system {
-        SystemType::NES | SystemType::Chip8 => 3.0,
-        SystemType::MegaDrive => 2.2,
-        SystemType::MSX | SystemType::MSX2 => 2.0,
-        // All with an SN76489
-        SystemType::SMS
-        | SystemType::GameGear
-        | SystemType::SG1000
-        | SystemType::SC3000
-        | SystemType::ColecoVision => 1.1,
-        SystemType::Atari5200 | SystemType::Atari800 | SystemType::GameAndWatch => 1.2,
-        // For the games that were sold. Free homebrew is often much quieter
-        SystemType::GBA => 1.2,
-        SystemType::Atari2600 => 0.8,
-        SystemType::GameBoy => 0.7,
-        // The software decides how much of the full range it uses
-        SystemType::PC
-        | SystemType::SNES
-        | SystemType::N64
-        | SystemType::PS1
-        | SystemType::Saturn => 1.0,
-        // Many games use the full range all the time
-        SystemType::NDS => 0.7,
-        SystemType::Atari7800 | SystemType::C64 => 1.0,
-        // Many games are quieter, but the loudest ones have no room for more
-        SystemType::PcEngine | SystemType::Starling => 1.4,
-    }
-}
 
 /// Shared state between producer and consumer.
 struct Shared {
@@ -150,7 +113,7 @@ impl AudioQueue {
     /// Push `samples` as returned by a system for `frames` stereo frames:
     /// interleaved stereo when the length matches, otherwise mono
     /// (duplicated to both channels, padded with silence). `gain` is the
-    /// [`system_gain`].
+    /// [`emu_frontend::volume::system_gain`].
     pub fn push_frame_samples(&self, samples: &[i16], frames: usize, gain: f32) {
         if samples.len() == frames * 2 {
             self.push(samples, gain);

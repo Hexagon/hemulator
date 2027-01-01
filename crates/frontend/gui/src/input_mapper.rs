@@ -1,5 +1,5 @@
-//! Reads physical input devices through `WindowBackend` and resolves them to
-//! virtual controller state ([`PadState`]) using [`PlayerBindings`].
+//! The keys and gamepads of the window, for [`emu_frontend::controls`] and for the user
+//! who binds a button.
 //!
 //! Gamepads are handled through SDL's GameController API, so buttons and
 //! axes are addressed by their standard names ("a", "leftshoulder",
@@ -7,12 +7,9 @@
 // TODO: Raw joysticks without a GameController mapping cannot be bound yet
 // (see TODO.md)
 
-#[cfg(test)]
-use crate::input::VirtualButton;
-use crate::input::{PadInput, PadState, PlayerBindings};
-use crate::window_backend::{key_to_string, string_to_key, Key, WindowBackend};
-#[cfg(test)]
-use std::collections::BTreeMap;
+use crate::input::PadInput;
+use crate::window_backend::{key_to_string, Key, WindowBackend};
+use emu_frontend::controls::InputDevices;
 
 /// SDL GameController button id for a standard button name
 pub fn pad_button_id(name: &str) -> Option<u8> {
@@ -67,70 +64,25 @@ const ALL_PAD_AXES: [sdl2::controller::Axis; 6] = [
     sdl2::controller::Axis::TriggerRight,
 ];
 
-/// Value (0.0..=1.0) of one gamepad input, with dead zone applied to axes
-pub fn pad_input_value(
-    window: &dyn WindowBackend,
-    pad: u32,
-    input: &PadInput,
-    deadzone: f32,
-) -> f32 {
-    match input {
-        PadInput::Button(name) => match pad_button_id(name) {
-            Some(id) if window.gamepad_button_down(pad, id) => 1.0,
-            _ => 0.0,
-        },
-        PadInput::Axis { axis, positive } => {
-            let Some(id) = pad_axis_id(axis) else {
-                return 0.0;
-            };
-            let raw = window.gamepad_axis_value(pad, id) as f32;
-            let v = if *positive {
-                raw / 32767.0
-            } else {
-                -raw / 32768.0
-            };
-            apply_deadzone(v, deadzone)
-        }
-    }
-}
+/// The keys and gamepads of the window
+pub struct WindowDevices<'a>(pub &'a dyn WindowBackend);
 
-/// Rescale `v` so that values inside the dead zone read 0 and full
-/// deflection still reads 1.
-pub fn apply_deadzone(v: f32, deadzone: f32) -> f32 {
-    let dz = deadzone.clamp(0.0, 0.95);
-    if v <= dz {
-        0.0
-    } else {
-        ((v - dz) / (1.0 - dz)).min(1.0)
+impl InputDevices for WindowDevices<'_> {
+    fn is_key_down(&self, key: Key) -> bool {
+        self.0.is_key_down(key)
     }
-}
 
-/// Resolve one player's virtual controller from the keyboard and (optionally)
-/// the gamepad with SDL instance id `pad`.
-pub fn read_pad_state(
-    window: &dyn WindowBackend,
-    bindings: &PlayerBindings,
-    pad: Option<u32>,
-    deadzone: f32,
-) -> PadState {
-    let mut state = PadState::default();
-    for (button, keys) in &bindings.keys {
-        if keys
-            .iter()
-            .filter_map(|k| string_to_key(k))
-            .any(|k| window.is_key_down(k))
-        {
-            state.feed(*button, 1.0);
-        }
+    fn gamepads(&self) -> Vec<u32> {
+        self.0.gamepads().into_iter().map(|(id, _)| id).collect()
     }
-    if let Some(pad) = pad {
-        for (button, inputs) in &bindings.pad {
-            for input in inputs {
-                state.feed(*button, pad_input_value(window, pad, input, deadzone));
-            }
-        }
+
+    fn pad_button(&self, pad: u32, name: &str) -> bool {
+        pad_button_id(name).is_some_and(|id| self.0.gamepad_button_down(pad, id))
     }
-    state
+
+    fn pad_axis(&self, pad: u32, name: &str) -> i16 {
+        pad_axis_id(name).map_or(0, |id| self.0.gamepad_axis_value(pad, id))
+    }
 }
 
 /// A physical input captured while the user rebinds a button
@@ -204,8 +156,9 @@ impl CaptureBaseline {
 mod tests {
     use super::*;
     use crate::input::builtin_system_bindings;
-    use crate::input::default_pad_bindings;
-    use std::collections::HashMap;
+    use crate::input::{default_pad_bindings, PadState, PlayerBindings, VirtualButton};
+    use emu_frontend::controls::read_pad_state;
+    use std::collections::{BTreeMap, HashMap};
 
     /// Window backend stand-in with scripted keyboard and one gamepad
     #[derive(Default)]
@@ -269,7 +222,7 @@ mod tests {
             ]),
             ..Default::default()
         };
-        let st = read_pad_state(&w, &n64_bindings(), Some(7), 0.25);
+        let st = read_pad_state(&WindowDevices(&w), &n64_bindings(), Some(7), 0.25);
         assert!(st.pressed(VirtualButton::A));
         assert!(st.pressed(VirtualButton::Start));
         assert!(st.pressed(VirtualButton::Z));
@@ -280,7 +233,7 @@ mod tests {
         assert!(x > 60, "x = {}", x);
         assert!(y > 20 && y < 40, "y = {}", y);
         // Without a gamepad assigned nothing is pressed
-        let st = read_pad_state(&w, &n64_bindings(), None, 0.25);
+        let st = read_pad_state(&WindowDevices(&w), &n64_bindings(), None, 0.25);
         assert_eq!(st, PadState::default());
     }
 
@@ -296,7 +249,7 @@ mod tests {
             axes: HashMap::from([(pad_axis_id("leftx").unwrap(), -32768)]),
             ..Default::default()
         };
-        let st = read_pad_state(&w, &b, Some(7), 0.25);
+        let st = read_pad_state(&WindowDevices(&w), &b, Some(7), 0.25);
         assert_eq!(st.standard_u8(), 0x01 | 0x40); // A + Left
     }
 
@@ -341,12 +294,5 @@ mod tests {
             let id = pad_axis_id(name).unwrap();
             assert_eq!(pad_axis_name(id).as_deref(), Some(name));
         }
-    }
-
-    #[test]
-    fn deadzone_rescales() {
-        assert_eq!(apply_deadzone(0.2, 0.25), 0.0);
-        assert!((apply_deadzone(0.625, 0.25) - 0.5).abs() < 1e-6);
-        assert_eq!(apply_deadzone(1.0, 0.25), 1.0);
     }
 }

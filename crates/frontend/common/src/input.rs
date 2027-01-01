@@ -18,8 +18,8 @@
 //!   system can read either digital buttons or proportional stick values
 //!   (e.g. the N64 analog stick) from the same bindings.
 //!
-//! This module is backend independent; `input_mapper` reads the actual
-//! device state through `WindowBackend`.
+//! This module is backend independent; `controls` reads the actual
+//! device state through `InputDevices`.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

@@ -8,6 +8,7 @@ pub mod archive;
 pub mod atari2600_input;
 pub mod c64;
 pub mod claims;
+pub mod controls;
 pub mod display_filter;
 pub mod frame_pacing;
 pub mod hemu_project;
@@ -32,6 +33,7 @@ pub mod settings;
 pub mod slots;
 pub mod storage;
 pub mod system;
+pub mod volume;
 
 #[cfg(test)]
 mod compatibility;
