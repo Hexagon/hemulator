@@ -25,6 +25,7 @@ mod kvm;
 use whp::{Page, Processor, thread_cycles};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use kvm::{Page, Processor, thread_cycles};
+
 /// So much faster than the host does time go by for the PC while its processor works. The
 /// rest of the time of a frame is for everything else: the devices, the picture, and the
 /// parts that are emulated.
