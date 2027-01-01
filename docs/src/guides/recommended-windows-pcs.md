@@ -53,7 +53,7 @@ The GeForce 3 is the card to choose. Windows XP has a driver for it, so there is
 
 Good to know:
 
-- We have tried Windows XP Professional SP3. It was installed on the motherboard 430TX with the SVGA adapter, and then moved to this PC. Setup on this PC, with the GeForce 3 from the start, has been tried as far as the license agreement
+- We have tried Windows XP Professional SP3. It was installed on the motherboard 430TX with the SVGA adapter, and then moved to this PC. Setup on this PC, with the GeForce 3 from the start, has been tried as far as the license agreement. The steps above, with SVGA first, have been tried on the 430TX but not on this PC
 - If you move an installed Windows XP to this PC, wait until it has found its new parts and asks for a restart. If the picture turns black and stays so, choose **Emulation → Reset**
 - The tests of DirectDraw and Direct3D in `dxdiag` pass. Games have not been tried systematically
 - Keep the driver that comes with Windows XP. Those from NVIDIA have not been tried
@@ -67,6 +67,8 @@ Glide is the 3D interface of 3dfx, which some games from 1996 to 2000 need. Choo
 1. **Change the video adapter** to **Voodoo3**, and press **Apply and restart**. Windows XP installs its own driver, and the desktop and Direct3D work.
 2. **Run `install.exe`** in the folder of 3dfx's driver for Windows 2000. Choose **Continue Anyway** when Windows XP says that it has not been tested, and **Yes** when it asks whether to replace a newer file.
 3. **Restart Windows XP.** Glide programs then work.
+
+We have tried this on the motherboard 430TX, not yet on the 440BX.
 
 ## Windows 98 SE with 3D
 
@@ -82,7 +84,7 @@ The **Voodoo3** is one card for both the desktop and 3D, with Direct3D and Glide
 
 Good to know:
 
-- We have tried it on an installed Windows 98 SE, which was moved to this PC from the motherboard 430VX. Setup on this PC, with the Voodoo3 from the start, has been tried as far as the license agreement
+- We have tried it on an installed Windows 98 SE, which was moved to this PC from the motherboard 430VX. Setup on this PC, with the Voodoo3 from the start, has been tried as far as the license agreement. The steps above, with SVGA first, have not been tried on this PC
 - The tests of DirectDraw and Direct3D in `dxdiag` pass with the DirectX 6.1 that comes with Windows 98 SE, and 3dfx's Glide test programs run. Games have not been tried
 - On the laptop where we tried it, Glide programs ran about 1.6 times as fast with the Virtual CPU as with the emulated processor
 
