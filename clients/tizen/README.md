@@ -18,17 +18,18 @@ Gamepads and keyboards connected to the TV work too. Select and Start together f
 
 ## Install it on a TV
 
-Only apps signed for your own TV can be installed. This needs a free Samsung account and [Tizen Studio](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html) with the TV extension, the certificate extension and the Web CLI.
+Only apps signed for your own TV can be installed. This needs a free Samsung account and [Tizen Studio](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/installing-tv-sdk.html) with its command line tools, Certificate Manager and Samsung's certificate extension. The TV extension is not needed. Tried with Tizen Studio 6.1 and certificate extension 2.0.75.
 
 1. Put the app together with `python clients/tizen/build.py`. It is then in `clients/tizen/build/app`.
 2. On the TV: open Apps, go to App Settings and type 12345. Switch on Developer mode, type the address of your computer, and restart the TV.
 3. Connect the computer to it: `sdb connect ADDRESS_OF_THE_TV`
 4. Make a certificate profile of the type Samsung, TV, in Tizen Studio's Certificate Manager. It reads the ID of the connected TV. [Samsung's guide](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/creating-certificates.html)
-5. Sign and install, with the name of the profile, and the name of the TV from `sdb devices`:
+5. Sign and install, with the name of the profile, and the name of the TV from `sdb devices` (or `-s ADDRESS_OF_THE_TV:26101` instead of `-t`). The last line starts it:
 
 ```
 tizen package -t wgt -s PROFILE -- clients/tizen/build/app
 tizen install -n Hemulator.wgt -t NAME_OF_THE_TV -- clients/tizen/build/app
+tizen run -p HemulatorT.Hemulator -t NAME_OF_THE_TV
 ```
 
 ## References
