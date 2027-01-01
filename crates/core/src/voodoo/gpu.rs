@@ -231,6 +231,8 @@ pub(super) struct Painter {
     /// Parts of the frame buffer memory that the card has drawn and the processor has not
     /// seen, with the address of the buffer they belong to if it is known
     drawn: Vec<(Option<usize>, Range<usize>)>,
+    /// A color buffer that is on its way to the processor, as it is in `drawn`
+    coming: Option<(usize, Range<usize>, emu_gpu::Reading)>,
 }
 
 fn bytes(words: &[u32]) -> Vec<u8> {
@@ -266,6 +268,7 @@ impl Painter {
             tiles: Tiles::default(),
             pixels: 0,
             drawn: Vec::new(),
+            coming: None,
             gpu,
         }
     }
@@ -500,6 +503,10 @@ impl Painter {
     }
 
     fn note_range(&mut self, base: Option<usize>, range: Range<usize>) {
+        let changes = |coming: &mut (usize, Range<usize>, emu_gpu::Reading)| {
+            range.start < coming.1.end && coming.1.start < range.end
+        };
+        self.coming.take_if(changes);
         match self.drawn.iter_mut().find(|(other, _)| *other == base) {
             Some((_, drawn)) => {
                 *drawn = drawn.start.min(range.start)..drawn.end.max(range.end);
@@ -674,9 +681,23 @@ impl Painter {
 
     /// Read what the card has drawn and counted. Whether that worked
     pub fn read_all(&mut self, shared: &Shared) -> bool {
+        self.coming = None;
         let drawn = std::mem::take(&mut self.drawn);
         let ranges = drawn.into_iter().map(|(_, range)| range).collect();
         self.read(ranges, true, shared)
+    }
+
+    /// The color buffer at this address will be read soon. That takes less time then.
+    pub fn prepare(&mut self, buffer: usize, shared: &Shared) {
+        let mut drawn = (self.drawn.iter()).filter(|(base, _)| base.is_none_or(|b| b == buffer));
+        let (Some((Some(_), range)), None) = (drawn.next(), drawn.next()) else {
+            return;
+        };
+        if range.end <= shared.frame.len() {
+            let bytes = range.start as u64 * 4..range.end as u64 * 4;
+            let reading = self.gpu.start_read(&[(&self.frame, bytes)]);
+            self.coming = reading.map(|reading| (buffer, range.clone(), reading));
+        }
     }
 
     /// Read what the card has drawn in the color buffer at this address
@@ -685,6 +706,15 @@ impl Painter {
         let ranges: Vec<_> = (self.drawn.extract_if(.., wanted))
             .map(|(_, range)| range)
             .collect();
+        if let Some((_, range, reading)) = self.coming.take_if(|coming| coming.0 == buffer) {
+            if ranges == [range.clone()] {
+                let bytes = self.gpu.finish_read(reading);
+                return bytes.is_some_and(|bytes| {
+                    store(shared, range, &mut words(&bytes));
+                    true
+                });
+            }
+        }
         ranges.is_empty() || self.read(ranges, false, shared)
     }
 
@@ -705,12 +735,9 @@ impl Painter {
         let Some(bytes) = self.gpu.read(&parts) else {
             return false;
         };
-        let (words, _) = bytes.as_chunks::<4>();
-        let mut words = words.iter().map(|word| u32::from_le_bytes(*word));
+        let mut words = words(&bytes);
         for range in ranges {
-            for (address, word) in range.zip(&mut words) {
-                shared.draw(address, word as u16);
-            }
+            store(shared, range, &mut words);
         }
         if counters {
             let all = &shared.counters;
@@ -726,6 +753,18 @@ impl Painter {
             self.gpu.queue().write_buffer(&self.counters, 0, &[0; 16]);
         }
         true
+    }
+}
+
+/// The words in what the card has sent
+fn words(bytes: &[u8]) -> impl Iterator<Item = u32> + '_ {
+    let (words, _) = bytes.as_chunks::<4>();
+    words.iter().map(|word| u32::from_le_bytes(*word))
+}
+
+fn store(shared: &Shared, range: Range<usize>, words: &mut impl Iterator<Item = u32>) {
+    for (address, word) in range.zip(words) {
+        shared.draw(address, word as u16);
     }
 }
 

@@ -287,6 +287,27 @@ pub(super) enum Shape {
     Pixels(Vec<(Pixel, Argb)>),
 }
 
+#[cfg(feature = "gpu")]
+impl Shape {
+    /// About how many pixels it has
+    pub fn size(&self, state: &State) -> u64 {
+        match self {
+            Shape::Triangle(triangle) => {
+                let side = |v: &[i32; 3], i: usize| i64::from(v[i]) - i64::from(v[0]);
+                let (x, y) = (&triangle.x, &triangle.y);
+                let area = side(x, 1) * side(y, 2) - side(x, 2) * side(y, 1);
+                // Sides have four fraction bits. What is outside of the picture does not count.
+                (area.unsigned_abs() >> 9).min(1 << 21)
+            }
+            Shape::Clear => {
+                let [left, right, top, bottom] = state.clip.map(i64::from);
+                ((right - left).max(0) * (bottom - top).max(0)) as u64
+            }
+            Shape::Pixels(pixels) => pixels.len() as u64,
+        }
+    }
+}
+
 /// A value that the CPU writes to the frame buffer
 pub(super) struct Store {
     /// The line that it is on, for the choice of the thread

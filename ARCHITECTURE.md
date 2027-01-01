@@ -484,6 +484,8 @@ Every system draws on the CPU, with one exception, and returns a `Frame` from `s
 - `voodoo/gpu.rs` sends batches of jobs. The picture is divided into squares of 16 pixels with a list of triangles each, which keeps the order of overlapping triangles
 - The frame buffer memory of the emulated card stays in `Shared`. What the program changes goes to the graphics card before the next batch, and what the graphics card draws is read back when the program or the monitor needs it
 - Without a graphics card, or if it stops, threads draw as before. Save states are the same in both cases
+- A picture from the card has a fixed cost, so `emu_gpu::Choice` times the processor and the card and takes the faster one. It tries the other again when the scene changes, and seldom otherwise. `voodoo/pool.rs` notes what the processor draws, so that only that goes to the card at a change
+- The picture is on its way back from the swap of the buffers on, before it is shown
 - The user's setting calls `emu_gpu::allow`. Until then nothing is opened, so tests and programs without a window use the processor
 
 ## Data Flow

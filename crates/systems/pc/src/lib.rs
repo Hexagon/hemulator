@@ -1297,7 +1297,7 @@ impl System for PcSystem {
                 AcceleratorType::None => "Video",
                 _ => "3D card",
             };
-            let note = format!("3D drawn by {}", gpu.name());
+            let note = format!("3D drawn by the processor or {}", gpu.name());
             let drawn = components.iter_mut().find(|c| c.role == role);
             if let Some(component) = drawn {
                 component.note = note.into();

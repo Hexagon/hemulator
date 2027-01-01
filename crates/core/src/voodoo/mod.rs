@@ -1299,7 +1299,8 @@ impl Chip {
     // Buffer swaps, section 5.25
 
     fn swap(&mut self, value: u32) {
-        self.pool.submit();
+        let buffer = self.state().layout.color.base;
+        self.pool.submit_picture(buffer);
         if value & 1 == 0 {
             if value & 1 << 9 == 0 {
                 self.flip();
