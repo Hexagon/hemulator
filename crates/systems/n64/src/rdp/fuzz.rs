@@ -452,6 +452,7 @@ fn fuzz_sharp() {
         rdram.all_mut().copy_from_slice(&ram);
         sharp.as_mut().unwrap().forget();
         rdp.sharp = sharp.take();
+        rdp.sharp.as_mut().unwrap().is_generic = seed % 64 != 0;
         'lists: for (n, list) in lists.iter().enumerate() {
             let bytes: Vec<u8> = list.iter().flat_map(|w| w.to_be_bytes()).collect();
             rdram

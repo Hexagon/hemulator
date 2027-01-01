@@ -6,17 +6,26 @@
 //! something else has been there, such as the CPU: those pixels are shown as they are.
 
 use super::*;
-use emu_gpu::{wgpu, Gpu, TILE};
+use emu_gpu::{wgpu, Gpu};
+use std::collections::HashMap;
+
+/// Pixels of a square in each direction
+const TILE: i32 = 16;
 
 /// Words of a primitive, a state and a pass in `sharp.wgsl`
 const PRIMITIVE: usize = 49;
 const STATE: usize = 30;
-const PASS: usize = 8;
+const PASS: usize = 10;
 const PASS_DISTANCE: usize = 256;
 /// Words of the work that are collected at most
 const MOST_WORK: usize = 4 << 20;
 /// Pixels that the images can have together
 const IMAGE: u32 = 24 << 20;
+/// Squares with a primitive in them that a pass can have
+const MOST_JOBS: usize = 1 << 15;
+const IS_NATIVE: u32 = 1 << 31;
+const IS_FILLED: u32 = 1 << 31;
+const IS_COARSE: u32 = 1 << 30;
 /// Lines of an image. None is higher.
 const MOST_LINES: u32 = 576;
 
@@ -35,8 +44,25 @@ struct Image {
     width: u32,
     pixel_bytes: u32,
     height: u32,
+    /// Pixels in each direction for one of the console. Images that are already wide have half
+    /// as many, and the card does not draw them if that is 1.
+    scale: u32,
     /// Where the copy in the resolution of the console starts. The other one is behind it.
     at: u32,
+}
+
+/// What the processor has of an image on the card
+struct Copy {
+    image: Image,
+    /// There have been draws since the last one.
+    is_old: bool,
+    /// The highest number of lines that draws had
+    lines: u32,
+    /// In the resolution of the console, then in the other one, as 32-bit words
+    pixels: Vec<u8>,
+    /// The lines of `pixels`, or those that are on their way
+    there: u32,
+    reading: Option<emu_gpu::Reading>,
 }
 
 /// The images that a draw changes
@@ -48,13 +74,55 @@ struct Target {
     lines: u32,
     /// and those of the depth too.
     has_depth: bool,
+    format: u32,
+}
+
+/// What primitives have in common that are shaded by the same program
+type Kind = [u32; 8];
+const GENERIC: Kind = [u32::MAX; 8];
+const KIND: [&str; 8] = [
+    "FIXED_FLAGS",
+    "FIXED_DITHER",
+    "FIXED_RGB0",
+    "FIXED_ALPHA0",
+    "FIXED_RGB1",
+    "FIXED_ALPHA1",
+    "FIXED_RECTANGLE",
+    "FIXED_TILE",
+];
+
+/// What the passes have in common that are blended by the same program
+type Blend = [u32; 3];
+const BLEND: [&str; 3] = ["FORMAT_OF_IMAGE", "HAS_DEPTH", "HAS_TWO_BLENDS"];
+
+/// A primitive in a square of the picture
+#[derive(Clone, Copy)]
+struct Job {
+    /// Column, line from bit 15 on, and IS_NATIVE
+    square: u32,
+    primitive: u32,
+    /// Its place in `kinds`
+    kind: u32,
+    pixels: Pixels,
+}
+
+/// Where the pixels of a job come from
+#[derive(Clone, Copy)]
+enum Pixels {
+    Shaded,
+    /// From this job, in the resolution of the console
+    Of(u32),
+    /// All of them have the color that the primitive fills with.
+    Filled,
 }
 
 /// What a pass does
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Work {
-    /// Draw lists in so many squares.
-    Draw(u32),
+    /// Shade primitives in so many squares.
+    Shade(u32, Kind),
+    /// Blend so many squares.
+    Blend(u32, Blend),
     /// Take what is in RDRAM for the pixels that have changed there.
     Take,
 }
@@ -62,7 +130,13 @@ enum Work {
 pub(crate) struct Sharp {
     gpu: Arc<Gpu>,
     scale: u32,
-    drawing: wgpu::ComputePipeline,
+    module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    shading: HashMap<Kind, wgpu::ComputePipeline>,
+    /// Use the same program for all kinds.
+    pub is_generic: bool,
+    blending: HashMap<Blend, wgpu::ComputePipeline>,
+    pixels: wgpu::Buffer,
     taking: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
     image: wgpu::Buffer,
@@ -72,7 +146,10 @@ pub(crate) struct Sharp {
 
     /// Time for collecting the draws, for the card and for the picture (prototype)
     pub times: [std::time::Duration; 3],
+    /// For the filters of the television
+    pub workspaces: Vec<crate::vi::Workspace>,
     images: Vec<Image>,
+    copies: Vec<Copy>,
     /// Pixels of `image` in use
     used: u32,
     /// Those from here on have to be cleared.
@@ -82,7 +159,11 @@ pub(crate) struct Sharp {
     /// Settings and squares of the passes
     passes: Vec<([u32; PASS], Work)>,
     target: Option<Target>,
-    tiles: emu_gpu::Tiles,
+    jobs: Vec<Job>,
+    /// The programs for the jobs, and a place for each that the pass uses
+    kinds: Vec<Kind>,
+    /// The flags of all depth and blender modes in the pass
+    db_flags: u32,
     /// Places in `words` of what has not changed since
     state: Option<(usize, [u32; STATE])>,
     tile_infos: Option<usize>,
@@ -90,7 +171,11 @@ pub(crate) struct Sharp {
 }
 
 fn bytes(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+    let mut bytes = vec![0; words.len() * 4];
+    for (to, word) in bytes.as_chunks_mut().0.iter_mut().zip(words) {
+        *to = word.to_le_bytes();
+    }
+    bytes
 }
 
 fn packed(c: [i32; 4]) -> u32 {
@@ -109,6 +194,32 @@ fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             },
         }),
     }
+}
+
+fn pipeline(
+    gpu: &Gpu,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    entry: &str,
+    constants: &[(&str, f64)],
+) -> wgpu::ComputePipeline {
+    let options = wgpu::PipelineCompilationOptions {
+        constants,
+        ..Default::default()
+    };
+    let start = std::time::Instant::now();
+    let made = (gpu.device()).create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(entry),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: options,
+        cache: None,
+    });
+    if std::env::var("N64_SHARP_LOG").is_ok() {
+        eprintln!("program in {:.0?}: {constants:X?}", start.elapsed());
+    }
+    made
 }
 
 impl Sharp {
@@ -137,6 +248,7 @@ impl Sharp {
                 entry(1, storage(true), false),
                 entry(2, storage(true), false),
                 entry(3, wgpu::BufferBindingType::Uniform, true),
+                entry(4, storage(false), false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -144,16 +256,7 @@ impl Sharp {
             bind_group_layouts: &[Some(&layout)],
             ..Default::default()
         });
-        let pipeline = |entry| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: Some(&pipeline_layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+        let taking = pipeline(&gpu, &module, &pipeline_layout, "take_memory", &[]);
         let mut table: Vec<u32> = (PERSPECTIVE_TABLE.iter())
             .map(|&(base, slope)| base as u32 | (slope as u32) << 16)
             .collect();
@@ -165,8 +268,13 @@ impl Sharp {
         let both = Usage::STORAGE | Usage::COPY_SRC;
         Self {
             scale,
-            drawing: pipeline("draw_tile"),
-            taking: pipeline("take_memory"),
+            module,
+            pipeline_layout,
+            shading: Default::default(),
+            is_generic: false,
+            blending: Default::default(),
+            pixels: gpu.buffer("pixels", MOST_JOBS as u64 * 256 * 8, Usage::STORAGE),
+            taking,
             layout,
             image: gpu.buffer("images", u64::from(IMAGE) * 4, both),
             tables,
@@ -174,13 +282,17 @@ impl Sharp {
             settings: gpu.buffer("passes", 64 * PASS_DISTANCE as u64, Usage::UNIFORM),
             gpu,
             times: Default::default(),
+            workspaces: Vec::new(),
             images: Vec::new(),
+            copies: Vec::new(),
             used: 0,
             cleared: 0,
             words: Vec::new(),
             passes: Vec::new(),
             target: None,
-            tiles: emu_gpu::Tiles::default(),
+            jobs: Vec::new(),
+            kinds: Vec::new(),
+            db_flags: 0,
             state: None,
             tile_infos: None,
             tmem: None,
@@ -196,8 +308,44 @@ impl Sharp {
         match cmd_id {
             0x30 | 0x33 | 0x34 => (self.tmem, self.tile_infos) = (None, None),
             0x32 | 0x35 => self.tile_infos = None,
+            0x29 => self.finish_list(),
             _ => {}
         }
+    }
+
+    /// The game has given all commands of a picture or a part of it: the card can begin.
+    fn finish_list(&mut self) {
+        let start = std::time::Instant::now();
+        let image = self.target.map(|target| target.color);
+        self.send();
+        let has_image = |copy: &Copy| Some(copy.image) == image && copy.is_old;
+        if let Some(number) = self.copies.iter().position(has_image) {
+            // Once for each time that the television shows it
+            if self.copies[number].reading.is_none() {
+                self.start_read(number, 0);
+            }
+        }
+        self.times[1] += start.elapsed();
+    }
+
+    /// Ask the card for its pixels of an image, at least so many lines.
+    fn start_read(&mut self, number: usize, lines: u32) {
+        let copy = &mut self.copies[number];
+        let Image {
+            at,
+            width,
+            height,
+            scale,
+            ..
+        } = copy.image;
+        copy.lines = copy.lines.max(lines).min(height);
+        let sharp = at + width * height;
+        let ranges = [(at, 1), (sharp, scale * scale)].map(|(start, pixels)| {
+            let end = start + width * copy.lines * pixels;
+            (&self.image, u64::from(start) * 4..u64::from(end) * 4)
+        });
+        copy.reading = self.gpu.start_read(&ranges);
+        (copy.is_old, copy.there) = (false, copy.lines);
     }
 
     /// Start again with empty images.
@@ -207,6 +355,7 @@ impl Sharp {
         self.words.clear();
         (self.state, self.tmem, self.tile_infos) = (None, None, None);
         self.images.clear();
+        self.copies.clear();
         (self.used, self.cleared) = (0, 0);
     }
 
@@ -217,12 +366,14 @@ impl Sharp {
         if let Some(image) = self.images.iter().find(same) {
             return *image;
         }
-        let height = if width <= 400 {
-            MOST_LINES / 2
-        } else {
-            MOST_LINES
+        let (height, scale) = match width {
+            0..=400 => (MOST_LINES / 2, self.scale),
+            _ => (MOST_LINES, self.scale / 2),
         };
-        let size = width * height * (1 + self.scale * self.scale);
+        let size = match scale {
+            1 => 0,
+            _ => width * height * (1 + scale * scale),
+        };
         if self.used + size > IMAGE {
             self.send();
             self.forget();
@@ -232,6 +383,7 @@ impl Sharp {
             width,
             pixel_bytes,
             height,
+            scale,
             at: self.used,
         };
         self.used += size;
@@ -261,6 +413,9 @@ impl Sharp {
         let prim = front.prepare(&mut setup, &mut attr);
         let address = front.fb_addr & !(fb.pixel_bytes() as u32 - 1);
         let color = self.image(address, fb.width, fb.pixel_bytes() as u32);
+        if color.scale == 1 {
+            return;
+        }
         let depth = self.image(front.depth_addr & !1, fb.width, 2);
         // The second one can have made place for itself.
         let color = if depth.at == 0 && color.at != 0 {
@@ -274,8 +429,13 @@ impl Sharp {
             return;
         }
         let uses_depth = prim.uses_depth();
+        let format = match fb.fmt {
+            FbFormat::Rgba8888 => 4,
+            FbFormat::Ia88 => 3,
+            _ => 2,
+        };
         let is_same = self.target.is_some_and(|now| {
-            (now.color, now.depth) == (color, depth)
+            (now.color, now.depth, now.format) == (color, depth, format)
                 && now.lines > last as u32
                 && (now.has_depth || !uses_depth)
         });
@@ -292,10 +452,15 @@ impl Sharp {
                 depth,
                 lines,
                 has_depth: uses_depth,
+                format,
             });
         }
 
-        let state = self.state(front, &prim, &fb);
+        let is_rectangle = !matches!(cmd_id, 0x08..=0x0F);
+        let shape = u32::from(setup.flags) | if is_rectangle { TRI_RECTANGLE } else { 0 };
+        let words = Self::state_words(front, &prim, format);
+        let kind = Self::kind_of(front, &prim, &words, is_rectangle, setup.tile);
+        let state = self.state(words);
         let uses_tmem = prim.uses_texel0
             || prim.uses_texel1
             || prim.uses_pipelined_texel1
@@ -306,8 +471,6 @@ impl Sharp {
             false => (0, 0),
         };
         let at = self.words.len();
-        let is_rectangle = !matches!(cmd_id, 0x08..=0x0F);
-        let shape = u32::from(setup.flags) | if is_rectangle { TRI_RECTANGLE } else { 0 };
         self.words.extend([
             state as u32,
             shape | u32::from(setup.tile) << 8,
@@ -344,7 +507,80 @@ impl Sharp {
         self.words
             .extend([prim.dz as u32, prim.dz_compressed as u32]);
         debug_assert_eq!(self.words.len() - at, PRIMITIVE);
-        self.touch(at as u32, &setup, &front.scissor, fb.width, first, last);
+        let kind = if self.is_generic { GENERIC } else { kind };
+        let number = match self.kinds.iter().position(|other| *other == kind) {
+            Some(number) => number,
+            None => {
+                self.kinds.push(kind);
+                self.kinds.len() - 1
+            }
+        };
+        self.db_flags |= prim.db_flags;
+        let before = self.jobs.len();
+        for (scale, native) in [(1, IS_NATIVE), (color.scale as i32, 0)] {
+            let job = Job {
+                square: native,
+                primitive: at as u32,
+                kind: number as u32,
+                pixels: Pixels::Shaded,
+            };
+            let lines = first * scale..(last + 1) * scale;
+            let start = self.jobs.len();
+            self.touch(
+                job,
+                scale,
+                is_rectangle,
+                &setup,
+                &front.scissor,
+                fb.width,
+                lines,
+            );
+            if !is_rectangle {
+                continue;
+            }
+            let is_fill =
+                prim.flags & RAST_FILL != 0 && shape & u32::from(TRI_INTERLACE_FIELD) == 0;
+            let inner = (
+                (setup.xh.min(setup.xl) >> 15).max(front.scissor.xlo >> 2) + 1
+                    ..(setup.xh.max(setup.xl) >> 15).min(front.scissor.xhi >> 2),
+                first + 1..last,
+            );
+            let (natives, jobs) = self.jobs.split_at_mut(start);
+            let natives = &natives[before..];
+            for job in jobs {
+                let corner =
+                    [job.square & 0x7FFF, job.square >> 15 & 0x7FFF].map(|n| n as i32 * TILE);
+                let [x, y] = corner.map(|n| n / scale..(n + TILE - 1) / scale + 1);
+                let is_in = |a: &std::ops::Range<i32>, b: &std::ops::Range<i32>| {
+                    b.start <= a.start && a.end <= b.end
+                };
+                if is_fill && is_in(&x, &inner.0) && is_in(&y, &inner.1) {
+                    job.pixels = Pixels::Filled;
+                } else if native == 0 {
+                    let square =
+                        (x.start / TILE) as u32 | ((y.start / TILE) as u32) << 15 | IS_NATIVE;
+                    let other = natives.binary_search_by_key(&square, |job| job.square);
+                    job.pixels = match other {
+                        Ok(n) if matches!(natives[n].pixels, Pixels::Filled) => Pixels::Filled,
+                        Ok(n) => Pixels::Of((before + n) as u32),
+                        // Nothing of it is here.
+                        Err(_) => Pixels::Of(u32::MAX),
+                    };
+                }
+            }
+        }
+        if self.jobs.len() > MOST_JOBS {
+            // Those of this primitive belong to another pass.
+            let (rest, flags, target) = (self.jobs.split_off(before), prim.db_flags, self.target);
+            self.end_pass();
+            (self.jobs, self.kinds, self.db_flags, self.target) = (rest, vec![kind], flags, target);
+            for job in &mut self.jobs {
+                job.kind = 0;
+                if let Pixels::Of(other) = &mut job.pixels {
+                    *other = other.saturating_sub(before as u32);
+                }
+            }
+        }
         if self.words.len() > MOST_WORK {
             self.send();
         }
@@ -372,31 +608,48 @@ impl Sharp {
                 .extend(pixels.map(|word| u32::from_be_bytes(*word)));
         }
         let sharp = image.at + image.width * image.height;
-        let pass = [image.at, sharp, image.width, lines, self.scale, at, 0, 0];
+        let pass = [
+            image.at,
+            sharp,
+            0,
+            0,
+            image.width,
+            lines,
+            image.scale,
+            0,
+            at,
+            0,
+        ];
         self.passes.push((pass, Work::Take));
     }
 
-    /// Put a primitive in the lists of the squares where it can have pixels.
+    /// Note the squares where a primitive can have pixels, in a resolution `scale` times that of
+    /// the console.
+    #[allow(clippy::too_many_arguments)]
     fn touch(
         &mut self,
-        at: u32,
+        job: Job,
+        scale: i32,
+        is_rectangle: bool,
         setup: &TriangleSetup,
         scissor: &Scissor,
         width: u32,
-        first: i32,
-        last: i32,
+        lines: std::ops::Range<i32>,
     ) {
-        let low = (scissor.xlo >> 2).max(0);
-        let high = ((scissor.xhi + 3) >> 2).min(width as i32 - 1);
-        let base = i64::from(setup.yh & !3);
+        let low = (scissor.xlo >> 2).max(0) * scale;
+        let high = (((scissor.xhi + 3) >> 2) + 1).min(width as i32) * scale;
+        let margin = if is_rectangle { 1 + scale } else { 2 };
+        let base = i64::from(setup.yh & !3) * i64::from(scale);
+        let middle = i64::from(setup.ym) * i64::from(scale);
         let edge = |x: i32, slope: i32, from: i64, y: i64| {
-            ((i64::from(x) + (y - from) * i64::from(slope)) >> 15).clamp(-9999, 9999) as i32
+            let x = i64::from(x) * i64::from(scale) + (y - from) * i64::from(slope);
+            (x >> 15).clamp(-99_999, 99_999) as i32
         };
-        let mut from = first;
-        while from <= last {
-            let to = last.min(from | (TILE as i32 - 1));
-            let (a, b) = (i64::from(from) * 4, i64::from(to) * 4 + 3);
-            let middle = i64::from(setup.ym);
+        let mut from = lines.start;
+        while from < lines.end {
+            let to = (lines.end - 1).min(from | (TILE - 1));
+            let (a, b) = (from * 4, to * 4 + 3);
+            let (a, b) = (i64::from(a), i64::from(b));
             let h = [a, b].map(|y| edge(setup.xh, setup.dxhdy, base, y));
             let (mut left, mut right) = (h[0].min(h[1]), h[0].max(h[1]));
             let mut other = |x: i32| (left, right) = (left.min(x), right.max(x));
@@ -408,15 +661,54 @@ impl Sharp {
                 let l = [a.max(middle), b].map(|y| edge(setup.xl, setup.dxldy, middle, y));
                 l.into_iter().for_each(&mut other);
             }
-            let columns = (left - 1).max(low)..(right + 2).min(high + 1);
-            if columns.start < columns.end {
-                self.tiles.touch(at, from as usize, &[columns]);
+            let (left, right) = ((left - margin).max(low), (right + 1 + margin).min(high));
+            if left < right {
+                let line = (from / TILE) as u32;
+                for column in left / TILE..=(right - 1) / TILE {
+                    self.jobs.push(Job {
+                        square: job.square | column as u32 | line << 15,
+                        ..job
+                    });
+                }
             }
             from = to + 1;
         }
     }
 
-    fn state(&mut self, front: &Renderer, prim: &Prim, fb: &Fb) -> usize {
+    fn kind_of(
+        front: &Renderer,
+        prim: &Prim,
+        state: &[u32; STATE],
+        is_rectangle: bool,
+        tile: u8,
+    ) -> Kind {
+        let kind = |n: u8| {
+            let tile = &front.tiles[usize::from(tile.wrapping_add(n) & 7)];
+            u32::from(tile.fmt) | u32::from(tile.size) << 8
+        };
+        let many = prim.flags & RAST_TEX_LOD != 0;
+        let has_second = prim.uses_texel1 && !prim.uses_pipelined_texel1;
+        let tile = match many || (has_second && kind(0) != kind(1)) {
+            true => 0xFFFF,
+            false => kind(0),
+        };
+        if prim.flags & RAST_FILL != 0 {
+            return [state[0], 0, 0, 0, 0, 0, u32::from(is_rectangle), 0xFFFF];
+        }
+        let [flags, modes, _, rgb0, alpha0, rgb1, alpha1, ..] = *state;
+        [
+            flags,
+            modes & 0xFF,
+            rgb0,
+            alpha0,
+            rgb1,
+            alpha1,
+            u32::from(is_rectangle),
+            tile,
+        ]
+    }
+
+    fn state_words(front: &Renderer, prim: &Prim, format: u32) -> [u32; STATE] {
         let uses = [
             (prim.uses_texel0, USES_TEXEL0),
             (prim.uses_texel1, USES_TEXEL1),
@@ -432,7 +724,7 @@ impl Sharp {
         let scissor = &front.scissor;
         let constants = [k0, k1].map(|k| [k.muladd, k.mulsub, k.mul, k.add].map(packed));
         let [[k0, k1, k2, k3], [k4, k5, k6, k7]] = constants;
-        let words = [
+        [
             uses.fold(prim.flags, |flags, bit| flags | bit),
             u32::from_le_bytes(modes) | u32::from(prim.dither),
             prim.db_flags,
@@ -462,12 +754,11 @@ impl Sharp {
             scissor.ylo as u32,
             scissor.xhi as u32,
             scissor.yhi as u32,
-            match fb.fmt {
-                FbFormat::Rgba8888 => 4,
-                FbFormat::Ia88 => 3,
-                _ => 2,
-            },
-        ];
+            format,
+        ]
+    }
+
+    fn state(&mut self, words: [u32; STATE]) -> usize {
         match self.state {
             Some((place, same)) if same == words => place,
             _ => {
@@ -510,33 +801,98 @@ impl Sharp {
     }
 
     fn end_pass(&mut self) {
-        let Some(Target { color, depth, .. }) = self.target.take() else {
+        let Some(Target {
+            color,
+            depth,
+            lines,
+            format,
+            ..
+        }) = self.target.take()
+        else {
             return;
         };
-        let lists = self.tiles.finish(&mut self.words);
-        if lists.squares == 0 {
+        let jobs = std::mem::take(&mut self.jobs);
+        let kinds = std::mem::take(&mut self.kinds);
+        let flags = std::mem::take(&mut self.db_flags);
+        if jobs.is_empty() {
             return;
         }
-        for scale in [1, self.scale] {
-            let place = |image: Image| match scale {
-                1 => image.at,
-                _ => image.at + image.width * image.height,
-            };
-            let pass = [
-                place(color),
-                place(depth),
-                color.width,
-                color.height.min(depth.height),
-                scale,
-                lists.start as u32,
-                lists.lists as u32,
-                (color.address / color.pixel_bytes) & 3,
-            ];
-            self.passes.push((pass, Work::Draw(lists.squares as u32)));
-            if self.scale == 1 {
-                break;
+        match self.copies.iter_mut().find(|copy| copy.image == color) {
+            Some(copy) => (copy.is_old, copy.lines) = (true, copy.lines.max(lines)),
+            None => self.copies.push(Copy {
+                image: color,
+                is_old: true,
+                lines,
+                pixels: Vec::new(),
+                there: 0,
+                reading: None,
+            }),
+        }
+        // Those of a square stay in their order.
+        let mut order: Vec<u32> = (0..jobs.len() as u32).collect();
+        order.sort_by_key(|&n| jobs[n as usize].square);
+        let mut places = vec![0u32; jobs.len()];
+        let mut lists = vec![Vec::new(); kinds.len()];
+        let mut place = 0;
+        for &n in &order {
+            let job = &jobs[n as usize];
+            if let Pixels::Shaded = job.pixels {
+                places[n as usize] = place;
+                lists[job.kind as usize].extend([job.square, job.primitive, place]);
+                place += 1;
             }
         }
+        let primitives = self.words.len();
+        let mut squares: Vec<[u32; 3]> = Vec::new();
+        for &n in &order {
+            let job = &jobs[n as usize];
+            let place = match job.pixels {
+                Pixels::Shaded => places[n as usize],
+                Pixels::Filled => IS_FILLED,
+                Pixels::Of(u32::MAX) => continue,
+                Pixels::Of(other) => places[other as usize] | IS_COARSE,
+            };
+            match squares.last_mut() {
+                Some([square, _, count]) if *square == job.square => *count += 1,
+                _ => {
+                    let first = (self.words.len() - primitives) / 2;
+                    squares.push([job.square, first as u32, 1]);
+                }
+            }
+            self.words.extend([job.primitive, place]);
+        }
+        let pass = |start: usize| {
+            let sharp = |image: Image| image.at + image.width * image.height;
+            [
+                color.at,
+                sharp(color),
+                depth.at,
+                sharp(depth),
+                color.width,
+                color.height.min(depth.height),
+                color.scale,
+                (color.address / color.pixel_bytes) & 3,
+                start as u32,
+                primitives as u32,
+            ]
+        };
+        for (list, kind) in lists.iter().zip(&kinds) {
+            if !list.is_empty() {
+                let work = Work::Shade(list.len() as u32 / 3, *kind);
+                self.passes.push((pass(self.words.len()), work));
+                self.words.extend(list);
+            }
+        }
+        let start = self.words.len();
+        self.words.extend(squares.as_flattened());
+        let count = squares.len();
+        let blend = [
+            format,
+            u32::from(flags & (DB_DEPTH_TEST | DB_DEPTH_UPDATE) != 0),
+            u32::from(flags & DB_MULTI_CYCLE != 0),
+        ];
+        self.passes
+            .push((pass(start), Work::Blend(count as u32, blend)));
     }
 
     /// Give the collected work to the card.
@@ -576,8 +932,57 @@ impl Sharp {
                     whole(1, &self.data),
                     whole(2, &self.tables),
                     whole(3, &self.settings),
+                    whole(4, &self.pixels),
                 ],
             });
+        for (_, work) in &passes {
+            let make = |entry, constants: &[(&str, f64)]| {
+                pipeline(
+                    &self.gpu,
+                    &self.module,
+                    &self.pipeline_layout,
+                    entry,
+                    constants,
+                )
+            };
+            match work {
+                Work::Shade(_, kind) => {
+                    self.shading.entry(*kind).or_insert_with(|| {
+                        if *kind == GENERIC {
+                            return make("shade_tile", &[]);
+                        }
+                        let values = KIND.into_iter().zip(kind.map(f64::from));
+                        let constants: Vec<_> = values.chain([("IS_FIXED", 1.0)]).collect();
+                        make("shade_tile", &constants)
+                    });
+                }
+                Work::Blend(_, blend) => {
+                    self.blending.entry(*blend).or_insert_with(|| {
+                        let values = BLEND.into_iter().zip(blend.map(f64::from));
+                        make("blend_tile", &values.collect::<Vec<_>>())
+                    });
+                }
+                Work::Take => {}
+            }
+        }
+        if std::env::var("N64_SHARP_LOG").is_ok() {
+            let count = |work: &Work| match work {
+                Work::Shade(n, _) => [*n, 0],
+                Work::Blend(n, _) => [0, *n],
+                Work::Take => [0, 0],
+            };
+            let sum = passes
+                .iter()
+                .map(|pass| count(&pass.1))
+                .fold([0, 0], |a, b| [a[0] + b[0], a[1] + b[1]]);
+            eprintln!(
+                "{} passes, {}+{} programs, {sum:?} squares, {} words",
+                passes.len(),
+                self.shading.len(),
+                self.blending.len(),
+                self.words.len()
+            );
+        }
         let mut commands = (self.gpu.device()).create_command_encoder(&Default::default());
         let new = u64::from(self.cleared) * 4..u64::from(self.used) * 4;
         if !new.is_empty() {
@@ -587,13 +992,13 @@ impl Sharp {
         {
             let mut compute = commands.begin_compute_pass(&Default::default());
             for (index, (pass, work)) in passes.iter().enumerate() {
-                let [.., width, lines, scale, _, _, _] = *pass;
                 let (pipeline, x, y) = match *work {
-                    Work::Draw(squares) => (&self.drawing, squares, scale * scale),
+                    Work::Shade(count, kind) => (&self.shading[&kind], count, 1),
+                    Work::Blend(count, blend) => (&self.blending[&blend], count, 1),
                     Work::Take => (
                         &self.taking,
-                        width.div_ceil(TILE as u32),
-                        lines.div_ceil(TILE as u32),
+                        pass[4].div_ceil(TILE as u32),
+                        pass[5].div_ceil(TILE as u32),
                     ),
                 };
                 compute.set_pipeline(pipeline);
@@ -614,7 +1019,7 @@ impl Sharp {
         pixel_bytes: u32,
         lines: u32,
         rdram: &Rdram,
-    ) -> Option<Picture> {
+    ) -> Option<Picture<'_>> {
         let image = *self.images.iter().find(|image| {
             let size = image.width * image.height * image.pixel_bytes;
             (image.width, image.pixel_bytes) == (width, pixel_bytes)
@@ -623,18 +1028,67 @@ impl Sharp {
         let before = (address - image.address) / pixel_bytes;
         let lines = (lines + before.div_ceil(width)).min(image.height);
         let begin = std::time::Instant::now();
-        self.end_pass();
-        self.take(image, lines, rdram);
         self.send();
-        let start = image.at + width * image.height;
-        let end = start + width * lines * self.scale * self.scale;
-        let range = u64::from(start) * 4..u64::from(end) * 4;
-        let pixels = self.gpu.read(&[(&self.image, range)])?;
+        let number = match self.copies.iter().position(|copy| copy.image == image) {
+            Some(number) => number,
+            None if image.scale == 1 => {
+                self.copies.push(Copy {
+                    image,
+                    is_old: false,
+                    lines,
+                    pixels: Vec::new(),
+                    there: lines,
+                    reading: None,
+                });
+                self.copies.len() - 1
+            }
+            None => return None,
+        };
+        if image.scale == 1 {
+            let copy = &mut self.copies[number];
+            copy.there = lines;
+            copy.pixels.resize((width * lines * 8) as usize, 0);
+        } else if self.copies[number].is_old || self.copies[number].there < lines {
+            self.start_read(number, lines);
+        }
+        let copy = &mut self.copies[number];
+        if let Some(reading) = copy.reading.take() {
+            copy.pixels = self.gpu.finish_read(reading)?;
+        }
         self.times[1] += begin.elapsed();
+        let begin = std::time::Instant::now();
+        let (start, size) = (image.address as usize, pixel_bytes as usize);
+        let wide = width as usize * image.scale as usize;
+        let (natives, sharp) =
+            (copy.pixels.as_chunks_mut::<4>().0).split_at_mut((width * copy.there) as usize);
+        let count = (natives.len() * size).min(rdram.len().saturating_sub(start));
+        let (memory, hidden) = rdram.with_hidden(start, count);
+        let mut show = |at: usize, native: &mut [u8; 4], now: [u8; 4]| {
+            if *native != now {
+                *native = now;
+                let scale = image.scale as usize;
+                let first = at / width as usize * scale * wide + at % width as usize * scale;
+                for line in 0..scale {
+                    sharp[first + line * wide..][..scale].fill(now);
+                }
+            }
+        };
+        if size == 2 {
+            let pixels = memory.as_chunks::<2>().0.iter().zip(hidden);
+            for (at, (native, (word, hidden))) in natives.iter_mut().zip(pixels).enumerate() {
+                show(at, native, [word[1], word[0], *hidden, 0]);
+            }
+        } else {
+            let pixels = memory.as_chunks::<4>().0.iter();
+            for (at, (native, word)) in natives.iter_mut().zip(pixels).enumerate() {
+                show(at, native, [word[3], word[2], word[1], word[0]]);
+            }
+        }
+        self.times[2] += begin.elapsed();
         Some(Picture {
             before,
-            lines,
-            pixels,
+            scale: image.scale,
+            pixels: sharp,
         })
     }
 
@@ -652,10 +1106,10 @@ impl Sharp {
 }
 
 /// An image as the card has drawn it
-pub(crate) struct Picture {
+pub(crate) struct Picture<'a> {
     /// Pixels in front of the address
     pub before: u32,
-    pub lines: u32,
-    /// In the higher resolution, as 32-bit words
-    pub pixels: Vec<u8>,
+    pub scale: u32,
+    /// In the higher resolution, as 32-bit words, lowest byte first
+    pub pixels: &'a [[u8; 4]],
 }

@@ -3,20 +3,24 @@
 // change in one belongs in the other too. Ported from parallel-rdp (MIT, see
 // packaging/licenses/third-party.txt), which has the rules for the higher ones.
 
+// A program for each kind of primitives finds the color, depth and coverage of their pixels,
+// square by square and in any order. Another one blends those of a square in the right order.
+
 struct Pass {
-    /// Places of the images in `image`, for this resolution
-    color: u32,
-    depth: u32,
+    /// Places of the images in `image`, in the resolution of the console and in the other one
+    color: vec2<u32>,
+    depth: vec2<u32>,
     /// In pixels of the console
     width: u32,
     height: u32,
-    /// Pixels in each direction for one of the console: 1, 2 or 4
+    /// Pixels in each direction for one of the console: 2 or 4
     scale: u32,
-    /// Where the squares of this pass start in `data`, and where their lists point from
-    start: u32,
-    lists: u32,
     /// Lowest bits of the number of the image's first pixel in RDRAM
     phase: u32,
+    /// Where the squares of this pass start in `data`
+    start: u32,
+    /// Where the primitives of the squares are
+    primitives: u32,
 }
 
 /// 16-bit pixels have their 9th bits in bits 16 and 17.
@@ -24,8 +28,37 @@ struct Pass {
 @group(0) @binding(1) var<storage, read> data: array<u32>;
 @group(0) @binding(2) var<storage, read> tables: array<u32>;
 @group(0) @binding(3) var<uniform> job: Pass;
+/// What the first programs leave for the last one: 256 pixels for each primitive in a square.
+/// The color, then the depth in bits 0 to 17, the coverage from 18 on and the alpha of the
+/// shade from 22 on. Or a word for memory, with IS_WORD.
+@group(0) @binding(4) var<storage, read_write> pixels: array<vec2<u32>>;
+
+const IS_THERE: u32 = 0x80000000u;
+const IS_WORD: u32 = 0x40000000u;
+/// A square in the resolution of the console
+const IS_NATIVE: u32 = 0x80000000u;
+/// The primitive fills the whole square.
+const IS_FILLED: u32 = 0x80000000u;
+/// The pixels are those in the resolution of the console.
+const IS_COARSE: u32 = 0x40000000u;
 
 const TILE: u32 = 16u;
+
+// A program for one kind of primitives has what they have in common as constants.
+override IS_FIXED: bool = false;
+override FIXED_FLAGS: u32 = 0u;
+override FIXED_DITHER: u32 = 0u;
+override FIXED_RGB0: u32 = 0u;
+override FIXED_ALPHA0: u32 = 0u;
+override FIXED_RGB1: u32 = 0u;
+override FIXED_ALPHA1: u32 = 0u;
+override FIXED_RECTANGLE: bool = false;
+/// And what is the same for all in a pass
+override FORMAT_OF_IMAGE: u32 = 2u;
+override HAS_DEPTH: bool = true;
+override HAS_TWO_BLENDS: bool = true;
+/// Format and size of the tiles, or 0xFFFF if they have different ones
+override FIXED_TILE: u32 = 0xFFFFu;
 
 // Places in `tables`
 const DITHER: u32 = 64u;
@@ -117,7 +150,26 @@ var<private> tile_size: u32;
 var<private> palette: u32;
 
 fn has(bit: u32) -> bool {
-    return (flags & bit) != 0u;
+    return (select(flags, FIXED_FLAGS, IS_FIXED) & bit) != 0u;
+}
+
+fn dither_modes() -> u32 {
+    if IS_FIXED {
+        return FIXED_DITHER;
+    }
+    return data[state + 1u] & 255u;
+}
+
+fn combiner_word(n: u32) -> u32 {
+    if IS_FIXED {
+        switch n {
+            case 0u: { return FIXED_RGB0; }
+            case 1u: { return FIXED_ALPHA0; }
+            case 2u: { return FIXED_RGB1; }
+            default: { return FIXED_ALPHA1; }
+        }
+    }
+    return data[state + COMBINER + n];
 }
 
 fn signed(at: u32) -> i32 {
@@ -260,6 +312,10 @@ fn use_tile(number: u32) {
     let kind = data[tile + 6u];
     tile_format = byte(kind, 0u);
     tile_size = byte(kind, 1u);
+    if FIXED_TILE != 0xFFFFu {
+        tile_format = FIXED_TILE & 255u;
+        tile_size = FIXED_TILE >> 8u;
+    }
     palette = byte(kind, 2u);
 }
 
@@ -600,8 +656,8 @@ fn chosen_alpha(in: Inputs, choice: u32, constant: i32) -> i32 {
 }
 
 fn combine(in: Inputs, cycle: u32) -> vec4<i32> {
-    let rgb = data[state + COMBINER + cycle * 2u];
-    let alpha = data[state + COMBINER + cycle * 2u + 1u];
+    let rgb = combiner_word(cycle * 2u);
+    let alpha = combiner_word(cycle * 2u + 1u);
     let k = state + CONSTANTS + cycle * 4u;
     let ka = unpack(data[k]);
     let kb = unpack(data[k + 1u]);
@@ -761,8 +817,9 @@ fn store_color(format: u32, c: vec3<i32>, coverage: i32) {
     }
 }
 
-fn store_word(format: u32, word: u32) {
-    color = (word & 0xFFFFu) | (((word & 1u) * 3u) << 16u);
+/// A whole pixel
+fn word_of(word: u32) -> u32 {
+    return (word & 0xFFFFu) | (((word & 1u) * 3u) << 16u);
 }
 
 fn decompressed(z: i32) -> i32 {
@@ -779,7 +836,7 @@ fn compressed(z: i32) -> i32 {
 fn depth_blend(pixel_in: vec4<i32>, z: i32, covered: i32, shade_alpha: i32, rgb_dither: u32) {
     let db = data[state + 2u];
     let modes = data[state + 1u];
-    let format = data[state + FORMAT];
+    let format = FORMAT_OF_IMAGE;
     let force = (db & FORCE_BLEND) != 0u;
     let aa = (db & BLEND_AA) != 0u;
     var memory = memory_color(format);
@@ -791,7 +848,7 @@ fn depth_blend(pixel_in: vec4<i32>, z: i32, covered: i32, shade_alpha: i32, rgb_
     let wraps = coverage + memory_coverage >= 8;
     var can_blend: bool;
     var shift: vec2<u32>;
-    if (db & DEPTH_TEST) != 0u {
+    if HAS_DEPTH && (db & DEPTH_TEST) != 0u {
         let current = i32((depth & 0xFFFFu) >> 2u);
         let current_dz = i32(((depth >> 16u) & 3u) | ((depth & 3u) << 2u));
         let there = decompressed(current);
@@ -855,7 +912,7 @@ fn depth_blend(pixel_in: vec4<i32>, z: i32, covered: i32, shade_alpha: i32, rgb_
     }
     var pixel = pixel_in;
     var mode = data[state + BLEND_MODES];
-    if (db & BLEND_TWICE) != 0u {
+    if HAS_TWO_BLENDS && (db & BLEND_TWICE) != 0u {
         pixel = vec4<i32>(blended(pixel, memory, mode, shade_alpha, can_blend, wraps, shift, false), pixel.w);
         mode = data[state + BLEND_MODES + 1u];
     }
@@ -875,7 +932,7 @@ fn depth_blend(pixel_in: vec4<i32>, z: i32, covered: i32, shade_alpha: i32, rgb_
         default: { stored = memory_coverage; }
     }
     store_color(format, rgb, stored);
-    if (db & DEPTH_UPDATE) != 0u {
+    if HAS_DEPTH && (db & DEPTH_UPDATE) != 0u {
         depth = (u32(compressed(z)) << 2u) | (u32(dz_small) >> 2u) | ((u32(dz_small) & 3u) << 16u);
     }
 }
@@ -890,32 +947,61 @@ fn make_noise(x: u32, y: u32, number: u32) {
     noise = s.x >> 16u;
 }
 
-/// Draw the primitive at `place` in `data` at this pixel.
-fn draw(place: u32, px: i32, py: i32) {
+/// Have the primitive at `place` in `data` and the place of this pixel in it.
+fn use_primitive(place: u32, resolution: u32, at: vec2<u32>) -> vec2<i32> {
     prim = place;
-    let lines = data[place + 3u];
-    let native_y = py >> firstTrailingBit(job.scale);
-    if native_y < i32(lines & 0xFFFFu) || native_y > i32(lines >> 16u) {
-        return;
-    }
     state = data[place];
     shape = data[place + 1u] & 255u;
     flags = data[state];
     tmem = data[place + 13u];
-    // Rectangles keep the pixels of the console, so that pictures made of them have no seams.
-    scale = i32(job.scale);
-    var x = px;
-    var y = py;
-    if (shape & RECTANGLE) != 0u {
-        let by = firstTrailingBit(job.scale);
-        x = px >> by;
-        y = py >> by;
-        scale = 1;
+    if IS_FIXED {
+        shape = (shape & ~RECTANGLE) | select(0u, RECTANGLE, FIXED_RECTANGLE);
     }
-    fine = firstTrailingBit(u32(scale));
+    // Rectangles keep the pixels of the console, so that pictures made of them have no seams.
+    fine = 0u;
+    var by = firstTrailingBit(resolution);
+    if (shape & RECTANGLE) == 0u {
+        fine = by;
+        by = 0u;
+    }
+    scale = i32(1u << fine);
+    return vec2<i32>(at >> vec2<u32>(by));
+}
+
+/// The dither for the three colors
+fn rgb_dither_at(at: vec2<i32>) -> u32 {
+    let mode = dither_modes() >> 2u;
+    let line = at.y >> select(0u, 1u, has(INTERLACE));
+    let place = u32((line & 3) * 4 + (at.x & 3));
+    if mode < 2u {
+        return tables[DITHER + mode * 16u + place] * 0x49u;
+    }
+    return select(0u, noise & 0x1FFu, mode == 2u);
+}
+
+/// A pixel of the console that is filled
+fn filled(format: u32, x: i32, y: i32) -> u32 {
+    let fill = data[state + FILL_COLOR];
+    if format == RGBA32 {
+        return fill;
+    }
+    return word_of(fill >> (((job.phase + u32(x) + job.width * u32(y)) ^ 1u) & 1u) * 16u);
+}
+
+/// The pixel of a primitive, for `pixels`
+fn shade(place: u32, resolution: u32, pixel: vec2<u32>) -> vec2<u32> {
+    let nothing = vec2<u32>(0u);
+    let at = use_primitive(place, resolution, pixel);
+    let x = at.x;
+    let y = at.y;
+    let lines = data[place + 3u];
+    let native_y = y >> fine;
+    if native_y < i32(lines & 0xFFFFu) || native_y > i32(lines >> 16u) {
+        return nothing;
+    }
     let span = span_of(y);
     if !span.is_valid || x < span.start || x > span.end {
-        return;
+        return nothing;
     }
     let format = data[state + FORMAT];
     let flip = (shape & FLIP) != 0u;
@@ -924,14 +1010,7 @@ fn draw(place: u32, px: i32, py: i32) {
     let kind = data[place + 1u] >> 8u;
 
     if has(FILL) {
-        let fill = data[state + FILL_COLOR];
-        if format == RGBA32 {
-            color = fill;
-            return;
-        }
-        let half = (fill >> (((job.phase + u32(x >> fine) + job.width * u32(y >> fine)) ^ 1u) & 1u) * 16u) & 0xFFFFu;
-        store_word(format, half);
-        return;
+        return vec2<u32>(filled(format, x >> fine, y >> fine), IS_THERE | IS_WORD);
     }
     if has(NEEDS_NOISE) {
         make_noise(u32(x), u32(y), data[place + 2u]);
@@ -947,18 +1026,18 @@ fn draw(place: u32, px: i32, py: i32) {
         use_tile(kind & 7u);
         let word = copied(st, dx - whole);
         if has(ALPHA_TEST) && (word & 1u) == 0u {
-            return;
+            return nothing;
         }
         if format == RGBA16 {
-            store_word(format, word);
+            return vec2<u32>(word_of(word), IS_THERE | IS_WORD);
         }
-        return;
+        return nothing;
     }
 
     let covered = coverage_at(span, x);
     let aa = has(AA);
     if covered == 0u || (!aa && (covered & 1u) == 0u) {
-        return;
+        return nothing;
     }
     var coverage = i32(countOneBits(covered));
     let first = firstTrailingBit(covered);
@@ -1027,24 +1106,18 @@ fn draw(place: u32, px: i32, py: i32) {
         }
     }
 
-    let dither = data[state + 1u] & 255u;
+    let dither = dither_modes();
     let mode_rgb = dither >> 2u;
     let mode_alpha = dither & 3u;
-    let line = y >> select(0u, 1u, has(INTERLACE));
-    let place4 = u32((line & 3) * 4 + (x & 3));
-    var rgb_dither = 0u;
-    if mode_rgb < 2u {
-        rgb_dither = tables[DITHER + mode_rgb * 16u + place4] * 0x49u;
-    } else if mode_rgb == 2u {
-        rgb_dither = noise & 0x1FFu;
-    }
+    let rgb_dither = rgb_dither_at(at);
     var alpha_dither = 0u;
     if mode_alpha == 2u {
         alpha_dither = noise & 7u;
     } else if mode_alpha != 3u {
         alpha_dither = rgb_dither & 7u;
         if mode_rgb >= 2u {
-            alpha_dither = tables[DITHER + (mode_rgb & 1u) * 16u + place4];
+            let line = y >> select(0u, 1u, has(INTERLACE));
+            alpha_dither = tables[DITHER + (mode_rgb & 1u) * 16u + u32((line & 3) * 4 + (x & 3))];
         }
         if mode_alpha == 1u {
             alpha_dither ^= 7u;
@@ -1087,51 +1160,99 @@ fn draw(place: u32, px: i32, py: i32) {
         reference = combined.w;
     }
     if aa && coverage == 0 {
-        return;
+        return nothing;
     }
     if has(ALPHA_TEST) {
         let threshold = select(data[state + BLEND] & 255u, noise & 255u, has(ALPHA_TEST_DITHER));
         if reference < i32(threshold) {
-            return;
+            return nothing;
         }
     }
-    depth_blend(combined, z, coverage, min(shade.w + alpha_dith, 255), rgb_dither);
+    let c = vec4<u32>(combined);
+    let alpha = u32(min(shade.w + alpha_dith, 255));
+    return vec2<u32>(
+        (c.x << 24u) | (c.y << 16u) | (c.z << 8u) | c.w,
+        IS_THERE | u32(z) | (u32(coverage) << 18u) | (alpha << 22u),
+    );
 }
 
-/// A square of the picture is 16 x 16 pixels of the console. In higher resolutions several
-/// groups share it.
+/// Find the pixels of one primitive in a square. Its number, the primitive and the place in
+/// `pixels` are in `data`.
 @compute @workgroup_size(16, 16)
-fn draw_tile(
+fn shade_tile(
     @builtin(workgroup_id) group: vec3<u32>,
     @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(local_invocation_index) index: u32,
 ) {
     let square = job.start + group.x * 3u;
     let corner = data[square];
-    let part = vec2<u32>(group.y % job.scale, group.y / job.scale);
-    let at = vec2<u32>(corner & 0xFFFFu, corner >> 16u) * TILE * job.scale + part * TILE + local.xy;
-    if at.x >= job.width * job.scale || at.y >= job.height * job.scale {
+    let resolution = select(job.scale, 1u, (corner & IS_NATIVE) != 0u);
+    let at = vec2<u32>(corner & 0x7FFFu, (corner >> 15u) & 0x7FFFu) * TILE + local.xy;
+    pixels[data[square + 2u] * 256u + index] = shade(data[square + 1u], resolution, at);
+}
+
+/// Blend the pixels of all primitives in a square.
+@compute @workgroup_size(16, 16)
+fn blend_tile(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let square = job.start + group.x * 3u;
+    let corner = data[square];
+    let first = data[square + 1u];
+    let end = first + data[square + 2u];
+    let is_native = (corner & IS_NATIVE) != 0u;
+    let resolution = select(job.scale, 1u, is_native);
+    let pixel = vec2<u32>(corner & 0x7FFFu, (corner >> 15u) & 0x7FFFu) * TILE + local.xy;
+    if pixel.x >= job.width * resolution || pixel.y >= job.height * resolution {
         return;
     }
-    let index = at.y * job.width * job.scale + at.x;
-    color = image[job.color + index];
-    depth = image[job.depth + index];
-    let old_color = color;
-    let old_depth = depth;
-    let list = job.lists + data[square + 1u];
-    let count = data[square + 2u];
-    for (var i = 0u; i < count; i++) {
-        draw(data[list + i], i32(at.x), i32(at.y));
+    let place = pixel.y * job.width * resolution + pixel.x;
+    let color_at = select(job.color.y, job.color.x, is_native) + place;
+    let depth_at = select(job.depth.y, job.depth.x, is_native) + place;
+    color = image[color_at];
+    if HAS_DEPTH {
+        depth = image[depth_at];
     }
-    if color != old_color {
-        image[job.color + index] = color;
+    let coarse = pixel / resolution;
+    let coarse_index = (coarse.y & 15u) * TILE + (coarse.x & 15u);
+    for (var n = first; n < end; n++) {
+        let primitive = data[job.primitives + n * 2u];
+        let source = data[job.primitives + n * 2u + 1u];
+        if (source & IS_FILLED) != 0u {
+            state = data[primitive];
+            color = filled(FORMAT_OF_IMAGE, i32(coarse.x), i32(coarse.y));
+            continue;
+        }
+        let found = pixels[(source & 0xFFFFu) * 256u + select(index, coarse_index, (source & IS_COARSE) != 0u)];
+        if (found.y & IS_THERE) == 0u {
+            continue;
+        }
+        if (found.y & IS_WORD) != 0u {
+            color = found.x;
+            continue;
+        }
+        let at = use_primitive(primitive, resolution, pixel);
+        if has(NEEDS_NOISE) {
+            make_noise(u32(at.x), u32(at.y), data[prim + 2u]);
+        }
+        depth_blend(
+            unpack(found.x),
+            i32(found.y & 0x3FFFFu),
+            i32((found.y >> 18u) & 15u),
+            i32((found.y >> 22u) & 255u),
+            rgb_dither_at(at),
+        );
     }
-    if depth != old_depth {
-        image[job.depth + index] = depth;
+    image[color_at] = color;
+    if HAS_DEPTH {
+        image[depth_at] = depth;
     }
 }
 
 /// Take the pixels in `data` that the picture in the resolution of the console, at
-/// `job.color`, does not have. Each is a square of them in the other one, at `job.depth`.
+/// `job.color.x`, does not have. Each is a square of them in the other one, at `job.color.y`.
 @compute @workgroup_size(16, 16)
 fn take_memory(@builtin(global_invocation_id) at: vec3<u32>) {
     if at.x >= job.width || at.y >= job.height {
@@ -1139,14 +1260,14 @@ fn take_memory(@builtin(global_invocation_id) at: vec3<u32>) {
     }
     let index = at.y * job.width + at.x;
     let there = data[job.start + index];
-    if image[job.color + index] == there {
+    if image[job.color.x + index] == there {
         return;
     }
-    image[job.color + index] = there;
+    image[job.color.x + index] = there;
     let first = (at.y * job.width * job.scale + at.x) * job.scale;
     for (var y = 0u; y < job.scale; y++) {
         for (var x = 0u; x < job.scale; x++) {
-            image[job.depth + first + y * job.width * job.scale + x] = there;
+            image[job.color.y + first + y * job.width * job.scale + x] = there;
         }
     }
 }

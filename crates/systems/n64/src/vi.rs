@@ -120,6 +120,17 @@ struct Source {
     missing: usize,
 }
 
+/// Where the numbers of [`Source`] lead to: pixels and their 9th bits
+trait Memory {
+    fn line(&self, number: usize) -> (&[u8], &[u8]);
+}
+
+impl Memory for Rdram {
+    fn line(&self, number: usize) -> (&[u8], &[u8]) {
+        self.later(number)
+    }
+}
+
 /// An output line that shows something.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Line {
@@ -170,9 +181,75 @@ impl Noted {
 /// Which line has been read, how, and how many pixels
 type Read = (Source, Look, usize);
 
+/// Threads for the filters of a sharp picture
+#[cfg(feature = "gpu")]
+const THREADS: usize = 4;
+
+/// A line of a sharp picture as in RDRAM: its first pixel, the number of them, and those with
+/// their 9th bits
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+struct SharpLine {
+    first: usize,
+    len: usize,
+    bytes: Vec<u8>,
+    hidden: Vec<u8>,
+}
+
+/// The lines that are in use
+#[cfg(feature = "gpu")]
+struct SharpLines<'a> {
+    pixels: &'a [[u8; 4]],
+    pixel_bytes: usize,
+    lines: [SharpLine; 8],
+    next: usize,
+}
+
+#[cfg(feature = "gpu")]
+impl<'a> SharpLines<'a> {
+    fn new(pixels: &'a [[u8; 4]], pixel_bytes: usize) -> Self {
+        Self {
+            pixels,
+            pixel_bytes,
+            lines: Default::default(),
+            next: 0,
+        }
+    }
+
+    /// The number is the first pixel, so a line that is used again has the same.
+    fn number(&mut self, first: usize, len: usize) -> usize {
+        if !(self.lines.iter()).any(|line| (line.first, line.len) == (first, len)) {
+            let line = &mut self.lines[self.next];
+            (line.first, line.len) = (first, len);
+            let pixels = &self.pixels[first..first + len];
+            line.bytes.clear();
+            line.hidden.clear();
+            if self.pixel_bytes == 2 {
+                line.bytes.extend(pixels.iter().flat_map(|p| [p[1], p[0]]));
+                line.hidden.extend(pixels.iter().map(|p| p[2]));
+            } else {
+                let bytes = pixels.iter().flat_map(|p| [p[3], p[2], p[1], p[0]]);
+                line.bytes.extend(bytes);
+                line.hidden.resize(len * 2, 3);
+            }
+            self.next = (self.next + 1) % self.lines.len();
+        }
+        first
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl Memory for SharpLines<'_> {
+    fn line(&self, number: usize) -> (&[u8], &[u8]) {
+        let is_it = |line: &&SharpLine| line.first == number && line.len != 0;
+        let line = self.lines.iter().find(is_it);
+        line.map_or((&[], &[]), |line| (&line.bytes, &line.hidden))
+    }
+}
+
 /// Space for filtering, and what it still holds from the line before.
 #[derive(Clone, Default)]
-struct Workspace {
+pub(crate) struct Workspace {
     /// Lines as they are in memory, with how they were read
     read: [(Option<Read>, Pixels); 4],
     /// Filtered lines: the one to show and the one below, which often is the
@@ -555,66 +632,66 @@ impl VideoInterface {
     /// Where that is another one than in RDRAM, RDRAM is shown.
     #[cfg(feature = "gpu")]
     pub(crate) fn sharp_field(
-        &mut self,
+        &self,
         sharp: &mut crate::rdp::Sharp,
         rdram: &Rdram,
     ) -> Option<emu_core::types::Frame> {
-        use crate::rdp::{HiddenRam, Queue};
         let look = Look::new(self.status, self.filters)?;
         let bytes = look.bytes_per_pixel;
         let origin = self.origin & 0x7F_FFFF & !(bytes as u32 - 1);
         let area = self.area();
         // One more at each end for the filters
         let lines = (self.y_scale & 0xFFF) * (area.lines as u32 / 2) / 1024 + 4;
+        let out_scale = sharp.scale() as usize;
+        let mut workspaces = std::mem::take(&mut sharp.workspaces);
+        workspaces.resize_with(THREADS, Workspace::default);
         let picture = sharp.read(origin, self.width, bytes as u32, lines, rdram)?;
         let begin = std::time::Instant::now();
-        let (width, scale) = (self.width as usize, sharp.scale() as usize);
+        let (width, scale) = (self.width as usize, picture.scale as usize);
         let wide = width * scale;
-        let size = (wide * picture.lines as usize * scale * bytes).next_power_of_two();
-        let (mut shown, mut bits) = (vec![0u8; size], vec![3u8; size / 2]);
-        let pixels = picture.pixels.as_chunks::<4>().0.iter();
-        if bytes == 2 {
-            let to = shown.as_chunks_mut::<2>().0.iter_mut().zip(&mut bits);
-            for (&[low, high, hidden, _], (to, bit)) in pixels.zip(to) {
-                (*to, *bit) = ([high, low], hidden);
-            }
-        } else {
-            for (word, to) in pixels.zip(shown.as_chunks_mut::<4>().0) {
-                *to = u32::from_le_bytes(*word).to_be_bytes();
-            }
-        }
-        let mut shown_ram = Rdram::new(size, Queue::new(), HiddenRam::from_bytes(bits.into()));
-        shown_ram.all_mut().copy_from_slice(&shown);
+        let count = picture.pixels.len();
 
-        let (columns, rows) = (SCREEN_W * scale / 2, area.lines / 2 * scale);
+        let (columns, rows) = (SCREEN_W * out_scale / 2, area.lines / 2 * out_scale);
         let mut frame = emu_core::types::Frame::new(columns as u32, rows as u32);
         let offset = picture.before as usize;
-        let offset = (
-            (offset % width * scale) as i32,
-            (offset / width * scale) as i32,
-        );
-        let mut noted = Noted::default();
-        for (row, out) in frame.pixels.chunks_mut(columns).enumerate() {
-            out.fill(0xFF00_0000);
-            let line = self.sharp_line(look, scale as i32, row as i32, offset, &mut |x, y, len| {
-                let at = (y * wide as i32 + x) * bytes as i32;
-                let missing = (-at).clamp(0, len as i32 * bytes as i32);
-                let from = (at + missing) as usize;
-                let len = (len * bytes - missing as usize).min(size.saturating_sub(from));
-                Source {
-                    number: match len {
-                        0 => None,
-                        _ => noted.number(from, len, &mut shown_ram),
-                    },
-                    missing: missing as usize / bytes,
+        let offset = ((offset % width) as i32, (offset / width) as i32);
+        let part = rows.div_ceil(THREADS);
+        let this = self;
+        let draw = |first: usize, rows: &mut [u32], workspace: &mut Workspace| {
+            let mut memory = SharpLines::new(picture.pixels, bytes);
+            for (row, out) in rows.chunks_mut(columns).enumerate() {
+                out.fill(0xFF00_0000);
+                let row = (first + row) as i32;
+                let scales = (out_scale as i32, scale as i32);
+                let line = this.sharp_line(look, scales, row, offset, &mut |x, y, len| {
+                    let at = y * wide as i32 + x;
+                    let missing = (-at).clamp(0, len as i32);
+                    let first = (at + missing) as usize;
+                    let len = (len - missing as usize).min(count.saturating_sub(first));
+                    Source {
+                        number: (len != 0).then(|| memory.number(first, len)),
+                        missing: missing as usize,
+                    }
+                });
+                if let Some(line) = line {
+                    workspace.draw(&line, out, &memory);
                 }
-            });
-            if let Some(line) = line {
-                self.workspace.draw(&line, out, &shown_ram);
             }
-        }
+            workspace.forget();
+        };
+        std::thread::scope(|scope| {
+            let parts = frame.pixels.chunks_mut(part * columns).zip(&mut workspaces);
+            for (n, (rows, workspace)) in parts.enumerate() {
+                let draw = &draw;
+                let mut work = move || draw(n * part, rows, workspace);
+                match n + 1 {
+                    THREADS => work(),
+                    _ => drop(scope.spawn(work)),
+                }
+            }
+        });
         sharp.times[2] += begin.elapsed();
-        self.workspace.forget();
+        sharp.workspaces = workspaces;
         Some(frame)
     }
 
@@ -623,7 +700,7 @@ impl VideoInterface {
     fn sharp_line(
         &self,
         look: Look,
-        scale: i32,
+        (scale, image_scale): (i32, i32),
         row: i32,
         offset: (i32, i32),
         source: &mut dyn FnMut(i32, i32, usize) -> Source,
@@ -639,20 +716,24 @@ impl VideoInterface {
         };
         let height = (end - start) / 2 * scale;
         let top = (start - area.top) / 2 * scale;
-        let (step_y, mut y) = (low(self.y_scale, 0xFFF), high(self.y_scale, 0xFFF) * scale);
+        let step_y = low(self.y_scale, 0xFFF) * image_scale / scale;
+        let mut y = high(self.y_scale, 0xFFF) + (offset.1 << 10);
+        if self.status & VI_STATUS_SERRATE != 0 && low(self.y_scale, 0xFFF) > 0x600 {
+            // All lines are shown in each field, so both start with the same one.
+            y &= !0x7FF;
+        }
+        y *= image_scale;
         y -= step_y * top.min(0);
         let n = row - top.max(0);
         if !(0..height).contains(&n) {
             return None;
         }
-        y += step_y * n + (offset.1 << 10);
+        y += step_y * n;
         let half = scale / 2;
         let mut start = (high(self.h_start, 0x3FF) - area.left) * half;
         let end = (low(self.h_start, 0x3FF) - area.left) * half;
-        let (step, mut x) = (
-            low(self.x_scale, 0xFFF) * 2,
-            high(self.x_scale, 0xFFF) * scale,
-        );
+        let step = low(self.x_scale, 0xFFF) * 2 * image_scale / scale;
+        let mut x = (high(self.x_scale, 0xFFF) + (offset.0 << 10)) * image_scale;
         let mut left = start + 8 * half;
         if start < 0 {
             x -= step * start;
@@ -665,7 +746,7 @@ impl VideoInterface {
         if left >= right {
             return None;
         }
-        x += step * (left - start) + (offset.0 << 10);
+        x += step * (left - start);
         let first = (x >> 10) - MARGIN as i32;
         let last = ((x + step * (right - left - 1)) >> 10) + 1 + MARGIN as i32;
         let len = (last - first + 1) as usize;
@@ -779,11 +860,11 @@ type Around = (Source, Source, Option<Source>, Look, usize);
 
 impl Workspace {
     /// Draw an output line.
-    fn draw(&mut self, line: &Line, out: &mut [u32], rdram: &Rdram) {
+    fn draw(&mut self, line: &Line, out: &mut [u32], memory: &dyn Memory) {
         let [above, shown, below, last] = line.sources;
-        let top = self.filter(line, [above, shown, below], false, rdram);
+        let top = self.filter(line, [above, shown, below], false, memory);
         let bottom = (line.part != 0)
-            .then(|| self.filter(line, [shown, below, last], line.is_repeated, rdram));
+            .then(|| self.filter(line, [shown, below, last], line.is_repeated, memory));
         let mut shown = &self.filtered[top].1;
         if let Some(bottom) = bottom {
             self.mixed.mix(shown, &self.filtered[bottom].1, line.part);
@@ -809,7 +890,7 @@ impl Workspace {
         line: &Line,
         [above, shown, below]: [Source; 3],
         is_repeated: bool,
-        rdram: &Rdram,
+        memory: &dyn Memory,
     ) -> usize {
         let down = (!is_repeated).then_some(below);
         let around = Some((above, shown, down, line.look, line.len));
@@ -817,7 +898,7 @@ impl Workspace {
             self.last = at;
             return at;
         }
-        let sources = [above, shown, below].map(|source| self.read(line, source, rdram));
+        let sources = [above, shown, below].map(|source| self.read(line, source, memory));
         let [above, shown, below] = sources.map(|at| &self.read[at].1);
         self.last ^= 1;
         let (has, pixels) = &mut self.filtered[self.last];
@@ -828,14 +909,14 @@ impl Workspace {
 
     /// Where the pixels of a source line are. This leaves the others of the
     /// output line in place.
-    fn read(&mut self, line: &Line, source: Source, rdram: &Rdram) -> usize {
+    fn read(&mut self, line: &Line, source: Source, memory: &dyn Memory) -> usize {
         let key = |source| Some((source, line.look, line.len));
         if let Some(at) = self.read.iter().position(|(has, _)| *has == key(source)) {
             return at;
         }
         let is_free = |(has, _): &(_, Pixels)| !line.sources.iter().any(|&s| *has == key(s));
         let at = self.read.iter().position(is_free).unwrap_or(0);
-        let (bytes, hidden) = source.number.map_or((&[][..], &[][..]), |n| rdram.later(n));
+        let (bytes, hidden) = source.number.map_or((&[][..], &[][..]), |n| memory.line(n));
         self.read[at].0 = key(source);
         let pixels = &mut self.read[at].1;
         pixels.read(line.look, line.len, source.missing, bytes, hidden);
