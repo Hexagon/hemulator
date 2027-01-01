@@ -8,6 +8,7 @@
 //! that it is faster.
 
 mod choice;
+mod work;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -15,6 +16,7 @@ use std::sync::{Arc, Once, OnceLock};
 
 pub use choice::Choice;
 pub use wgpu;
+pub use work::{span, Changed, Lists, Tiles, TILE};
 
 static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
 

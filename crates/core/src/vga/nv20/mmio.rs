@@ -183,13 +183,18 @@ impl Vga {
     /// Read a byte of the memory of a GeForce 3
     #[inline]
     pub fn nv_memory_read(&self, offset: u32) -> u8 {
-        self.memory.get(offset as usize).copied().unwrap_or(0xFF)
+        match (offset as usize) < self.memory.len() {
+            true => self.nv_byte(offset as usize),
+            false => 0xFF,
+        }
     }
 
     #[inline]
     pub fn nv_memory_write(&mut self, offset: u32, v: u8) {
-        if let Some(byte) = self.memory.get_mut(offset as usize) {
-            *byte = v;
+        let at = offset as usize;
+        if at < self.memory.len() {
+            self.nv_will_change(at..at + 1);
+            self.memory[at] = v;
         }
     }
 }
@@ -295,7 +300,11 @@ impl Nv20 {
             PTIMER_ALARM => self.timer.alarm = v,
             PCRTC_INTERRUPT => self.vblank &= !v,
             PCRTC_ENABLE => self.vblank_enable = v & 1,
-            PCRTC_START => self.regs.start = v & (MEMORY_SIZE as u32 - 1) & !3,
+            PCRTC_START => {
+                self.regs.start = v & (MEMORY_SIZE as u32 - 1) & !3;
+                #[cfg(feature = "gpu")]
+                self.graphics.will_show(self.regs.start as usize);
+            }
             PCRTC_CURSOR => self.regs.cursor_config = v,
             PRAMDAC_CURSOR => self.regs.cursor_position = v,
             PRAMDAC_VPLL => self.regs.vpll = v,
@@ -323,6 +332,10 @@ impl Nv20 {
     /// Carry out what is in the FIFO, until there is no more or it has to wait
     pub(super) fn run(&mut self, memory: &mut [u8], system: &mut dyn DeviceMemory) {
         let mut memory = memory::Memory::new(memory, system);
+        #[cfg(feature = "gpu")]
+        {
+            memory.graphics = Some(&mut self.graphics);
+        }
         self.graph.time = self.timer.ns;
         self.active = self.fifo.run(&mut self.graph, &mut memory);
         // Nothing waits when the processor goes on.

@@ -246,19 +246,22 @@ impl Vga {
         true
     }
 
-    /// Let the Voodoo3 draw with the graphics card of the computer when it is ready, or with
-    /// the processor
+    /// Let the Voodoo3 or the GeForce 3 draw with the graphics card of the computer when it is
+    /// faster than the processor. To be called for each picture
     #[cfg(feature = "gpu")]
     pub fn offer_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
         if let Some(v3) = &mut self.v3 {
             v3.chip.offer_gpu(gpu);
+        } else {
+            self.offer_nv_gpu(gpu);
         }
     }
 
-    /// The graphics card of the computer that draws for the Voodoo3
+    /// The graphics card of the computer that draws for the Voodoo3 or the GeForce 3
     #[cfg(feature = "gpu")]
     pub fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
-        self.v3.as_ref()?.chip.gpu()
+        let v3 = self.v3.as_ref().and_then(|v3| v3.chip.gpu());
+        v3.or_else(|| self.nv_gpu())
     }
 
     /// Read the first region of the card, or its ports, which are the start of it.

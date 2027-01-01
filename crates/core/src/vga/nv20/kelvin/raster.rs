@@ -31,21 +31,28 @@ pub(super) const TEXTURES: usize = 9;
 pub(super) const DISTANCE: usize = 25;
 pub(super) type Numbers = [f32; NUMBERS];
 
+/// A number with 32 bits after the point. The graphics card of the computer calculates with
+/// the same, so that it gives the same depth to the last bit.
+pub(super) fn fixed(v: f64) -> i64 {
+    (v * 4_294_967_296.0).round() as i64
+}
+
 /// A triangle on the screen
 #[derive(Debug)]
 pub(super) struct Shape {
     /// The rows and columns that it may be in
-    rows: Range<i32>,
+    pub(super) rows: Range<i32>,
     columns: Range<i32>,
     /// For each edge a number that is not negative inside: at the center of the pixel
     /// at the origin, and what is added for the next column and row
     edges: [[i64; 3]; 3],
     /// Pixel where the numbers below begin, and what the next column and row add
-    first: [i32; 2],
-    start: Numbers,
+    pub(super) first: [i32; 2],
+    pub(super) start: Numbers,
     pub(super) dx: Numbers,
     pub(super) dy: Numbers,
-    depth: [f64; 3],
+    /// The same for the depth, as [`fixed`] numbers
+    pub(super) depth: [i64; 3],
 }
 
 impl Shape {
@@ -133,12 +140,12 @@ impl Shape {
             start,
             dx,
             dy,
-            depth,
+            depth: depth.map(fixed),
         })
     }
 
     /// The columns of a row that are inside
-    fn span(&self, y: i32) -> Range<i32> {
+    pub(super) fn span(&self, y: i32) -> Range<i32> {
         let (mut start, mut end) = (self.columns.start as i64, self.columns.end as i64);
         for [at, dx, dy] in self.edges {
             let v = at + dy * y as i64;
@@ -161,9 +168,9 @@ impl Shape {
 
 /// The parts of the picture that are drawn: ranges of columns for ranges of rows
 #[derive(Debug)]
-struct Clip {
-    rows: Range<i32>,
-    columns: Vec<Range<i32>>,
+pub(super) struct Clip {
+    pub(super) rows: Range<i32>,
+    pub(super) columns: Vec<Range<i32>>,
 }
 
 /// Work out what is inside one of the eight rectangles, or outside all of them. No
@@ -219,12 +226,12 @@ fn clips(r: &Registers, width: [i32; 2], height: [i32; 2]) -> Vec<Clip> {
 
 /// Where the pixels of a surface are
 #[derive(Debug, Clone, Copy)]
-struct Layout {
-    pitch: usize,
+pub(super) struct Layout {
+    pub(super) pitch: usize,
     /// Bytes for a pixel
-    size: usize,
+    pub(super) size: usize,
     /// Logarithms of width and height if the bits of X and Y alternate
-    swizzle: Option<(u32, u32)>,
+    pub(super) swizzle: Option<(u32, u32)>,
 }
 
 impl Layout {
@@ -239,6 +246,11 @@ impl Layout {
         }
     }
 
+    /// The row that [`Self::pixel`] wants, for a band that begins at `first`
+    fn row(&self, y: i32, first: i32) -> i32 {
+        y - if self.swizzle.is_some() { 0 } else { first }
+    }
+
     /// The bytes of a pixel, from the row where a band begins
     fn pixel(&self, x: i32, row: i32) -> Range<usize> {
         let start = match self.swizzle {
@@ -251,7 +263,6 @@ impl Layout {
 
 /// Bytes that are drawn in, straight in the memory of the card or as a copy
 struct Plane {
-    layout: Layout,
     object: DmaObject,
     offset: u32,
     range: Range<usize>,
@@ -269,7 +280,6 @@ impl Plane {
     ) -> Result<Self, Refused> {
         let (offset, length) = layout.place(offset, rows, width);
         let mut plane = Self {
-            layout,
             object,
             offset,
             range: 0..length,
@@ -406,7 +416,6 @@ impl Target {
         let layout = self.layout(which, size);
         if !is_used {
             return Ok(Plane {
-                layout,
                 object: self.objects[which],
                 offset: 0,
                 range: 0..0,
@@ -432,18 +441,31 @@ fn drawn_rows(clips: &[Clip], rows: Range<i32>) -> Range<i32> {
     rows.start.max(start)..rows.end.min(end)
 }
 
-/// Set the bits of a mask in a row of pixels with 1, 2 or 4 bytes
-fn fill(row: &mut [u8], size: usize, mask: u32, value: u32) {
+/// Set the bits of a mask in some columns of a row
+fn fill(bytes: &mut [u8], layout: &Layout, row: i32, columns: Range<i32>, mask: u32, value: u32) {
     fn all<const N: usize>(row: &mut [u8], mask: [u8; N], value: [u8; N]) {
         for pixel in row.as_chunks_mut::<N>().0 {
             *pixel = std::array::from_fn(|i| pixel[i] & !mask[i] | value[i] & mask[i]);
         }
     }
+    if layout.swizzle.is_some() {
+        for x in columns {
+            if let Some(pixel) = bytes.get_mut(layout.pixel(x, row)) {
+                let old = load(pixel);
+                store(pixel, old & !mask | value & mask);
+            }
+        }
+        return;
+    }
+    let start = layout.pixel(columns.start, row).start;
+    let Some(pixels) = bytes.get_mut(start..start + columns.len() * layout.size) else {
+        return;
+    };
     let (mask, value) = (mask.to_le_bytes(), value.to_le_bytes());
-    match size {
-        1 => all(row, [mask[0]], [value[0]]),
-        2 => all(row, [mask[0], mask[1]], [value[0], value[1]]),
-        _ => all(row, mask, value),
+    match layout.size {
+        1 => all(pixels, [mask[0]], [value[0]]),
+        2 => all(pixels, [mask[0], mask[1]], [value[0], value[1]]),
+        _ => all(pixels, mask, value),
     }
 }
 
@@ -465,61 +487,78 @@ pub(super) fn clear(r: &Registers, what: u32, memory: &mut Memory) -> Result<(),
     if rows.is_empty() {
         return Ok(());
     }
-    let depth_size = if is_short { 2 } else { 4 };
-    memory.draw();
-    let planes = [
-        (0, format.size(), color_mask, r.get(0x1D90)),
-        (1, depth_size, depth_mask, r.get(0x1D8C)),
-    ];
-    for (which, size, mask, value) in planes {
-        let mut plane = target.plane(which, size, mask != 0, &rows, memory)?;
-        let bytes = match &mut plane.copy {
-            Some(bytes) => &mut bytes[..],
-            None => &mut memory.card[plane.range.clone()],
-        };
-        for clip in clips.iter().filter(|_| mask != 0) {
-            for y in clip.rows.clone() {
-                let row = y - if plane.layout.swizzle.is_some() {
-                    0
-                } else {
-                    rows.start
-                };
-                for columns in &clip.columns {
-                    if plane.layout.swizzle.is_none() {
-                        let start = plane.layout.pixel(columns.start, row).start;
-                        let length = columns.len() * size;
-                        if let Some(row) = bytes.get_mut(start..start + length) {
-                            fill(row, size, mask, value);
-                        }
-                        continue;
-                    }
-                    for x in columns.clone() {
-                        if let Some(pixel) = bytes.get_mut(plane.layout.pixel(x, row)) {
-                            let old = load(pixel);
-                            store(pixel, old & !mask | value & mask);
+    let sizes = [format.size(), if is_short { 2 } else { 4 }];
+    let masks = [color_mask, depth_mask];
+    let threads = memory.batch.threads;
+    let place = join(
+        &target,
+        sizes,
+        masks.map(|mask| mask != 0),
+        rows,
+        threads,
+        memory,
+    )?;
+    let fill = Fill {
+        clips,
+        masks,
+        values: [r.get(0x1D90), r.get(0x1D8C)],
+    };
+    // It is a lot faster than drawing.
+    memory.batch.work += place.used.iter().map(Range::len).sum::<usize>() as i64 / 32;
+    push(Work::Fill(fill), target, place, threads, memory);
+    Ok(())
+}
+
+/// A rectangle with one value
+#[derive(Debug)]
+pub(super) struct Fill {
+    pub(super) clips: Vec<Clip>,
+    /// Bits that change, and their values, of the color and the depth
+    pub(super) masks: [u32; 2],
+    pub(super) values: [u32; 2],
+}
+
+impl Fill {
+    fn draw_band(&self, band: &mut Band, layouts: &[Layout; 2]) {
+        for clip in &self.clips {
+            for y in clip.rows.start.max(band.rows.start)..clip.rows.end.min(band.rows.end) {
+                for (i, bytes) in [&mut *band.color, &mut *band.depth].into_iter().enumerate() {
+                    if self.masks[i] != 0 {
+                        let (layout, mask) = (&layouts[i], self.masks[i]);
+                        for columns in &clip.columns {
+                            let row = layout.row(y, band.rows.start);
+                            fill(bytes, layout, row, columns.clone(), mask, self.values[i]);
                         }
                     }
                 }
             }
         }
-        plane.give_back(memory);
     }
-    Ok(())
+}
+
+/// Something in a batch
+#[derive(Debug)]
+pub(super) enum Work<'a> {
+    Scene(Box<Scene<'a>>),
+    Fill(Fill),
 }
 
 /// What is drawn with the same settings
 #[derive(Debug)]
-struct Scene<'a> {
-    shapes: Vec<Shape>,
+pub(super) struct Scene<'a> {
+    pub(super) shapes: Vec<Shape>,
     /// Rows that it may be in
-    rows: Range<i32>,
-    shader: Shader<'a>,
+    pub(super) rows: Range<i32>,
+    pub(super) shader: Shader<'a>,
     output: Output,
-    clips: Vec<Clip>,
+    pub(super) clips: Vec<Clip>,
     layouts: [Layout; 2],
+    /// For the graphics card of the computer, if there is one
+    #[cfg(feature = "gpu")]
+    pub(super) state: Vec<u32>,
     stipple: Option<[u32; 32]>,
-    /// Limits of the depth
-    depth: [f64; 2],
+    /// Limits of the depth, as [`fixed`] numbers
+    depth: [i64; 2],
     /// No pixel is left out after its colors are known.
     is_early: bool,
 }
@@ -528,12 +567,14 @@ struct Scene<'a> {
 /// small to divide among threads.
 #[derive(Debug, Default)]
 pub(in crate::vga::nv20) struct Batch {
-    scenes: Vec<Scene<'static>>,
+    pub(super) scenes: Vec<Work<'static>>,
     target: Option<Target>,
+    pub(super) layouts: Option<[Layout; 2]>,
     /// Rows, and the color and the depth of them in the memory of the card
-    rows: Range<i32>,
-    used: [Range<usize>; 2],
+    pub(super) rows: Range<i32>,
+    pub(in crate::vga::nv20) used: [Range<usize>; 2],
     shapes: usize,
+    pub(super) pixels: i64,
     /// See [`LITTLE_WORK`]
     work: i64,
     /// Number of threads, or 0 for as many as are worth it
@@ -545,6 +586,10 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Batch {
+    pub(in crate::vga::nv20) fn is_empty(&self) -> bool {
+        self.scenes.is_empty()
+    }
+
     /// Whether a range of the memory is drawn in
     pub(in crate::vga::nv20) fn draws_in(&self, range: &Range<usize>) -> bool {
         !self.scenes.is_empty() && self.used.iter().any(|used| overlap(used, range))
@@ -556,15 +601,17 @@ impl Batch {
     }
 
     fn reads(&self, range: &Range<usize>) -> bool {
-        let mut textures = self.scenes.iter().flat_map(|scene| scene.shader.ranges());
+        let scenes = self.scenes.iter().filter_map(|work| match work {
+            Work::Scene(scene) => Some(scene),
+            Work::Fill(_) => None,
+        });
+        let mut textures = scenes.flat_map(|scene| scene.shader.ranges());
         textures.any(|texture| overlap(texture, range))
     }
 
     /// Draw it in the memory of the card
     pub(in crate::vga::nv20) fn draw(self, card: &mut [u8]) {
-        if !self.scenes.is_empty() {
-            self.draw_in(card, [None, None]);
-        }
+        self.draw_in(card, [None, None]);
     }
 
     /// Draw in the memory of the card, or in copies
@@ -573,18 +620,24 @@ impl Batch {
         let [color, depth] = copies;
         let in_color = color.unwrap_or(in_color);
         let in_depth = depth.unwrap_or(in_depth);
-        let scenes = self.scenes.into_iter().map(|scene| Scene {
-            shader: scene.shader.attach(&rest),
-            ..scene
-        });
-        let scenes: Vec<Scene> = scenes.collect();
-        let Some(layouts) = scenes.first().map(|scene| scene.layouts) else {
+        let Some(layouts) = self.layouts else {
             return;
         };
+        let scenes = self.scenes.into_iter().map(|work| match work {
+            Work::Scene(scene) => Work::Scene(Box::new(Scene {
+                shader: scene.shader.attach(&rest),
+                ..*scene
+            })),
+            Work::Fill(fill) => Work::Fill(fill),
+        });
+        let scenes: Vec<Work> = scenes.collect();
         let draw = |mut band: Band| {
             BLOCKS.with_borrow_mut(|blocks| {
-                for scene in &scenes {
-                    scene.draw_band(&mut band, blocks);
+                for work in &scenes {
+                    match work {
+                        Work::Scene(scene) => scene.draw_band(&mut band, blocks),
+                        Work::Fill(fill) => fill.draw_band(&mut band, &layouts),
+                    }
                 }
             });
         };
@@ -629,6 +682,91 @@ impl Batch {
     }
 }
 
+/// Where something is drawn together with all that waits
+struct Place {
+    rows: Range<i32>,
+    used: [Range<usize>; 2],
+    layouts: [Layout; 2],
+    /// Buffers that are not in one piece in the memory of the card
+    copies: [Option<Plane>; 2],
+}
+
+/// Find the place for something in `rows`, with these sizes of a pixel. What waits is drawn
+/// if it cannot be together with it.
+fn join(
+    target: &Target,
+    sizes: [usize; 2],
+    is_used: [bool; 2],
+    rows: Range<i32>,
+    threads: usize,
+    memory: &mut Memory,
+) -> Result<Place, Refused> {
+    let waits = !memory.batch.scenes.is_empty();
+    if waits && (memory.batch.target.as_ref() != Some(target) || memory.batch.threads != threads) {
+        memory.draw();
+    }
+    let layouts = [0, 1].map(|i| target.layout(i, sizes[i]));
+    // The buffers for this and all that waits
+    let mut all_rows = rows.clone();
+    let mut all_used = is_used;
+    let batch = &memory.batch;
+    if !batch.scenes.is_empty() {
+        all_rows = rows.start.min(batch.rows.start)..rows.end.max(batch.rows.end);
+        all_used = [0, 1].map(|i| is_used[i] || !batch.used[i].is_empty());
+    }
+    let ranges = [0, 1].map(|i| target.card_range(i, sizes[i], all_used[i], &all_rows, memory));
+    let is_apart = |ranges: &[Range<usize>; 2]| {
+        !overlap(&ranges[0], &ranges[1]) && !ranges.iter().any(|range| memory.batch.reads(range))
+    };
+    if let [Some(color), Some(depth)] = ranges {
+        let used = [color, depth];
+        if is_apart(&used) {
+            return Ok(Place {
+                rows: all_rows,
+                used,
+                layouts,
+                copies: [None, None],
+            });
+        }
+    }
+    memory.draw();
+    let color = target.plane(0, sizes[0], is_used[0], &rows, memory)?;
+    let mut depth = target.plane(1, sizes[1], is_used[1], &rows, memory)?;
+    if overlap(&color.range, &depth.range) {
+        depth.take_copy(memory)?;
+    }
+    Ok(Place {
+        rows,
+        used: [color.range.clone(), depth.range.clone()],
+        layouts,
+        copies: [color, depth].map(|plane| plane.copy.is_some().then_some(plane)),
+    })
+}
+
+/// Add something to what waits. It is drawn at once if it is in copies.
+fn push(work: Work<'static>, target: Target, place: Place, threads: usize, memory: &mut Memory) {
+    let batch = &mut memory.batch;
+    batch.rows = place.rows;
+    batch.used = place.used;
+    batch.threads = threads;
+    batch.target = Some(target);
+    batch.layouts = Some(place.layouts);
+    batch.scenes.push(work);
+    let mut copies = place.copies;
+    if copies.iter().any(Option::is_some) {
+        let [color, depth] = &mut copies;
+        let bytes = [color, depth].map(|plane| plane.as_mut()?.copy.as_deref_mut());
+        let batch = std::mem::take(&mut memory.batch);
+        memory.prepare_for(&batch);
+        batch.draw_in(memory.card, bytes);
+        for plane in copies.into_iter().flatten() {
+            plane.give_back(memory);
+        }
+    } else if memory.batch.shapes >= MOST_SHAPES {
+        memory.draw();
+    }
+}
+
 /// Draw triangles, with a number of threads or as many as are worth it for 0. They wait in
 /// the batch of the memory if they can.
 pub(super) fn draw(
@@ -649,84 +787,46 @@ pub(super) fn draw(
     if rows.is_empty() {
         return Ok(());
     }
-    let waits = !memory.batch.scenes.is_empty();
-    if waits && (memory.batch.target.as_ref() != Some(&target) || memory.batch.threads != threads) {
-        memory.draw();
-    }
     let sizes = [output.format.size(), if output.is_short { 2 } else { 4 }];
     let is_used = [output.uses_color(), output.uses_depth()];
-
-    // The buffers for this and all that waits
-    let mut all_rows = rows.clone();
-    let mut all_used = is_used;
-    let batch = &memory.batch;
-    if !batch.scenes.is_empty() {
-        all_rows = rows.start.min(batch.rows.start)..rows.end.max(batch.rows.end);
-        all_used = [0, 1].map(|i| is_used[i] || !batch.used[i].is_empty());
-    }
-    let plane = |i: usize, rows, is_used: [bool; 2], memory: &mut Memory| {
-        target.plane(i, sizes[i], is_used[i], rows, memory)
-    };
-    let ranges = [0, 1].map(|i| target.card_range(i, sizes[i], all_used[i], &all_rows, memory));
-    let is_apart = |ranges: &[Range<usize>; 2]| {
-        !overlap(&ranges[0], &ranges[1]) && !ranges.iter().any(|range| memory.batch.reads(range))
-    };
-    let mut copies = [None, None];
-    let used = match ranges {
-        [Some(color), Some(depth)] if is_apart(&[color.clone(), depth.clone()]) => [color, depth],
-        _ => {
-            memory.draw();
-            all_rows = rows.clone();
-            let color = plane(0, &rows, is_used, memory)?;
-            let mut depth = plane(1, &rows, is_used, memory)?;
-            if overlap(&color.range, &depth.range) {
-                depth.take_copy(memory)?;
-            }
-            let used = [color.range.clone(), depth.range.clone()];
-            copies = [color, depth].map(|plane| plane.copy.is_some().then_some(plane));
-            used
-        }
-    };
-    let textures = Shader::describe(r, &used, memory)?;
+    let place = join(&target, sizes, is_used, rows.clone(), threads, memory)?;
+    let textures = Shader::describe(r, &place.used, memory)?;
     let work = 1 + 3 * textures.iter().flatten().count() as i64;
-    let work = shapes.iter().map(Shape::size).sum::<i64>() * work;
+    let pixels = shapes.iter().map(Shape::size).sum::<i64>();
     let shader = Shader::new(r, textures);
     let is_depth_limited = r.get(0x1D78) >> 4 & 0xF == 0;
-    let deepest = output.deepest() as f64;
+    let depths = if is_depth_limited {
+        [0.0, output.deepest() as f32]
+    } else {
+        [0x394, 0x398].map(|method| r.float(method).clamp(0.0, output.deepest() as f32))
+    };
+    let depths = depths.map(|v| fixed(v as f64));
+    let is_early = !shader.can_discard() && !output.has_alpha_test();
+    #[cfg(feature = "gpu")]
+    let has_card = memory.graphics.as_ref().is_some_and(|card| card.draws());
     let batch = &mut memory.batch;
-    batch.rows = all_rows;
-    batch.used = used;
-    batch.work += work;
+    batch.pixels += pixels;
+    batch.work += pixels * work;
     batch.shapes += shapes.len();
-    batch.threads = threads;
-    batch.scenes.push(Scene {
+    let scene = Scene {
         shapes,
         rows,
-        is_early: !shader.can_discard() && !output.has_alpha_test(),
+        is_early,
+        #[cfg(feature = "gpu")]
+        state: match has_card {
+            true => super::gpu::encode_state(r, &output, depths, is_early),
+            false => Vec::new(),
+        },
         shader,
         output,
         clips,
-        layouts: [0, 1].map(|i| target.layout(i, sizes[i])),
+        layouts: place.layouts,
         stipple: r
             .on(0x147C)
             .then(|| std::array::from_fn(|i| r.get(0x1480 + i * 4))),
-        depth: if is_depth_limited {
-            [0.0, deepest]
-        } else {
-            [0x394, 0x398].map(|method| (r.float(method) as f64).clamp(0.0, deepest))
-        },
-    });
-    batch.target = Some(target);
-    if copies.iter().any(Option::is_some) {
-        let [color, depth] = &mut copies;
-        let bytes = [color, depth].map(|plane| plane.as_mut()?.copy.as_deref_mut());
-        std::mem::take(&mut memory.batch).draw_in(memory.card, bytes);
-        for plane in copies.into_iter().flatten() {
-            plane.give_back(memory);
-        }
-    } else if memory.batch.shapes >= MOST_SHAPES {
-        memory.draw();
-    }
+        depth: depths,
+    };
+    push(Work::Scene(Box::new(scene)), target, place, threads, memory);
     Ok(())
 }
 
@@ -762,22 +862,20 @@ impl Scene<'_> {
     ) {
         let row = (y - shape.first[1]) as f32;
         let start: Numbers = std::array::from_fn(|i| shape.start[i] + shape.dy[i] * row);
-        let depth_start = shape.depth[0] + shape.depth[2] * (y - shape.first[1]) as f64;
-        let in_band = [0, 1].map(|i| {
-            if self.layouts[i].swizzle.is_some() {
-                y
-            } else {
-                y - band.rows.start
-            }
-        });
+        let [depth, depth_dx, depth_dy] = shape.depth;
+        let depth_start = depth.wrapping_add(depth_dy.wrapping_mul((y - shape.first[1]) as i64));
+        let in_band = [0, 1].map(|i| self.layouts[i].row(y, band.rows.start));
         let stipple = self.stipple.map(|rows| rows[y as usize & 31]);
         for x in columns {
             if stipple.is_some_and(|bits| bits >> (31 - (x & 31)) & 1 == 0) {
                 continue;
             }
             let column = x - shape.first[0];
-            let limit = |depth: f64| (depth.max(self.depth[0]).min(self.depth[1]) + 0.5) as u32;
-            let depth = limit(depth_start + shape.depth[1] * column as f64);
+            let limit = |depth: i64| {
+                let depth = depth.max(self.depth[0]).min(self.depth[1]);
+                ((depth + (1 << 31)) >> 32) as u32
+            };
+            let depth = limit(depth_start.wrapping_add(depth_dx.wrapping_mul(column as i64)));
             let at_depth = self.layouts[1].pixel(x, in_band[1]);
             if self.is_early && self.output.uses_depth() {
                 let Some(bytes) = band.depth.get_mut(at_depth.clone()) else {
@@ -801,7 +899,7 @@ impl Scene<'_> {
                 // A depth from a texture is between 0 and 1.
                 let depth = match new_depth {
                     Some(v) if !(0.0..=1.0).contains(&v) => continue,
-                    Some(v) => limit(v as f64 * self.output.deepest() as f64),
+                    Some(v) => limit(fixed(v as f64 * self.output.deepest() as f64)),
                     None => depth,
                 };
                 if self.output.uses_depth() {

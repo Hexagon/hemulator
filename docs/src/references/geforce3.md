@@ -106,6 +106,13 @@ The object of class 97h ("Kelvin") takes vertices between two writes of method 1
 
 The picture is divided into bands that several threads draw. It is the same for any number of threads. Triangles wait until something needs what they draw or read, or the card has done all its commands, so that many small things can be divided among the threads together. Compressed textures are read in blocks, of which the last ones are kept. Two tests that only run when asked for help with changes here: `random_pictures` prints a sum of 400 pictures with random settings, and `speed` the time for scenes as in games.
 
+With the feature `gpu` of `emu_core`, the graphics card of the computer can draw instead, through Vulkan, Direct3D 12 or Metal. `offer_gpu`, called for each picture, lets the faster one of the two draw. The emulator does this when a setting is on, see [3D Card](../user/systems/pc.md#3d-card).
+
+- A compute program goes through the same steps for each pixel. The depth is calculated with whole numbers, and is the same to the last bit. Colors are calculated with the floating point of the graphics card, and may differ by a step or two of 255
+- The graphics card has a copy of the memory, and gets what has changed before it draws. What it draws stays there until something reads or writes it: the display, a copy in 2D, the processor or a save state
+- The processor draws in surfaces that are in the memory of the computer, have 8 bits for each pixel, or are in the instance memory
+- Unit tests compare both with random settings. `speed_of_a_graphics_card` is `speed` for it
+
 These are not in the documentation, and are taken from how drivers use the chip or from other generations:
 
 - When both units of a vertex program work in one instruction, the scalar one writes temporary register R1

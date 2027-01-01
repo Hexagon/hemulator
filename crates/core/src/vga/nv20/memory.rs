@@ -2,6 +2,8 @@
 //! descriptions of a range in the instance memory
 
 use super::kelvin::Batch;
+#[cfg(feature = "gpu")]
+use super::kelvin::Card;
 use crate::pci_device::DeviceMemory;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +31,9 @@ pub(super) struct Memory<'a> {
     /// Triangles that are not drawn yet. [`Self::read`] and [`Self::write`] draw them
     /// first if it makes a difference.
     pub(super) batch: Batch,
+    /// The graphics card of the computer
+    #[cfg(feature = "gpu")]
+    pub(super) graphics: Option<&'a mut Card>,
 }
 
 /// A range of memory
@@ -59,12 +64,30 @@ impl<'a> Memory<'a> {
             card,
             system,
             batch: Batch::default(),
+            #[cfg(feature = "gpu")]
+            graphics: None,
         }
     }
 
     /// Draw what waits
     pub(super) fn draw(&mut self) {
-        std::mem::take(&mut self.batch).draw(self.card);
+        let batch = std::mem::take(&mut self.batch);
+        if batch.is_empty() {
+            return;
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(card) = &mut self.graphics {
+            return card.draw(batch, self.card);
+        }
+        batch.draw(self.card);
+    }
+
+    /// The processor draws a batch.
+    pub(super) fn prepare_for(&mut self, _batch: &Batch) {
+        #[cfg(feature = "gpu")]
+        if let Some(card) = &mut self.graphics {
+            card.prepare_for(_batch, self.card);
+        }
     }
 
     pub(super) fn instance(&self, offset: u32) -> u32 {
@@ -154,6 +177,10 @@ impl<'a> Memory<'a> {
             if memory.batch.draws_in(&(start..start + data.len())) {
                 memory.draw();
             }
+            #[cfg(feature = "gpu")]
+            if let Some(card) = &mut memory.graphics {
+                card.bring_back(&(start..start + data.len()), memory.card);
+            }
             match memory.card.get(start..start + data.len()) {
                 Some(bytes) => data.copy_from_slice(bytes),
                 None => data.fill(0),
@@ -172,6 +199,10 @@ impl<'a> Memory<'a> {
             let start = address as usize & (memory.card.len() - 1);
             if memory.batch.uses(&(start..start + data.len())) {
                 memory.draw();
+            }
+            #[cfg(feature = "gpu")]
+            if let Some(card) = &mut memory.graphics {
+                card.will_change(start..start + data.len(), memory.card);
             }
             if let Some(bytes) = memory.card.get_mut(start..start + data.len()) {
                 bytes.copy_from_slice(data);

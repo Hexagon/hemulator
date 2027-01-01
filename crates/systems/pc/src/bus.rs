@@ -1127,7 +1127,7 @@ impl PcBus {
     /// Let the 3D cards draw with the graphics card of the computer if it can be used.
     /// Cards from a saved state come without it.
     pub(crate) fn choose_gpu(&mut self) {
-        if self.voodoo.is_none() && !self.has_voodoo3() {
+        if self.voodoo.is_none() && !self.has_voodoo3() && !self.has_geforce() {
             return;
         }
         let gpu = emu_gpu::Gpu::chosen();

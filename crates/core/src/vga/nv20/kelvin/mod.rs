@@ -21,6 +21,8 @@
 // TODO: what is not emulated, as above
 
 mod assemble;
+#[cfg(feature = "gpu")]
+mod gpu;
 mod output;
 mod program;
 mod raster;
@@ -34,6 +36,8 @@ use super::graph::{Outcome, Refused};
 use super::memory::{DmaObject, Memory};
 use super::two_d::Flip;
 use crate::serde_state::blob;
+#[cfg(feature = "gpu")]
+pub(super) use gpu::Card;
 use program::{Instruction, CONSTANTS, INSTRUCTIONS};
 pub(super) use raster::Batch;
 use serde::{Deserialize, Serialize};

@@ -352,7 +352,7 @@ impl Shared {
                 .collect(),
             counters: Counters::default(),
             #[cfg(feature = "gpu")]
-            changed: Default::default(),
+            changed: super::gpu::Changed::new(frame_bytes / 2),
         }
     }
 
@@ -377,7 +377,7 @@ impl Shared {
                 pixels_out: count(&counters.pixels_out),
             },
             #[cfg(feature = "gpu")]
-            changed: Default::default(),
+            changed: super::gpu::Changed::new(self.frame.len()),
         }
     }
 

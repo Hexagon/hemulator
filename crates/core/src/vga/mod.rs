@@ -112,6 +112,7 @@ impl Model {
 
 /// IBM VGA display controller
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct Vga {
     #[serde(default)]
     model: Model,
@@ -174,6 +175,23 @@ pub struct Vga {
     /// The picture being drawn, and the last complete one
     drawing: Picture,
     shown: Picture,
+}
+
+impl Serialize for Vga {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        if !self.nv_is_ahead() {
+            return Self::serialize(self, s);
+        }
+        let mut copy = self.clone();
+        copy.nv_bring_back();
+        Self::serialize(&copy, s)
+    }
+}
+
+impl<'de> Deserialize<'de> for Vga {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Self::deserialize(d)
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -497,6 +515,7 @@ impl Vga {
 
     pub fn plane_byte_mut(&mut self, plane: usize, offset: usize) -> &mut u8 {
         let position = self.position(plane, offset);
+        self.nv_will_change(position..position + 1);
         &mut self.memory[position]
     }
 
@@ -528,6 +547,7 @@ impl Vga {
 
     /// Clear all four planes
     pub fn clear_memory(&mut self) {
+        self.nv_will_change(0..self.memory.len());
         self.memory.fill(0);
     }
 
@@ -1017,6 +1037,7 @@ impl Vga {
         let plane_off = plane_off & self.plane_mask();
         if self.writes_bytes_unchanged() {
             let at = self.position(0, plane_off);
+            self.nv_will_change(at..at + 4);
             for p in 0..4 {
                 if planes & (1 << p) != 0 {
                     self.memory[at + p] = value;
@@ -1072,6 +1093,7 @@ impl Vga {
             return false;
         }
         let (planes, all) = (self.plane_mask(), self.memory.len() - 1);
+        self.nv_will_change(0..((planes + 1) * 4).min(all + 1));
         for (i, &value) in data.iter().enumerate() {
             let offset = start + i;
             self.memory[((offset & !3 & planes) * 4 + (offset & 3)) & all] = value;

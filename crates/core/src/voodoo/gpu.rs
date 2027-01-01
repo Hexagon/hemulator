@@ -11,14 +11,13 @@
 
 use super::render::{Argb, Job, Layout, Pixel, Shape, Shared, State, Store, Surface, Triangle};
 use super::texture::ENCODED_SAMPLER;
-use emu_gpu::{wgpu, Gpu};
+pub(super) use emu_gpu::Changed;
+use emu_gpu::{span, wgpu, Gpu};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-/// Width and height of a square
-const TILE: usize = 16;
 /// Words of a state before its samplers
 const STATE: usize = 50;
 /// Words of a pass in `gpu.wgsl`, and the distance that cards want between two
@@ -31,53 +30,7 @@ const MOST_WORK: usize = 4 << 20;
 const MOST_PIXELS: u32 = 16 << 20;
 
 /// Values in a part of [`Changed`]
-const PART: usize = 2048;
-
-/// Which parts of a memory have changed, in bits
-pub(super) struct Changed([AtomicU64; 64]);
-
-impl Default for Changed {
-    /// Everything
-    fn default() -> Self {
-        Self(std::array::from_fn(|_| AtomicU64::new(u64::MAX)))
-    }
-}
-
-impl Changed {
-    #[inline]
-    pub fn mark(&self, address: usize) {
-        let part = address / PART;
-        let (word, bit) = (&self.0[part / 64 % 64], 1 << (part % 64));
-        if word.load(Ordering::Relaxed) & bit == 0 {
-            word.fetch_or(bit, Ordering::Relaxed);
-        }
-    }
-
-    pub fn mark_all(&self, range: Range<usize>) {
-        for part in range.start / PART..range.end.div_ceil(PART) {
-            self.mark(part * PART);
-        }
-    }
-
-    /// The changed parts of a memory with `len` values, which then count as unchanged
-    fn take(&self, len: usize) -> Vec<Range<usize>> {
-        let mut ranges: Vec<Range<usize>> = Vec::new();
-        for (index, word) in self.0.iter().enumerate() {
-            let mut bits = word.swap(0, Ordering::Relaxed);
-            while bits != 0 {
-                let start = (index * 64 + bits.trailing_zeros() as usize) * PART;
-                bits &= bits - 1;
-                let range = start.min(len)..(start + PART).min(len);
-                match ranges.last_mut() {
-                    Some(last) if last.end == range.start => last.end = range.end,
-                    _ if range.is_empty() => {}
-                    _ => ranges.push(range),
-                }
-            }
-        }
-        ranges
-    }
-}
+const PART: usize = Changed::PART;
 
 /// Programs of `gpu.wgsl`
 #[derive(Clone, Copy)]
@@ -97,8 +50,7 @@ struct Pass {
 #[derive(Default)]
 struct Tiles {
     layout: Option<Layout>,
-    /// Squares and what touches them, in order
-    touched: Vec<(u32, u32)>,
+    touched: emu_gpu::Tiles,
 }
 
 /// The programs in the form that a graphics card runs
@@ -259,7 +211,9 @@ impl Painter {
             counters: gpu.buffer("counters", 16, both),
             data: gpu.buffer("work", 1 << 20, Usage::STORAGE),
             settings: gpu.buffer("passes", 64 * PASS_DISTANCE as u64, Usage::UNIFORM),
-            textures: shared.texture.iter().map(|_| Changed::default()).collect(),
+            textures: (shared.texture.iter())
+                .map(|memory| Changed::new(memory.read().unwrap().len()))
+                .collect(),
             words: Vec::new(),
             passes: Vec::new(),
             pass_words: Vec::new(),
@@ -464,27 +418,10 @@ impl Painter {
             self.end_tiles();
             self.tiles.layout = Some(state.layout);
         }
-        let size = TILE as i32;
-        let mut row = 0;
-        let (mut left, mut right) = (i32::MAX, 0);
-        while row < rows.len() {
-            let tile = (first + row as i32) / size;
-            let end = (((tile + 1) * size - first) as usize).min(rows.len());
-            let (mut from, mut to) = (i32::MAX, 0);
-            for row in rows[row..end].iter().filter(|row| row.start < row.end) {
-                (from, to) = (from.min(row.start), to.max(row.end));
-            }
-            if from < to {
-                for column in from / size..(to + size - 1) / size {
-                    (self.tiles.touched).push(((tile as u32) << 16 | column as u32, at));
-                }
-            }
-            (left, right) = (left.min(from), right.max(to));
-            row = end;
-        }
-        if left < right {
+        let columns = self.tiles.touched.touch(at, first as usize, rows);
+        if !columns.is_empty() {
             let lines = first as usize..first as usize + rows.len();
-            self.note(&state.layout, left as usize..right as usize, lines);
+            self.note(&state.layout, columns, lines);
         }
     }
 
@@ -520,26 +457,12 @@ impl Painter {
         let Some(layout) = self.tiles.layout.take() else {
             return;
         };
-        let mut touched = std::mem::take(&mut self.tiles.touched);
-        // The order within a square stays.
-        touched.sort_by_key(|(tile, _)| *tile);
-        let squares: Vec<&[(u32, u32)]> = touched.chunk_by(|a, b| a.0 == b.0).collect();
-        let start = self.words.len();
-        let lists = start + squares.len() * 3;
-        let mut offset = 0;
-        for square in &squares {
-            self.words
-                .extend([square[0].0, offset, square.len() as u32]);
-            offset += square.len() as u32;
+        let lists = self.tiles.touched.finish(&mut self.words);
+        for first in (0..lists.squares).step_by(65535) {
+            let count = (lists.squares - first).min(65535);
+            let work = [lists.start + first * 3, count, lists.lists];
+            self.pass(Program::Tiles, &layout, work, count);
         }
-        self.words.extend(touched.iter().map(|(_, at)| at));
-        for (index, _) in squares.chunks(65535).enumerate() {
-            let start = start + index * 65535 * 3;
-            let count = (squares.len() - index * 65535).min(65535);
-            self.pass(Program::Tiles, &layout, [start, count, lists], count);
-        }
-        touched.clear();
-        self.tiles.touched = touched;
     }
 
     fn pass(&mut self, program: Program, layout: &Layout, work: [usize; 3], groups: usize) {
@@ -766,14 +689,6 @@ fn store(shared: &Shared, range: Range<usize>, words: &mut impl Iterator<Item = 
     for (address, word) in range.zip(words) {
         shared.draw(address, word as u16);
     }
-}
-
-/// First and last column of a line in one word
-fn span(row: Range<i32>) -> u32 {
-    if row.start >= row.end {
-        return 0;
-    }
-    row.start as u32 | (row.end as u32) << 16
 }
 
 /// Tells things in the same batch apart. The jobs keep them alive until it is sent.

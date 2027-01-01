@@ -4,6 +4,7 @@
 
 use super::super::tests::Card;
 use super::*;
+use crate::vga::Vga;
 
 /// Where the depth is, and what the textures and vertices of the tests are in
 const DEPTH: u32 = 0x1_0000;
@@ -1296,33 +1297,106 @@ fn random_scene(t: &mut Test, textures: u32, next: &mut impl FnMut(u32) -> u32) 
 /// where something has been drawn, and when the depth is used as a color.
 #[test]
 fn scenes_that_wait_make_no_difference() {
-    let run = |seed, waits| {
-        let mut next = random(seed);
-        let mut t = Test::new();
-        let words: Vec<u32> = (0..0x2000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
-        t.words(TEXTURES, &words);
-        t.waits = waits;
-        for _ in 0..6 {
-            // In one half of the picture, with textures from the other half
-            let half = next(2);
-            t.set(0x2E0, &[((half * 32 + 31) << 16) | (half * 32); 8]);
-            let textures = [TEXTURES, (1 - half) * 0x2000][next(2) as usize];
-            random_scene(&mut t, textures, &mut next);
-            match next(8) {
-                0 => t.set(0x210, &[TEXTURES + next(4) * 0x1000, DEPTH]),
-                1 => t.set(0x210, &[DEPTH, DEPTH]),
-                2 => t.set(0x210, &[0, DEPTH]),
-                4 => t.set(0x1D94, &[0xF3]),
-                _ => {}
-            }
-        }
-        t.kick();
-        t.card.assert_fine();
-        t.card.vga.nv_memory().unwrap()[..0x20_0000].to_vec()
-    };
     for seed in 0..60 {
-        assert!(run(seed, false) == run(seed, true), "{seed}");
+        let [one_by_one, together] = [false, true].map(|waits| {
+            let mut t = Test::new();
+            t.waits = waits;
+            scenes_in_all_places(t, seed)
+        });
+        assert!(one_by_one == together, "{seed}");
     }
+}
+
+/// What a graphics card draws stays there, and the processor changes the memory between.
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_draws_in_all_places() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let (mut bytes, mut others) = (0, 0);
+    for seed in 0..60 {
+        let [processor, card] = [None, Some(gpu.clone())].map(|gpu| {
+            let mut t = Test::new();
+            t.card.vga.set_nv_gpu(gpu);
+            t.waits = true;
+            scenes_in_all_places(t, seed)
+        });
+        bytes += processor.iter().filter(|v| **v != 0).count();
+        let both = processor.iter().zip(&card);
+        let wrong = both.filter(|(a, b)| a.abs_diff(**b) > 2).count();
+        others += wrong;
+        if wrong > 0 {
+            println!("{seed}: {wrong}");
+        }
+    }
+    assert_eq!(gpu.lost(), None);
+    println!("{others} of {bytes} are others");
+    assert!(others * 1000 < bytes, "{others} of {bytes}");
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+fn what_a_graphics_card_has_drawn_is_shown_and_saved() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut t = Test::new();
+    t.card.vga.set_nv_gpu(Some(gpu));
+    t.set(0x1D90, &[BLUE]);
+    t.set(0x1D94, &[0xF0]);
+    // Lines of 64 pixels with 32 bits
+    for (i, v) in [(1, 79), (0x12, 9), (0x17, 0x43), (0x13, 32)] {
+        t.card.vga.set_crtc(i, v);
+    }
+    t.card.vga.nv_register_write(0x60_13D4, 0x28);
+    t.card.vga.nv_register_write(0x60_13D5, 3);
+    assert!(t.card.vga.nv_is_ahead());
+    let mut picture = Vec::new();
+    t.card.vga.render(&mut picture);
+    assert_eq!(picture[..3], [BLUE; 3]);
+
+    t.set(0x1D90, &[RED]);
+    t.set(0x1D94, &[0xF0]);
+    // The picture is on its way when the next one is drawn.
+    t.card.write(0x60_0800, 0);
+    let saved = serde_json::to_string(&t.card.vga).unwrap();
+    let copy: Vga = serde_json::from_str(&saved).unwrap();
+    assert!(!copy.nv_is_ahead());
+    assert_eq!(copy.memory[..4], RED.to_le_bytes());
+    assert_eq!(t.card.pixel(1, 1), RED);
+}
+
+/// Random scenes in different buffers, which are textures for others, and the memory after
+fn scenes_in_all_places(mut t: Test, seed: u64) -> Vec<u8> {
+    let mut next = random(seed);
+    let words: Vec<u32> = (0..0x2000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
+    t.words(TEXTURES, &words);
+    for _ in 0..6 {
+        // In one half of the picture, with textures from the other half
+        let half = next(2);
+        t.set(0x2E0, &[((half * 32 + 31) << 16) | (half * 32); 8]);
+        let textures = [TEXTURES, (1 - half) * 0x2000][next(2) as usize];
+        random_scene(&mut t, textures, &mut next);
+        match next(8) {
+            0 => t.set(0x210, &[TEXTURES + next(4) * 0x1000, DEPTH]),
+            1 => t.set(0x210, &[DEPTH, DEPTH]),
+            2 => t.set(0x210, &[0, DEPTH]),
+            4 => t.set(0x1D94, &[0xF3]),
+            5 => t.kick(),
+            6 => {
+                t.kick();
+                let at = next(0x10_0000);
+                t.card.vga.nv_memory_write(at, next(256) as u8);
+            }
+            _ => {}
+        }
+    }
+    t.kick();
+    t.card.assert_fine();
+    // A copy has what a graphics card has drawn.
+    let mut copy = t.card.vga.clone();
+    copy.nv_memory().unwrap()[..0x20_0000].to_vec()
 }
 
 /// Something is drawn over a texture that a scene still waits for.
@@ -1342,6 +1416,59 @@ fn textures_are_read_before_something_covers_them() {
     assert_eq!(t.card.pixels(0, 0..5), [1, 2, 5, 6, BLACK]);
     assert_eq!(t.card.pixels(row, 0..4), [RED; 4]);
     t.card.assert_fine();
+}
+
+/// The graphics card of the computer draws the same, but for the last step of a color and
+/// some pixels where a small difference decides between two.
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_draws_the_same() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let run = |seed, gpu: Option<_>| {
+        let mut next = random(seed);
+        let mut t = Test::new();
+        t.card.vga.set_nv_gpu(gpu);
+        let words: Vec<u32> = (0..0x2000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
+        t.words(TEXTURES, &words);
+        t.waits = true;
+        for _ in 0..3 {
+            random_scene(&mut t, TEXTURES, &mut next);
+            match next(4) {
+                // It stays with the graphics card until something reads it.
+                0 => t.kick(),
+                1 => t.set(0x1D94, &[1 << next(8) | 1 << next(8)]),
+                2 => {
+                    t.kick();
+                    t.card.vga.nv_memory_write(next(64) * 4, next(256) as u8);
+                }
+                _ => {}
+            }
+        }
+        t.kick();
+        t.card.assert_fine();
+        let depth: Vec<u32> = (0..64)
+            .flat_map(|y| t.card.pixels(256 + y, 0..64))
+            .collect();
+        (t.picture(), depth)
+    };
+    let (mut pixels, mut others) = (0, 0);
+    for seed in 0..100 {
+        let (processor, card) = (run(seed, None), run(seed, Some(gpu.clone())));
+        let is_near = |a: u32, b: u32| {
+            let parts = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+            parts.into_iter().all(|(a, b)| a.abs_diff(b) <= 2)
+        };
+        let colors = processor.0.iter().zip(&card.0);
+        let wrong = colors.filter(|(a, b)| !is_near(**a, **b)).count();
+        let deep = processor.1.iter().zip(&card.1);
+        let wrong_depth = deep.filter(|(a, b)| a != b).count();
+        (pixels, others) = (pixels + 4096, others + wrong + wrong_depth);
+    }
+    assert_eq!(gpu.lost(), None);
+    assert!(others * 1000 < pixels, "{others} of {pixels}");
+    println!("{others} of {pixels} are others");
 }
 
 /// Sum of the pictures with random settings, to compare two versions of the code
@@ -1375,6 +1502,21 @@ fn random_pictures() {
 #[test]
 #[ignore = "measures and checks nothing"]
 fn speed() {
+    measure(|_| {});
+}
+
+/// The same with the graphics card of the computer
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "measures and checks nothing"]
+fn speed_of_a_graphics_card() {
+    let gpu = emu_gpu::for_tests().expect("a graphics card");
+    println!("{}", gpu.name());
+    measure(|vga| vga.set_nv_gpu(Some(gpu.clone())));
+}
+
+/// Each picture is cleared, drawn in some parts and shown at the end.
+fn measure(prepare: impl Fn(&mut Vga)) {
     const SIZE: [u32; 2] = [800, 600];
     // Pixels of a square, and how many are drawn at a time
     for (name, textures, square, together) in [
@@ -1385,6 +1527,7 @@ fn speed() {
         ("two textures", 2, 200.0, 4),
     ] {
         let mut t = Test::new();
+        prepare(&mut t.card.vga);
         let [w, h] = SIZE;
         let pitch = ((w * 4) << 16) | (w * 4);
         t.set(0x200, &[w << 16, h << 16, 0x128, pitch, 0, 0x40_0000]);
@@ -1419,6 +1562,7 @@ fn speed() {
         let mut pictures = 0;
         t.waits = true;
         while start.elapsed().as_secs_f32() < 1.5 {
+            t.set(0x1D94, &[0xF3]);
             for y in 0..(h as f32 / square) as u32 {
                 for x in 0..(w as f32 / square) as u32 {
                     if x % together == 0 {
@@ -1434,8 +1578,12 @@ fn speed() {
                     }
                 }
                 t.set(0x17FC, &[0]);
+                if y % 4 == 0 {
+                    t.kick();
+                }
             }
             t.kick();
+            t.card.vga.nv_memory_read(0);
             pictures += 1;
         }
         let time = start.elapsed().as_secs_f32() / pictures as f32;
