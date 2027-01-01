@@ -20,6 +20,17 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Game | Performance | Tested version | Reports |
 |------|-------------|----------------|---------|
 | Air Zonk | Full speed | 0.0.45 | [#1120](https://github.com/Hexagon/hemulator/issues/1120) |
+| Ankoku Densetsu | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Ballistix | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Barunba | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Batman | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Be Ball | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Bloody Wolf | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Busou Keiji Cyber Cross | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Populous | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Power Golf | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
+| Pro Tennis World Court | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
 | Street Fighter II': Champion Edition | Full speed | 0.0.45 | [#1161](https://github.com/Hexagon/hemulator/issues/1161) |
+| Taito Chase H.Q. | Full speed | 3826dc4 | [#1423](https://github.com/Hexagon/hemulator/issues/1423) |
 
 </div>
