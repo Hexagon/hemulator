@@ -459,10 +459,12 @@ See [User Manual](https://hemulator.56k.guru/user/systems/pc/) for user-facing l
 
 ### The virtual machine
 
-With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows only). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it. If the hypervisor is unavailable, changing to Virtual returns the reason and leaves the emulator selected; the GUI displays the warning when applying settings or opening a saved machine.
+With the option `processor_mode` at `Virtual`, the processor of the host runs the programs (`src/vm/`, 64-bit Windows, and Linux on x86-64). `vm/whp.rs` uses the Windows Hypervisor Platform. Its library is loaded at run time, so Hemulator starts without it. `vm/kvm.rs` uses KVM, and `vm/mod.rs` is the same for both. If the hypervisor is unavailable, changing to Virtual returns the reason and leaves the emulator selected; the GUI displays the warning when applying settings or opening a saved machine.
 
 - `PcCpu` stays in charge. `Cpu8086::state` and `set_state` (`cpu_8086/outside.rs`) hand the registers over, for a millisecond at a time. The RAM (`ram.rs`) is the same memory for both, so save states and changing between the two need nothing special
 - Ports are answered at once in `Vm::run_until_stop`. For the display memory, CPUID, the model-specific registers and the calls into the built-in BIOS (F1), the state comes back and the emulator executes the instruction. After an access to the memory of a device it goes on until 400 instructions have passed without another one, since more of them often follow. After 16 bytes it decodes the program in blocks
+- KVM has begun with an instruction when it stops for a port or the memory of a device, and has to finish it. So `Vm` answers the access there, and the emulator goes on after the instruction (`finish_access`). CPUID is a table that KVM gets at the start. The ROMs are not in its memory: KVM cannot execute the code there and says so, and that is how the emulator gets the calls into the BIOS. An AMD processor does not stop for F1
+- KVM forgets old pages only when it sees a change of the control registers, so paging is turned off and on again before each run. It gets the time stamp counter as a difference to that of the host, since it ignores a new time that is less than a second away
 - Real mode is always emulated: the BIOS answers software interrupts itself there. So are processors before the Pentium, and everything while the debugger has breakpoints
 - Time is that of the host, but at most 2 ms pass at a time. When the host gives its processor to other programs for longer, the PC stands still: drivers have timers that end in a blue screen when their work takes too long. The time stamp counter runs outside too, so the clock speed that programs see is that of the host divided by `HEAD_START`
 - In the list of processors it is one more choice, "Virtual CPU", but it is stored in an option of its own (`MachineOption::joins`). `cpu_model` stays what CPUID tells the programs, and what runs them on a computer without virtual machines and in versions before there was one. `cpu_speed` has no effect meanwhile (`MachineOption::unused`)
@@ -543,6 +545,7 @@ When adding PC features:
 
 ## References
 
+- **[The Definitive KVM API Documentation](https://docs.kernel.org/virt/kvm/api.html)** (Linux): the calls, structures and reasons to stop that `vm/kvm.rs` uses, through the crates `kvm-ioctls` (Apache-2.0 or MIT) and `kvm-bindings` (Apache-2.0)
 - **[Windows Hypervisor Platform API](https://learn.microsoft.com/en-us/virtualization/api/hypervisor-platform/hypervisor-platform)** (Microsoft Learn): the functions, registers and reasons to stop that `vm/whp.rs` uses. What it does with INT1, port accesses and the time stamp counter, and what each of them costs, was measured
 
 - [Chips and Technologies CS8240 Enhanced Graphics CHIPSet, revision 4, 1987](https://theretroweb.com/chips/6487) - the chips of the EXEGA-II

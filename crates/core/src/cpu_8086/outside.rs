@@ -59,6 +59,31 @@ impl<M: Memory8086> Cpu8086<M> {
             && !self.is_debugging()
     }
 
+    /// What CPUID gives in EAX, EBX, ECX and EDX. 0 for functions that it does not have
+    pub fn cpuid(&self, function: u32) -> [u32; 4] {
+        let p6 = self.model.supports_p6_instructions();
+        match function {
+            _ if self.model.supports_3dnow_instructions() => Self::k6_cpuid(function),
+            // Maximum supported function and vendor ID, "GenuineIntel" in EBX, EDX, ECX
+            0 => [1 + p6 as u32, 0x756E_6547, 0x6C65_746E, 0x4965_6E69],
+            // Processor info and feature bits
+            1 if self.model.supports_sse_instructions() => {
+                [p3::SIGNATURE, 0, 0, p6::FEATURES | p3::FEATURE_SSE]
+            }
+            1 if p6 => [p6::SIGNATURE, 0, 0, p6::FEATURES],
+            1 => {
+                // Family 5: model 4 is the MMX one, 2 the first with 3.3 V
+                let mmx = self.model.supports_mmx_instructions();
+                let signature = if mmx { 0x0543 } else { 0x052C };
+                // FPU, TSC, MSR, CMPXCHG8B and MMX
+                [signature, 0, 0, 0x0000_0131 | (mmx as u32) << 23]
+            }
+            // Caches and TLBs
+            2 if p6 => [p6::CACHES.0, 0, 0, p6::CACHES.1],
+            _ => [0; 4],
+        }
+    }
+
     pub fn state(&self) -> CpuState {
         let segment = |i: usize| SegmentCache {
             selector: self.seg_value(i),

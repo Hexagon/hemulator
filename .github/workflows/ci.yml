@@ -55,6 +55,11 @@ jobs:
           # Mesa's drivers have a graphics card in software, for the tests of emu_gpu
           sudo apt-get install -y libasound2-dev libwayland-dev pkg-config mesa-vulkan-drivers
 
+      # The tests of the PC's virtual CPU say "not tested" without it
+      - name: Let the tests use virtual machines (Linux)
+        if: runner.os == 'Linux'
+        run: sudo chmod 666 /dev/kvm
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:

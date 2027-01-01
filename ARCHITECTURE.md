@@ -110,7 +110,7 @@ Hemulator implements several CPU architectures as generic components:
 | `cpu_8086` | Intel 8086 to Pentium III and AMD K6-2, with protected mode, paging and `x87`; interpreter and recompiler | PC | [8086](https://hemulator.56k.guru/references/8086/) |
 | `cpu_8080` | Intel 8080 | No system yet | [8080](https://hemulator.56k.guru/references/8080/) |
 
-The PC can also run its programs on the processor of the host, in a virtual machine (`crates/systems/pc/src/vm/`, only 64-bit Windows so far). `processor_mode.rs` chooses between the two.
+The PC can also run its programs on the processor of the host, in a virtual machine (`crates/systems/pc/src/vm/`, 64-bit Windows and Linux on x86-64). `processor_mode.rs` chooses between the two.
 
 The reference pages say how complete each core is and how it was checked.
 

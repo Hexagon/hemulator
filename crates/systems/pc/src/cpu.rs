@@ -361,9 +361,18 @@ impl PcCpu {
     }
 
     /// Whether the processor of the host can go on with the program, see [`crate::vm`]
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn can_leave(&self) -> bool {
         self.cpu.can_leave() && self.cpu.memory.is_memory_plain()
+    }
+
+    /// The processor of the host has used ports for the program: do what [`Self::step`] does
+    /// after that.
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    pub(crate) fn after_ports(&mut self) {
+        if self.cpu.memory.take_management_request() {
+            self.management_interrupt();
+        }
     }
 
     /// Execute one instruction

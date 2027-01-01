@@ -195,9 +195,12 @@ fn machine_warnings_stay_visible_after_another_status_message() {
     }
 }
 
-#[cfg(not(all(windows, target_arch = "x86_64")))]
 #[test]
 fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
+    let Err(why) = emu_pc::virtual_cpu() else {
+        println!("not tested: this computer has the virtual CPU");
+        return;
+    };
     let mut settings = Settings::default();
     let mut session = Session::new();
     session.start_system(SystemType::PC, &settings);
@@ -214,7 +217,9 @@ fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
     app.report_machine_warnings(changed.errors);
     let texts = draw(&context(), &mut app);
     assert!(texts.contains("Machine warnings"), "{texts}");
-    assert!(texts.contains("only there on 64-bit Windows"), "{texts}");
+    // The rest is on other lines.
+    let begin: Vec<_> = why.split(' ').take(3).collect();
+    assert!(texts.contains(&begin.join(" ")), "{why}: {texts}");
 }
 
 #[test]

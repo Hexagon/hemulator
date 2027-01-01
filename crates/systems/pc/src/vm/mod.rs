@@ -16,10 +16,16 @@ use std::arch::x86_64::_rdtsc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-mod whp;
+#[cfg(target_os = "linux")]
+#[path = "kvm.rs"]
+mod host;
+#[cfg(windows)]
+#[path = "whp.rs"]
+mod host;
+mod timer;
 
-pub use whp::available;
-use whp::{Page, Processor};
+pub use host::available;
+use host::Processor;
 
 /// So much faster than the host does time go by for the PC while its processor works. The
 /// rest of the time of a frame is for everything else: the devices, the picture, and the
@@ -60,6 +66,16 @@ struct Port {
     can_interrupt: bool,
 }
 
+/// An access to memory that is not RAM, when the emulator cannot execute its instruction
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+struct Access {
+    address: u32,
+    size: usize,
+    /// What the program writes
+    data: Option<[u8; 8]>,
+}
+
 /// Why the processor of the host has stopped
 #[derive(Debug, Clone, Copy)]
 enum Stop {
@@ -68,11 +84,15 @@ enum Stop {
     Port(Port),
     /// Another instruction that the emulator has to execute
     Instruction,
-    /// An access to memory that is not RAM
+    /// An access to memory that is not RAM, which the emulator has to execute
     Memory,
+    /// Such an access that needs an answer first
+    #[cfg(target_os = "linux")]
+    Access(Access),
     Halt,
     CanInterrupt,
     /// A debug exception, with bits of DR6
+    #[cfg(windows)]
     Debug(u32),
     /// A triple fault
     Shutdown,
@@ -139,7 +159,7 @@ impl Clock {
         let passed = self.passed().saturating_sub(self.told);
         let stop = (host_mhz() * ThreadTime::STOP_US) as u32;
         let own = if passed > stop {
-            let (thread, program) = (whp::thread_cycles(), program_cycles());
+            let (thread, program) = (host::thread_cycles(), program_cycles());
             self.thread
                 .part(passed as u64, thread, program, stop as u64) as u32
         } else {
@@ -202,21 +222,16 @@ pub struct Vm {
     /// The program uses the memory of devices so much that the emulator goes on with it in
     /// the next run: the clock cycles since the last time
     unused_cycles: Option<u32>,
-    /// Goes after the processor, which has it
-    _claim: Box<Page>,
 }
 
 impl Vm {
     /// The error is for the user.
     pub fn new() -> Result<Self, String> {
         host_mhz();
-        let processor = Processor::new()?;
-        let mut claim = Box::new(Page::default());
-        // SAFETY: nothing uses the page, and it is there longer than the processor.
-        unsafe { processor.claim_memory(&mut *claim)? };
+        let mut processor = Processor::new()?;
+        processor.claim_memory()?;
         Ok(Self {
             processor,
-            _claim: claim,
             ram: u64::MAX,
             fpu: None,
             memory_types: None,
@@ -236,7 +251,7 @@ impl Vm {
             told: 0,
             first: cpu.time_stamp(),
             thread: ThreadTime {
-                at: whp::thread_cycles(),
+                at: host::thread_cycles(),
                 unseen: 0,
             },
         };
@@ -299,6 +314,9 @@ impl Vm {
                 // not run then. The emulator does nothing during `Processor::run`.
                 unsafe { self.processor.map(memory, address, length)? };
             }
+            // Another model is in another machine.
+            self.processor
+                .set_cpuid(&[0, 1, 2].map(|function| cpu.cpu.cpuid(function)))?;
             self.ram = ram;
         }
         *state = cpu.cpu.state();
@@ -336,7 +354,9 @@ impl Vm {
             let stop = self.run_until_stop(cpu, budget, clock);
             self.processor.state(&mut state)?;
             cpu.cpu.set_state(&state);
-            match stop? {
+            let stop = stop?;
+            cpu.after_ports();
+            match stop {
                 Stop::Timer | Stop::CanInterrupt | Stop::Port(_) => return Ok(()),
                 Stop::Halt => {
                     cpu.cpu.stop_at_hlt();
@@ -346,10 +366,14 @@ impl Vm {
                     cpu.cpu.shut_down();
                     return Ok(());
                 }
+                #[cfg(windows)]
                 Stop::Debug(reasons) => cpu.cpu.debug_exception(reasons),
                 Stop::Instruction => {
                     cpu.step();
                 }
+                // Those have been answered already.
+                #[cfg(target_os = "linux")]
+                Stop::Access(_) => {}
                 Stop::Memory => self.emulate_accesses(cpu, budget, clock, None),
             }
             clock.tell(cpu, LONGEST_RUN_US);
@@ -428,8 +452,18 @@ impl Vm {
             let port = match stop {
                 // Meant for the time before
                 Stop::Timer if clock.told < slice => continue,
-                Stop::Port(port) if !port.changes_machine() => port,
-                Stop::Port(_) => return Ok(Stop::Instruction),
+                Stop::Port(port) if host::CAN_REFUSE_PORTS && port.changes_machine() => {
+                    return Ok(Stop::Instruction);
+                }
+                Stop::Port(port) => port,
+                #[cfg(target_os = "linux")]
+                Stop::Access(access) => {
+                    self.processor.after_access(access.answer(cpu));
+                    if self.processor.finish_access()? {
+                        return Ok(Stop::Memory);
+                    }
+                    continue;
+                }
                 other => return Ok(other),
             };
             let bus = cpu.bus_mut();
@@ -449,11 +483,14 @@ impl Vm {
             };
             let next = port.ip.wrapping_add(port.length as u32);
             self.processor.after_port(next, value)?;
-            if clock.told >= budget {
-                return Ok(stop);
+            if clock.told >= budget || port.changes_machine() {
+                if self.processor.finish_access()? {
+                    return Ok(stop);
+                }
+                continue;
             }
             if cpu.bus().pic.interrupt_pending() {
-                if port.can_interrupt {
+                if port.can_interrupt && self.processor.finish_access()? {
                     return Ok(stop);
                 }
                 if !notifies {
@@ -487,6 +524,23 @@ impl Vm {
                 return;
             }
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Access {
+    /// Do it byte by byte, as the emulator does. Returns what was read.
+    fn answer(&self, cpu: &mut PcCpu) -> [u8; 8] {
+        let bus = cpu.bus_mut();
+        let mut read = [0; 8];
+        for (i, byte) in read.iter_mut().enumerate().take(self.size) {
+            let address = self.address.wrapping_add(i as u32);
+            match self.data {
+                Some(data) => bus.write(address, data[i]),
+                None => *byte = bus.read(address),
+            }
+        }
+        read
     }
 }
 
