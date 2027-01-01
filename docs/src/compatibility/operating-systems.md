@@ -28,9 +28,9 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **Windows 3.1** | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
 | **Windows for Workgroups 3.11** | – | – | ? | ? | ✅ | ? | ? | ? | ? | ✅ |
 | **Windows 95 OSR2** | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
-| **Windows 98 SE** | – | – | – | ✅ | ✅ | ✅ | 🟡 | ? | ? | 🟡 |
+| **Windows 98 SE** | – | – | – | ✅ | ✅ | ✅ | 🟡 | ? | 🟡 | 🟡 |
 | **Windows 2000** | – | – | – | – | – | ? | ? | ? | ? | ? |
-| **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
+| **Windows XP** | – | – | – | – | – | ? | ✅ | ? | 🟡 | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ? | ✅ |
 | **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
 | **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
@@ -218,10 +218,12 @@ Pentium II or Pentium III and up to 1 GB of memory, as in most PCs from 1998 to 
 | Operating system | Result | Version | Notes |
 |---|---|---|---|
 | FreeDOS 1.4 | ✅ Works | 0.0.50 | Starts from a floppy |
+| Windows 98 SE | 🟡 Partly | 0.0.53 | An installed system from the 430VX runs with the Pentium II as Virtual CPU, with SVGA and with the Voodoo3, and Glide and Direct3D work. Setup from the CD copies its files, restarts and comes to the license agreement. The rest of it has not been tested |
+| Windows XP | 🟡 Partly | 0.0.53 | An installed system from the 430TX runs with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and Direct3D works. Setup from the CD comes to the license agreement. The rest of it has not been tested |
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows 3.1, Windows for Workgroups 3.11, Windows 95 OSR2, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, Tiny Core Linux 15, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows 3.1, Windows for Workgroups 3.11, Windows 95 OSR2, Windows 2000, Small Linux 0.8.1, Debian 8, Tiny Core Linux 15, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
 
 ## Generic (no limits)
 
