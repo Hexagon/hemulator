@@ -406,7 +406,7 @@ impl Vga {
             return None;
         }
         let offset = self.window_offset(address)?;
-        Some(self.memory[self.nv_window(offset, CR_READ_BANK)])
+        Some(self.nv_byte(self.nv_window(offset, CR_READ_BANK)))
     }
 
     pub(super) fn nv_window_write(&mut self, address: u32, v: u8) -> bool {
@@ -417,8 +417,8 @@ impl Vga {
             return false;
         };
         let at = self.nv_window(offset, CR_WRITE_BANK);
+        self.nv_will_change(at..at + 1);
         self.memory[at] = v;
-        self.nv_changed(at..at + 1);
         true
     }
 
@@ -484,10 +484,12 @@ impl Vga {
         let mask = self.memory.len() - 1;
         let end = address + out.len() * size;
         let wrapped: Vec<u8>;
-        let bytes = if end <= self.memory.len() {
+        let bytes = if end <= self.memory.len() && !self.nv_is_ahead() {
             &self.memory[address..end]
         } else {
-            wrapped = (address..end).map(|at| self.memory[at & mask]).collect();
+            let mut bytes: Vec<u8> = (address..end).map(|at| self.memory[at & mask]).collect();
+            self.nv_overlay(address & mask, &mut bytes);
+            wrapped = bytes;
             &wrapped
         };
         if size == 1 {
@@ -551,7 +553,7 @@ impl Vga {
             } else {
                 instance_address(self.memory.len(), offset + at)
             };
-            self.memory[at]
+            self.nv_byte(at)
         };
         let wide = config & 1 << 12 != 0;
         // The cursor has been multiplied with its alpha already, unless
@@ -585,13 +587,49 @@ impl Vga {
         }
     }
 
-    /// Something other than the 3D of a GeForce 3 writes to the memory.
+    /// Something other than the 3D of a GeForce 3 writes to the memory. To be called before
     #[inline]
-    pub(super) fn nv_changed(&self, _range: std::ops::Range<usize>) {
+    pub(super) fn nv_will_change(&mut self, _range: std::ops::Range<usize>) {
+        #[cfg(feature = "gpu")]
+        if let Some(nv) = &mut self.nv {
+            nv.graphics.will_change(_range, &mut self.memory);
+        }
+    }
+
+    /// The graphics card of the computer has drawn something that is not in the memory.
+    // The modes of the VGA do not ask, since nobody draws 3D in them.
+    #[inline]
+    pub(super) fn nv_is_ahead(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        return self.nv.as_ref().is_some_and(|nv| nv.graphics.is_ahead());
+        #[cfg(not(feature = "gpu"))]
+        false
+    }
+
+    /// Bring the memory up to date
+    pub(super) fn nv_bring_back(&mut self) {
+        #[cfg(feature = "gpu")]
+        if let Some(nv) = &mut self.nv {
+            nv.graphics
+                .bring_back(&(0..self.memory.len()), &mut self.memory);
+        }
+    }
+
+    /// Put what has been drawn in bytes from the memory that begin at `start`
+    fn nv_overlay(&self, _start: usize, _bytes: &mut [u8]) {
         #[cfg(feature = "gpu")]
         if let Some(nv) = &self.nv {
-            nv.graphics.changed(_range);
+            nv.graphics.overlay(_start, _bytes);
         }
+    }
+
+    /// A byte of the memory
+    fn nv_byte(&self, at: usize) -> u8 {
+        let mut byte = [self.memory[at]];
+        if self.nv_is_ahead() {
+            self.nv_overlay(at, &mut byte);
+        }
+        byte[0]
     }
 
     /// Let the GeForce 3 draw with the graphics card of the computer when it is faster than
@@ -599,7 +637,10 @@ impl Vga {
     #[cfg(feature = "gpu")]
     pub(super) fn offer_nv_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
         if let Some(nv) = &mut self.nv {
-            nv.graphics.offer(gpu, self.memory.len());
+            nv.graphics.offer(gpu, &mut self.memory);
+        }
+        if self.nv_packed().is_none() {
+            self.nv_bring_back();
         }
     }
 
@@ -607,7 +648,7 @@ impl Vga {
     #[cfg(feature = "gpu")]
     pub fn set_nv_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
         if let Some(nv) = &mut self.nv {
-            nv.graphics.set(gpu, self.memory.len());
+            nv.graphics.set(gpu, &mut self.memory);
         }
     }
 
@@ -619,7 +660,7 @@ impl Vga {
 
     /// Memory of a GeForce 3, for a BIOS
     pub fn nv_memory(&mut self) -> Option<&mut [u8]> {
-        self.nv_changed(0..self.memory.len());
+        self.nv_will_change(0..self.memory.len());
         self.nv.is_some().then_some(&mut self.memory[..])
     }
 }

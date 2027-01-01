@@ -5,13 +5,13 @@
 //! has a copy on the graphics card, which gets the parts that have changed before it draws.
 
 use super::output::Output;
-use super::raster::{Batch, Scene, NUMBERS};
+use super::raster::{Batch, Fill, Scene, Work, NUMBERS};
 use super::Registers;
-use emu_gpu::{span, wgpu, Changed, Choice, Gpu, Tiles};
+use emu_gpu::{span, wgpu, Changed, Choice, Gpu, Reading, Tiles};
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Words of a pass in `gpu.wgsl`, with what its alignment adds
 const PASS: usize = 12;
@@ -20,6 +20,11 @@ const PASS_DISTANCE: usize = 256;
 /// Squares in one go. The operating system restarts a card that does not answer for two
 /// seconds.
 const MOST_SQUARES: usize = 1024;
+/// The instance memory is at the end of the memory. The processor uses it all the time, and
+/// draws when something else is there.
+const INSTANCES: usize = 1 << 20;
+/// Flag of a state that is a fill
+const FILLS: u32 = 8192;
 /// Words of a state before its stages
 const STAGES: usize = 72;
 
@@ -150,19 +155,46 @@ pub(super) fn encode_state(
     words
 }
 
-/// The graphics card of the computer, if it can be used. A copy and a save state are without it.
+/// A part of the memory that is newer on the graphics card
+struct Ahead {
+    range: Range<usize>,
+    /// On its way
+    reading: Mutex<Option<Reading>>,
+    /// The bytes, as soon as something has read them. None if the card is lost
+    bytes: OnceLock<Option<Vec<u8>>>,
+}
+
+/// The graphics card of the computer, if it can be used. A save state is without it, and a
+/// copy has only what has been drawn.
+///
+/// What it draws stays there until something reads or changes it, since waiting for it takes
+/// longer than most scenes. So nothing may look at the memory of the emulated card without
+/// asking here, except for the instance memory: see [`INSTANCES`].
 #[derive(Default)]
 pub(in crate::vga::nv20) struct Card {
     painter: Option<Painter>,
+    /// Do not overlap. They begin and end as the parts of [`Changed`], so that no part is
+    /// newer on both sides.
+    ahead: Vec<Ahead>,
     /// The processor draws now, and what it changes is noted for the painter.
     rests: bool,
     /// Chooses who draws, if nobody has
     choice: Option<Choice>,
+    /// Nanoseconds that were spent with waiting, for the choice
+    waited: AtomicU64,
 }
 
 impl Clone for Card {
     fn clone(&self) -> Self {
-        Self::default()
+        let ahead = self.ahead.iter().map(|ahead| Ahead {
+            range: ahead.range.clone(),
+            reading: Mutex::new(None),
+            bytes: OnceLock::from(self.bytes(ahead).map(<[u8]>::to_vec)),
+        });
+        Self {
+            ahead: ahead.collect(),
+            ..Self::default()
+        }
     }
 }
 
@@ -172,16 +204,20 @@ impl std::fmt::Debug for Card {
     }
 }
 
+fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
 impl Card {
     /// Draw with a graphics card, or with the processor
-    pub(in crate::vga::nv20) fn set(&mut self, gpu: Option<Arc<Gpu>>, memory: usize) {
+    pub(in crate::vga::nv20) fn set(&mut self, gpu: Option<Arc<Gpu>>, memory: &mut [u8]) {
         self.replace(gpu, memory);
         (self.choice, self.rests) = (None, false);
     }
 
     /// Draw the next picture with the faster one of the processor and this graphics card. To
     /// be called for each picture. The processor draws until the card is ready.
-    pub(in crate::vga::nv20) fn offer(&mut self, gpu: Option<Arc<Gpu>>, memory: usize) {
+    pub(in crate::vga::nv20) fn offer(&mut self, gpu: Option<Arc<Gpu>>, memory: &mut [u8]) {
         if gpu
             .as_ref()
             .is_some_and(|gpu| !Program::of(gpu).is_ready(gpu))
@@ -193,12 +229,16 @@ impl Card {
             self.choice = None;
             return;
         }
-        self.rests = !self.choice.get_or_insert_default().next_picture();
+        let choice = self.choice.get_or_insert_default();
+        choice.add_time(Duration::from_nanos(*self.waited.get_mut()));
+        *self.waited.get_mut() = 0;
+        self.rests = !choice.next_picture();
     }
 
-    fn replace(&mut self, gpu: Option<Arc<Gpu>>, memory: usize) {
+    fn replace(&mut self, gpu: Option<Arc<Gpu>>, memory: &mut [u8]) {
         if gpu.as_ref().map(Arc::as_ptr) != self.gpu().as_ref().map(Arc::as_ptr) {
-            self.painter = gpu.map(|gpu| Painter::new(gpu, memory));
+            self.bring_back(&(0..memory.len()), memory);
+            self.painter = gpu.map(|gpu| Painter::new(gpu, memory.len()));
         }
     }
 
@@ -211,30 +251,137 @@ impl Card {
         self.painter.is_some() && !self.rests
     }
 
-    /// Something else writes to the memory.
+    /// Whether the memory is not up to date everywhere
+    pub(in crate::vga) fn is_ahead(&self) -> bool {
+        !self.ahead.is_empty()
+    }
+
+    /// What the card has drawn there. Waits for it
+    fn bytes<'a>(&self, ahead: &'a Ahead) -> Option<&'a [u8]> {
+        let bytes = ahead.bytes.get_or_init(|| {
+            let start = Instant::now();
+            let gpu = &self.painter.as_ref()?.gpu;
+            let reading = ahead.reading.lock().unwrap().take();
+            let bytes = gpu.finish_read(match reading {
+                Some(reading) => reading,
+                None => self.start_read(&ahead.range)?,
+            });
+            let time = start.elapsed().as_nanos() as u64;
+            self.waited.fetch_add(time, Ordering::Relaxed);
+            bytes
+        });
+        bytes.as_deref()
+    }
+
+    fn start_read(&self, range: &Range<usize>) -> Option<Reading> {
+        let painter = self.painter.as_ref()?;
+        let range = range.start as u64..range.end as u64;
+        painter.gpu.start_read(&[(&painter.memory, range)])
+    }
+
+    /// The picture that begins at this address will be shown, so let its bytes come.
+    pub(in crate::vga::nv20) fn will_show(&self, address: usize) {
+        for ahead in &self.ahead {
+            if ahead.range.contains(&address) && ahead.bytes.get().is_none() {
+                let mut reading = ahead.reading.lock().unwrap();
+                if reading.is_none() {
+                    *reading = self.start_read(&ahead.range);
+                }
+            }
+        }
+    }
+
+    /// Put what the card has drawn in bytes from the memory that begin at `start`
+    pub(in crate::vga) fn overlay(&self, start: usize, bytes: &mut [u8]) {
+        let range = start..start + bytes.len();
+        for ahead in self.ahead.iter().filter(|a| overlap(&a.range, &range)) {
+            if let Some(drawn) = self.bytes(ahead) {
+                let from = ahead.range.start.max(start);
+                let to = ahead.range.end.min(range.end);
+                let drawn = &drawn[from - ahead.range.start..to - ahead.range.start];
+                bytes[from - start..to - start].copy_from_slice(drawn);
+            }
+        }
+    }
+
+    /// Bring the memory up to date where something looks at it
+    pub(in crate::vga) fn bring_back(&mut self, range: &Range<usize>, memory: &mut [u8]) {
+        self.bring_back_if(|ahead| overlap(ahead, range), memory);
+    }
+
+    fn bring_back_if(&mut self, is_wanted: impl Fn(&Range<usize>) -> bool, memory: &mut [u8]) {
+        let mut i = 0;
+        while i < self.ahead.len() {
+            if !is_wanted(&self.ahead[i].range) {
+                i += 1;
+                continue;
+            }
+            let ahead = self.ahead.swap_remove(i);
+            if let Some(bytes) = self.bytes(&ahead) {
+                memory[ahead.range.clone()].copy_from_slice(bytes);
+            }
+        }
+    }
+
+    /// Something else writes to the memory. To be called before
     #[inline]
-    pub(in crate::vga::nv20) fn changed(&self, range: Range<usize>) {
+    pub(in crate::vga) fn will_change(&mut self, range: Range<usize>, memory: &mut [u8]) {
+        if self.is_ahead() {
+            self.bring_back(&range, memory);
+        }
         if let Some(painter) = &self.painter {
             painter.changed.mark_all(range);
         }
     }
 
-    /// Draw a batch in the memory, with the card or the processor
+    /// The processor draws a batch.
+    pub(in crate::vga::nv20) fn prepare_for(&mut self, batch: &Batch, memory: &mut [u8]) {
+        self.bring_back_if(|ahead| batch.uses(ahead), memory);
+        for range in batch.used.iter().filter(|range| !range.is_empty()) {
+            self.will_change(range.clone(), memory);
+        }
+    }
+
+    /// Draw a batch, with the card or the processor
     pub(in crate::vga::nv20) fn draw(&mut self, batch: Batch, memory: &mut [u8]) {
+        let waited = *self.waited.get_mut();
         let start = Instant::now();
         let pixels = batch.pixels;
-        let is_done = !self.rests
+        let is_drawn = !self.rests
             && (self.painter.as_mut()).is_some_and(|painter| painter.draw(&batch, memory));
-        if !is_done {
-            for range in &batch.used {
-                self.changed(range.clone());
+        if is_drawn {
+            for range in batch.used.iter().filter(|range| !range.is_empty()) {
+                self.set_ahead(range, memory.len());
             }
+        } else {
+            self.prepare_for(&batch, memory);
             batch.draw(memory);
         }
         if let Some(choice) = &mut self.choice {
             choice.add_pixels(pixels as u64);
             choice.add_time(start.elapsed());
+            // It is in the time.
+            *self.waited.get_mut() = waited;
         }
+    }
+
+    /// The card has drawn in a range. It has the whole memory as it is at this time.
+    fn set_ahead(&mut self, range: &Range<usize>, memory: usize) {
+        let start = range.start / Changed::PART * Changed::PART;
+        let end = range.end.next_multiple_of(Changed::PART).min(memory);
+        let mut all = start..end;
+        self.ahead.retain(|ahead| {
+            let is_apart = !overlap(&ahead.range, &all);
+            if !is_apart {
+                all = ahead.range.start.min(all.start)..ahead.range.end.max(all.end);
+            }
+            is_apart
+        });
+        self.ahead.push(Ahead {
+            range: all,
+            reading: Mutex::new(None),
+            bytes: OnceLock::new(),
+        });
     }
 }
 
@@ -264,22 +411,27 @@ impl Painter {
         }
     }
 
-    /// Draw a batch, also in the memory. False if the processor has to do it
-    fn draw(&mut self, batch: &Batch, card: &mut [u8]) -> bool {
+    /// Draw a batch. False if the processor has to do it
+    fn draw(&mut self, batch: &Batch, card: &[u8]) -> bool {
+        if self.gpu.lost().is_some() || batch.uses(&(card.len() - INSTANCES..card.len())) {
+            return false;
+        }
         let Some(planes) = planes(batch) else {
             return false;
         };
         self.send_changes(card);
         let (mut words, mut tiles) = (Vec::new(), Tiles::default());
-        for scene in &batch.scenes {
-            encode(scene, &mut words, &mut tiles);
+        for work in &batch.scenes {
+            match work {
+                Work::Scene(scene) => encode(scene, &mut words, &mut tiles),
+                Work::Fill(fill) => encode_fill(fill, &mut words, &mut tiles),
+            }
         }
         let lists = tiles.finish(&mut words);
-        if lists.squares == 0 {
-            return true;
+        if lists.squares != 0 {
+            self.dispatch(&words, &planes, lists);
         }
-        self.dispatch(&words, &planes, lists);
-        self.read(&batch.used, card)
+        true
     }
 
     fn send_changes(&mut self, card: &[u8]) {
@@ -344,32 +496,11 @@ impl Painter {
             queue.submit([commands.finish()]);
         }
     }
-
-    /// Bring what the card has drawn to the memory
-    fn read(&self, used: &[Range<usize>; 2], card: &mut [u8]) -> bool {
-        let used: Vec<_> = (used.iter())
-            .filter(|range| !range.is_empty())
-            .map(|range| range.start & !3..range.end.next_multiple_of(4))
-            .collect();
-        let parts: Vec<_> = (used.iter())
-            .map(|range| (&self.memory, range.start as u64..range.end as u64))
-            .collect();
-        let Some(bytes) = self.gpu.read(&parts) else {
-            return false;
-        };
-        let mut rest = &bytes[..];
-        for range in used {
-            let (part, after) = rest.split_at(range.len());
-            card[range].copy_from_slice(part);
-            rest = after;
-        }
-        true
-    }
 }
 
 /// The buffers, as a pass has them. None if the program cannot draw in them
 fn planes(batch: &Batch) -> Option<[u32; 8]> {
-    let layouts = batch.scenes.first()?.layouts;
+    let layouts = batch.layouts?;
     let mut planes = [0; 8];
     for (i, used) in batch.used.iter().enumerate() {
         if used.is_empty() {
@@ -392,8 +523,30 @@ fn planes(batch: &Batch) -> Option<[u32; 8]> {
         planes[i * 4..][..4].copy_from_slice(&plane);
     }
     (batch.scenes.iter())
-        .all(|scene| scene.shader.is_aligned())
+        .all(|work| match work {
+            Work::Scene(scene) => scene.shader.is_aligned(),
+            Work::Fill(_) => true,
+        })
         .then_some(planes)
+}
+
+/// A fill is a shape without numbers, with a state of its own.
+fn encode_fill(fill: &Fill, words: &mut Vec<u32>, tiles: &mut Tiles) {
+    let state = words.len();
+    words.push(FILLS);
+    words.extend(fill.masks);
+    words.extend(fill.values);
+    for clip in &fill.clips {
+        for columns in &clip.columns {
+            let rows = vec![columns.clone(); clip.rows.len()];
+            let spans = words.len();
+            words.extend(rows.iter().cloned().map(span));
+            let at = words.len();
+            let first = clip.rows.start as usize;
+            words.extend([state, 0, 0, spans, first, rows.len()].map(|v| v as u32));
+            tiles.touch(at as u32, first, &rows);
+        }
+    }
 }
 
 fn encode(scene: &Scene<'static>, words: &mut Vec<u32>, tiles: &mut Tiles) {

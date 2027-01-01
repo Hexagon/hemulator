@@ -134,7 +134,8 @@ mod tests {
     fn changed_parts_are_taken_once() {
         const PART: usize = Changed::PART;
         let changed = Changed::new(PART * 100 + 5);
-        assert_eq!(changed.take(PART * 100 + 5), [0..PART * 100 + 5]);
+        let all = changed.take(PART * 100 + 5);
+        assert_eq!((all.len(), all[0].clone()), (1, 0..PART * 100 + 5));
         assert!(changed.take(PART * 100 + 5).is_empty());
         changed.mark(PART * 3 + 7);
         changed.mark_all(PART * 64 - 1..PART * 65 + 1);
@@ -148,7 +149,7 @@ mod tests {
         // Rows 15 and 16, the second one in two squares
         assert_eq!(tiles.touch(70, 15, &[0..4, 10..20]), 0..20);
         assert_eq!(tiles.touch(80, 16, &[17..18, 5..5]), 17..18);
-        assert_eq!(tiles.touch(90, 0, &[3..3]), 0..0);
+        assert_eq!(tiles.touch(90, 0, &[3..3, 4..4]), 0..0);
         let mut words = vec![9];
         let lists = tiles.finish(&mut words);
         let (start, squares) = (1, 3);

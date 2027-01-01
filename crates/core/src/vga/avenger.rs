@@ -246,8 +246,8 @@ impl Vga {
         true
     }
 
-    /// Let the Voodoo3 or the GeForce 3 draw with the graphics card of the computer when it is ready, or with
-    /// the processor
+    /// Let the Voodoo3 or the GeForce 3 draw with the graphics card of the computer when it is
+    /// faster than the processor. To be called for each picture
     #[cfg(feature = "gpu")]
     pub fn offer_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
         if let Some(v3) = &mut self.v3 {

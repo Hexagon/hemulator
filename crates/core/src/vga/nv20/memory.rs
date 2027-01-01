@@ -82,11 +82,11 @@ impl<'a> Memory<'a> {
         batch.draw(self.card);
     }
 
-    /// Something other than the graphics card of the computer writes to the memory.
-    pub(super) fn changed(&self, _range: std::ops::Range<usize>) {
+    /// The processor draws a batch.
+    pub(super) fn prepare_for(&mut self, _batch: &Batch) {
         #[cfg(feature = "gpu")]
-        if let Some(card) = &self.graphics {
-            card.changed(_range);
+        if let Some(card) = &mut self.graphics {
+            card.prepare_for(_batch, self.card);
         }
     }
 
@@ -96,8 +96,6 @@ impl<'a> Memory<'a> {
 
     pub(super) fn set_instance(&mut self, offset: u32, v: u32) {
         instance_write(self.card, offset, v);
-        let at = instance_address(self.card.len(), offset as usize & !3);
-        self.changed(at..at + 4);
     }
 
     /// The object at an address of the instance memory in units of 16 bytes
@@ -179,6 +177,10 @@ impl<'a> Memory<'a> {
             if memory.batch.draws_in(&(start..start + data.len())) {
                 memory.draw();
             }
+            #[cfg(feature = "gpu")]
+            if let Some(card) = &mut memory.graphics {
+                card.bring_back(&(start..start + data.len()), memory.card);
+            }
             match memory.card.get(start..start + data.len()) {
                 Some(bytes) => data.copy_from_slice(bytes),
                 None => data.fill(0),
@@ -198,9 +200,12 @@ impl<'a> Memory<'a> {
             if memory.batch.uses(&(start..start + data.len())) {
                 memory.draw();
             }
+            #[cfg(feature = "gpu")]
+            if let Some(card) = &mut memory.graphics {
+                card.will_change(start..start + data.len(), memory.card);
+            }
             if let Some(bytes) = memory.card.get_mut(start..start + data.len()) {
                 bytes.copy_from_slice(data);
-                memory.changed(start..start + data.len());
             }
         })
     }

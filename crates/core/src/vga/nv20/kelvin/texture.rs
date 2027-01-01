@@ -363,7 +363,7 @@ impl Description {
 impl Texture<'static> {
     /// Whether the card can read it
     pub(super) fn is_aligned(&self) -> bool {
-        self.range().start % 4 == 0
+        self.range().start.is_multiple_of(4)
     }
 
     /// Returns where the unit begins that it is for

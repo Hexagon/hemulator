@@ -63,6 +63,8 @@ const HAS_STIPPLE: u32 = 512u;
 const HAS_FOG: u32 = 1024u;
 const USES_COLOR: u32 = 2048u;
 const USES_DEPTH: u32 = 4096u;
+/// All else in the state are the bits that change and their values, of the color and the depth.
+const FILLS: u32 = 8192u;
 
 // Places in a texture unit
 const UNIT_OPERATION: u32 = 1u;
@@ -962,6 +964,14 @@ fn draw(x: u32, y: u32) {
     }
     state = data[shape + SHAPE_STATE];
     let flags = data[state + FLAGS];
+    if has(flags, FILLS) {
+        let masks = vec2(data[state + 1u], data[state + 2u]);
+        old_color = old_color & ~masks.x | data[state + 3u] & masks.x;
+        old_depth = old_depth & ~masks.y | data[state + 4u] & masks.y;
+        has_color |= masks.x != 0u;
+        has_depth |= masks.y != 0u;
+        return;
+    }
     if has(flags, HAS_STIPPLE) && (data[state + STIPPLE + (y & 31u)] >> (31u - (x & 31u)) & 1u) == 0u {
         return;
     }

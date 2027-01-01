@@ -227,7 +227,7 @@ Choose a card under **3D card** in **View → Machine**. It is beside the video 
 - **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
 - **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
 
-The processor of your computer draws for these cards and for the Voodoo3. Its graphics card can do it instead, with the same picture, if it has Vulkan, Direct3D 12 or Metal: turn on **3D with the graphics card** in the [settings](../configuration.md) (Ctrl+,). Hemulator then times both, and uses the faster one: the graphics card for games that draw many layers over each other, and the processor for simple 3D. The inspector shows the name of the graphics card.
+The processor of your computer draws for these cards, the Voodoo3 and the GeForce 3. Its graphics card can do it instead, with the same picture, if it has Vulkan, Direct3D 12 or Metal: turn on **3D with the graphics card** in the [settings](../configuration.md) (Ctrl+,). Hemulator then times both, and uses the faster one: the graphics card for games that draw many layers over each other, and the processor for simple 3D. The inspector shows the name of the graphics card.
 
 Install 3dfx's driver for the card in Windows 95, and then the version of DirectX that the driver asks for. Direct3D and Glide programs work with both cards. Windows 98, 2000 and XP have not been tested; 3dfx's drivers for 2000 and XP have no Direct3D for these cards. DOS programs for Glide need `GLIDE2X.OVL` for the same card, which comes with the game or the driver. The [reference page](../../references/voodoo.md) lists what is implemented.
 
