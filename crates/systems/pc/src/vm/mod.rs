@@ -16,16 +16,15 @@ use std::arch::x86_64::_rdtsc;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-mod whp;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-mod kvm;
-
-#[cfg(windows)]
-use whp::{Page, Processor, thread_cycles};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-use kvm::{Page, Processor, thread_cycles};
-
+cfg_if::cfg_if! {
+    if #[cfg(windows)] {
+        mod whp;
+        use whp::{thread_cycles, Page, Processor};
+    } else if #[cfg(all(target_os = "linux", target_arch = "x86_64"))] {
+        mod kvm;
+        use kvm::{thread_cycles, Page, Processor};
+    }
+}
 /// So much faster than the host does time go by for the PC while its processor works. The
 /// rest of the time of a frame is for everything else: the devices, the picture, and the
 /// parts that are emulated.
