@@ -28,6 +28,7 @@ const MOST_JOBS: usize = 1 << 15;
 const IS_NATIVE: u32 = 1 << 31;
 const IS_FILLED: u32 = 1 << 31;
 const IS_COARSE: u32 = 1 << 30;
+const HAS_HALF: u32 = 1 << 29;
 /// Lines of an image. None is higher.
 const MOST_LINES: u32 = 576;
 
@@ -98,6 +99,8 @@ enum Pixels {
     Shaded,
     /// From this job, in the resolution of the console
     Of(u32),
+    /// Every second line from this job, which has them all in the same resolution
+    LinesOf(u32),
     /// All of them have the color that the primitive fills with.
     Filled,
 }
@@ -253,8 +256,8 @@ impl Sharp {
 
     /// Wait for the programs that can draw everything.
     #[cfg(test)]
-    pub fn wait(&self) {
-        while !self.programs.is_ready() {
+    pub fn wait(&mut self) {
+        while !self.programs.is_ready() || self.programs.get(Program::Shade(GENERIC)).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
@@ -432,6 +435,10 @@ impl Sharp {
         let shape = u32::from(setup.flags) | if is_rectangle { TRI_RECTANGLE } else { 0 };
         let words = Self::state_words(front, &prim, format);
         let kind = Self::kind_of(front, &prim, &words, is_rectangle, setup.tile);
+        let kind = if self.is_generic { GENERIC } else { kind };
+        if !self.programs.can(Program::Shade(kind)) {
+            return;
+        }
         let state = self.state(words);
         let uses_tmem = prim.uses_texel0
             || prim.uses_texel1
@@ -479,7 +486,6 @@ impl Sharp {
         self.words
             .extend([prim.dz as u32, prim.dz_compressed as u32]);
         debug_assert_eq!(self.words.len() - at, PRIMITIVE);
-        let kind = if self.is_generic { GENERIC } else { kind };
         let number = match self.kinds.iter().position(|other| *other == kind) {
             Some(number) => number,
             None => {
@@ -489,6 +495,7 @@ impl Sharp {
         };
         self.db_flags |= prim.db_flags;
         let before = self.jobs.len();
+        let mut middle = before;
         for (scale, native) in [(1, IS_NATIVE), (color.scale as i32, 0)] {
             let job = Job {
                 square: native,
@@ -498,6 +505,7 @@ impl Sharp {
             };
             let lines = first * scale..(last + 1) * scale;
             let start = self.jobs.len();
+            middle = start;
             self.touch(
                 job,
                 scale,
@@ -541,6 +549,16 @@ impl Sharp {
                 }
             }
         }
+        // The end of a line can look at the next one, which the console does not have here.
+        if is_field && color.scale == 1 && !prim.uses_pipelined_texel1 {
+            let (jobs, all) = self.jobs.split_at_mut(middle);
+            for job in &mut jobs[before..] {
+                let square = job.square & !IS_NATIVE;
+                if let Ok(n) = all.binary_search_by_key(&square, |job| job.square) {
+                    job.pixels = Pixels::LinesOf((middle + n) as u32);
+                }
+            }
+        }
         if self.jobs.len() > MOST_JOBS {
             // Those of this primitive belong to another pass.
             let (rest, flags, target) = (self.jobs.split_off(before), prim.db_flags, self.target);
@@ -548,7 +566,7 @@ impl Sharp {
             (self.jobs, self.kinds, self.db_flags, self.target) = (rest, vec![kind], flags, target);
             for job in &mut self.jobs {
                 job.kind = 0;
-                if let Pixels::Of(other) = &mut job.pixels {
+                if let Pixels::Of(other) | Pixels::LinesOf(other) = &mut job.pixels {
                     *other = other.saturating_sub(before as u32);
                 }
             }
@@ -823,6 +841,7 @@ impl Sharp {
                 Pixels::Filled => IS_FILLED,
                 Pixels::Of(u32::MAX) => continue,
                 Pixels::Of(other) => places[other as usize] | IS_COARSE,
+                Pixels::LinesOf(other) => places[other as usize] | HAS_HALF,
             };
             match squares.last_mut() {
                 Some([square, _, count]) if *square == job.square => *count += 1,
@@ -924,7 +943,10 @@ impl Sharp {
                         (Program::Take, x, y)
                     }
                 };
-                compute.set_pipeline(&self.programs.get(program));
+                let Some(program) = self.programs.get(program) else {
+                    continue;
+                };
+                compute.set_pipeline(&program);
                 compute.set_bind_group(0, &group, &[(index * PASS_DISTANCE) as u32]);
                 compute.dispatch_workgroups(x, y, 1);
             }
@@ -1019,7 +1041,8 @@ impl Sharp {
     #[cfg(test)]
     pub fn drawn(&mut self, address: u32) -> Option<Vec<u32>> {
         self.send();
-        let image = (self.images.iter()).find(|image| image.address == address)?;
+        let drawn = self.images.iter().filter(|image| image.is_drawn);
+        let image = drawn.clone().find(|image| image.address == address)?;
         let end = image.at + image.width * image.height;
         let range = u64::from(image.at) * 4..u64::from(end) * 4;
         let bytes = self.gpu.read(&[(&self.image, range)])?;

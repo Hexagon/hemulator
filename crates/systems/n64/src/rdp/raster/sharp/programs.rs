@@ -1,5 +1,9 @@
-//! The programs for the card. Those for a kind of primitives are made while the game goes on,
-//! and the slower one for all kinds draws until then.
+//! The programs for the card. They are made while the game goes on. The slower one for all
+//! kinds of primitives draws until that for its kind is there.
+//!
+//! Direct3D needs several seconds for the one for all kinds, so it has a thread of its own.
+//! Until it is there, primitives without a program are left out. Their pixels are then other
+//! ones than in RDRAM, so the television shows those of the console.
 
 use emu_gpu::{wgpu, Gpu};
 use std::collections::HashMap;
@@ -40,8 +44,8 @@ pub struct Programs {
     /// All that have been asked for, and where to ask
     asked: std::collections::HashSet<Program>,
     is_closing: Arc<AtomicBool>,
-    sender: Option<Sender<Program>>,
-    thread: Option<JoinHandle<()>>,
+    senders: Option<[Sender<Program>; 2]>,
+    threads: [Option<JoinHandle<()>>; 2],
 }
 
 fn make(
@@ -89,25 +93,29 @@ fn general(program: Program) -> Program {
 impl Programs {
     pub fn new(gpu: Arc<Gpu>, module: wgpu::ShaderModule, layout: wgpu::PipelineLayout) -> Self {
         let made = Made::default();
-        let (sender, asked) = channel();
-        let to = made.clone();
         let is_closing = Arc::new(AtomicBool::new(false));
-        let is_over = is_closing.clone();
-        let thread = std::thread::spawn(move || {
-            for program in asked {
-                if is_over.load(Ordering::Relaxed) {
-                    break;
+        let start = || {
+            let (sender, asked) = channel();
+            let (gpu, module, layout) = (gpu.clone(), module.clone(), layout.clone());
+            let (to, is_over) = (made.clone(), is_closing.clone());
+            let thread = std::thread::spawn(move || {
+                for program in asked {
+                    if is_over.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let pipeline = make(&gpu, &module, &layout, program);
+                    to.lock().unwrap().insert(program, pipeline);
                 }
-                let pipeline = make(&gpu, &module, &layout, program);
-                to.lock().unwrap().insert(program, pipeline);
-            }
-        });
+            });
+            (sender, Some(thread))
+        };
+        let [(first, one), (second, other)] = [start(), start()];
         let mut programs = Self {
             made,
             asked: Default::default(),
             is_closing,
-            sender: Some(sender),
-            thread: Some(thread),
+            senders: Some([first, second]),
+            threads: [one, other],
         };
         programs.ask(Program::Take);
         programs.ask(Program::Shade(GENERIC));
@@ -117,7 +125,7 @@ impl Programs {
         programs
     }
 
-    /// The programs are there that can draw everything.
+    /// The programs are there that everything needs.
     pub fn is_ready(&self) -> bool {
         // They are made in the order in which they are asked for.
         (self.made.lock().unwrap()).contains_key(&Program::Blend([4, 1, 1]))
@@ -125,19 +133,30 @@ impl Programs {
 
     fn ask(&mut self, program: Program) {
         if self.asked.insert(program) {
-            if let Some(sender) = &self.sender {
+            if let Some([first, second]) = &self.senders {
+                let sender = match program {
+                    Program::Shade(GENERIC) => second,
+                    _ => first,
+                };
+                // The thread is there as long as this.
                 let _ = sender.send(program);
             }
         }
     }
 
-    /// The best one for this so far
-    pub fn get(&mut self, program: Program) -> wgpu::ComputePipeline {
+    /// Ask for a program. Is it there, or the general one?
+    pub fn can(&mut self, program: Program) -> bool {
         self.ask(program);
         let made = self.made.lock().unwrap();
-        (made.get(&program).or_else(|| made.get(&general(program))))
-            .expect("nothing is drawn before they are there")
-            .clone()
+        made.contains_key(&program) || made.contains_key(&general(program))
+    }
+
+    /// The best one for this so far
+    pub fn get(&mut self, program: Program) -> Option<wgpu::ComputePipeline> {
+        self.ask(program);
+        let made = self.made.lock().unwrap();
+        let best = made.get(&program).or_else(|| made.get(&general(program)));
+        best.cloned()
     }
 }
 
@@ -145,8 +164,8 @@ impl Drop for Programs {
     fn drop(&mut self) {
         // What is not made yet is not needed any more.
         self.is_closing.store(true, Ordering::Relaxed);
-        self.sender = None;
-        if let Some(thread) = self.thread.take() {
+        self.senders = None;
+        for thread in self.threads.iter_mut().filter_map(Option::take) {
             let _ = thread.join();
         }
     }

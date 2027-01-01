@@ -400,15 +400,28 @@ fn fuzz_sharp() {
     };
     let range = chosen("SHARP_FUZZ").unwrap_or(0..200);
     let mut sharp = Some(Box::new(Sharp::new(gpu, 2)));
-    sharp.as_ref().unwrap().wait();
+    sharp.as_mut().unwrap().wait();
     let mut bad = 0;
     for seed in range.clone() {
         let mut rng = Rng(!seed);
         let mut ram = vec![0; RAM];
         ram[RAM / 2..].fill_with(|| rng.next() as u8);
         let mut scene = Scene::new(rng);
-        scene.images = [0x8000, 0x18000, 0x50000];
-        let size = scene.rng.pick(&[2, 2, 3]);
+        // Wide images are drawn only if they have every second line, in their own resolution.
+        let is_wide = scene.rng.chance(30);
+        let (width, depth) = if is_wide {
+            (448, 0x38000)
+        } else {
+            (64, 0x18000)
+        };
+        scene.width = width;
+        scene.images = [0x8000, depth, 0x70000];
+        let size = if is_wide {
+            2
+        } else {
+            scene.rng.pick(&[2, 2, 3])
+        };
+        let count = width as usize * 200;
         let check_all = range.end - range.start == 1;
         let mut lists = vec![Vec::new()];
         {
@@ -419,11 +432,13 @@ fn fuzz_sharp() {
             };
             scene.words.clear();
             scene.command(0x2F, 3 << 20, 0);
-            scene.command(0x3E, 0, 0x18000);
-            scene.command(0x2D, 0, 1023 << 14 | 1023 << 2);
-            for (size, address) in [(2, 0x18000), (size, 0x8000)] {
-                scene.command(0x3F, format << 21 | size << 19 | 63, address);
-                scene.command(0x36, 63 << 14 | 199 << 2, 0);
+            scene.command(0x3E, 0, depth);
+            // The card takes the whole of a wide image at its first draw with every second line.
+            let field = u32::from(is_wide) << 25;
+            scene.command(0x2D, 0, field | 1023 << 14 | 1023 << 2);
+            for (size, address) in [(2, depth), (size, 0x8000)] {
+                scene.command(0x3F, format << 21 | size << 19 | (width - 1), address);
+                scene.command(0x36, (width - 1) << 14 | 199 << 2, 0);
             }
             scene.scissor();
             lists.push(scene.words.clone());
@@ -471,13 +486,13 @@ fn fuzz_sharp() {
             if !check_all && n + 1 < lists.len() {
                 continue;
             }
-            for (address, bytes) in [(0x8000, 1 << (size - 1)), (0x18000, 2)] {
+            for (address, bytes) in [(0x8000, 1 << (size - 1)), (depth, 2)] {
                 let Some(pixels) = rdp.sharp.as_mut().unwrap().drawn(address) else {
                     continue;
                 };
-                let (memory, hidden) = rdram.with_hidden(address as usize, 64 * 200 * 4);
+                let (memory, hidden) = rdram.with_hidden(address as usize, count * bytes as usize);
                 let mut wrong = 0;
-                for at in 0..64 * 200 {
+                for at in 0..count {
                     let here = match bytes {
                         2 => {
                             u32::from(u16::from_be_bytes([memory[at * 2], memory[at * 2 + 1]]))
@@ -488,7 +503,7 @@ fn fuzz_sharp() {
                     if here != pixels[at] {
                         wrong += 1;
                         if check_all && wrong < 20 {
-                            let (x, y) = (at % 64, at / 64);
+                            let (x, y) = (at % width as usize, at / width as usize);
                             eprintln!("{address:X} {x},{y}: {:X}, not {here:X}", pixels[at]);
                         }
                     }

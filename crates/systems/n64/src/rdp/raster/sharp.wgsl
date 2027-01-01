@@ -41,6 +41,8 @@ const IS_NATIVE: u32 = 0x80000000u;
 const IS_FILLED: u32 = 0x80000000u;
 /// The pixels are those in the resolution of the console.
 const IS_COARSE: u32 = 0x40000000u;
+/// Only the lines that the primitive has on the console count.
+const HAS_HALF: u32 = 0x20000000u;
 
 const TILE: u32 = 16u;
 
@@ -1229,6 +1231,9 @@ fn blend_tile(
         if (source & IS_FILLED) != 0u {
             state = data[primitive];
             color = filled(FORMAT_OF_IMAGE, i32(coarse.x), i32(coarse.y));
+            continue;
+        }
+        if (source & HAS_HALF) != 0u && (pixel.y & 1u) != ((data[primitive + 1u] / KEEP_ODD) & 1u) {
             continue;
         }
         let found = pixels[(source & 0xFFFFu) * 256u + select(index, coarse_index, (source & IS_COARSE) != 0u)];
