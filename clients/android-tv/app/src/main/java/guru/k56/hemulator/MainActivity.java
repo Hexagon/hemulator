@@ -1,14 +1,19 @@
 package guru.k56.hemulator;
 
 import android.app.Activity;
+import android.content.res.Configuration;
+import android.net.Uri;
 import android.os.Bundle;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+
+import androidx.webkit.WebViewAssetLoader;
 
 import org.json.JSONObject;
 
@@ -26,7 +31,15 @@ public final class MainActivity extends Activity {
 
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF15181C);
-        webView.setWebViewClient(new WebViewClient());
+        assetLoader = new WebViewAssetLoader.Builder()
+                .addPathHandler("/assets/", new WebViewAssetLoader.AssetsPathHandler(this))
+                .build();
+        webView.setWebViewClient(new WebViewClient() {
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, String url) {
+                return assetLoader.shouldInterceptRequest(Uri.parse(url));
+            }
+        });
         webView.setWebChromeClient(new WebChromeClient());
 
         WebSettings settings = webView.getSettings();
@@ -34,16 +47,22 @@ public final class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
-        settings.setAllowFileAccess(true);
         settings.setAllowContentAccess(true);
-        // The bundled page must call the HTTP/WebSocket server on the local network.
-        settings.setAllowFileAccessFromFileURLs(true);
-        settings.setAllowUniversalAccessFromFileURLs(true);
         settings.setSupportZoom(false);
 
         setContentView(webView);
         immersive();
-        webView.loadUrl("file:///android_asset/web/index.html");
+        webView.loadUrl(appUrl());
+    }
+
+    private String appUrl() {
+        String url = "https://appassets.androidplatform.net/assets/web/index.html";
+        return isTv() ? url + "?androidTv=1" : url;
+    }
+
+    private boolean isTv() {
+        int type = getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK;
+        return type == Configuration.UI_MODE_TYPE_TELEVISION;
     }
 
     private void immersive() {
