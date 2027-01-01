@@ -42,7 +42,7 @@ The settings of Hemulator on that computer, such as the resolution of the N64 an
 
 **In a browser**, on a phone, tablet or computer: open the address, and choose a game.
 
-**As an app**, in Chrome or Edge on Android, Windows or Linux: open the address, and choose **Install as an app**. That opens [the app](https://hemulator.56k.guru/play/), which connects to your server. Allow it to reach devices in your local network when the browser asks, and then press **Install**, or choose **Add to Home screen** in the menu of the browser. The app comes from this site, but the game goes straight between your device and your server.
+**As an app**, in Chrome or Edge on Android, Windows or Linux: open the address, and choose **Install as an app**. That opens the app at `https://hemulator.56k.guru/play/`, which connects to your server. Allow it to reach devices in your local network when the browser asks, and then press **Install**, or choose **Add to Home screen** in the menu of the browser. The app comes from this site, but the game goes straight between your device and your server.
 
 **On a Samsung TV**: there is [an app](https://github.com/Hexagon/hemulator/tree/main/clients/tizen), which you have to sign and install yourself. It has not been tried on a TV yet.
 
