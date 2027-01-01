@@ -64,7 +64,7 @@ Triangles are drawn by up to six threads that take turns by line, or fewer on co
 
 With the feature `gpu` of `emu_core`, `set_gpu` gives the card a graphics card to draw with, through Vulkan, Direct3D 12 or Metal. A compute program goes through the same steps with whole numbers, so the picture is the same bit for bit. Unit tests compare it with the threads, with random settings. Textures, pixels from the processor and reads of the picture keep their order. If the graphics card stops, the threads go on. `offer_gpu`, called for each picture, lets the faster one of the two draw.
 
-The emulator does this when a setting is on, see [3D Card](../user/systems/pc.md#3d-card). `cargo run --release -p emu_core --features gpu --example voodoo_speed` measures both, and the choice between them.
+The emulator does this unless a setting is off, see [3D Card](../user/systems/pc.md#3d-card). `cargo run --release -p emu_core --features gpu --example voodoo_speed` measures both, and the choice between them.
 
 ## Using the Card from Rust
 

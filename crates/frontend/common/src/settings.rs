@@ -394,7 +394,7 @@ pub struct Settings {
     #[serde(default = "default_reopen_machines")]
     pub reopen_machines: bool,
     /// Emulated 3D cards draw with the graphics card of this computer
-    #[serde(default)]
+    #[serde(default = "default_use_gpu")]
     pub use_gpu: bool,
     #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
@@ -446,6 +446,10 @@ fn default_reopen_machines() -> bool {
     true
 }
 
+fn default_use_gpu() -> bool {
+    true
+}
+
 fn default_emulation_speed() -> f64 {
     1.0 // Normal speed
 }
@@ -466,7 +470,7 @@ impl Default for Settings {
             side_panel: SidePanel::default(),
             library_folders: Vec::new(),
             reopen_machines: default_reopen_machines(),
-            use_gpu: false,
+            use_gpu: default_use_gpu(),
             inspector_beside: false,
             interface_size: default_interface_size(),
             square_pixels: false,
@@ -629,6 +633,19 @@ mod tests {
         settings.recent_files.push("/games/c.hemu".into());
         settings.keep_earlier_local_network();
         assert!(!settings.allows(Permission::LocalNetwork, Path::new("/games/c.hemu")));
+    }
+
+    #[test]
+    fn the_graphics_card_draws_unless_the_user_has_turned_it_off() {
+        let load = |json| serde_json::from_str::<Settings>(json).unwrap();
+        assert!(Settings::default().use_gpu);
+        assert!(load("{}").use_gpu);
+        assert!(!load(r#"{"use_gpu":false}"#).use_gpu);
+        let off = Settings {
+            use_gpu: false,
+            ..Default::default()
+        };
+        assert!(!load(&serde_json::to_string(&off).unwrap()).use_gpu);
     }
 
     #[test]
