@@ -6,7 +6,7 @@ It knows nothing about emulators. A `Host` has the apps to choose from, and gets
 
 All of it goes over one TCP port, 8640 if nothing else is chosen: the page, a few requests with JSON, and a WebSocket each for picture with input and for sound. `http.rs` has the list.
 
-The working protocol documentation is [HemuLink](HEMULINK.md). It describes the current wire format and open performance questions; it is a WIP, not yet a compatibility promise.
+The protocol is called [HemuLink](HEMULINK.md). That page has all messages, what has been measured and what is open. It is not stable yet.
 
 ## The picture
 
@@ -22,14 +22,7 @@ Wi-Fi delivers in bunches, and a lost packet holds up all that come after it. So
 
 "Show numbers" in the menu tells the causes apart: pictures that the server skipped, as too many were on their way, pictures that were the same and not sent, the way there and back, and the longest pause between two pictures. The server logs the sums when a client leaves.
 
-Measured with Chromium through a simulated network, a SNES game where the whole picture turns, before and after:
-
-| Network | Pictures/s that are seen | Gaps in the sound in 20 s |
-| --- | --- | --- |
-| Uneven by 4 ms | 52 → 59 | 0 → 0 |
-| Also stops of 30 to 120 ms, about once a second | 49 → 55 | 2 → 1 at most |
-| Stops of 40 to 220 ms, twice a second | 35 → 43 | 15 → 1 |
-| Even, but 66 ms there and back | 25 → 59 | 0 → 0 |
+[Before and after](HEMULINK.md#uneven-networks) through a simulated network and on a phone.
 
 Measured on a server with four cores at 2.1 GHz and Chromium on the same computer:
 
