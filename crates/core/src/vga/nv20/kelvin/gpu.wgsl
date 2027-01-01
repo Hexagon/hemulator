@@ -835,8 +835,11 @@ fn depth_passes(flags: u32, depth: u32) -> bool {
 fn decode(format: u32, v: u32) -> vec4<f32> {
     switch format {
         case 0u: { return rgb565(v); }
-        case 1u: { return color(v | 0xFF000000u); }
+        case 1u, 4u: { return color(v | 0xFF000000u); }
         case 2u: { return color(v); }
+        case 5u, 6u: {
+            return vec4(vec3<f32>(vec3(v >> 10u, v >> 5u, v) & vec3(31u)) / 31.0, 1.0);
+        }
         default: { return vec4(0.0, 0.0, f32(v & 255u) / 255.0, 1.0); }
     }
 }
@@ -847,11 +850,20 @@ fn encode(format: u32, v: vec4<f32>, threshold: f32) -> u32 {
         let parts = min(vec3<u32>(v.xyz * most + threshold), vec3(31u, 63u, 31u));
         return parts.x << 11u | parts.y << 5u | parts.z;
     }
-    let parts = min(vec4<u32>(v * 255.0 + 0.5), vec4(255u));
+    if format >= 5u {
+        let parts = min(vec3<u32>(v.xyz * 31.0 + threshold), vec3(31u));
+        return (format - 5u) << 15u | parts.x << 10u | parts.y << 5u | parts.z;
+    }
+    var parts = min(vec4<u32>(v * 255.0 + 0.5), vec4(255u));
     if format == 3u {
         return parts.z;
     }
-    return select(parts.w, 255u, format == 1u) << 24u | parts.x << 16u | parts.y << 8u | parts.z;
+    if format == 1u {
+        parts.w = 255u;
+    } else if format == 4u {
+        parts.w = 0u;
+    }
+    return parts.w << 24u | parts.x << 16u | parts.y << 8u | parts.z;
 }
 
 fn blend_factor(factor: u32, source: vec4<f32>, old: vec4<f32>) -> vec4<f32> {

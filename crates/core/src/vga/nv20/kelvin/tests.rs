@@ -345,6 +345,31 @@ fn sixteen_bits_and_swizzled_targets() {
     t.card.assert_fine();
 }
 
+/// The driver of Windows XP uses format 4 for some programs, and starts the card again
+/// if it is refused.
+#[test]
+fn bits_without_a_use_are_zeros_or_ones() {
+    let mut t = Test::new();
+    for (format, expected) in [
+        (0x121, 0x7E10_7E10),
+        (0x122, 0xFE10_FE10),
+        (0x124, 0x00FF_8080),
+        (0x125, 0xFFFF_8080),
+    ] {
+        t.target(format, 256);
+        t.set(0x1D94, &[0xF3]);
+        t.set(0x304, &[0]);
+        t.rectangle([0.0, 0.0], [64.0, 64.0], 0.0, 0x40FF_8080);
+        assert_eq!(t.pixel(1, 1), expected, "{format:X}");
+        // The alpha of what is there counts as 1.
+        t.set(0x304, &[1]);
+        t.set(0x344, &[0x304, 0]);
+        t.rectangle([0.0, 0.0], [64.0, 64.0], 0.0, 0x40FF_8080);
+        assert_eq!(t.pixel(1, 1), expected, "{format:X}");
+        t.card.assert_fine();
+    }
+}
+
 #[test]
 fn what_is_behind_the_viewer_is_clipped() {
     let mut t = Test::new();
@@ -1270,7 +1295,7 @@ fn random_scene(t: &mut Test, textures: u32, next: &mut impl FnMut(u32) -> u32) 
     }
     t.set(0x288, &[0x0C04_0E0D, 0x0C0D_1C00 | next(2) << 7]);
     if next(4) == 0 {
-        t.target(0x123, 256);
+        t.target(0x121 + next(4), 256);
     }
     t.set(0x17FC, &[TRIANGLES]);
     for _ in 0..24 {
