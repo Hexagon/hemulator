@@ -20,12 +20,10 @@ use std::time::{Duration, Instant};
 mod whp;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 mod kvm;
-
 #[cfg(windows)]
 use whp::{Page, Processor};
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 use kvm::{Page, Processor};
-
 #[cfg(windows)]
 use whp::thread_cycles;
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
