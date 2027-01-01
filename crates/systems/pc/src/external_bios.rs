@@ -31,7 +31,7 @@ const VIDEO_START: usize = 0x0110;
 const PCI_DATA: usize = 0x0040;
 
 /// The tables of the video functions, as places in the built-in BIOS
-const TABLES: std::ops::Range<usize> = 0xA000..0xE200;
+const TABLES: std::ops::Range<usize> = 0xA000..0xE280;
 /// How far they are moved down to be in the ROM
 const MOVED: u16 = 0x8000;
 
@@ -92,10 +92,10 @@ pub fn write_pci_data(rom: &mut [u8], video: VideoAdapterType) {
     put(0x18, &(PCI_DATA as u16).to_le_bytes());
     // For the PCI adapters: a VGA with code for PCs, the only one in the ROM
     let units = (VIDEO_ROM_SIZE / 512) as u8;
-    let id = if video == VideoAdapterType::GeForce3 {
-        b"\xDE\x10\x00\x02"
-    } else {
-        b"\x13\x10\xB8\x00"
+    let id = match video {
+        VideoAdapterType::GeForce3 => b"\xDE\x10\x00\x02",
+        VideoAdapterType::Voodoo3 => b"\x1A\x12\x05\x00",
+        _ => b"\x13\x10\xB8\x00",
     };
     put(PCI_DATA, b"PCIR");
     put(PCI_DATA + 4, id);
@@ -213,6 +213,7 @@ mod tests {
             (PciPentium, CpuModel::IntelPentium, Svga),
             (Pentium440Fx, CpuModel::IntelPentium, Svga),
             (Pentium440Fx, CpuModel::IntelPentiumII, GeForce3),
+            (Pentium440Fx, CpuModel::IntelPentiumII, Voodoo3),
             (Unrestricted, CpuModel::Intel80386, Ega),
         ] {
             let mut sys = machine(kind, cpu, video);

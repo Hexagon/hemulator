@@ -509,6 +509,7 @@ fn vga_extension_ops(model: Model, crtc_port: u16) -> Vec<IoOp> {
     match model {
         Model::Gd5446 => svga_bios::vga_mode_ops(crtc_port),
         Model::Nv20 => crate::geforce_bios::vga_mode_ops(crtc_port),
+        Model::Avenger => crate::voodoo3_bios::vga_mode_ops(crtc_port),
         _ => Vec::new(),
     }
 }
@@ -518,18 +519,21 @@ fn vga_extension_ops(model: Model, crtc_port: u16) -> Vec<IoOp> {
 fn clear(vga: &mut Vga, mode: u8) {
     let own = SvgaMode::from_number(mode);
     let size = own.map_or(0x4_0000, |own| own.pitch() * own.height as u32);
+    if own.is_some_and(|own| own.is_of_voodoo3()) {
+        return vga.v3_clear(size as usize);
+    }
     match vga.nv_memory() {
         Some(memory) => memory[..size as usize].fill(0),
         None => vga.clear_memory(),
     }
 }
 
-/// Clear the memory for a mode of the GeForce 3, which the ports of
-/// [`mode_memory_ops`] cannot do
+/// Clear the memory for a mode of the GeForce 3 or the Voodoo3, which the ports of
+/// [`mode_memory_ops`] do not do
 // TODO: In V86 mode write through the CPU, so that a monitor that virtualizes video
 // memory sees it
 pub fn clear_geforce(vga: &mut Vga, mode: u8) {
-    if SvgaMode::from_number(mode).is_some_and(|m| m.is_of_geforce()) {
+    if SvgaMode::from_number(mode).is_some_and(|m| m.is_of_geforce() || m.is_of_voodoo3()) {
         clear(vga, mode);
     }
 }
@@ -553,6 +557,11 @@ fn apply(vga: &mut Vga, ops: &[IoOp]) {
                 vga.io_write(port, index);
                 vga.io_write(port + 1, v);
             }
+            IoOp::Out32(port, v) => {
+                for (port, byte) in (port..).zip(v.to_le_bytes()) {
+                    vga.io_write(port, byte);
+                }
+            }
             IoOp::In8(port) => {
                 vga.io_read(port);
             }
@@ -567,7 +576,7 @@ fn apply(vga: &mut Vga, ops: &[IoOp]) {
 /// the ROM font into plane 2
 pub fn mode_memory_ops(mode: u8, clear: bool) -> Vec<IoOp> {
     if let Some(mode) = SvgaMode::from_number(mode) {
-        return if clear && !mode.is_of_geforce() {
+        return if clear && !mode.is_of_geforce() && !mode.is_of_voodoo3() {
             svga_bios::clear_ops()
         } else {
             Vec::new()
@@ -763,7 +772,7 @@ pub fn write_rom_tables(rom: &mut [u8]) {
 /// from the ROM tables of [`write_rom_tables`]. Display memory and font
 /// loading are not port I/O and not included.
 pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
-    if matches!(model, Model::Gd5446 | Model::Nv20) {
+    if matches!(model, Model::Gd5446 | Model::Nv20 | Model::Avenger) {
         // From a plain VGA mode, as the chip only adds registers
         let svga = SvgaMode::from_number(mode);
         let base = svga.map_or(mode, |svga| svga.base_mode());
@@ -772,6 +781,8 @@ pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
             // Without the extended writes first, so that the mask of the VGA for
             // four planes leaves the upper bits. A driver may have them on.
             ops.push(IoOp::Out16(0x3CE, 0x000B));
+        } else if model == Model::Avenger {
+            ops.extend(vga_extension_ops(model, crtc_port(mode)));
         } else {
             // The DAC takes 6 bits.
             let port = crate::geforce_bios::GENERAL_CONTROL;
@@ -829,6 +840,7 @@ pub fn mode_port_ops(model: Model, mode: u8) -> Option<Vec<IoOp>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use emu_core::vga::avenger;
 
     /// Replay `ops` against a VGA, reading block data from `rom`
     fn replay(vga: &mut Vga, rom: &[u8], ops: &[IoOp]) {
@@ -838,6 +850,11 @@ mod tests {
                 IoOp::Out16(p, v) => {
                     vga.io_write(p, v as u8);
                     vga.io_write(p + 1, (v >> 8) as u8);
+                }
+                IoOp::Out32(p, v) => {
+                    for (p, byte) in (p..).zip(v.to_le_bytes()) {
+                        vga.io_write(p, byte);
+                    }
                 }
                 IoOp::In8(p) => {
                     vga.io_read(p);
@@ -878,7 +895,7 @@ mod tests {
     fn mode_port_ops_program_the_same_registers_as_set_mode() {
         let mut rom = vec![0u8; 0x10000];
         write_rom_tables(&mut rom);
-        for model in [Model::Vga, Model::Gd5446, Model::Nv20] {
+        for model in [Model::Vga, Model::Gd5446, Model::Nv20, Model::Avenger] {
             for mode in modes(model) {
                 let mut direct = Vga::with_model(model);
                 set_mode(&mut direct, 0x12, false);
@@ -898,6 +915,15 @@ mod tests {
                     let control = crate::geforce_bios::GENERAL_CONTROL;
                     for (at, v) in (control..).zip(0x0010_1130u32.to_le_bytes()) {
                         direct.nv_register_write(at, v);
+                    }
+                }
+                if model == Model::Avenger {
+                    set_mode(&mut direct, 0x54, false);
+                    // As a driver leaves it, with a palette of 8 bits and a bank
+                    for register in [avenger::VGA_INIT0, avenger::VGA_INIT1] {
+                        let port = avenger::BIOS_PORTS + register;
+                        let v = direct.io_read(port);
+                        direct.io_write(port, v | avenger::WIDE_PALETTE as u8);
                     }
                 }
                 let mut replayed = direct.clone();
@@ -927,7 +953,7 @@ mod tests {
 
     #[test]
     fn all_modes_have_expected_resolution() {
-        for model in [Model::Vga, Model::Gd5446, Model::Nv20] {
+        for model in [Model::Vga, Model::Gd5446, Model::Nv20, Model::Avenger] {
             for mode in modes(model) {
                 let mut vga = Vga::with_model(model);
                 let info = set_mode(&mut vga, mode, true).unwrap();

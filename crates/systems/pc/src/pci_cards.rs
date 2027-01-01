@@ -2,7 +2,7 @@
 //! [`emu_core::pci_device`]: where they answer, their interrupts and their way to the
 //! memory
 //!
-//! [`PcBus`] asks the display adapter and the 3D card directly, since every access to
+//! [`PcBus`] asks most display adapters and the 3D card directly, since every access to
 //! their memory counts. Only the interrupt of the GeForce joins those of the others
 //! here, and it gets the RAM as [`DeviceMemory`] too.
 
@@ -14,6 +14,8 @@ use emu_core::pci_device::{DeviceMemory, Master, PciDevice, Windows};
 /// A device by its place in the machine
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Card {
+    /// The display adapter, if it is a Voodoo3
+    Display,
     Ide,
     Network,
     FastNetwork,
@@ -45,7 +47,9 @@ impl PcBus {
         let has_fast = has_pci && self.fast_network_card.is_some();
         let has_sound = has_pci && self.pci_sound.is_some();
         let usb = places.usb.filter(|_| has_pci && self.usb.is_some());
+        let has_display = has_pci && self.has_voodoo3();
         let cards = [
+            has_display.then_some((0, places.display, Card::Display)),
             has_ide.then_some((0, places.ide, Card::Ide)),
             has_network.then_some((0, places.network, Card::Network)),
             has_fast.then_some((0, places.network, Card::FastNetwork)),
@@ -64,6 +68,7 @@ impl PcBus {
 
     fn card(&self, card: Card) -> Option<&dyn PciDevice> {
         match card {
+            Card::Display => Some(&self.vga),
             Card::Ide => Some(&self.ide),
             Card::Network => self.network_card.as_deref().map(|card| card as _),
             Card::FastNetwork => self.fast_network_card.as_deref().map(|card| card as _),
@@ -90,6 +95,8 @@ impl PcBus {
         let function = self.pci.as_ref()?.function_on(bus, number)?;
         let is_master = function.is_bus_master();
         match card {
+            // It does not use the memory by itself.
+            Card::Display => Some(call(&mut self.vga, None)),
             Card::Ide => {
                 let mut ide = std::mem::take(&mut self.ide);
                 let result = call(&mut ide, is_master.then_some(&mut *self as _));
@@ -215,13 +222,14 @@ impl PcBus {
         if self.pci.is_none() {
             return;
         }
-        let cards: [Option<Card>; 5] = {
+        let cards: [Option<Card>; 6] = {
             let mut cards = self.cards().map(|(_, _, card)| card);
             std::array::from_fn(|_| cards.next())
         };
         for card in cards.into_iter().flatten() {
-            // Every access to a port comes here, and the drives are idle most often.
-            if card != Card::Ide || self.ide.has_work() {
+            // Every access to a port comes here, and the drives are idle most often. The
+            // display adapter has its time already.
+            if card != Card::Display && (card != Card::Ide || self.ide.has_work()) {
                 self.with_card(card, |device, memory| device.advance(ns, memory));
             }
         }

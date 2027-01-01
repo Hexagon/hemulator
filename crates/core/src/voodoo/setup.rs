@@ -20,7 +20,7 @@ const Z: usize = 6;
 const W: usize = 7;
 const TMU0: usize = 8;
 
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Setup {
     pub mode: u32,
     #[serde(with = "crate::serde_state::f32_bits")]

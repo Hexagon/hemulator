@@ -233,6 +233,8 @@ pub enum VideoAdapterType {
     Svga,
     /// NVIDIA GeForce 3 with 64 MB
     GeForce3,
+    /// 3dfx Voodoo3 with 16 MB
+    Voodoo3,
 }
 
 impl emu_core::options::OptionValue for VideoAdapterType {
@@ -256,7 +258,7 @@ impl VideoAdapterType {
         !matches!(self, Self::Mda | Self::Hercules | Self::Cga)
     }
 
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::Mda,
         Self::Hercules,
         Self::Cga,
@@ -264,6 +266,7 @@ impl VideoAdapterType {
         Self::ExegaII,
         Self::Vga,
         Self::Svga,
+        Self::Voodoo3,
         Self::GeForce3,
     ];
 
@@ -277,6 +280,7 @@ impl VideoAdapterType {
             Self::Vga => "VGA",
             Self::Svga => "SVGA",
             Self::GeForce3 => "GeForce 3",
+            Self::Voodoo3 => "Voodoo3",
         }
     }
 
@@ -638,6 +642,9 @@ pub struct PcBus {
     /// Where the registers of the GeForce are, while it answers
     #[serde(default)]
     geforce_address: Option<u32>,
+    /// Where the ports of the Voodoo3 are, while it answers
+    #[serde(default)]
+    voodoo3_port: Option<u16>,
     /// Interrupts that are level triggered (ports 4D0h and 4D1h of the PIIX3),
     /// which only PCI devices would use
     level_triggered: [u8; 2],
@@ -832,6 +839,7 @@ impl PcBus {
             voodoo_address: None,
             display_address: None,
             geforce_address: None,
+            voodoo3_port: None,
             level_triggered: [0; 2],
             power: PowerManagement::default(),
             smbus: SmBus::default(),
@@ -976,20 +984,22 @@ impl PcBus {
             .pci_sound
             .is_some()
             .then(emu_core::es1371::pci_function);
-        let has_irq = network.is_some() || sound.is_some() || self.has_geforce() || self.has_usb();
+        let has_irq =
+            network.is_some() || sound.is_some() || self.has_display_irq() || self.has_usb();
         let cards = crate::pci::Cards {
             accelerator: card,
             network,
             sound,
         };
-        // With a GeForce, the BIOS takes the last interrupt that no other card has.
-        let irq = if self.has_geforce() {
+        // With a GeForce or a Voodoo3, the BIOS takes the last interrupt that no other
+        // card has.
+        let irq = if self.has_display_irq() {
             15 - self.pci_irqs().leading_zeros() as u8
         } else {
             crate::pci::NETWORK_IRQ
         };
-        // The GeForce has a PCI expansion ROM even with the built-in BIOS.
-        let rom = (self.external_bios.is_some() || self.has_geforce())
+        // Those two have a PCI expansion ROM even with the built-in BIOS.
+        let rom = (self.external_bios.is_some() || self.has_display_irq())
             .then_some(crate::external_bios::VIDEO_ROM_SIZE as u32);
         let modules = modules(self.memory_kb());
         let video = self.video_adapter_type;
@@ -1048,15 +1058,32 @@ impl PcBus {
             let config: Vec<u32> = (0..64).map(|i| display.read_dword(i * 4)).collect();
             self.vga.set_nv_config(&config);
         }
+        let ports = display
+            .filter(|_| self.has_voodoo3())
+            .and_then(|d| d.bar(2));
+        self.voodoo3_port = ports.and_then(|port| u16::try_from(port).ok());
     }
 
     pub(crate) fn has_geforce(&self) -> bool {
         self.video_adapter_type == VideoAdapterType::GeForce3
     }
 
+    pub(crate) fn has_voodoo3(&self) -> bool {
+        self.video_adapter_type == VideoAdapterType::Voodoo3
+    }
+
+    pub(crate) fn voodoo3_port(&self) -> Option<u16> {
+        self.voodoo3_port
+    }
+
+    /// Whether the display adapter raises an interrupt on the PCI bus
+    fn has_display_irq(&self) -> bool {
+        self.has_geforce() || self.has_voodoo3()
+    }
+
     /// Which address register of the display adapter is that of its memory
     fn display_bar(&self) -> usize {
-        self.has_geforce() as usize
+        self.has_display_irq() as usize
     }
 
     /// Bring registers of the configuration space that devices change up to
@@ -1077,7 +1104,8 @@ impl PcBus {
         match self.voodoo.as_ref().map(|card| card.model()) {
             None => AcceleratorType::None,
             Some(voodoo::Model::Graphics) => AcceleratorType::Voodoo,
-            Some(voodoo::Model::Voodoo2) => AcceleratorType::Voodoo2,
+            // A Voodoo3 is a display adapter.
+            Some(voodoo::Model::Voodoo2 | voodoo::Model::Voodoo3) => AcceleratorType::Voodoo2,
         }
     }
 
@@ -1136,6 +1164,8 @@ impl PcBus {
 
     /// Offset in the display memory of an address where there is no RAM
     fn linear_offset(&self, address: u32) -> Option<u32> {
+        // The Voodoo3 answers as one of the PCI devices.
+        let address = (!self.has_voodoo3()).then_some(address)?;
         let offset = address.checked_sub(self.linear_display()?)?;
         let size = if self.has_geforce() {
             nv20::MEMORY_SIZE as u32
@@ -1145,13 +1175,19 @@ impl PcBus {
         (offset < size).then_some(offset)
     }
 
-    /// A byte of the GeForce's PCI expansion ROM, when address decoding is enabled.
-    fn geforce_rom_byte(&self, address: u32) -> Option<u8> {
-        if !self.has_geforce() {
+    /// A byte of the PCI expansion ROM of a GeForce or a Voodoo3, when address decoding
+    /// is enabled.
+    fn display_rom_byte(&self, address: u32) -> Option<u8> {
+        if !self.has_display_irq() {
             return None;
         }
         let display = self.pci.as_ref()?.function(self.places().display)?;
         let offset = address.checked_sub(display.rom()?)?;
+        if self.has_voodoo3() {
+            // The start of the ROM area is a copy of it.
+            let rom = self.rom.get(..crate::external_bios::VIDEO_ROM_SIZE)?;
+            return rom.get(offset as usize).copied();
+        }
         self.vga.nv_rom_read(offset as usize)
     }
 
@@ -1163,7 +1199,7 @@ impl PcBus {
         match self.linear_offset(address) {
             Some(offset) if self.has_geforce() => self.vga.nv_memory_read(offset),
             Some(offset) => self.vga.linear_read(offset),
-            None => self.geforce_rom_byte(address).unwrap_or(0xFF),
+            None => self.display_rom_byte(address).unwrap_or(0xFF),
         }
     }
 
@@ -1174,6 +1210,7 @@ impl PcBus {
             VideoAdapterType::ExegaII => Model::Cs8240,
             VideoAdapterType::Svga => Model::Gd5446,
             VideoAdapterType::GeForce3 => Model::Nv20,
+            VideoAdapterType::Voodoo3 => Model::Avenger,
             _ => Model::Vga,
         });
         crate::vga_bios::set_mode(&mut vga, 0x03, true);

@@ -368,6 +368,13 @@ impl Counter {
         }
     }
 
+    /// Let a count that waits for the next CLK reach the counting element
+    fn finish_load(&mut self) {
+        if self.load_pending && self.armed && !matches!(self.mode, 1 | 5) {
+            self.clock();
+        }
+    }
+
     /// `n` CLK pulses. Returns the number of rising edges of OUT.
     fn clocks(&mut self, mut n: u32) -> u32 {
         let mut edges = 0;
@@ -412,6 +419,16 @@ impl Pit8254 {
     pub fn new() -> Self {
         Self {
             counters: [Counter::new(), Counter::new(), Counter::new()],
+        }
+    }
+
+    /// For an owner whose bus cycles take longer than a CLK pulse: before a
+    /// port of the chip is used, a count that waits for the next pulse has
+    /// been loaded, also when the emulated time between the two accesses is
+    /// shorter than that
+    pub fn finish_loads(&mut self) {
+        for counter in &mut self.counters {
+            counter.finish_load();
         }
     }
 

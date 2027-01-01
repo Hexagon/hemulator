@@ -1,4 +1,4 @@
-//! INT 10h services of the BIOSes of the GD5446 and the GeForce 3 beyond those of a
+//! INT 10h services of the BIOSes of the GD5446, GeForce 3 and Voodoo3 beyond those of a
 //! VGA BIOS: the VESA BIOS Extension (AH=4Fh), and the functions of the GD5446
 //! (AH=12h, BL=80h and up)
 //!
@@ -16,6 +16,7 @@ use crate::geforce_bios;
 use crate::svga_bios::{self, SvgaMode};
 use crate::vga_bios;
 use crate::vga_int10::BDA_MODE;
+use crate::voodoo3_bios;
 use emu_core::vga::Model;
 
 /// AX: the function is there and worked
@@ -128,7 +129,7 @@ impl PcCpu {
                 }
                 _ => false,
             },
-            0x15 if self.is_geforce() => self.vbe_ddc(),
+            0x15 if self.is_geforce() || self.is_voodoo3() => self.vbe_ddc(),
             _ => false,
         };
         self.cpu.ax = if status { OK } else { FAILED };
@@ -149,8 +150,11 @@ impl PcCpu {
         let mut block = vec![0; if extended { 512 } else { 256 }];
         let mut put = |at: usize, bytes: &[u8]| block[at..at + bytes.len()].copy_from_slice(bytes);
         let is_geforce = self.is_geforce();
+        let has_wide_palette = is_geforce || self.is_voodoo3();
         let (name, modes) = if is_geforce {
             (geforce_bios::OEM_STRING, geforce_bios::MODE_LIST)
+        } else if self.is_voodoo3() {
+            (voodoo3_bios::OEM_STRING, voodoo3_bios::MODE_LIST)
         } else {
             (svga_bios::OEM_STRING, svga_bios::MODE_LIST)
         };
@@ -159,7 +163,7 @@ impl PcCpu {
         put(0x04, &0x0200u16.to_le_bytes());
         put(0x06, &name);
         // The palette can have 8 bits
-        put(0x0A, &[is_geforce as u8]);
+        put(0x0A, &[has_wide_palette as u8]);
         put(0x0E, &modes);
         put(0x12, &self.memory_blocks().to_le_bytes());
         if extended {
@@ -191,6 +195,8 @@ impl PcCpu {
         put(0x02, &[0x07]); // window A: there, can be read and written
         let window_function = if self.is_geforce() {
             geforce_bios::WINDOW_FUNCTION
+        } else if self.is_voodoo3() {
+            voodoo3_bios::WINDOW_FUNCTION
         } else {
             svga_bios::WINDOW_FUNCTION
         };
@@ -246,6 +252,8 @@ impl PcCpu {
     fn bank_kb(&self) -> u16 {
         if self.is_geforce() {
             geforce_bios::GRANULARITY
+        } else if self.is_voodoo3() {
+            voodoo3_bios::GRANULARITY
         } else {
             svga_bios::GRANULARITY
         }
@@ -253,6 +261,9 @@ impl PcCpu {
 
     /// 4F05h: the bank of window A
     fn vbe_window(&mut self) -> bool {
+        if self.is_voodoo3() {
+            return self.voodoo3_window();
+        }
         // The GeForce has a bank for writes and one for reads.
         let (port, registers): (u16, &[u8]) = if self.is_geforce() {
             (0x3D4, &[0x1D, 0x1E])
@@ -291,7 +302,11 @@ impl PcCpu {
         } else {
             (1, mode.bytes_per_pixel(), 8)
         };
-        let longest = if self.is_geforce() { 0xFFF } else { 0x1FF } * unit;
+        let longest = match self.cpu.memory.vga.model() {
+            Model::Nv20 => 0xFFF * unit,
+            Model::Avenger => voodoo3_bios::LONGEST,
+            _ => 0x1FF * unit,
+        };
         let wanted = self.cpu.cx & 0xFFFF;
         let pitch = match self.bl() {
             0 => wanted.div_ceil(pixels) * bytes,
@@ -304,7 +319,9 @@ impl PcCpu {
         if pitch > longest || self.bl() != 3 && pitch * pixels / bytes < mode.width as u32 {
             return false;
         }
-        if matches!(self.bl(), 0 | 2) {
+        if matches!(self.bl(), 0 | 2) && self.is_voodoo3() {
+            self.voodoo3_set_pitch(pitch);
+        } else if matches!(self.bl(), 0 | 2) {
             let offset = pitch / unit;
             self.svga_write(0x3D4, 0x13, offset as u8);
             if self.is_geforce() {
@@ -350,6 +367,10 @@ impl PcCpu {
                     self.geforce_write(geforce_bios::START, start * 4);
                     return true;
                 }
+                if self.is_voodoo3() {
+                    self.voodoo3_set_start(y * pitch + x * pixel);
+                    return true;
+                }
                 let extended = self.svga_read(0x3D4, 0x1B) & !0x0D;
                 let overlay = self.svga_read(0x3D4, 0x1D) & !0x80;
                 self.svga_write(0x3D4, 0x0C, (start >> 8) as u8);
@@ -381,6 +402,12 @@ impl PcCpu {
 
     /// 4F08h: bits for each color of the palette
     fn vbe_palette_width(&mut self) -> bool {
+        if self.is_voodoo3() {
+            let wanted = (self.bl() == 0).then(|| self.bh());
+            let width = self.voodoo3_palette_width(wanted);
+            self.cpu.bx = width << 8 | self.bl() as u32;
+            return self.bl() <= 1;
+        }
         let register = geforce_bios::GENERAL_CONTROL;
         let control = self.geforce_read(register);
         let mut is_wide = self.is_geforce() && control & geforce_bios::WIDE_PALETTE != 0;
@@ -492,7 +519,11 @@ mod tests {
     /// Where the buffer for the BIOS is
     const BUFFER: u32 = 0x2_0000;
 
-    const ADAPTERS: [VideoAdapterType; 2] = [VideoAdapterType::Svga, VideoAdapterType::GeForce3];
+    const ADAPTERS: [VideoAdapterType; 3] = [
+        VideoAdapterType::Svga,
+        VideoAdapterType::GeForce3,
+        VideoAdapterType::Voodoo3,
+    ];
 
     fn machine() -> PcCpu {
         machine_with(VideoAdapterType::Svga)
@@ -573,6 +604,7 @@ mod tests {
     fn window_and_linear_addresses_draw_pixels() {
         check_window(VideoAdapterType::Svga, 0xE000_0000);
         check_window(VideoAdapterType::GeForce3, 0xE800_0000);
+        check_window(VideoAdapterType::Voodoo3, 0xE800_0000);
     }
 
     fn check_window(adapter: VideoAdapterType, address: u32) {
@@ -595,7 +627,7 @@ mod tests {
         assert_eq!(pixel(&mut cpu, 1, 100), 0xFF00_00FF);
         assert_eq!(call(&mut cpu, [0x4F05, 0x100, 0, 0]), OK);
         assert_eq!(cpu.cpu.dx, bank);
-        assert_eq!(call(&mut cpu, [0x4F05, 0, 0, 256]), FAILED);
+        assert_eq!(call(&mut cpu, [0x4F05, 0, 0, 512]), FAILED);
     }
 
     #[test]
@@ -640,18 +672,24 @@ mod tests {
     }
 
     #[test]
-    fn the_geforce_moves_its_screen_and_has_a_wide_palette() {
-        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+    fn large_cards_move_their_screen_and_have_a_wide_palette() {
+        check_screen_and_palette(VideoAdapterType::GeForce3);
+        check_screen_and_palette(VideoAdapterType::Voodoo3);
+    }
+
+    fn check_screen_and_palette(adapter: VideoAdapterType) {
+        let mut cpu = machine_with(adapter);
         call(&mut cpu, [0x4F02, 0x4118, 0, 0]);
         // 2000 pixels in a line need bits above those of the VGA
         assert_eq!(call(&mut cpu, [0x4F06, 0, 2000, 0]), OK);
-        assert_eq!((cpu.cpu.bx, cpu.cpu.dx), (8000, 8388));
+        let lines = cpu.svga_memory() / 8000;
+        assert_eq!((cpu.cpu.bx, cpu.cpu.dx), (8000, lines));
         let linear = cpu.cpu.memory.linear_display().unwrap();
-        cpu.cpu.memory.write(linear + 5000 * 8000 + 7 * 4 + 1, 0xFF);
-        assert_eq!(call(&mut cpu, [0x4F07, 0x80, 7, 5000]), OK);
+        cpu.cpu.memory.write(linear + 1700 * 8000 + 7 * 4 + 1, 0xFF);
+        assert_eq!(call(&mut cpu, [0x4F07, 0x80, 7, 1700]), OK);
         assert_eq!(pixel(&mut cpu, 0, 0), 0xFF00_FF00);
         assert_eq!(call(&mut cpu, [0x4F07, 1, 0, 0]), OK);
-        assert_eq!((cpu.cpu.cx, cpu.cpu.dx), (7, 5000));
+        assert_eq!((cpu.cpu.cx, cpu.cpu.dx), (7, 1700));
 
         call(&mut cpu, [0x4F02, 0x101, 0, 0]);
         assert_eq!(call(&mut cpu, [0x4F08, 1, 0, 0]), OK);
@@ -668,8 +706,13 @@ mod tests {
     }
 
     #[test]
-    fn the_monitor_of_the_geforce_tells_about_itself() {
-        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+    fn the_monitor_tells_about_itself() {
+        check_monitor(VideoAdapterType::GeForce3);
+        check_monitor(VideoAdapterType::Voodoo3);
+    }
+
+    fn check_monitor(adapter: VideoAdapterType) {
+        let mut cpu = machine_with(adapter);
         assert_eq!(call(&mut cpu, [0x4F15, 0, 0, 0]), OK);
         assert_eq!(call(&mut cpu, [0x4F15, 1, 0, 0]), OK);
         assert_eq!(word(&cpu, BUFFER), 0xFF00);
@@ -679,10 +722,15 @@ mod tests {
         assert_eq!(call(&mut other, [0x4F15, 0, 0, 0]), FAILED);
     }
 
-    /// The code in the ROM that programs call for a new bank
+    // The code in the ROM that programs call for a new bank
     #[test]
-    fn the_window_function_of_the_geforce_sets_both_banks() {
-        let mut cpu = machine_with(VideoAdapterType::GeForce3);
+    fn the_window_function_of_large_cards_sets_both_banks() {
+        check_window_function(VideoAdapterType::GeForce3);
+        check_window_function(VideoAdapterType::Voodoo3);
+    }
+
+    fn check_window_function(adapter: VideoAdapterType) {
+        let mut cpu = machine_with(adapter);
         call(&mut cpu, [0x4F02, 0x101, 0, 0]);
         call(&mut cpu, [0x4F01, 0, 0x101, 0]);
         let function = [BUFFER + 0x0C, BUFFER + 0x0E].map(|at| word(&cpu, at));

@@ -471,7 +471,7 @@ The systems themselves draw on the CPU. Their video chips depend on timing withi
 Every system draws on the CPU and returns a `Frame` from `step_frame()`. The frontend needs nothing more, so how a system is divided inside is its own choice. Scaling and filters come after that, on the GPU, and are the same for all systems.
 
 - **With the `Renderer` trait**: NES and SNES (`ppu_renderer.rs`), Master System (`vdp.rs`), Saturn and PlayStation. It gives the frame, and clears, resets and resizes it
-- **Chips in `emu_core`**: the adapters of the PC (`mda`, `cga`, `vga` with the SVGA chip `gd5446` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`), the TMS9918A, the V9938, ANTIC with GTIA, and the HuC6270 draw as the beam moves
+- **Chips in `emu_core`**: the adapters of the PC (`mda`, `cga`, `vga` with the SVGA chip `gd5446`, the Voodoo3 `avenger` and the GeForce 3 `nv20`, and the 3D cards in `voodoo`), the TMS9918A, the V9938, ANTIC with GTIA, and the HuC6270 draw as the beam moves
 - **N64**: the RDP (`crates/systems/n64/src/rdp/`) is a pixel-accurate software rasterizer that draws into emulated RDRAM, and the VI scans the picture out
 - **Other systems** have their video chip in their own crate
 

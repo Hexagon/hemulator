@@ -30,6 +30,7 @@
 //! "Section" in comments refers to the second one. Integrated Circuit
 //! Systems, ICS5342 GENDAC data sheet.
 
+pub mod avenger;
 mod blit;
 mod dac;
 mod fifo;
@@ -46,7 +47,7 @@ use crate::pci::{Function, Identity, Region};
 use pool::Pool;
 use registers::*;
 pub use registers::{CONFIG_STATUS, INIT_ENABLE};
-use render::{Argb, Gradient, Layout, Shape, Shared, State, Tally, Triangle};
+use render::{Argb, Gradient, Layout, Shape, Shared, State, Surface, Tally, Triangle};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -64,6 +65,8 @@ pub enum Model {
     Graphics,
     /// Voodoo2 with 12 MB: 4 MB for the picture and two TMUs with 4 MB each
     Voodoo2,
+    /// Voodoo3 with 16 MB for all: see [`avenger`]
+    Voodoo3,
 }
 
 impl Model {
@@ -71,6 +74,7 @@ impl Model {
         match self {
             Self::Graphics => 2 << 20,
             Self::Voodoo2 => 4 << 20,
+            Self::Voodoo3 => avenger::MEMORY_SIZE,
         }
     }
 
@@ -78,13 +82,22 @@ impl Model {
         match self {
             Self::Graphics => 2 << 20,
             Self::Voodoo2 => 4 << 20,
+            Self::Voodoo3 => 0,
+        }
+    }
+
+    /// Bits of an offset in the window with the pixels, for a double word
+    fn frame_window(self) -> u32 {
+        match self {
+            Self::Voodoo3 => 0xFF_FFFC,
+            _ => 0x3F_FFFC,
         }
     }
 
     fn tmus(self) -> usize {
         match self {
             Self::Graphics => 1,
-            Self::Voodoo2 => 2,
+            Self::Voodoo2 | Self::Voodoo3 => 2,
         }
     }
 }
@@ -108,14 +121,7 @@ impl<'de> serde::Deserialize<'de> for Voodoo {
         use serde::de::Error;
         let chip = Chip::deserialize(d)?;
         let model = chip.model;
-        let shared = &chip.pool.shared;
-        if chip.tmus.len() != model.tmus()
-            || shared.frame.len() != model.frame_memory() / 2
-            || shared.texture.len() != model.tmus()
-            || (shared.texture.iter()).any(|t| t.read().unwrap().len() != model.texture_memory())
-            || chip.front.max(chip.back) > 2
-            || chip.ready.is_some_and(|(buffer, _)| buffer > 2)
-        {
+        if model == Model::Voodoo3 || !chip.is_valid() {
             return Err(D::Error::custom("not the memory of this 3D card"));
         }
         Ok(Self {
@@ -149,7 +155,7 @@ impl Voodoo {
             vendor: 0x121A,
             device: match self.model {
                 Model::Graphics => 1,
-                Model::Voodoo2 => 2,
+                _ => 2,
             },
             class: 0x04_0000,
             revision: 2,
@@ -165,7 +171,7 @@ impl Voodoo {
         function.set_writable(INTERRUPT_LINE, &[0xFF]);
         let writable: u32 = match self.model {
             Model::Graphics => 0x0000_0FFF,
-            Model::Voodoo2 => 0xFFF0_0FFF,
+            _ => 0xFFF0_0FFF,
         };
         function.set_writable(INIT_ENABLE, &writable.to_le_bytes());
         if self.model == Model::Voodoo2 {
@@ -229,9 +235,35 @@ impl Voodoo {
 /// A write that waits for the retrace
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 enum Command {
-    Register { address: u32, value: u32 },
-    Frame { offset: u32, value: u32, lanes: u32 },
-    Texture { offset: u32, value: u32 },
+    Register {
+        address: u32,
+        value: u32,
+    },
+    Frame {
+        offset: u32,
+        value: u32,
+        lanes: u32,
+    },
+    Texture {
+        offset: u32,
+        value: u32,
+    },
+    // Of the Voodoo3
+    /// A register of the 2D engine
+    Blit {
+        register: u8,
+        value: u32,
+    },
+    /// The bytes that `bytes` has a bit for
+    Memory {
+        address: u32,
+        value: u32,
+        bytes: u8,
+    },
+    Yuv {
+        offset: u32,
+        value: u32,
+    },
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -274,7 +306,7 @@ enum Block {
     Interrupt,
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Chip {
     model: Model,
     init_enable: u32,
@@ -315,9 +347,29 @@ struct Chip {
 
     write_latch: u32,
     read_latch: (u32, u32),
+    /// What a Voodoo3 has in addition
+    #[serde(default)]
+    v3: Option<Box<avenger::Parts>>,
 }
 
 impl Chip {
+    /// Whether a save state has what the model needs
+    fn is_valid(&self) -> bool {
+        let model = self.model;
+        let shared = &self.pool.shared;
+        let textures = match model {
+            Model::Voodoo3 => 0,
+            _ => model.tmus(),
+        };
+        self.tmus.len() == model.tmus()
+            && self.v3.is_some() == (model == Model::Voodoo3)
+            && shared.frame.len() == model.frame_memory() / 2
+            && shared.texture.len() == textures
+            && (shared.texture.iter()).all(|t| t.read().unwrap().len() == model.texture_memory())
+            && self.front.max(self.back) <= 2
+            && self.ready.is_none_or(|(buffer, _)| buffer <= 2)
+    }
+
     fn new(model: Model) -> Self {
         let mut chip = Self {
             model,
@@ -335,7 +387,11 @@ impl Chip {
             pool: Pool::new(Shared::new(
                 model.frame_memory(),
                 model.texture_memory(),
-                model.tmus(),
+                match model {
+                    // Textures are in the same memory as the picture.
+                    Model::Voodoo3 => 0,
+                    _ => model.tmus(),
+                },
             )),
             state: None,
             other_state: None,
@@ -349,7 +405,12 @@ impl Chip {
             swaps: 0,
             write_latch: 0,
             read_latch: (u32::MAX, 0),
+            v3: None,
         };
+        if model == Model::Voodoo3 {
+            chip.set_up_avenger();
+            return chip;
+        }
         // Values after a reset
         for (register, value) in [
             (FBI_INIT0, 0x0000_0410),
@@ -363,8 +424,9 @@ impl Chip {
         chip
     }
 
+    /// Whether the chip has what came with the Voodoo2
     fn voodoo2(&self) -> bool {
-        self.model == Model::Voodoo2
+        self.model != Model::Graphics
     }
 
     // Access from the bus
@@ -440,7 +502,8 @@ impl Chip {
             return;
         }
         if let Command::Register { address, .. } = command {
-            if address as usize >> 2 & 0xFF == SWAP_BUFFER_CMD {
+            // For the Voodoo3 programs count them.
+            if address as usize >> 2 & 0xFF == SWAP_BUFFER_CMD && self.v3.is_none() {
                 self.swaps_pending += 1;
             }
         }
@@ -463,7 +526,11 @@ impl Chip {
                     chips => chips,
                 };
                 let mut register = address as usize >> 2 & 0xFF;
-                let remapped = self.registers[FBI_INIT3] & 1 != 0 && address & 1 << 21 != 0;
+                let has_map = match &self.v3 {
+                    Some(parts) => parts.has_alternate_map(),
+                    None => self.registers[FBI_INIT3] & 1 != 0,
+                };
+                let remapped = has_map && address & 1 << 21 != 0;
                 if remapped {
                     register = straight(register);
                 }
@@ -475,6 +542,13 @@ impl Chip {
                 lanes,
             } => self.write_pixels(offset, value, lanes),
             Command::Texture { offset, value } => self.write_texture(offset, value),
+            Command::Blit { register, value } => self.write_blitter(register, value),
+            Command::Memory {
+                address,
+                value,
+                bytes,
+            } => self.write_dword(address, value, bytes),
+            Command::Yuv { offset, value } => self.write_planar(offset, value),
         }
     }
 
@@ -702,6 +776,14 @@ impl Chip {
                     self.state = None;
                 }
             }
+            _ if self.v3.is_some()
+                && !(SETUP_MODE..=BEGIN_TRI_CMD).contains(&register)
+                && register < TEXTURE_MODE =>
+            {
+                if frame {
+                    self.set_avenger_register(register, value);
+                }
+            }
             CLUT_DATA => self.video.set_gamma(value),
             TEXTURE_MODE.. => {
                 for index in 0..self.tmus.len() {
@@ -818,25 +900,46 @@ impl Chip {
         }
     }
 
-    /// Address of a buffer in pixels: 0 to 2 for color, 3 for depth
-    fn buffer(&self, index: usize) -> Option<usize> {
+    /// Buffer 0 to 2 for color, 3 for depth
+    fn buffer(&self, index: usize) -> Option<Surface> {
+        if self.v3.is_some() {
+            let first = if index == 3 {
+                AUX_ADDRESS
+            } else {
+                COLOR_ADDRESS
+            };
+            return Some(self.surface(first));
+        }
         let size = (self.registers[FBI_INIT2] >> 11 & 0x1FF) as usize * 2048;
-        match index {
+        let base = match index {
             0..=2 => Some(size * index),
             // Three buffers without the fourth leave none for depth
             _ if self.voodoo2() && self.registers[FBI_INIT5] >> 9 & 3 == 1 => None,
             _ => Some(size * self.color_buffers()),
-        }
+        };
+        Some(Surface {
+            base: base?,
+            pitch: self.pitch(),
+            tiled: false,
+        })
     }
 
     /// Color buffer by the two bits of fbzMode and lfbMode
-    fn chosen_buffer(&self, selection: u32) -> usize {
+    fn chosen_buffer(&self, selection: u32) -> Surface {
         let index = if selection & 1 == 0 {
             self.front
         } else {
             self.back
         };
-        self.buffer(index).unwrap_or(0)
+        self.buffer(index).unwrap_or_default()
+    }
+
+    /// Line that is 0 when the origin is at the bottom
+    fn y_origin(&self) -> i32 {
+        match &self.v3 {
+            Some(parts) => parts.y_origin(),
+            None => (self.registers[FBI_INIT3] >> 22) as i32,
+        }
     }
 
     fn state(&mut self) -> Arc<State> {
@@ -851,14 +954,20 @@ impl Chip {
         // Revision of the TMU, and the second one of the Voodoo2
         let config = match self.model {
             Model::Graphics => 0x11,
-            Model::Voodoo2 => 0x8D1,
+            _ => 0x8D1,
         };
+        let is_avenger = self.v3.is_some();
         let mut samplers = Vec::new();
         for tmu in &mut self.tmus {
             if tmu.colors_changed {
                 tmu.colors_changed = false;
                 tmu.colors = Arc::new(tmu.registers.colors(&tmu.palette));
             }
+            let config = match tmu.registers.init[1] >> 23 & 7 {
+                3 if is_avenger => tmu.registers.init[1],
+                4 if is_avenger => tmu.registers.base[0],
+                _ => config,
+            };
             samplers.push(Sampler::new(&tmu.registers, tmu.colors.clone(), config));
         }
         let state = Arc::new(State {
@@ -867,6 +976,7 @@ impl Chip {
             alpha_mode: registers[ALPHA_MODE],
             fbz_mode: registers[FBZ_MODE],
             clip: [left, right, top, bottom],
+            window: self.second_clip(),
             za_color: registers[ZA_COLOR],
             chroma_key: registers[CHROMA_KEY],
             chroma_range: if self.voodoo2() {
@@ -882,17 +992,20 @@ impl Chip {
             layout: Layout {
                 color: self.chosen_buffer(registers[FBZ_MODE] >> 14),
                 aux: self.buffer(3),
-                pitch: self.pitch(),
-                y_origin: (registers[FBI_INIT3] >> 22) as i32,
+                lines: if is_avenger { 4096 } else { 1024 },
+                y_origin: self.y_origin(),
             },
             samplers,
         });
+        if is_avenger {
+            self.claim_memory(&state);
+        }
         self.state = Some(state.clone());
         state
     }
 
     /// The state for drawing in another color buffer than fbzMode says
-    fn state_for(&mut self, buffer: usize) -> Arc<State> {
+    fn state_for(&mut self, buffer: Surface) -> Arc<State> {
         let state = self.state();
         if state.layout.color == buffer {
             return state;
@@ -928,22 +1041,21 @@ impl Chip {
         // The pattern moves on with each pixel, so that they need an order
         self.pool.sync();
         let shared = &self.pool.shared;
-        let guards: Vec<_> = shared.texture.iter().map(|m| m.read().unwrap()).collect();
-        let textures: Vec<&[u8]> = guards.iter().map(|memory| memory.as_slice()).collect();
         let share = render::Share {
             index: 0,
             threads: 1,
         };
         let mut tally = Tally::default();
         let mut pattern = self.registers[STIPPLE];
-        self.triangle.draw(
-            &state,
-            shared,
-            &textures,
-            share,
-            &mut tally,
-            Some(&mut pattern),
-        );
+        let rotating = Some(&mut pattern);
+        if shared.texture.is_empty() {
+            let textures = [&*shared.frame; 2];
+            (self.triangle).draw(&state, shared, &textures, share, &mut tally, rotating);
+        } else {
+            let guards: Vec<_> = shared.texture.iter().map(|m| m.read().unwrap()).collect();
+            let textures: Vec<&[u8]> = guards.iter().map(|memory| memory.as_slice()).collect();
+            (self.triangle).draw(&state, shared, &textures, share, &mut tally, rotating);
+        }
         tally.add_to(&shared.counters);
         self.registers[STIPPLE] = pattern;
     }
@@ -954,6 +1066,10 @@ impl Chip {
             return;
         };
         self.pool.sync();
+        if self.v3.is_some() {
+            let (address, value) = tmu.registers.port(offset & 0x1F_FFFF, value);
+            return self.pool.shared.set_dword(address, value);
+        }
         let mut memory = self.pool.shared.texture[index].write().unwrap();
         tmu.registers.download(&mut memory, offset, value);
     }
@@ -969,18 +1085,25 @@ impl Chip {
         self.drain();
         self.pool.sync();
         let mode = self.registers[LFB_MODE];
-        let (x, mut y) = (
-            (offset >> 1 & 0x3FE) as usize,
-            (offset >> 11 & 0x3FF) as i32,
-        );
+        // The lines of the Voodoo3 are twice as long.
+        let (x, mut y) = match self.v3 {
+            None => (offset >> 1 & 0x3FE, (offset >> 11 & 0x3FF) as i32),
+            Some(_) => (offset >> 1 & 0x7FE, (offset >> 12 & 0xFFF) as i32),
+        };
+        let x = x as usize;
         if mode & 1 << 13 != 0 {
-            y = (self.registers[FBI_INIT3] >> 22) as i32 - y;
+            y = self.y_origin() - y;
         }
         let base = match mode >> 6 & 3 {
-            2 => self.buffer(3).unwrap_or(0),
+            2 => self.buffer(3).unwrap_or_default(),
             selection => self.chosen_buffer(selection),
         };
-        let address = (base + x).wrapping_add_signed(y as isize * self.pitch() as isize);
+        let address = if base.tiled {
+            base.at(x as i32, y.max(0))
+        } else {
+            let line = y as isize * base.pitch as isize;
+            (base.base + x).wrapping_add_signed(line)
+        };
         let shared = &self.pool.shared;
         let value = u32::from(shared.load(address)) | u32::from(shared.load(address + 1)) << 16;
         reorder(value, mode & 1 << 16 != 0, mode & 1 << 15 != 0)
@@ -995,11 +1118,17 @@ impl Chip {
         let swap = mode & 1 << 11 != 0 && !matches!(format, 4 | 5);
         let value = reorder(value, swizzle, swap);
         if !short {
-            let (x, y) = (offset >> 2 & 0x3FF, offset >> 12 & 0x3FF);
+            let (x, y) = match self.v3 {
+                None => (offset >> 2 & 0x3FF, offset >> 12 & 0x3FF),
+                Some(_) => (offset >> 2 & 0x7FF, offset >> 13 & 0x7FF),
+            };
             self.write_pixel(x as i32, y as i32, value);
             return;
         }
-        let (x, y) = (offset >> 1 & 0x3FE, offset >> 11 & 0x3FF);
+        let (x, y) = match self.v3 {
+            None => (offset >> 1 & 0x3FE, offset >> 11 & 0x3FF),
+            Some(_) => (offset >> 1 & 0x7FE, offset >> 12 & 0xFFF),
+        };
         for half in 0..2 {
             let lane = half ^ u32::from(swizzle) ^ u32::from(swap);
             if lanes >> lane & 1 != 0 {
@@ -1105,15 +1234,15 @@ impl Chip {
         if line < 0 {
             return;
         }
-        let offset = line as usize * state.layout.pitch + x as usize;
-        let mut store = |buffer: usize, value: u16| {
+        // Pixels beyond the pitch are on the next line
+        let owner = line + x / (base.width() as i32).max(1);
+        let mut store = |buffer: Surface, value: u16| {
             let store = render::Store {
-                // Pixels beyond the pitch are on the next line
-                line: (offset / state.layout.pitch.max(1)) as i32,
-                address: buffer + offset,
+                line: if base.tiled { line } else { owner },
+                address: buffer.at(x, line),
                 value,
             };
-            self.pool.store(base, store);
+            self.pool.store(base.base, store);
         };
         if format != 15 {
             if !state.dithers() && format & 3 == 0 && format != 4 && order & 1 == 0 {
@@ -1146,7 +1275,10 @@ impl Chip {
             self.swap_done();
             return;
         }
-        let triple = self.color_buffers() == 3 && value & 1 << 9 == 0;
+        if self.keeps_for_retrace(value) {
+            return;
+        }
+        let triple = self.v3.is_none() && self.color_buffers() == 3 && value & 1 << 9 == 0;
         if triple && self.ready.is_none() {
             // Go on drawing in the third buffer
             self.ready = Some((self.back, value >> 1 & 0xFF));
@@ -1158,6 +1290,10 @@ impl Chip {
     }
 
     fn flip(&mut self) {
+        if let Some(parts) = &mut self.v3 {
+            parts.shown = self.registers[LEFT_OVERLAY];
+            return;
+        }
         std::mem::swap(&mut self.front, &mut self.back);
         self.state = None;
     }
@@ -1171,7 +1307,10 @@ impl Chip {
     /// Show the buffer that triple buffering has ready
     fn show_ready(&mut self) {
         if let Some((buffer, _)) = self.ready.take() {
-            self.front = buffer;
+            match &mut self.v3 {
+                Some(parts) => parts.shown = parts.next,
+                None => self.front = buffer,
+            }
             self.swap_done();
         }
     }
@@ -1222,7 +1361,10 @@ impl Chip {
 
     fn interrupt(&self) -> bool {
         self.voodoo2()
-            && self.init_enable & 1 << 20 != 0
+            && match &self.v3 {
+                Some(parts) => parts.interrupts_are_on(),
+                None => self.init_enable & 1 << 20 != 0,
+            }
             && self.registers[INTR_CTRL] >> 6 & 0x3F != 0
     }
 

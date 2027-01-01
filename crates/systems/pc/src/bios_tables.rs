@@ -61,6 +61,9 @@ pub fn video_rom(video: crate::VideoAdapterType) -> Vec<u8> {
         crate::external_bios::write_pci_data(&mut rom, video);
         crate::geforce_bios::write_driver_tables(&mut rom);
     }
+    if video == crate::VideoAdapterType::Voodoo3 {
+        crate::external_bios::write_pci_data(&mut rom, video);
+    }
     set_checksum(&mut rom, VIDEO_ROM_SIZE - 1);
     rom
 }

@@ -3,7 +3,7 @@
 //! The work is given as [`Job`]s with everything they need, so that several
 //! threads can draw them. Each thread takes its own lines of the picture.
 
-use super::texture::Sampler;
+use super::texture::{Sampler, Texels};
 use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
@@ -142,15 +142,64 @@ pub(super) fn combine(
     }
 }
 
-/// Where the buffers are, in pixels
+/// A buffer in the frame buffer memory, in pixels of 16 bits
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Surface {
+    pub base: usize,
+    /// Pixels from a line to the next, or tiles from a row of tiles to the next
+    pub pitch: usize,
+    /// In tiles of 64 pixels and 32 lines, which the Voodoo3 shows to programs. The
+    /// tiles of the older cards are hidden, so that their buffers are linear here.
+    pub tiled: bool,
+}
+
+impl Surface {
+    #[inline]
+    pub fn at(&self, x: i32, line: i32) -> usize {
+        let (x, line) = (x as usize, line as usize);
+        if self.tiled {
+            let tile = line / 32 * self.pitch + x / 64;
+            self.base + tile * 2048 + line % 32 * 64 + x % 64
+        } else {
+            self.base + line * self.pitch + x
+        }
+    }
+
+    /// Width in pixels
+    pub fn width(&self) -> usize {
+        self.pitch * if self.tiled { 64 } else { 1 }
+    }
+
+    /// Memory of the first `lines` lines
+    pub fn range(&self, lines: usize) -> std::ops::Range<usize> {
+        let lines = if self.tiled {
+            lines.next_multiple_of(32)
+        } else {
+            lines
+        };
+        self.base..self.base + self.width() * lines
+    }
+}
+
+/// Where the buffers are
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct Layout {
-    pub color: usize,
+    pub color: Surface,
     /// Depth or alpha buffer, if the memory is divided to have one
-    pub aux: Option<usize>,
-    pub pitch: usize,
+    pub aux: Option<Surface>,
+    /// Lines that can be drawn on
+    pub lines: i32,
     /// Line that is 0 when the origin is at the bottom
     pub y_origin: i32,
+}
+
+/// The second clip rectangle, which the Voodoo3 has
+#[derive(Clone, Copy)]
+pub(super) struct Window {
+    /// Left, right, top, bottom
+    pub clip: [i32; 4],
+    /// Draw outside of it instead of inside
+    pub exclusive: bool,
 }
 
 /// The registers a job depends on
@@ -162,6 +211,7 @@ pub(super) struct State {
     pub fbz_mode: u32,
     /// Left, right, top, bottom
     pub clip: [i32; 4],
+    pub window: Option<Window>,
     pub za_color: u32,
     pub chroma_key: u32,
     pub chroma_range: u32,
@@ -251,6 +301,7 @@ pub(super) struct Counters {
 /// them; texture memory changes only while they rest.
 pub(super) struct Shared {
     pub frame: Box<[AtomicU16]>,
+    /// Empty if the textures are in the frame buffer memory
     pub texture: Vec<RwLock<Vec<u8>>>,
     pub counters: Counters,
 }
@@ -266,6 +317,29 @@ impl Shared {
         }
     }
 
+    /// The same memory again. Only while the threads rest.
+    pub fn copy(&self) -> Self {
+        let words = |words: &[AtomicU16]| {
+            let words = words.iter().map(|v| v.load(Ordering::Relaxed));
+            words.map(AtomicU16::new).collect()
+        };
+        let count = |counter: &AtomicU32| AtomicU32::new(counter.load(Ordering::Relaxed));
+        let counters = &self.counters;
+        Self {
+            frame: words(&self.frame),
+            texture: (self.texture.iter())
+                .map(|t| RwLock::new(t.read().unwrap().clone()))
+                .collect(),
+            counters: Counters {
+                pixels_in: count(&counters.pixels_in),
+                chroma_fail: count(&counters.chroma_fail),
+                depth_fail: count(&counters.depth_fail),
+                alpha_fail: count(&counters.alpha_fail),
+                pixels_out: count(&counters.pixels_out),
+            },
+        }
+    }
+
     #[inline]
     pub fn load(&self, address: usize) -> u16 {
         self.frame[address & (self.frame.len() - 1)].load(Ordering::Relaxed)
@@ -274,6 +348,30 @@ impl Shared {
     #[inline]
     pub fn store(&self, address: usize, value: u16) {
         self.frame[address & (self.frame.len() - 1)].store(value, Ordering::Relaxed);
+    }
+
+    /// Byte of the frame buffer memory. Only while the threads rest.
+    #[inline]
+    pub fn byte(&self, address: usize) -> u8 {
+        (self.load(address / 2) >> (address % 2 * 8)) as u8
+    }
+
+    #[inline]
+    pub fn set_byte(&self, address: usize, value: u8) {
+        let shift = address % 2 * 8;
+        let kept = self.load(address / 2) & !(0xFF << shift);
+        self.store(address / 2, kept | u16::from(value) << shift);
+    }
+
+    #[inline]
+    pub fn dword(&self, address: usize) -> u32 {
+        u32::from(self.load(address / 2)) | u32::from(self.load(address / 2 + 1)) << 16
+    }
+
+    #[inline]
+    pub fn set_dword(&self, address: usize, value: u32) {
+        self.store(address / 2, value as u16);
+        self.store(address / 2 + 1, (value >> 16) as u16);
     }
 }
 
@@ -319,7 +417,7 @@ impl Tally {
 }
 
 /// Draw the lines of a job that belong to this share
-pub(super) fn draw(job: &Job, shared: &Shared, textures: &[&[u8]], share: Share) -> Tally {
+pub(super) fn draw<T: Texels>(job: &Job, shared: &Shared, textures: &[T], share: Share) -> Tally {
     let mut tally = Tally::default();
     match job {
         Job::Draw { state, shape } => match shape {
@@ -353,14 +451,15 @@ fn clear(state: &State, shared: &Shared, share: Share, tally: &mut Tally) {
             continue;
         }
         let color: [u16; 4] = std::array::from_fn(|x| state.pixel(state.color1, x as i32, y));
-        let start = line as usize * state.layout.pitch;
         for x in left.max(0)..right {
+            if state.outside_window(x, line) {
+                continue;
+            }
             if mode & WRITE_COLOR != 0 {
-                let address = state.layout.color + start + x as usize;
-                shared.store(address, color[(x & 3) as usize]);
+                shared.store(state.layout.color.at(x, line), color[(x & 3) as usize]);
             }
             if let (Some(aux), true) = (state.layout.aux, mode & WRITE_AUX != 0) {
-                shared.store(aux + start + x as usize, state.za_color as u16);
+                shared.store(aux.at(x, line), state.za_color as u16);
             }
         }
         tally.pixels_out += (right - left).max(0) as u32;
@@ -381,11 +480,11 @@ fn first_pixel(x0: i32, y0: i32, x1: i32, y1: i32, y: i32) -> i32 {
 impl Triangle {
     /// Draw the lines of a share. A stipple that turns is given in `rotating`,
     /// which needs all pixels in order and thus a single thread.
-    pub fn draw(
+    pub fn draw<T: Texels>(
         &self,
         state: &State,
         shared: &Shared,
-        textures: &[&[u8]],
+        textures: &[T],
         share: Share,
         tally: &mut Tally,
         mut rotating: Option<&mut u32>,
@@ -421,7 +520,7 @@ impl Triangle {
         let [left, right, top, bottom] = if state.fbz_mode & CLIP != 0 {
             state.clip
         } else {
-            [0, state.layout.pitch as i32, 0, 1024]
+            [0, state.layout.color.width() as i32, 0, state.layout.lines]
         };
         let (first, last) = ((ay + 7) >> 4, (cy + 7) >> 4);
         for y in first..last {
@@ -461,7 +560,7 @@ impl Triangle {
                     }
                     None => state.stippled(x, y),
                 };
-                if !masked {
+                if !masked && !state.outside_window(x, line) {
                     let pixel = Pixel {
                         x,
                         y,
@@ -534,7 +633,18 @@ impl State {
 
     pub fn clipped(&self, x: i32, line: i32) -> bool {
         let [left, right, top, bottom] = self.clip;
-        self.fbz_mode & CLIP != 0 && !((left..right).contains(&x) && (top..bottom).contains(&line))
+        let outside = !((left..right).contains(&x) && (top..bottom).contains(&line));
+        self.fbz_mode & CLIP != 0 && outside || self.outside_window(x, line)
+    }
+
+    /// Whether the second clip rectangle hides a pixel
+    #[inline]
+    pub fn outside_window(&self, x: i32, line: i32) -> bool {
+        self.window.is_some_and(|window| {
+            let [left, right, top, bottom] = window.clip;
+            let inside = (left..right).contains(&x) && (top..bottom).contains(&line);
+            inside == window.exclusive
+        })
     }
 
     pub fn dithers(&self) -> bool {
@@ -810,7 +920,6 @@ impl State {
         source: impl FnOnce(&mut Tally) -> Option<Argb>,
     ) {
         let mode = self.fbz_mode;
-        let offset = pixel.line as usize * self.layout.pitch + pixel.x as usize;
         let needs_w = mode & (FLOAT_DEPTH | DEPTH_FROM_Z) == FLOAT_DEPTH
             || self.fog_mode & (FOG | FOG_CONSTANT | 3 << 3) == FOG;
         let w = if needs_w {
@@ -835,7 +944,11 @@ impl State {
             } else {
                 depth
             };
-            if !compare(mode >> 5, new, i32::from(shared.load(aux + offset))) {
+            if !compare(
+                mode >> 5,
+                new,
+                i32::from(shared.load(aux.at(pixel.x, pixel.line))),
+            ) {
                 tally.depth_fail += 1;
                 return;
             }
@@ -858,7 +971,7 @@ impl State {
         if self.fog_mode & FOG != 0 {
             color = self.fog(color, pixel, w, before_fog[0]);
         }
-        let address = self.layout.color + offset;
+        let address = self.layout.color.at(pixel.x, pixel.line);
         let planes = mode & ALPHA_PLANES != 0;
         if self.alpha_mode & ALPHA_BLEND != 0 {
             let mut target = expanded(shared.load(address));
@@ -866,7 +979,7 @@ impl State {
                 target = self.without_dither(target, pixel.x, pixel.y);
             }
             if let (Some(aux), true) = (self.layout.aux, planes) {
-                target[0] = i32::from(shared.load(aux + offset) & 0xFF);
+                target[0] = i32::from(shared.load(aux.at(pixel.x, pixel.line)) & 0xFF);
             }
             color = self.blend(color, before_fog, target);
         }
@@ -875,7 +988,7 @@ impl State {
         }
         if let (Some(aux), true) = (self.layout.aux, mode & WRITE_AUX != 0) {
             let value = if planes { color[0] } else { depth };
-            shared.store(aux + offset, value as u16);
+            shared.store(aux.at(pixel.x, pixel.line), value as u16);
         }
         tally.pixels_out += 1;
     }

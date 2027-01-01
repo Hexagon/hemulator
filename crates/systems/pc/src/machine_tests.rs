@@ -586,6 +586,7 @@ fn the_video_adapter_has_its_rom() {
         VideoAdapterType::Cga,
         VideoAdapterType::Svga,
         VideoAdapterType::GeForce3,
+        VideoAdapterType::Voodoo3,
     ];
     let all = MACHINES.iter().flat_map(|m| adapters.map(|a| (*m, a)));
     for setup in all {

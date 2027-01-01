@@ -6,7 +6,7 @@ use super::Chip;
 /// Refresh rates that a monitor of the time could show, in Hz
 const REFRESH: std::ops::RangeInclusive<u64> = 45..=125;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Video {
     /// Length of a picture in nanoseconds
     period: u64,
@@ -147,7 +147,7 @@ impl Chip {
     pub fn render(&mut self, pixels: &mut Vec<u32>) -> (usize, usize) {
         let (width, height) = self.shown_size();
         let [double_x, double_y] = self.doubling();
-        let base = self.buffer(self.front).unwrap_or(0);
+        let base = self.buffer(self.front).unwrap_or_default().base;
         // The next picture may still be drawn in another buffer
         self.pool.sync_buffer(base);
         let pitch = self.pitch();

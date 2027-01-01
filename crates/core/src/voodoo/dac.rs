@@ -23,7 +23,7 @@ const DEFAULTS: [[u8; 2]; 16] = {
 /// Index of the control register, which has a single byte
 const CONTROL: u8 = 0x0E;
 
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dac {
     clocks: [[u8; 2]; 16],
     #[serde(with = "crate::serde_state::big_array")]

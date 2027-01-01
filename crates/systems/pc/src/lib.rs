@@ -57,6 +57,9 @@ mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod vm; // The processor of the host runs the programs
+mod voodoo3_bios; // Modes of the BIOS of the Voodoo3
+#[cfg(test)]
+mod voodoo3_tests;
 mod xms; // XMS (Extended Memory Specification) driver
 
 use bios::generate_minimal_bios;
@@ -1571,6 +1574,10 @@ impl System for PcSystem {
                 .per_game(),
             MachineOption::new("accelerator", "3D card", self.accelerator())
                 .limited(MachineType::fits_accelerator)
+                .unused(match self.video_adapter() {
+                    VideoAdapterType::Voodoo3 => "The Voodoo3 is a 3D card itself",
+                    _ => "",
+                })
                 .restarts()
                 .per_game(),
             MachineOption::new("sound_card", "Sound card", self.sound_card())
@@ -1787,6 +1794,9 @@ impl System for PcSystem {
             "internet_local_network" => internet.local_network = parse(id, value)?,
             "boot_priority" => priority = parse(id, value)?,
             _ => return Err(OptionError::unknown_option(id)),
+        }
+        if video == VideoAdapterType::Voodoo3 {
+            accelerator = AcceleratorType::None;
         }
         if !(machine.keeps_cpu(cpu_model)
             && machine.fits_memory(memory.0)
