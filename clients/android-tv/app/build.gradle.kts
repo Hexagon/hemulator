@@ -2,6 +2,10 @@ plugins {
     id("com.android.application")
 }
 
+dependencies {
+    implementation("androidx.webkit:webkit:1.12.1")
+}
+
 android {
     namespace = "guru.k56.hemulator"
     compileSdk = 35
