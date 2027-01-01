@@ -128,7 +128,10 @@ class Touch {
       this.parts.push({ place: 'keys', kind: 'key', code, sticky: name in MODIFIERS, element });
       return element;
     });
-    this.root.querySelector('#keys').replaceChildren(...keys);
+    // The browser of older TVs has no replaceChildren
+    const row = this.root.querySelector('#keys');
+    row.textContent = '';
+    row.append(...keys);
   }
 
   // The controls that a finger at this place is for, the nearest one first
