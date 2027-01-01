@@ -84,7 +84,6 @@ pub struct Processor {
     _kvm: Kvm,
     vm: VmFd,
     vcpu: VcpuFd,
-    started: Instant,
     last_run: Instant,
     slot: u32,
 }
@@ -106,7 +105,6 @@ impl Processor {
             _kvm: kvm,
             vm,
             vcpu,
-            started: now,
             last_run: now,
             slot: 0,
         })
