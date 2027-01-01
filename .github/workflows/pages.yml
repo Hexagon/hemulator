@@ -14,6 +14,8 @@ on:
       - "feature/**"
     paths:
       - "docs/**"
+      - "clients/web/**"
+      - "crates/stream/web/**" # The app on the site
       - ".github/ISSUE_TEMPLATE/**"
       - ".github/scripts/**"
       - "crates/systems/pc/src/machine.rs" # Its motherboards are on the site
@@ -58,6 +60,9 @@ jobs:
 
       - name: Build site
         run: ombryt -C docs build --strict
+
+      - name: Add the app for hemu-server
+        run: python3 clients/web/build.py docs/_site/play
 
       - name: Upload artifact
         if: github.event_name != 'pull_request'

@@ -21,6 +21,9 @@ use std::process::ExitCode;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
+/// The site has the app that phones and computers can install, see `clients/web`
+const APP: &str = "https://hemulator.56k.guru";
+
 fn main() -> ExitCode {
     let result = match arguments::parse(std::env::args().skip(1)) {
         Ok(Command::Serve(serve)) => run(serve),
@@ -74,6 +77,7 @@ fn run(serve: Serve) -> Result<(), String> {
     let mut options = Options::new(serve.name, data, SAMPLE_RATE);
     options.port = serve.port;
     options.code = serve.code;
+    options.app = Some(APP.to_string());
     let server = Server::start(options, Machines::new(catalog, settings))
         .map_err(|error| format!("The server did not start: {error}"))?;
     let address = own_address().unwrap_or(Ipv4Addr::LOCALHOST.into());

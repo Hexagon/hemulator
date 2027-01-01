@@ -85,8 +85,13 @@ pub fn serve(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let Some(request) = read(&stream)? else {
         return write(&mut stream, &Answer::error("400 Bad Request", "No request"));
     };
-    let comes_in =
-        !shared.options.code && is_neighbor(client, &request.host, request.origin.as_deref());
+    let comes_in = !shared.options.code
+        && is_neighbor(
+            client,
+            &request.host,
+            request.origin.as_deref(),
+            shared.options.app.as_deref(),
+        );
     if let Some(key) = &request.web_socket_key {
         let play = match &*request.path {
             "/play" => session::play,

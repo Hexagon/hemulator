@@ -42,6 +42,9 @@ button small { display: block; font-size: .72em; color: #A7AEB9; }
 button:focus, input:focus { outline: none; color: #fff; background: #22395F; border-color: #63AEFF; box-shadow: 0 0 0 4px #63AEFF; }
 button:focus small { color: #E2E5EA; }
 
+#install { width: auto; min-height: 0; margin-left: auto; }
+#install[hidden] { display: none; }
+
 footer { white-space: pre; font-size: .78em; color: #A7AEB9; }
 
 #facts { position: fixed; top: 0; left: 0; padding: .2em .5em; font: 16px/1.4 monospace; color: #fff; background: rgba(0, 0, 0, .7); white-space: pre; pointer-events: none; }

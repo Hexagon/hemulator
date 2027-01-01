@@ -99,6 +99,9 @@ pub struct Options {
     pub port: u16,
     /// Where the list of clients is kept
     pub folder: PathBuf,
+    /// The address of a page from elsewhere that clients may use instead of that of the
+    /// server, such as `https://example.com`
+    pub app: Option<String>,
     /// Every new client needs the code, also in the local network
     pub code: bool,
     /// Stereo frames per second of what [`Speaker::play`] gets
@@ -112,6 +115,7 @@ impl Options {
             address: Ipv4Addr::UNSPECIFIED.into(),
             port: PORT,
             folder: folder.into(),
+            app: None,
             code: false,
             sound_rate,
         }

@@ -1,19 +1,21 @@
-//! Who comes straight in: a device in the local network, with the page of the server itself.
+//! Who comes straight in: a device in the local network, with the page of the server itself or
+//! the app that it trusts.
 //! A page from somewhere else that the same browser has open must not get in with it.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 /// `host` and `origin` are what the browser says: the address that it asked for, and the one
 /// of the page that asks. A browser always has `origin` for WebSockets and for what changes
-/// something.
-pub fn is_neighbor(client: IpAddr, host: &str, origin: Option<&str>) -> bool {
-    let same_page = match origin {
+/// something. `app` is the address of a page from elsewhere that may ask too.
+pub fn is_neighbor(client: IpAddr, host: &str, origin: Option<&str>, app: Option<&str>) -> bool {
+    let is_ours = match origin {
+        Some(_) if origin == app => true,
         Some(origin) => origin
             .split_once("://")
             .is_some_and(|(_, from)| from == host),
         None => true,
     };
-    is_local(client) && is_local_name(host) && same_page
+    is_local(client) && is_local_name(host) && is_ours
 }
 
 fn is_local(address: IpAddr) -> bool {
@@ -48,7 +50,7 @@ mod tests {
     #[test]
     fn only_the_page_of_the_server_from_the_local_network_gets_in() {
         let comes_in = |client: &str, host: &str, origin: Option<&str>| {
-            is_neighbor(client.parse().unwrap(), host, origin)
+            is_neighbor(client.parse().unwrap(), host, origin, None)
         };
         let here = "192.168.1.20:8640";
         let page = Some("http://192.168.1.20:8640");
@@ -76,6 +78,11 @@ mod tests {
         ] {
             assert!(!comes_in(me, here, Some(origin)), "{origin}");
         }
+        let app = Some("https://app.example");
+        let me_too = me.parse().unwrap();
+        assert!(is_neighbor(me_too, here, app, app));
+        assert!(!is_neighbor(me_too, here, Some("http://app.example"), app));
+
         for host in ["localhost:8640", "attic", "attic.local:8640", "[::1]:8640"] {
             assert!(
                 comes_in(me, host, Some(&format!("http://{host}"))),
