@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 mod whp;
 
-use whp::Processor;
+use whp::{Page, Processor};
 
 /// So much faster than the host does time go by for the PC while its processor works. The
 /// rest of the time of a frame is for everything else: the devices, the picture, and the
@@ -195,13 +195,21 @@ pub struct Vm {
     has_written: bool,
     /// Instructions emulated since the last time in protected mode
     in_real_mode: u32,
+    /// Goes after the processor, which has it
+    _claim: Box<Page>,
 }
 
 impl Vm {
+    /// The error is for the user.
     pub fn new() -> Result<Self, String> {
         host_mhz();
+        let processor = Processor::new()?;
+        let mut claim = Box::new(Page::default());
+        // SAFETY: nothing uses the page, and it is there longer than the processor.
+        unsafe { processor.claim_memory(&mut *claim)? };
         Ok(Self {
-            processor: Processor::new()?,
+            processor,
+            _claim: claim,
             ram: u64::MAX,
             fpu: None,
             has_fpu: false,
