@@ -6,6 +6,8 @@ It knows nothing about emulators. A `Host` has the apps to choose from, and gets
 
 All of it goes over one TCP port, 8640 if nothing else is chosen: the page, a few requests with JSON, and a WebSocket each for picture with input and for sound. `http.rs` has the list.
 
+The working protocol documentation is [HemuLink](HEMULINK.md). It describes the current wire format and open performance questions; it is a WIP, not yet a compatibility promise.
+
 ## The picture
 
 No video codec: the picture is sent as the machine made it, in its own resolution, and the device scales it. `picture.rs` describes the format.
