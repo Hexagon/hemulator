@@ -22,6 +22,8 @@ const SLICE: Duration = Duration::from_millis(1);
 extern "system" {
     fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
     fn GetProcAddress(library: *mut c_void, name: *const u8) -> *mut c_void;
+    fn GetCurrentThread() -> *mut c_void;
+    fn QueryThreadCycleTime(thread: *mut c_void, cycles: *mut u64) -> i32;
 }
 
 /// The functions of the library
@@ -38,6 +40,19 @@ struct Api {
     cancel: unsafe extern "system" fn(Partition, u32, u32) -> Status,
     get: unsafe extern "system" fn(Partition, u32, *const u32, u32, *mut u128) -> Status,
     set: unsafe extern "system" fn(Partition, u32, *const u32, u32, *const u128) -> Status,
+    /// From Windows 10 1809
+    counters: Option<Counters>,
+}
+
+type Counters =
+    unsafe extern "system" fn(Partition, u32, u32, *mut c_void, u32, *mut u32) -> Status;
+
+/// Clock cycles that this thread has had a processor of the host
+pub fn thread_cycles() -> u64 {
+    let mut cycles = 0;
+    // SAFETY: as documented
+    unsafe { QueryThreadCycleTime(GetCurrentThread(), &mut cycles) };
+    cycles
 }
 
 fn api() -> Option<&'static Api> {
@@ -65,6 +80,7 @@ fn api() -> Option<&'static Api> {
                 cancel: function(library, c"WHvCancelRunVirtualProcessor")?,
                 get: function(library, c"WHvGetVirtualProcessorRegisters")?,
                 set: function(library, c"WHvSetVirtualProcessorRegisters")?,
+                counters: function(library, c"WHvGetVirtualProcessorCounters"),
             }
         })
     })
@@ -228,6 +244,8 @@ pub struct Processor {
     partition: Partition,
     timer: Option<Timer>,
     context: Aligned<256>,
+    /// At the last call of [`Self::run_time_since_last`]
+    run_time: u64,
 }
 
 // SAFETY: the partition belongs to the process, not to a thread, and only `self` uses it.
@@ -257,6 +275,7 @@ impl Processor {
             partition,
             timer: None,
             context: Aligned([0; 256]),
+            run_time: 0,
         };
         processor.set_property(property::PROCESSORS, &1u32.to_le_bytes())?;
         // CPUID, the model-specific registers and exceptions, and of those the debug
@@ -422,6 +441,21 @@ impl Processor {
 
     fn is_in_exception(&self) -> bool {
         self.u32_at(exit::EXECUTION_STATE) & 0x40 != 0
+    }
+
+    /// How long the program has run since the last call, in units of 100 ns. The time in
+    /// which the host gave its processor to other programs is not in it. 0 in old Windows
+    pub fn run_time_since_last(&mut self) -> u64 {
+        const RUN_TIME: u32 = 0;
+        // All of it, and how much of that was for the hypervisor
+        let mut times = [0u64; 2];
+        if let Some(counters) = self.api.counters {
+            let place = (&raw mut times).cast();
+            // SAFETY: these counters are two numbers of 64 bits
+            unsafe { counters(self.partition, 0, RUN_TIME, place, 16, null_mut()) };
+        }
+        let before = std::mem::replace(&mut self.run_time, times[0]);
+        times[0].saturating_sub(before)
     }
 
     /// Run the program until something has to be done for it.

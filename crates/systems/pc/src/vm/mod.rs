@@ -83,6 +83,39 @@ struct Clock {
     told: u32,
     /// Time stamp counter of the PC at the start
     first: u64,
+    thread: ThreadTime,
+}
+
+/// Which part of the time was for the PC, and not for other programs of the host.
+///
+/// The host can take its processor away as soon as a run begins, and each stop takes it many
+/// times longer when it is busy. If all of that counted, the next interrupt of the timer
+/// would be there before the handler of the last one is done, and programs would never have
+/// a turn: Windows 98 stood still while other programs kept the host busy.
+struct ThreadTime {
+    /// Clock cycles of the thread when they were last looked at
+    at: u64,
+    /// Time that was counted without a look since then
+    unseen: u64,
+}
+
+impl ThreadTime {
+    /// Shorter times count as they are: each look takes a while too. Longer ones have this
+    /// much for the stop itself.
+    const STOP_US: f64 = 50.0;
+
+    /// The part of `passed` cycles that counts, when the thread has had a processor for
+    /// `thread` cycles in all, and the program for `program` of them since the last look. 0
+    /// if that is not known: only the time without the thread is left out then.
+    fn part(&mut self, passed: u64, thread: u64, program: u64, stop: u64) -> u64 {
+        let own = thread.saturating_sub(self.at + self.unseen);
+        *self = Self {
+            at: thread,
+            unseen: 0,
+        };
+        let own = if program > 0 { program + stop } else { own };
+        own.min(passed)
+    }
 }
 
 impl Clock {
@@ -96,9 +129,23 @@ impl Clock {
     /// microseconds. When it was longer, the host has given its processor to another
     /// program. The PC stands still meanwhile, or drivers would find that their time is up.
     fn tell(&mut self, cpu: &mut PcCpu, most_us: f64) {
+        self.tell_run(cpu, most_us, || 0);
+    }
+
+    /// The same after the program ran. `program_cycles` is asked how long, if need be.
+    fn tell_run(&mut self, cpu: &mut PcCpu, most_us: f64, program_cycles: impl FnOnce() -> u64) {
         let most = (host_mhz() * most_us) as u32;
         let passed = self.passed().saturating_sub(self.told);
-        let more = passed.min(most);
+        let stop = (host_mhz() * ThreadTime::STOP_US) as u32;
+        let own = if passed > stop {
+            let (thread, program) = (whp::thread_cycles(), program_cycles());
+            self.thread
+                .part(passed as u64, thread, program, stop as u64) as u32
+        } else {
+            self.thread.unseen += passed as u64;
+            passed
+        };
+        let more = own.min(most);
         self.start += (passed - more) as u64;
         cpu.bus_mut().add_cycles(more);
         self.told += more;
@@ -171,6 +218,10 @@ impl Vm {
             start: now(),
             told: 0,
             first: cpu.time_stamp(),
+            thread: ThreadTime {
+                at: whp::thread_cycles(),
+                unseen: 0,
+            },
         };
         let result = if cpu.can_leave() {
             self.run_outside(cpu, budget, &mut clock)
@@ -323,7 +374,9 @@ impl Vm {
         let mut notifies = cpu.bus().pic.interrupt_pending();
         loop {
             let stop = self.processor.run()?;
-            clock.tell(cpu, LONGEST_RUN_US);
+            clock.tell_run(cpu, LONGEST_RUN_US, || {
+                (self.processor.run_time_since_last() as f64 * host_mhz() / 10.0) as u64
+            });
             let port = match stop {
                 // Meant for the time before
                 Stop::Timer if clock.told < slice => continue,
