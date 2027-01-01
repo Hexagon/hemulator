@@ -2,6 +2,26 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+## [v0.0.53](https://github.com/Hexagon/hemulator/releases/tag/v0.0.53) - 2027-01-01
+
+### What's Changed
+#### New features
+* Nintendo DS: twice as fast, with windows, blending and more of the 3D by @Hexagon in [#1446](https://github.com/Hexagon/hemulator/pull/1446), [#1457](https://github.com/Hexagon/hemulator/pull/1457)
+* PC: the processor draws the 3D of the GeForce 3 up to four times as fast by @Hexagon in [#1451](https://github.com/Hexagon/hemulator/pull/1451), [#1453](https://github.com/Hexagon/hemulator/pull/1453)
+* PC: the graphics card of your computer can draw for the GeForce 3 too, and Hemulator uses the faster one of it and the processor by @Hexagon in [#1448](https://github.com/Hexagon/hemulator/pull/1448), [#1455](https://github.com/Hexagon/hemulator/pull/1455)
+#### Bug fixes
+* PC: Windows 98 starts with a Voodoo3 and a Pentium II or III by @Hexagon in [#1464](https://github.com/Hexagon/hemulator/pull/1464)
+* PC: Setup of Windows 98 works with the virtual CPU by @Hexagon in [#1466](https://github.com/Hexagon/hemulator/pull/1466)
+* PC: Windows goes on with the virtual CPU while other programs keep your computer busy by @Hexagon in [#1450](https://github.com/Hexagon/hemulator/pull/1450)
+* PC: a second PC on the virtual CPU says that it is taken by @Hexagon in [#1459](https://github.com/Hexagon/hemulator/pull/1459)
+* PC: the USB controller works with the driver of Windows 98 by @Hexagon in [#1452](https://github.com/Hexagon/hemulator/pull/1452)
+* PC: a second 3D program no longer gives a black screen with the GeForce 3 in Windows XP by @Hexagon in [#1460](https://github.com/Hexagon/hemulator/pull/1460)
+* PC: a graphics card that stops while it draws for the PC no longer stops the PC by @Hexagon in [#1462](https://github.com/Hexagon/hemulator/pull/1462)
+* Nintendo DS: games that show 3D on both screens are no longer black by @Hexagon in [#1454](https://github.com/Hexagon/hemulator/pull/1454)
+* PC Engine: the timer is right just before it starts over by @Hexagon in [#1447](https://github.com/Hexagon/hemulator/pull/1447)
+
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.52...v0.0.53
+
 ## [v0.0.52](https://github.com/Hexagon/hemulator/releases/tag/v0.0.52) - 2027-01-01
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.52 -->
