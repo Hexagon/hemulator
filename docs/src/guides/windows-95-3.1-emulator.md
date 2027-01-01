@@ -84,7 +84,7 @@ Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are n
 
 ### Voodoo3
 
-You need the Voodoo3 driver kit 1.02.18 for Windows 95 from 3dfx, and the DirectX 7 setup.
+You need 3dfx's [Voodoo3 driver kit 1.02.18](https://archive.org/details/voodoo3windows9xdriverkitversion1.02.18) for Windows 95 and 98, and the setup of [DirectX 7](https://archive.org/details/7.0-directx-7). The links go to copies at the Internet Archive.
 
 1. **Install Windows** with the **Windows 95 3D** preset.
 2. **Copy the driver kit and the DirectX setup** into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
