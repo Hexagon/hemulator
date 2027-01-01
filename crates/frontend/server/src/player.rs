@@ -8,9 +8,6 @@ use emu_frontend::{c64, EmulatorSystem, Session};
 use emu_stream::{buttons, Input, Pad, Rumble};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One step of the wheel
-const WHEEL_STEP: i32 = 120;
-
 /// Keys, mouse and gamepads of the client
 #[derive(Default)]
 pub struct Player {
@@ -75,13 +72,11 @@ impl Player {
                     pc.mouse_buttons(left, right, middle);
                 }
             }
-            Input::Wheel { y, .. } => {
+            Input::Wheel { steps } => {
                 if let EmulatorSystem::PC(pc) = sys {
-                    pc.mouse_wheel(i32::from(y) / WHEEL_STEP);
+                    pc.mouse_wheel(steps.into());
                 }
             }
-            // TODO: A pointer for light guns and pens, and text (issue #1484)
-            Input::MouseTo { .. } | Input::Text(_) => {}
         }
         self.hold(session, settings);
     }

@@ -1,4 +1,4 @@
-//! What the protocol asks for: the list of packages, and the machine that runs
+//! What the clients ask for: the list of packages, and the machine that runs
 
 use crate::catalog::{Catalog, Entry};
 use crate::machine::Machine;

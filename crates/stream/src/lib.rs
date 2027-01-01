@@ -1,49 +1,43 @@
-//! Streams picture and sound to clients on the network, and takes their input.
+//! Shows pictures and plays sound in a browser on the network, and takes its input.
 //!
-//! It speaks the protocol of Moonlight, so that its clients work as well as our own. This
-//! crate knows nothing about emulators: a [`Host`] has the apps to choose from, and gets a
-//! [`Stream`] when a client is ready. The picture arrives here already as H.264.
+//! This crate knows nothing about emulators: a [`Host`] has the apps to choose from, and gets
+//! a [`Stream`] when a client is ready. The client is a web page (`web/`) that the server
+//! itself has, so that any device with a browser can play.
 //!
-//! A client goes through these steps, each in its module:
-//! 1. [`http`]: it pairs once with a PIN ([`pairing`]), then reads the apps and starts one
-//! 2. [`rtsp`]: it agrees with the server about picture and sound
-//! 3. [`control`]: input comes in and rumble goes out, encrypted, over ENet
-//! 4. [`video`] and [`audio`]: RTP over UDP, with extra packets that replace lost ones
-//!
-//! Sources: the protocol documentation of Wolf (games-on-whales.github.io, MIT), and
-//! Moonshine (github.com/hgaiser/moonshine, BSD-2-Clause) for the facts that it leaves out.
-//! No code comes from them. Never use the source code of Moonlight or Sunshine: it is GPL.
+//! - [`http`]: the page, the list of apps and starting one
+//! - [`pairing`]: a new client needs the code that the server shows
+//! - [`session`]: a client that plays. It has one connection for the picture and the input, and
+//!   one for the sound
+//! - [`picture`]: packs the picture, and [`pace`] says how small it has to be
 
-mod audio;
-mod control;
-mod crypto;
-mod der;
 mod http;
-mod identity;
 mod input;
+mod pace;
 mod pairing;
-mod rtsp;
+mod picture;
 mod session;
-mod video;
-mod xml;
+mod web_socket;
 
-pub use audio::{Audio, RATE as SOUND_RATE};
 pub use input::{buttons, Input, Pad};
-pub use session::{Colors, Config, Connection, Event, Rumble, Stream};
-pub use video::Video;
+pub use picture::Encoder;
+pub use session::{Connection, Rumble, Screen, Speaker, Stream};
 
-use identity::Identity;
 use pairing::Pairings;
 use session::Session;
 use std::io;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+/// Where the page is, if nothing else is chosen
+pub const PORT: u16 = 8640;
+/// A browser has a few at once
+const MOST_CONNECTIONS: usize = 64;
 
 /// Something that a client can start
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct App {
-    /// Not 0, and the same each time: clients remember it
     pub id: u32,
     pub title: String,
 }
@@ -62,70 +56,41 @@ pub trait Host: Send + Sync + 'static {
     fn connect(&self, stream: Stream);
 
     fn quit(&self);
-
-    /// A picture of the app as PNG, for the list
-    fn cover(&self, _app: u32) -> Option<Vec<u8>> {
-        None
-    }
-}
-
-/// The ports as clients expect them. All but `http` are told to the client, but some
-/// clients assume the others from it.
-#[derive(Debug, Clone, Copy)]
-pub struct Ports {
-    pub http: u16,
-    pub https: u16,
-    pub rtsp: u16,
-    pub video: u16,
-    pub control: u16,
-    pub audio: u16,
-}
-
-impl Default for Ports {
-    fn default() -> Self {
-        Self {
-            http: 47989,
-            https: 47984,
-            rtsp: 48010,
-            video: 47998,
-            control: 47999,
-            audio: 48000,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
 pub struct Options {
-    /// The name of the server in the list of a client
+    /// What the clients call the server
     pub name: String,
     pub address: IpAddr,
-    pub ports: Ports,
-    /// Where the key of the server and the list of paired clients are kept
+    /// 0 takes a free one
+    pub port: u16,
+    /// Where the list of clients is kept
     pub folder: PathBuf,
+    /// Stereo frames per second of what [`Speaker::play`] gets
+    pub sound_rate: u32,
 }
 
 impl Options {
-    pub fn new(name: impl Into<String>, folder: impl Into<PathBuf>) -> Self {
+    pub fn new(name: impl Into<String>, folder: impl Into<PathBuf>, sound_rate: u32) -> Self {
         Self {
             name: name.into(),
             address: Ipv4Addr::UNSPECIFIED.into(),
-            ports: Ports::default(),
+            port: PORT,
             folder: folder.into(),
+            sound_rate,
         }
     }
 }
 
 /// What the threads of the server share
 struct Shared {
-    name: String,
-    ports: Ports,
+    options: Options,
     host: Box<dyn Host>,
-    identity: Identity,
     pairings: Pairings,
     /// The client that was last let in
     session: Mutex<Option<Arc<Session>>>,
-    video: UdpSocket,
-    audio: UdpSocket,
+    connections: AtomicUsize,
 }
 
 impl Shared {
@@ -142,70 +107,77 @@ impl Shared {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A server that runs until the program ends
 pub struct Server {
     shared: Arc<Shared>,
+    address: SocketAddr,
 }
 
 impl Server {
     pub fn start(options: Options, host: impl Host) -> io::Result<Self> {
-        let Options {
-            name,
-            address,
-            ports,
-            folder,
-        } = options;
-        let at = |port| SocketAddr::new(address, port);
-        let http = TcpListener::bind(at(ports.http))?;
-        let https = TcpListener::bind(at(ports.https))?;
-        let rtsp = TcpListener::bind(at(ports.rtsp))?;
-        let control = UdpSocket::bind(at(ports.control))?;
+        std::fs::create_dir_all(&options.folder)?;
+        let listener = TcpListener::bind((options.address, options.port))?;
+        let address = listener.local_addr()?;
         let shared = Arc::new(Shared {
-            name,
-            ports,
+            pairings: Pairings::open(&options.folder)?,
+            options,
             host: Box::new(host),
-            identity: Identity::open(&folder)?,
-            pairings: Pairings::open(&folder)?,
             session: Mutex::default(),
-            video: UdpSocket::bind(at(ports.video))?,
-            audio: UdpSocket::bind(at(ports.audio))?,
+            connections: AtomicUsize::new(0),
         });
-        http::listen(&shared, http, https)?;
-        rtsp::listen(&shared, rtsp);
-        control::listen(&shared, control)?;
-        session::listen_for_pings(&shared)?;
-        Ok(Self { shared })
+        let server = Self {
+            shared: shared.clone(),
+            address,
+        };
+        spawn("server", move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else {
+                    // Too many files are open, most likely
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    continue;
+                };
+                if shared.connections.fetch_add(1, Ordering::Relaxed) >= MOST_CONNECTIONS {
+                    shared.connections.fetch_sub(1, Ordering::Relaxed);
+                    continue;
+                }
+                let of_thread = shared.clone();
+                let result = spawn("client", move || {
+                    if let Err(error) = http::serve(stream, &of_thread) {
+                        log::debug!("A client: {error}");
+                    }
+                    of_thread.connections.fetch_sub(1, Ordering::Relaxed);
+                });
+                if let Err(error) = result {
+                    shared.connections.fetch_sub(1, Ordering::Relaxed);
+                    log::error!("No thread for a client: {error}");
+                }
+            }
+        })?;
+        Ok(server)
     }
 
-    /// The address of a client that waits for somebody to enter its PIN here
-    pub fn waits_for_pin(&self) -> Option<IpAddr> {
-        self.shared.pairings.waiting()
+    /// Where it listens
+    pub fn address(&self) -> SocketAddr {
+        self.address
     }
 
-    /// The PIN that the waiting client shows. False if no client waits. Whether it is the
-    /// right one turns out later, on the client.
-    pub fn enter_pin(&self, pin: &str) -> bool {
-        self.shared.pairings.enter_pin(pin)
+    /// What a new client has to type. It is another one each time that it was used.
+    pub fn code(&self) -> String {
+        self.shared.pairings.code()
     }
 
-    /// Cut the client off and end the app, before the program ends
+    /// Cut the client off and end the app that runs
     pub fn stop(&self) {
         self.shared.set_session(None);
         self.shared.host.quit();
     }
 }
 
-/// A panic in one thread does not make the data of the others unusable
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// Run `work` in a thread with a name, which a crash report shows
-fn spawn(name: &str, work: impl FnOnce() + Send + 'static) {
-    let thread = std::thread::Builder::new().name(name.to_string());
-    if let Err(error) = thread.spawn(work) {
-        log::error!("No thread for {name}: {error}");
-    }
+fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> io::Result<()> {
+    let thread = std::thread::Builder::new().name(name.into());
+    thread.spawn(work).map(drop)
 }

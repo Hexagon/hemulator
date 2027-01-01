@@ -1,28 +1,19 @@
 //! The machine that runs, and the client that plays it
 
-use crate::encoder::{self, Encoder};
-use crate::picture::Painter;
 use crate::player::Player;
-use crate::sound::Converter;
 use emu_core::types::Frame;
 use emu_frontend::session::Stop;
 use emu_frontend::settings::Settings;
 use emu_frontend::{volume, Runner, Session};
-use emu_stream::{Audio, Event, Stream, Video};
+use emu_stream::{Speaker, Stream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How often to look whether the client is still there
 const LOOK: Duration = Duration::from_millis(50);
-/// A machine that shows nothing new still gets a picture through, for a client that missed one
-const REPEAT: Duration = Duration::from_millis(500);
-/// What the packets that replace lost ones take, for 100 with picture
-const PARITY_PERCENT: u32 = 20;
-/// What sound takes with its packets
-const SOUND_KILOBITS: u32 = 300;
 
 /// A machine that stands still while nobody plays
 pub struct Machine {
@@ -34,18 +25,13 @@ pub struct Machine {
 struct Shared {
     runner: Runner,
     settings: Settings,
-    sound: Arc<Mutex<Option<Sound>>>,
+    /// Where the sound goes while a client is there
+    speaker: Arc<Mutex<Option<Speaker>>>,
     /// The last one, for a client that comes to a machine that shows nothing new
     picture: Mutex<Option<(Frame, f64)>>,
     quit: AtomicBool,
-    /// It cannot go on
-    ended: AtomicBool,
-}
-
-/// Where the sound goes while a client is there
-struct Sound {
-    audio: Audio,
-    converter: Converter,
+    /// Why it cannot go on
+    ended: Mutex<Option<String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -61,23 +47,21 @@ impl Machine {
         }
         session.speed = 0.0;
         session.label = session.title();
-        let sound: Arc<Mutex<Option<Sound>>> = Arc::default();
-        let speaker = sound.clone();
+        let speaker: Arc<Mutex<Option<Speaker>>> = Arc::default();
+        let plays = speaker.clone();
         let play = move |system, samples: &[i16], frames| {
-            if let Some(sound) = &mut *lock(&speaker) {
-                let gain = volume::system_gain(system);
-                let samples = sound.converter.convert(samples, frames, gain);
-                sound.audio.send(&samples);
+            if let Some(speaker) = &*lock(&plays) {
+                speaker.play(&stereo(samples, frames, volume::system_gain(system)));
             }
         };
         let runner = Runner::start(session, play).map_err(|error| error.to_string())?;
         let shared = Shared {
             runner,
             settings: settings.clone(),
-            sound,
+            speaker,
             picture: Mutex::default(),
             quit: AtomicBool::new(false),
-            ended: AtomicBool::new(false),
+            ended: Mutex::default(),
         };
         Ok(Self {
             app,
@@ -87,7 +71,7 @@ impl Machine {
     }
 
     pub fn has_ended(&self) -> bool {
-        self.shared.ended.load(Ordering::Relaxed)
+        lock(&self.shared.ended).is_some()
     }
 
     /// Let a client play. The one before it has to be cut off already.
@@ -124,48 +108,26 @@ impl Shared {
     /// Until the client leaves
     fn play(&self, stream: Stream) {
         let Stream {
-            config,
-            video,
-            audio,
-            events,
+            mut screen,
+            speaker,
+            input,
             connection,
         } = stream;
-        let kilobits =
-            config.kilobits.saturating_sub(SOUND_KILOBITS) * 100 / (100 + PARITY_PERCENT);
-        let encoder = match encoder::open(&config, kilobits.max(300)) {
-            Ok(encoder) => encoder,
-            Err(error) => return log::error!("No pictures: {error}"),
-        };
-        let mut screen = Screen {
-            video,
-            encoder,
-            painter: Painter::new(config.width as usize, config.height as usize, config.colors),
-            needs_key: true,
-            // Some machines have a little more than 60 pictures per second
-            pause: Duration::from_secs(1) * 3 / 4 / config.fps,
-            last: None,
-            slow: 0,
-        };
-        let converter = Converter::new();
-        *lock(&self.sound) = Some(Sound { audio, converter });
+        *lock(&self.speaker) = Some(speaker);
         let player = Mutex::new(Player::default());
-        let needs_key = AtomicBool::new(false);
         self.runner.lock().speed = 1.0;
 
         thread::scope(|scope| {
             // In a thread of its own, so that it does not wait for a picture
-            let (asks, acts) = (&needs_key, &player);
+            let acts = &player;
             scope.spawn(move || {
-                for event in events {
-                    match event {
-                        Event::NeedsKeyFrame => asks.store(true, Ordering::Relaxed),
-                        Event::Input(input) => {
-                            let mut session = self.runner.lock();
-                            lock(acts).act(&input, &mut session, &self.settings);
-                        }
-                    }
+                for input in input {
+                    let mut session = self.runner.lock();
+                    lock(acts).act(&input, &mut session, &self.settings);
                 }
             });
+            // The client has not seen the last one yet
+            let mut waits = true;
             while connection.is_open() && self.goes_on() {
                 self.runner.wait_for_picture(LOOK);
                 let rumble = {
@@ -175,13 +137,21 @@ impl Shared {
                 for rumble in rumble {
                     connection.rumble(rumble);
                 }
-                screen.needs_key |= needs_key.swap(false, Ordering::Relaxed);
-                let new = self.look();
-                if let Some((frame, aspect)) = &*lock(&self.picture) {
-                    screen.show(frame, *aspect, new);
+                waits |= self.look();
+                // This also finds out whether the client still answers
+                if screen.is_ready() && (waits || screen.wants_more()) {
+                    if let Some((frame, aspect)) = &*lock(&self.picture) {
+                        let size = (frame.width as usize, frame.height as usize);
+                        screen.show(&frame.pixels, size, *aspect);
+                        waits = false;
+                    }
                 }
             }
-            // This also ends the events
+            let reason = lock(&self.ended).clone();
+            if let Some(reason) = reason {
+                connection.end(&reason);
+            }
+            // This also ends the input
             drop(connection);
         });
 
@@ -191,7 +161,7 @@ impl Shared {
         player.leave(&mut session, &self.settings);
         session.rest();
         session.save_media();
-        *lock(&self.sound) = None;
+        *lock(&self.speaker) = None;
     }
 
     /// Log what happened, and keep the picture. True if there is a new one.
@@ -214,7 +184,7 @@ impl Shared {
         };
         if let Some(reason) = news.crash.or(stop) {
             log::warn!("{reason}");
-            self.ended.store(true, Ordering::Relaxed);
+            *lock(&self.ended) = Some(reason);
         }
         let new = news.picture.is_some();
         if new {
@@ -224,45 +194,28 @@ impl Shared {
     }
 
     fn goes_on(&self) -> bool {
-        !self.ended.load(Ordering::Relaxed) && !self.quit.load(Ordering::Relaxed)
+        lock(&self.ended).is_none() && !self.quit.load(Ordering::Relaxed)
     }
 }
 
-/// The picture of the client
-struct Screen {
-    video: Video,
-    encoder: Box<dyn Encoder>,
-    painter: Painter,
-    needs_key: bool,
-    /// The shortest time between two pictures
-    pause: Duration,
-    last: Option<Instant>,
-    /// Pictures that took longer than there is time for
-    slow: u32,
+/// `samples` as a machine gives them for `frames` stereo frames: interleaved stereo if the
+/// length fits, and otherwise mono, which may be too short
+fn stereo(samples: &[i16], frames: usize, gain: f32) -> Vec<i16> {
+    let value = |at| samples.get(at).map_or(0.0, |&s: &i16| f32::from(s) * gain) as i16;
+    if samples.len() == frames * 2 {
+        (0..samples.len()).map(value).collect()
+    } else {
+        (0..frames).flat_map(|at| [value(at); 2]).collect()
+    }
 }
 
-impl Screen {
-    fn show(&mut self, frame: &Frame, pixel_aspect: f64, new: bool) {
-        let waited = self.last.map_or(Duration::MAX, |last| last.elapsed());
-        let due = new && waited >= self.pause || self.needs_key || waited >= REPEAT;
-        if !due || !self.video.is_ready() {
-            return;
-        }
-        let start = Instant::now();
-        self.last = Some(start);
-        let picture = self.painter.paint(frame, pixel_aspect);
-        match self.encoder.encode(&picture, self.needs_key) {
-            Ok((data, key)) => self.needs_key = !self.video.send(&data, key),
-            Err(error) => {
-                self.needs_key = true;
-                log::error!("A picture was not encoded: {error}");
-            }
-        }
-        if start.elapsed() > self.pause * 4 / 3 {
-            self.slow += 1;
-            if self.slow == 100 {
-                log::warn!("The pictures take too long to encode. Choose a lower resolution in the client.");
-            }
-        }
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mono_goes_to_both_sides_and_loud_sound_is_cut_off() {
+        assert_eq!(stereo(&[1, 2, 3, 4], 2, 2.0), [2, 4, 6, 8]);
+        assert_eq!(stereo(&[30_000], 2, 2.0), [i16::MAX, i16::MAX, 0, 0]);
     }
 }
