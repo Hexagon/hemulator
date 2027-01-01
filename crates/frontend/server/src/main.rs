@@ -59,6 +59,7 @@ fn run(serve: Serve) -> Result<(), String> {
     if let Some(problem) = problem {
         log::warn!("{problem}");
     }
+    emu_gpu::allow(settings.use_gpu);
     let data = storage::data_dir().join("server");
     let catalog = Catalog::new(serve.packages, &data);
     println!("{} packages", catalog.entries().len());

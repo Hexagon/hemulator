@@ -1331,6 +1331,7 @@ dependencies = [
  "ctrlc",
  "emu_core",
  "emu_frontend",
+ "emu_gpu",
  "emu_stream",
  "log",
  "serde",

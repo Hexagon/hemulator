@@ -18,6 +18,8 @@ cargo run --release -p emu_server -- FOLDER
 
 The menu saves and loads states, changes floppy disks and discs for others in the package, sends Ctrl+Alt+Delete to a PC and starts the machine again.
 
+Emulated 3D cards and the N64 use the graphics card of the server, unless it is turned off in the settings of Hemulator.
+
 "Show numbers" in the menu shows pictures per second, the speed and how long the page needs for a picture.
 
 Browsers only have gamepads on pages with https in some cases: Chrome has them here, Firefox does not. Some key combinations, such as Ctrl+W, belong to the browser.
