@@ -162,8 +162,7 @@ impl Processor {
             .vcpu
             .get_regs()
             .map_err(|e| error("reading KVM registers", e))?;
-        [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi] =
-            state.regs.map(u64::from);
+        [r.rax, r.rcx, r.rdx, r.rbx, r.rsp, r.rbp, r.rsi, r.rdi] = state.regs.map(u64::from);
         r.rip = state.ip as u64;
         r.rflags = state.flags as u64;
         self.vcpu
