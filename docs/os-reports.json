@@ -339,6 +339,12 @@
         "note": "An installed system from the 430VX runs, without ACPI, and both network cards work. Setup and ACPI have not been tested",
         "reports": []
       },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "An installed system from the 430VX runs with the Pentium II as Virtual CPU, with SVGA and with the Voodoo3, and Glide and Direct3D work. Setup from the CD copies its files, restarts and comes to the license agreement. The rest of it has not been tested",
+        "reports": []
+      },
       "Generic (no limits)": {
         "status": "partly",
         "version": "0.0.46",
@@ -374,6 +380,12 @@
         "status": "works",
         "version": "0.0.49",
         "note": "Professional SP3 installs from the CD and runs, with SVGA, Sound Blaster 16 and network card, and turns the PC off. The GeForce 3 and the Voodoo3 work, with Direct3D (tried in 0.0.52). Modem, web pages and programs have not been tested",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "An installed system from the 430TX runs with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and Direct3D works. Setup from the CD comes to the license agreement. The rest of it has not been tested",
         "reports": []
       }
     }
