@@ -116,8 +116,9 @@ impl SegmentCache {
         }
     }
 
-    /// A null selector has been loaded in protected mode: nothing may be accessed. Like
-    /// the processor, keep the limit, which counts again after a load in real mode.
+    /// A null selector has been loaded in protected mode: nothing may be accessed. The limit
+    /// stays, and counts again after a load in real mode. (AMD's processors since Zen 2
+    /// clear it, so programs in the virtual machine may not rely on that there.)
     pub(super) fn without_segment(self, selector: u16) -> Self {
         Self {
             selector,
