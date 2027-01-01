@@ -198,7 +198,7 @@ Good to know:
 - Programs that draw straight to the display memory gain less than those that calculate
 - Save states work with both, and one from the virtual CPU opens with the emulated one too
 - With breakpoints or a trace in the debugger, the processor is emulated meanwhile
-- Windows can stand still while other programs use all of your computer's processor, and goes on when they are done ([#1439](https://github.com/Hexagon/hemulator/issues/1439))
+- One PC at a time can have it. With another PC in Hemulator on the virtual CPU, the processor is emulated, and the warning says so. Close the other PC, and choose the virtual CPU again
 
 ### Memory
 

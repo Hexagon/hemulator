@@ -95,6 +95,18 @@ unsafe fn function<F: Copy>(library: *mut c_void, name: &CStr) -> Option<F> {
     (!found.is_null()).then(|| std::mem::transmute_copy(&found))
 }
 
+/// A page of memory
+#[repr(align(4096))]
+pub struct Page {
+    _bytes: [u8; 4096],
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Self { _bytes: [0; 4096] }
+    }
+}
+
 fn check(status: Status, what: &str) -> Result<(), String> {
     match status {
         0.. => Ok(()),
@@ -296,6 +308,25 @@ impl Processor {
         // SAFETY: the value has the size that the property has
         let status = unsafe { (self.api.set_property)(self.partition, code, place, length) };
         check(status, "setting")
+    }
+
+    /// Windows lets a program have one machine with memory at a time. Find out whether this
+    /// can be it before the PC starts, with a page where no PC has anything.
+    ///
+    /// # Safety
+    /// As for [`Self::map`]
+    pub unsafe fn claim_memory(&self, page: *mut Page) -> Result<(), String> {
+        const OUT_OF_THE_WAY: u64 = 32 << 30;
+        let length = size_of::<Page>() as u64;
+        self.map(page.cast(), OUT_OF_THE_WAY, length).map_err(|e| {
+            if e.ends_with("C0370008") {
+                "Another PC has the virtual CPU, and Windows has only one for each program. \
+                 Close that PC, and then choose the virtual CPU again."
+                    .into()
+            } else {
+                e
+            }
+        })
     }
 
     /// Let the program use memory of the host at an address.

@@ -314,3 +314,20 @@ fn timers_in_the_memory_of_a_card_go_on() {
         );
     }
 }
+
+#[test]
+fn a_second_pc_says_that_the_virtual_cpu_is_taken() {
+    // jmp $
+    let Some(first) = boot(&[0xEB, 0xFE], ProcessorMode::Virtual) else {
+        return;
+    };
+    let mut second = PcSystem::new();
+    match second.set_processor_mode(ProcessorMode::Virtual) {
+        Ok(()) => println!("this Windows has more than one"),
+        Err(why) => assert!(why.starts_with("Another PC"), "{why}"),
+    }
+    let Pc { pc, _turn } = first;
+    drop(pc);
+    second.set_processor_mode(ProcessorMode::Virtual).unwrap();
+    assert_eq!(second.processor_mode(), ProcessorMode::Virtual);
+}
