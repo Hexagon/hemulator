@@ -25,13 +25,15 @@ const IDENTITY: [f32; 16] = [
 
 struct Test {
     card: Card,
+    /// The card gets the commands with [`Self::kick`].
+    waits: bool,
 }
 
 impl Test {
     fn new() -> Self {
         let mut card = Card::new();
         card.object(0, 3, 0x97);
-        let mut test = Self { card };
+        let mut test = Self { card, waits: false };
         test.set(0x184, &[0xBEEF_0001, 0xBEEF_0002]);
         test.set(0x194, &[0xBEEF_0001, 0xBEEF_0001, 0xBEEF_0001, 0xBEEF_0002]);
         test.target(0x128, 256);
@@ -63,7 +65,15 @@ impl Test {
     }
 
     fn set(&mut self, method: u32, values: &[u32]) {
-        self.card.push(0, 3, method, values);
+        self.card.queue(0, 3, method, values);
+        if !self.waits {
+            self.card.kick(0);
+        }
+    }
+
+    /// Give the card all that has waited.
+    fn kick(&mut self) {
+        self.card.kick(0);
     }
 
     fn floats(&mut self, method: u32, values: &[f32]) {
@@ -1180,116 +1190,172 @@ fn nonsense_does_no_harm() {
     draw_nonsense(1, 6000);
 }
 
-/// Sum of the pictures with random settings, to compare two versions of the code
-#[test]
-#[ignore = "prints a number"]
-fn random_pictures() {
-    let mut seed = 1u64;
-    let mut next = move |most: u32| {
+/// Numbers that look random, always the same
+fn random(mut seed: u64) -> impl FnMut(u32) -> u32 {
+    move |most| {
         seed = seed
             .wrapping_mul(6_364_136_223_846_793_005)
             .wrapping_add(1_442_695_040_888_963_407);
         (seed >> 33) as u32 % most
+    }
+}
+
+/// Eight triangles with random settings, and textures after an address
+fn random_scene(t: &mut Test, textures: u32, next: &mut impl FnMut(u32) -> u32) {
+    t.set(0x30C, &[next(2)]);
+    t.set(0x354, &[[0x203, 0x204, 0x206, 0x207][next(4) as usize]]);
+    t.set(0x304, &[next(2)]);
+    t.set(0x344, &[0x300 + next(8), 0x300 + next(8)]);
+    t.set(0x300, &[next(4) / 3]);
+    t.set(0x33C, &[0x204, next(200)]);
+    t.set(0x2A4, &[next(2)]);
+    t.set(0x29C, &[[0x2601, 0x800, 0x801, 0x802][next(4) as usize]]);
+    t.floats(0x9C0, &[1.5, -0.001]);
+    t.set(0x2A8, &[next(1 << 24)]);
+    t.set(0x43C, &[8]);
+    let formats = [
+        0, 1, 2, 3, 4, 5, 6, 7, 0xC, 0xE, 0xF, 0x1A, 0x28, 0x2A, 0x2C, 0x33, 0x44, 0x45, 0xC, 0xE,
+        0xF, 0x12, 0x11,
+    ];
+    for unit in 0..4 {
+        let format = formats[next(formats.len() as u32) as usize];
+        let log = next(7);
+        let other = if next(3) == 0 { next(7) } else { log };
+        let cube = if log == other && next(4) == 0 { 4 } else { 0 };
+        let volume = if cube == 0 && next(5) == 0 { 1 } else { 0 };
+        let kind = 0x29 + cube + volume * 0x10;
+        let format =
+            volume << 29 | other << 24 | log << 20 | next(2) << 19 | 7 << 16 | format << 8 | kind;
+        let wraps = (next(5) + 1) | (next(5) + 1) << 8 | (next(5) + 1) << 16;
+        let filter = (next(2) + 1) << 24 | (next(6) + 1) << 16 | next(0x2000);
+        let at = 0x1B00 + unit * 0x40;
+        let enable = 1 << 30 | next(3) << 26 | next(9) << 14;
+        t.set(
+            at,
+            &[
+                textures + next(64) * 64,
+                format,
+                wraps,
+                enable,
+                64 << 16,
+                filter,
+            ],
+        );
+        t.set(at + 0x1C, &[20 << 16 | 20]);
+        t.set(at + 0x24, &[next(1 << 31)]);
+    }
+    let operations = [0, 1, 1, 1, 1, 4, 1, 6, 9, 0xF, 0x10, 0x11];
+    let operations = (0..4)
+        .map(|i| operations[next(12) as usize] << (i * 5))
+        .sum();
+    t.set(0x1E70, &[operations]);
+    t.set(0x1E78, &[next(2) << 16 | next(3) << 20]);
+    t.set(0x1E60, &[1 + next(4)]);
+    for i in 0..4 {
+        let mut inputs = || {
+            let registers = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13];
+            (0..4).fold(0, |v, _| {
+                v << 8 | next(16) << 4 | registers[next(12) as usize]
+            })
+        };
+        t.set(0xAC0 + i * 4, &[inputs()]);
+        t.set(0x260 + i * 4, &[inputs()]);
+        for results in [0x1E40, 0xAA0] {
+            let places = [next(2) * 12, 13, 12].iter().fold(0, |v, r| v << 4 | r);
+            t.set(results + i * 4, &[next(4) << 16 | next(16) << 12 | places]);
+        }
+        t.set(0xA60 + i * 4, &[next(1 << 31)]);
+        t.set(0xA80 + i * 4, &[next(1 << 31)]);
+    }
+    t.set(0x288, &[0x0C04_0E0D, 0x0C0D_1C00 | next(2) << 7]);
+    if next(4) == 0 {
+        t.target(0x123, 256);
+    }
+    t.set(0x17FC, &[TRIANGLES]);
+    for _ in 0..24 {
+        t.color(next(1 << 31) << 1);
+        for unit in 0..4 {
+            let v = [(); 4].map(|_| next(3000) as f32 / 1000.0 - 0.7);
+            let most = if next(2) == 0 { 1.0 } else { 20.0 };
+            let v = v.map(|v| v * most);
+            t.floats(0x1A90 + unit * 0x10, &[v[0], v[1], v[2], v[3].abs() + 0.5]);
+        }
+        t.floats(
+            0x1500,
+            &[
+                next(80) as f32 - 8.0,
+                next(80) as f32 - 8.0,
+                next(1 << 24) as f32,
+            ],
+        );
+    }
+    t.set(0x17FC, &[0]);
+}
+
+/// What is drawn together is the same as one after the other, also when the textures are
+/// where something has been drawn, and when the depth is used as a color.
+#[test]
+fn scenes_that_wait_make_no_difference() {
+    let run = |seed, waits| {
+        let mut next = random(seed);
+        let mut t = Test::new();
+        let words: Vec<u32> = (0..0x2000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
+        t.words(TEXTURES, &words);
+        t.waits = waits;
+        for _ in 0..6 {
+            // In one half of the picture, with textures from the other half
+            let half = next(2);
+            t.set(0x2E0, &[((half * 32 + 31) << 16) | (half * 32); 8]);
+            let textures = [TEXTURES, (1 - half) * 0x2000][next(2) as usize];
+            random_scene(&mut t, textures, &mut next);
+            match next(8) {
+                0 => t.set(0x210, &[TEXTURES + next(4) * 0x1000, DEPTH]),
+                1 => t.set(0x210, &[DEPTH, DEPTH]),
+                2 => t.set(0x210, &[0, DEPTH]),
+                4 => t.set(0x1D94, &[0xF3]),
+                _ => {}
+            }
+        }
+        t.kick();
+        t.card.assert_fine();
+        t.card.vga.nv_memory().unwrap()[..0x20_0000].to_vec()
     };
+    for seed in 0..60 {
+        assert!(run(seed, false) == run(seed, true), "{seed}");
+    }
+}
+
+/// Something is drawn over a texture that a scene still waits for.
+#[test]
+fn textures_are_read_before_something_covers_them() {
+    let mut t = Test::new();
+    let row = 32;
+    t.words(row * 256, &[1, 2, 3, 4, 5, 6, 7, 8]);
+    t.texture(6, [2, 1], 0x0101_0000);
+    t.set(0x1B00, &[row * 256]);
+    t.waits = true;
+    t.textured([4.0, 2.0], [1.0, 1.0]);
+    t.set(0x1E70, &[0]);
+    t.combine(4);
+    t.rectangle([0.0, row as f32], [8.0, 8.0], 0.0, RED);
+    t.kick();
+    assert_eq!(t.card.pixels(0, 0..5), [1, 2, 5, 6, BLACK]);
+    assert_eq!(t.card.pixels(row, 0..4), [RED; 4]);
+    t.card.assert_fine();
+}
+
+/// Sum of the pictures with random settings, to compare two versions of the code
+#[test]
+#[ignore = "prints a number"]
+fn random_pictures() {
+    let mut next = random(1);
     let mut sum = 0xCBF2_9CE4_8422_2325u64;
     let mut colors = 0;
     for round in 0..400 {
         let mut t = Test::new();
         let words: Vec<u32> = (0..0x8000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
         t.words(TEXTURES, &words);
-        t.set(0x30C, &[next(2)]);
-        t.set(0x354, &[[0x203, 0x204, 0x206, 0x207][next(4) as usize]]);
-        t.set(0x304, &[next(2)]);
-        t.set(0x344, &[0x300 + next(8), 0x300 + next(8)]);
-        t.set(0x300, &[next(4) / 3]);
-        t.set(0x33C, &[0x204, next(200)]);
-        t.set(0x2A4, &[next(2)]);
-        t.set(0x29C, &[[0x2601, 0x800, 0x801, 0x802][next(4) as usize]]);
-        t.floats(0x9C0, &[1.5, -0.001]);
-        t.set(0x2A8, &[next(1 << 24)]);
-        t.set(0x43C, &[8]);
-        let formats = [
-            0, 1, 2, 3, 4, 5, 6, 7, 0xC, 0xE, 0xF, 0x1A, 0x28, 0x2A, 0x2C, 0x33, 0x44, 0x45, 0xC,
-            0xE, 0xF, 0x12, 0x11,
-        ];
-        for unit in 0..4 {
-            let format = formats[next(formats.len() as u32) as usize];
-            let log = next(7);
-            let other = if next(3) == 0 { next(7) } else { log };
-            let cube = if log == other && next(4) == 0 { 4 } else { 0 };
-            let volume = if cube == 0 && next(5) == 0 { 1 } else { 0 };
-            let kind = 0x29 + cube + volume * 0x10;
-            let format = volume << 29
-                | other << 24
-                | log << 20
-                | next(2) << 19
-                | 7 << 16
-                | format << 8
-                | kind;
-            let wraps = (next(5) + 1) | (next(5) + 1) << 8 | (next(5) + 1) << 16;
-            let filter = (next(2) + 1) << 24 | (next(6) + 1) << 16 | next(0x2000);
-            let at = 0x1B00 + unit * 0x40;
-            let enable = 1 << 30 | next(3) << 26 | next(9) << 14;
-            t.set(
-                at,
-                &[
-                    TEXTURES + next(64) * 64,
-                    format,
-                    wraps,
-                    enable,
-                    64 << 16,
-                    filter,
-                ],
-            );
-            t.set(at + 0x1C, &[20 << 16 | 20]);
-            t.set(at + 0x24, &[next(1 << 31)]);
-        }
-        let operations = [0, 1, 1, 1, 1, 4, 1, 6, 9, 0xF, 0x10, 0x11];
-        let operations = (0..4)
-            .map(|i| operations[next(12) as usize] << (i * 5))
-            .sum();
-        t.set(0x1E70, &[operations]);
-        t.set(0x1E78, &[next(2) << 16 | next(3) << 20]);
-        t.set(0x1E60, &[1 + next(4)]);
-        for i in 0..4 {
-            let mut inputs = || {
-                let registers = [0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13];
-                (0..4).fold(0, |v, _| {
-                    v << 8 | next(16) << 4 | registers[next(12) as usize]
-                })
-            };
-            t.set(0xAC0 + i * 4, &[inputs()]);
-            t.set(0x260 + i * 4, &[inputs()]);
-            for results in [0x1E40, 0xAA0] {
-                let places = [next(2) * 12, 13, 12].iter().fold(0, |v, r| v << 4 | r);
-                t.set(results + i * 4, &[next(4) << 16 | next(16) << 12 | places]);
-            }
-            t.set(0xA60 + i * 4, &[next(1 << 31)]);
-            t.set(0xA80 + i * 4, &[next(1 << 31)]);
-        }
-        t.set(0x288, &[0x0C04_0E0D, 0x0C0D_1C00 | next(2) << 7]);
-        if next(4) == 0 {
-            t.target(0x123, 256);
-        }
-        t.set(0x17FC, &[TRIANGLES]);
-        for _ in 0..24 {
-            t.color(next(1 << 31) << 1);
-            for unit in 0..4 {
-                let v = [(); 4].map(|_| next(3000) as f32 / 1000.0 - 0.7);
-                let most = if next(2) == 0 { 1.0 } else { 20.0 };
-                let v = v.map(|v| v * most);
-                t.floats(0x1A90 + unit * 0x10, &[v[0], v[1], v[2], v[3].abs() + 0.5]);
-            }
-            t.floats(
-                0x1500,
-                &[
-                    next(80) as f32 - 8.0,
-                    next(80) as f32 - 8.0,
-                    next(1 << 24) as f32,
-                ],
-            );
-        }
-        t.set(0x17FC, &[0]);
+        random_scene(&mut t, TEXTURES, &mut next);
         let picture = t.picture();
         colors += usize::from(picture.iter().any(|v| v << 8 != 0));
         let depth = (0..64).flat_map(|y| t.card.pixels(256 + y, 0..64));
@@ -1310,11 +1376,13 @@ fn random_pictures() {
 #[ignore = "measures and checks nothing"]
 fn speed() {
     const SIZE: [u32; 2] = [800, 600];
-    for (name, textures, square) in [
-        ("one color", 0, 200.0),
-        ("one texture", 1, 200.0),
-        ("one texture, small triangles", 1, 20.0),
-        ("two textures", 2, 200.0),
+    // Pixels of a square, and how many are drawn at a time
+    for (name, textures, square, together) in [
+        ("one color", 0, 200.0, 4),
+        ("one texture", 1, 200.0, 4),
+        ("one texture, small triangles", 1, 20.0, 40),
+        ("one texture, small things", 1, 20.0, 2),
+        ("two textures", 2, 200.0, 4),
     ] {
         let mut t = Test::new();
         let [w, h] = SIZE;
@@ -1349,10 +1417,14 @@ fn speed() {
         }
         let start = std::time::Instant::now();
         let mut pictures = 0;
+        t.waits = true;
         while start.elapsed().as_secs_f32() < 1.5 {
             for y in 0..(h as f32 / square) as u32 {
-                t.set(0x17FC, &[QUADS]);
                 for x in 0..(w as f32 / square) as u32 {
+                    if x % together == 0 {
+                        t.set(0x17FC, &[0]);
+                        t.set(0x17FC, &[QUADS]);
+                    }
                     for (dx, dy) in [(0, 0), (0, 1), (1, 1), (1, 0)] {
                         let at = [(x + dx) as f32 * square, (y + dy) as f32 * square];
                         for unit in 0..textures {
@@ -1363,6 +1435,7 @@ fn speed() {
                 }
                 t.set(0x17FC, &[0]);
             }
+            t.kick();
             pictures += 1;
         }
         let time = start.elapsed().as_secs_f32() / pictures as f32;

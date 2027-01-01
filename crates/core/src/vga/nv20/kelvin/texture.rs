@@ -183,6 +183,7 @@ impl Wrap {
 
 /// A texture as the registers describe it. It has a copy of its bytes if they cannot be
 /// used where they are.
+#[derive(Debug)]
 pub(super) struct Description {
     range: Range<usize>,
     copy: Option<Vec<u8>>,
@@ -208,6 +209,7 @@ pub(super) struct Description {
 }
 
 /// A texture that can be read
+#[derive(Debug)]
 pub(super) struct Texture<'a> {
     bytes: Cow<'a, [u8]>,
     description: Description,
@@ -344,23 +346,37 @@ impl Description {
         Ok(Some(description))
     }
 
-    /// Take the bytes from the parts of the memory that are not drawn in
-    pub(super) fn attach<'a>(mut self, parts: &[(usize, &'a [u8])]) -> Texture<'a> {
-        let bytes = match self.copy.take() {
-            Some(copy) => Cow::Owned(copy),
-            None => {
-                let bytes = parts.iter().find_map(|(start, part)| {
-                    let first = self.range.start.checked_sub(*start)?;
-                    part.get(first..first + self.range.len())
-                });
-                Cow::Borrowed(bytes.unwrap_or_default())
-            }
-        };
+    /// The texture, still without the bytes that are in the memory of the card
+    pub(super) fn texture(mut self) -> Texture<'static> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         Texture {
-            bytes,
+            bytes: Cow::Owned(self.copy.take().unwrap_or_default()),
             description: self,
             name: NEXT.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+}
+
+impl Texture<'static> {
+    /// Where it is in the memory of the card. Empty if it is a copy.
+    pub(super) fn range(&self) -> &Range<usize> {
+        &self.description.range
+    }
+
+    /// Take the bytes from the parts of the memory that are not drawn in
+    pub(super) fn attach<'a>(self, parts: &[(usize, &'a [u8])]) -> Texture<'a> {
+        let range = self.range();
+        let bytes = parts.iter().find_map(|(start, part)| {
+            let first = range.start.checked_sub(*start)?;
+            part.get(first..first + range.len())
+        });
+        Texture {
+            bytes: match bytes {
+                Some(bytes) if !range.is_empty() => Cow::Borrowed(bytes),
+                _ => self.bytes,
+            },
+            description: self.description,
+            name: self.name,
         }
     }
 }

@@ -20,6 +20,8 @@ const MOST_THREADS: usize = 6;
 /// Less work than this is done faster by one thread: pixels, and three more for each that is
 /// read from a texture.
 const LITTLE_WORK: i64 = 20_000;
+/// Triangles that wait at most
+const MOST_SHAPES: usize = 10_000;
 
 /// The numbers that are interpolated, all divided by W: one, the colors, the texture
 /// coordinates and the distance for the fog
@@ -30,6 +32,7 @@ pub(super) const DISTANCE: usize = 25;
 pub(super) type Numbers = [f32; NUMBERS];
 
 /// A triangle on the screen
+#[derive(Debug)]
 pub(super) struct Shape {
     /// The rows and columns that it may be in
     rows: Range<i32>,
@@ -157,6 +160,7 @@ impl Shape {
 }
 
 /// The parts of the picture that are drawn: ranges of columns for ranges of rows
+#[derive(Debug)]
 struct Clip {
     rows: Range<i32>,
     columns: Vec<Range<i32>>,
@@ -214,7 +218,7 @@ fn clips(r: &Registers, width: [i32; 2], height: [i32; 2]) -> Vec<Clip> {
 }
 
 /// Where the pixels of a surface are
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 struct Layout {
     pitch: usize,
     /// Bytes for a pixel
@@ -224,6 +228,17 @@ struct Layout {
 }
 
 impl Layout {
+    /// Offset and length of some rows of a surface. All of it if it is swizzled.
+    fn place(&self, offset: u32, rows: &Range<i32>, width: i32) -> (u32, usize) {
+        match self.swizzle {
+            Some((w, h)) => (offset, self.size << (w + h)),
+            None => (
+                offset.wrapping_add((rows.start as usize * self.pitch) as u32),
+                (rows.len() - 1) * self.pitch + width as usize * self.size,
+            ),
+        }
+    }
+
     /// The bytes of a pixel, from the row where a band begins
     fn pixel(&self, x: i32, row: i32) -> Range<usize> {
         let start = match self.swizzle {
@@ -252,13 +267,7 @@ impl Plane {
         width: i32,
         memory: &mut Memory,
     ) -> Result<Self, Refused> {
-        let (offset, length) = match layout.swizzle {
-            Some((w, h)) => (offset, layout.size << (w + h)),
-            None => (
-                offset.wrapping_add((rows.start as usize * layout.pitch) as u32),
-                (rows.len() - 1) * layout.pitch + width as usize * layout.size,
-            ),
-        };
+        let (offset, length) = layout.place(offset, rows, width);
         let mut plane = Self {
             layout,
             object,
@@ -328,6 +337,7 @@ thread_local! {
     static BLOCKS: RefCell<Box<Blocks>> = RefCell::new(Blocks::new());
 }
 
+#[derive(Debug, PartialEq)]
 struct Target {
     /// Left and right, and top and bottom
     width: [i32; 2],
@@ -336,6 +346,8 @@ struct Target {
     pitches: [usize; 2],
     offsets: [u32; 2],
     objects: [DmaObject; 2],
+    /// Formats of color and depth
+    format: u32,
 }
 
 impl Target {
@@ -353,7 +365,33 @@ impl Target {
             pitches: [r.get(0x20C) & 0xFFFF, r.get(0x20C) >> 16].map(|v| v as usize),
             offsets: [r.get(0x210), r.get(0x214)],
             objects: [0x194, 0x198].map(|method| memory.object(r.get(method))),
+            format: r.get(0x208) & 0xFF,
         }
+    }
+
+    fn layout(&self, which: usize, size: usize) -> Layout {
+        Layout {
+            pitch: self.pitches[which],
+            size,
+            swizzle: self.swizzle,
+        }
+    }
+
+    /// Where a plane is in the memory of the card, if it is in one piece there
+    fn card_range(
+        &self,
+        which: usize,
+        size: usize,
+        is_used: bool,
+        rows: &Range<i32>,
+        memory: &Memory,
+    ) -> Option<Range<usize>> {
+        if !is_used {
+            return Some(0..0);
+        }
+        let layout = self.layout(which, size);
+        let (offset, length) = layout.place(self.offsets[which], rows, self.width[1]);
+        memory.card_range(&self.objects[which], offset, length)
     }
 
     /// Color, or depth with `which` 1. A plane that is not used is empty.
@@ -365,11 +403,7 @@ impl Target {
         rows: &Range<i32>,
         memory: &mut Memory,
     ) -> Result<Plane, Refused> {
-        let layout = Layout {
-            pitch: self.pitches[which],
-            size,
-            swizzle: self.swizzle,
-        };
+        let layout = self.layout(which, size);
         if !is_used {
             return Ok(Plane {
                 layout,
@@ -432,6 +466,7 @@ pub(super) fn clear(r: &Registers, what: u32, memory: &mut Memory) -> Result<(),
         return Ok(());
     }
     let depth_size = if is_short { 2 } else { 4 };
+    memory.draw();
     let planes = [
         (0, format.size(), color_mask, r.get(0x1D90)),
         (1, depth_size, depth_mask, r.get(0x1D8C)),
@@ -472,9 +507,12 @@ pub(super) fn clear(r: &Registers, what: u32, memory: &mut Memory) -> Result<(),
     Ok(())
 }
 
-/// All that the threads need to draw
+/// What is drawn with the same settings
+#[derive(Debug)]
 struct Scene<'a> {
-    shapes: &'a [Shape],
+    shapes: Vec<Shape>,
+    /// Rows that it may be in
+    rows: Range<i32>,
     shader: Shader<'a>,
     output: Output,
     clips: Vec<Clip>,
@@ -486,10 +524,116 @@ struct Scene<'a> {
     is_early: bool,
 }
 
-/// Draw triangles, with a number of threads or as many as are worth it for 0
+/// Scenes that wait, all for the same buffers. They are drawn together, since most are too
+/// small to divide among threads.
+#[derive(Debug, Default)]
+pub(in crate::vga::nv20) struct Batch {
+    scenes: Vec<Scene<'static>>,
+    target: Option<Target>,
+    /// Rows, and the color and the depth of them in the memory of the card
+    rows: Range<i32>,
+    used: [Range<usize>; 2],
+    shapes: usize,
+    /// See [`LITTLE_WORK`]
+    work: i64,
+    /// Number of threads, or 0 for as many as are worth it
+    threads: usize,
+}
+
+fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start < b.end && b.start < a.end
+}
+
+impl Batch {
+    /// Whether a range of the memory is drawn in
+    pub(in crate::vga::nv20) fn draws_in(&self, range: &Range<usize>) -> bool {
+        !self.scenes.is_empty() && self.used.iter().any(|used| overlap(used, range))
+    }
+
+    /// Whether a range of the memory is drawn in, or read for it
+    pub(in crate::vga::nv20) fn uses(&self, range: &Range<usize>) -> bool {
+        self.draws_in(range) || self.reads(range)
+    }
+
+    fn reads(&self, range: &Range<usize>) -> bool {
+        let mut textures = self.scenes.iter().flat_map(|scene| scene.shader.ranges());
+        textures.any(|texture| overlap(texture, range))
+    }
+
+    /// Draw it in the memory of the card
+    pub(in crate::vga::nv20) fn draw(self, card: &mut [u8]) {
+        if !self.scenes.is_empty() {
+            self.draw_in(card, [None, None]);
+        }
+    }
+
+    /// Draw in the memory of the card, or in copies
+    fn draw_in(self, card: &mut [u8], copies: [Option<&mut [u8]>; 2]) {
+        let (in_color, in_depth, rest) = carve(card, self.used[0].clone(), self.used[1].clone());
+        let [color, depth] = copies;
+        let in_color = color.unwrap_or(in_color);
+        let in_depth = depth.unwrap_or(in_depth);
+        let scenes = self.scenes.into_iter().map(|scene| Scene {
+            shader: scene.shader.attach(&rest),
+            ..scene
+        });
+        let scenes: Vec<Scene> = scenes.collect();
+        let Some(layouts) = scenes.first().map(|scene| scene.layouts) else {
+            return;
+        };
+        let draw = |mut band: Band| {
+            BLOCKS.with_borrow_mut(|blocks| {
+                for scene in &scenes {
+                    scene.draw_band(&mut band, blocks);
+                }
+            });
+        };
+        let rows = self.rows;
+        let threads = match self.threads {
+            _ if layouts[0].swizzle.is_some() || layouts[0].pitch == 0 => 1,
+            0 if self.work < LITTLE_WORK => 1,
+            0 => std::thread::available_parallelism()
+                .map_or(1, |cores| cores.get() - 1)
+                .clamp(1, MOST_THREADS),
+            threads => threads,
+        };
+        if threads == 1 {
+            return draw(Band {
+                rows,
+                color: in_color,
+                depth: in_depth,
+            });
+        }
+        // More bands than threads, since the work is not the same everywhere
+        let count = rows.len().div_ceil(threads * 4).max(1);
+        let mut colors = in_color.chunks_mut(count * layouts[0].pitch);
+        let mut depths = in_depth.chunks_mut((count * layouts[1].pitch).max(1));
+        let bands = Mutex::new(rows.clone().step_by(count).map(|start| Band {
+            rows: start..(start + count as i32).min(rows.end),
+            color: colors.next().unwrap_or_default(),
+            depth: depths.next().unwrap_or_default(),
+        }));
+        std::thread::scope(|scope| {
+            let work = || loop {
+                let band = bands.lock().unwrap().next();
+                match band {
+                    Some(band) => draw(band),
+                    None => break,
+                }
+            };
+            for _ in 1..threads {
+                scope.spawn(work);
+            }
+            work();
+        });
+    }
+}
+
+/// Draw triangles, with a number of threads or as many as are worth it for 0. They wait in
+/// the batch of the memory if they can.
 pub(super) fn draw(
     r: &Registers,
-    shapes: &[Shape],
+    shapes: Vec<Shape>,
     threads: usize,
     memory: &mut Memory,
 ) -> Result<(), Refused> {
@@ -505,41 +649,64 @@ pub(super) fn draw(
     if rows.is_empty() {
         return Ok(());
     }
-    let size = output.format.size();
-    let mut color = target.plane(0, size, output.uses_color(), &rows, memory)?;
-    let size = if output.is_short { 2 } else { 4 };
-    let mut depth = target.plane(1, size, output.uses_depth(), &rows, memory)?;
-    let (a, b) = (&color.range, &depth.range);
-    if a.start < b.end && b.start < a.end {
-        depth.take_copy(memory)?;
+    let waits = !memory.batch.scenes.is_empty();
+    if waits && (memory.batch.target.as_ref() != Some(&target) || memory.batch.threads != threads) {
+        memory.draw();
     }
-    let used = [color.range.clone(), depth.range.clone()];
-    let textures = Shader::describe(r, &used, memory)?;
+    let sizes = [output.format.size(), if output.is_short { 2 } else { 4 }];
+    let is_used = [output.uses_color(), output.uses_depth()];
 
-    let is_split = target.swizzle.is_none() && color.layout.pitch != 0;
-    let work = 1 + 3 * textures.iter().flatten().count() as i64;
-    let threads = match threads {
-        _ if !is_split => 1,
-        0 if shapes.iter().map(Shape::size).sum::<i64>() * work < LITTLE_WORK => 1,
-        0 => std::thread::available_parallelism()
-            .map_or(1, |cores| cores.get() - 1)
-            .clamp(1, MOST_THREADS),
-        threads => threads,
+    // The buffers for this and all that waits
+    let mut all_rows = rows.clone();
+    let mut all_used = is_used;
+    let batch = &memory.batch;
+    if !batch.scenes.is_empty() {
+        all_rows = rows.start.min(batch.rows.start)..rows.end.max(batch.rows.end);
+        all_used = [0, 1].map(|i| is_used[i] || !batch.used[i].is_empty());
+    }
+    let plane = |i: usize, rows, is_used: [bool; 2], memory: &mut Memory| {
+        target.plane(i, sizes[i], is_used[i], rows, memory)
     };
+    let ranges = [0, 1].map(|i| target.card_range(i, sizes[i], all_used[i], &all_rows, memory));
+    let is_apart = |ranges: &[Range<usize>; 2]| {
+        !overlap(&ranges[0], &ranges[1]) && !ranges.iter().any(|range| memory.batch.reads(range))
+    };
+    let mut copies = [None, None];
+    let used = match ranges {
+        [Some(color), Some(depth)] if is_apart(&[color.clone(), depth.clone()]) => [color, depth],
+        _ => {
+            memory.draw();
+            all_rows = rows.clone();
+            let color = plane(0, &rows, is_used, memory)?;
+            let mut depth = plane(1, &rows, is_used, memory)?;
+            if overlap(&color.range, &depth.range) {
+                depth.take_copy(memory)?;
+            }
+            let used = [color.range.clone(), depth.range.clone()];
+            copies = [color, depth].map(|plane| plane.copy.is_some().then_some(plane));
+            used
+        }
+    };
+    let textures = Shader::describe(r, &used, memory)?;
+    let work = 1 + 3 * textures.iter().flatten().count() as i64;
+    let work = shapes.iter().map(Shape::size).sum::<i64>() * work;
+    let shader = Shader::new(r, textures);
     let is_depth_limited = r.get(0x1D78) >> 4 & 0xF == 0;
-    let layouts = [color.layout, depth.layout];
-    let (in_color, in_depth, rest) = carve(memory.card, used[0].clone(), used[1].clone());
-    let in_color = color.copy.as_deref_mut().unwrap_or(in_color);
-    let in_depth = depth.copy.as_deref_mut().unwrap_or(in_depth);
-    let shader = Shader::new(r, textures, &rest);
     let deepest = output.deepest() as f64;
-    let scene = Scene {
+    let batch = &mut memory.batch;
+    batch.rows = all_rows;
+    batch.used = used;
+    batch.work += work;
+    batch.shapes += shapes.len();
+    batch.threads = threads;
+    batch.scenes.push(Scene {
         shapes,
+        rows,
         is_early: !shader.can_discard() && !output.has_alpha_test(),
         shader,
         output,
         clips,
-        layouts,
+        layouts: [0, 1].map(|i| target.layout(i, sizes[i])),
         stipple: r
             .on(0x147C)
             .then(|| std::array::from_fn(|i| r.get(0x1480 + i * 4))),
@@ -548,49 +715,27 @@ pub(super) fn draw(
         } else {
             [0x394, 0x398].map(|method| (r.float(method) as f64).clamp(0.0, deepest))
         },
-    };
-    if threads == 1 {
-        scene.draw(Band {
-            rows,
-            color: in_color,
-            depth: in_depth,
-        });
-    } else {
-        // More bands than threads, since the work is not the same everywhere
-        let count = rows.len().div_ceil(threads * 4).max(1);
-        let mut colors = in_color.chunks_mut(count * layouts[0].pitch);
-        let mut depths = in_depth.chunks_mut((count * layouts[1].pitch).max(1));
-        let bands = Mutex::new(rows.clone().step_by(count).map(|start| Band {
-            rows: start..(start + count as i32).min(rows.end),
-            color: colors.next().unwrap_or_default(),
-            depth: depths.next().unwrap_or_default(),
-        }));
-        std::thread::scope(|scope| {
-            let work = || loop {
-                let band = bands.lock().unwrap().next();
-                match band {
-                    Some(band) => scene.draw(band),
-                    None => break,
-                }
-            };
-            for _ in 1..threads {
-                scope.spawn(work);
-            }
-            work();
-        });
+    });
+    batch.target = Some(target);
+    if copies.iter().any(Option::is_some) {
+        let [color, depth] = &mut copies;
+        let bytes = [color, depth].map(|plane| plane.as_mut()?.copy.as_deref_mut());
+        std::mem::take(&mut memory.batch).draw_in(memory.card, bytes);
+        for plane in copies.into_iter().flatten() {
+            plane.give_back(memory);
+        }
+    } else if memory.batch.shapes >= MOST_SHAPES {
+        memory.draw();
     }
-    color.give_back(memory);
-    depth.give_back(memory);
     Ok(())
 }
 
 impl Scene<'_> {
-    fn draw(&self, band: Band) {
-        BLOCKS.with_borrow_mut(|blocks| self.draw_band(band, blocks));
-    }
-
-    fn draw_band(&self, mut band: Band, blocks: &mut Blocks) {
-        for shape in self.shapes {
+    fn draw_band(&self, band: &mut Band, blocks: &mut Blocks) {
+        if self.rows.start >= band.rows.end || band.rows.start >= self.rows.end {
+            return;
+        }
+        for shape in &self.shapes {
             for clip in &self.clips {
                 let start = shape.rows.start.max(band.rows.start).max(clip.rows.start);
                 let end = shape.rows.end.min(band.rows.end).min(clip.rows.end);
@@ -599,7 +744,7 @@ impl Scene<'_> {
                     for columns in &clip.columns {
                         let columns = span.start.max(columns.start)..span.end.min(columns.end);
                         if !columns.is_empty() {
-                            self.draw_row(&mut band, shape, y, columns, blocks);
+                            self.draw_row(band, shape, y, columns, blocks);
                         }
                     }
                 }

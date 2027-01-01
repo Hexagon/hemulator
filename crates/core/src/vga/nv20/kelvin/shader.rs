@@ -266,6 +266,7 @@ impl Fog {
     }
 }
 
+#[derive(Debug)]
 struct Unit<'a> {
     index: usize,
     operation: Operation,
@@ -278,6 +279,7 @@ struct Unit<'a> {
     matrix: [f32; 4],
 }
 
+#[derive(Debug)]
 pub(super) struct Shader<'a> {
     /// Only those that do something
     units: Vec<Unit<'a>>,
@@ -295,7 +297,29 @@ fn operation(r: &Registers, unit: usize) -> Operation {
     Operation::new(r.get(0x1E70) >> (unit * 5))
 }
 
-impl<'a> Shader<'a> {
+impl Shader<'static> {
+    /// Where its textures are in the memory of the card
+    pub(super) fn ranges(&self) -> impl Iterator<Item = &Range<usize>> {
+        let textures = self.units.iter().filter_map(|unit| unit.texture.as_ref());
+        textures
+            .map(Texture::range)
+            .filter(|range| !range.is_empty())
+    }
+
+    /// Give the textures their bytes, from the parts of the memory that are not drawn in
+    pub(super) fn attach<'a>(self, parts: &[(usize, &'a [u8])]) -> Shader<'a> {
+        let units = self.units.into_iter().map(|unit| Unit {
+            texture: unit.texture.map(|texture| texture.attach(parts)),
+            ..unit
+        });
+        Shader {
+            units: units.collect(),
+            ..self
+        }
+    }
+}
+
+impl Shader<'_> {
     /// The textures that are needed, with copies of those that cannot be read where
     /// they are
     pub(super) fn describe(
@@ -312,11 +336,7 @@ impl<'a> Shader<'a> {
         Ok(result)
     }
 
-    pub(super) fn new(
-        r: &Registers,
-        descriptions: [Option<Description>; 4],
-        parts: &[(usize, &'a [u8])],
-    ) -> Self {
+    pub(super) fn new(r: &Registers, descriptions: [Option<Description>; 4]) -> Shader<'static> {
         let mut unit = 0;
         let units = descriptions.map(|description| {
             let i = unit;
@@ -325,7 +345,7 @@ impl<'a> Shader<'a> {
             Unit {
                 index: i,
                 operation: operation(r, i),
-                texture: description.map(|description| description.attach(parts)),
+                texture: description.map(Description::texture),
                 previous: match i {
                     2 => previous >> 16 & 1,
                     3 => (previous >> 20 & 3).min(2),
@@ -353,7 +373,7 @@ impl<'a> Shader<'a> {
         let [a, b, c, d] = Input::four(r.get(0x288));
         let [e, f, g, _] = Input::four(r.get(0x28C));
         let fog = r.get(0x2A8).to_le_bytes().map(|v| v as f32 / 255.0);
-        Self {
+        Shader {
             units: units
                 .into_iter()
                 .filter(|unit| unit.operation != Operation::Nothing)
