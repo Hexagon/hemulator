@@ -340,9 +340,9 @@
         "reports": []
       },
       "440BX (Pentium II and III, AGP)": {
-        "status": "partly",
+        "status": "works",
         "version": "0.0.53",
-        "note": "An installed system from the 430VX runs with the Pentium II as Virtual CPU, with SVGA and with the Voodoo3, and Glide and Direct3D work. Setup from the CD copies its files, restarts and comes to the license agreement. The rest of it has not been tested",
+        "note": "Installs from the CD with the Pentium II as Virtual CPU and the Voodoo3, and runs. Glide and Direct3D work with 3dfx's driver. Sound and games have not been tested",
         "reports": []
       },
       "Generic (no limits)": {
@@ -383,9 +383,9 @@
         "reports": []
       },
       "440BX (Pentium II and III, AGP)": {
-        "status": "partly",
+        "status": "works",
         "version": "0.0.53",
-        "note": "An installed system from the 430TX runs with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and Direct3D works. Setup from the CD comes to the license agreement. The rest of it has not been tested",
+        "note": "Professional SP3 installs from the CD with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and runs. Direct3D works. Sound and games have not been tested",
         "reports": []
       }
     }

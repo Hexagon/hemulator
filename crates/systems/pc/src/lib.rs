@@ -119,6 +119,14 @@ pub enum PcError {
     Disc(String),
 }
 
+/// Whether this computer has the virtual CPU. The error is for the user.
+pub fn virtual_cpu() -> Result<(), String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return vm::available();
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    Err("The virtual CPU is only there on 64-bit Windows.".into())
+}
+
 /// PC system state
 pub struct PcSystem {
     cpu: PcCpu,
@@ -389,9 +397,7 @@ impl PcSystem {
     pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
         match mode {
             ProcessorMode::Emulated => Ok(()),
-            ProcessorMode::Virtual => {
-                Err("The virtual CPU is only there on 64-bit Windows.".into())
-            }
+            ProcessorMode::Virtual => virtual_cpu(),
         }
     }
 

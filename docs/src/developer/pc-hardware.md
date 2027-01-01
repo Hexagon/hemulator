@@ -29,8 +29,8 @@ To choose a PC to use today, see [Recommended PCs for Windows](../guides/recomme
 | **DOS, 1981–1987** | IBM XT, 8088, 640 KB, CGA | The same | IBM AT with EGA, and MDA or Hercules, for programs that need them |
 | **DOS and Windows 3.1, 1988–1995** | 420ZX, 486DX2, 16 MB, VGA, Sound Blaster 16 | The same | A slower processor for games that run too fast. Gravis UltraSound for programs made for it |
 | **Windows 95, 1995–1997** | 430VX, Pentium MMX, 64 MB, Voodoo3, Sound Blaster 16 | The same | Voodoo or Voodoo2 for Glide games that need the older cards. 486 and SVGA without 3D |
-| **Windows 98, 1998–2000** | 440BX, Pentium II as Virtual CPU, 128 MB, Voodoo3, Sound Blaster 16: an installed system runs, and Setup reaches the license agreement. With the emulated processor: 430VX, Pentium MMX | 440BX, Pentium II, 128 MB, Voodoo3 | The PCI sound card for programs that need it |
-| **Windows XP, 2001–2003** | 440BX, Pentium III as Virtual CPU, 512 MB, GeForce 3: an installed system runs, and Setup reaches the license agreement. A whole installation: 430TX, Pentium MMX as Virtual CPU, 256 MB | 440BX, Pentium III as Virtual CPU, 512 MB, GeForce 3 | Voodoo3 for Glide |
+| **Windows 98, 1998–2000** | 440BX, Pentium II as Virtual CPU, 128 MB, Voodoo3, Sound Blaster 16. With the emulated processor: 430VX, Pentium MMX | The same | The PCI sound card for programs that need it |
+| **Windows XP, 2001–2003** | 440BX, Pentium III as Virtual CPU, 512 MB, GeForce 3, Sound Blaster 16. With the emulated processor: 430TX, Pentium MMX, 256 MB | The same | Voodoo3 for Glide |
 | **Windows XP, 2004–2007** | – | The same PC, with 1 GB and a GeForce 6800 | SSE2, if a program refuses to start without it |
 | **Windows Vista and 7** | – | No PC of its own. To be tried on the last Windows XP PC | More than one core, 64 bits or more memory, if a program needs it |
 | **Windows 10 and 11, Linux of today** | – | The processor of your own computer, 4 cores, 8 GB, a virtual disk and a virtual graphics card | A real graphics card, on Linux |

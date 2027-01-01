@@ -44,14 +44,14 @@ Next time, open the PC with **File → Open Project** or from the recent files.
 |---|---|---|---|
 | **Processor** | 486DX2 | 486DX2 | Pentium MMX, needs a fast computer |
 | **Memory** | 16 MB | 32 MB | 64 MB |
-| **Video** | VGA | SVGA (Cirrus Logic GD5446) | SVGA and a 3dfx Voodoo |
+| **Video** | VGA | SVGA (Cirrus Logic GD5446) | Voodoo3 |
 | **Sound card** | Sound Blaster 16 | Sound Blaster 16 | Sound Blaster 16 |
 | **Modem** | Sportster 28,800 | Sportster 28,800 | Sportster 28,800 |
 | **Hard disk** | 250 MB | 504 MB | 504 MB |
 
 Everything can be changed in **View → Machine**. Choose the hardware before you install, so that Setup finds it. The picture gets the look of a PC monitor of the time; choose **None** under **View → Filters** for plain pixels.
 
-For 3D in Windows 95 we now recommend the **Voodoo3** instead of the card in the preset: see [Add a 3D Card](#add-a-3d-card). The hardware that we recommend for Windows 95, 98 and XP is in [Recommended PCs for Windows](recommended-windows-pcs.md).
+The Voodoo3 needs a driver from 3dfx: see [Add a 3D Card](#add-a-3d-card). The hardware that we recommend for Windows 95, 98 and XP is in [Recommended PCs for Windows](recommended-windows-pcs.md).
 
 Would you rather write the project file by hand? See [Project Files](../user/systems/pc.md#project-files).
 
@@ -79,8 +79,8 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
 
 Windows 95 supports the emulated 3dfx cards with 3dfx's own drivers, which are not included. There are two ways:
 
-- **Voodoo3**, recommended: one card for both the desktop and 3D. 3D works in a window and in full screen
-- **Voodoo or Voodoo2**: a card beside the SVGA adapter, as in the preset **Windows 95 3D**. 3D works in full screen only. Choose it for games that need one of these cards
+- **Voodoo3**, recommended, and in the preset **Windows 95 3D**: one card for both the desktop and 3D. 3D works in a window and in full screen
+- **Voodoo or Voodoo2**: a card beside the SVGA adapter. 3D works in full screen only. Choose it for games that need one of these cards
 
 ### Voodoo3
 
@@ -88,7 +88,7 @@ You need 3dfx's [Voodoo3 driver kit 1.02.18](https://archive.org/details/voodoo3
 
 1. **Install Windows** with the **Windows 95 3D** preset.
 2. **Copy the driver kit and the DirectX setup** into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
-3. **Change the card**: in **View → Machine**, choose **Voodoo3** as the video adapter, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
+3. **Check the card**: the preset has it. For a PC with another card, choose **Voodoo3** as the video adapter in **View → Machine**, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
 4. **Install the driver** from drive D:, and restart Windows.
 5. **Choose High Color (16 bit)** under **Control Panel → Display → Settings**. Do this after the driver is installed. 3D on this card has 16-bit color.
 6. **Install DirectX 7**, and restart. Without it there is no Direct3D.
@@ -97,7 +97,7 @@ Direct3D and Glide programs then use the card.
 
 ### Voodoo or Voodoo2
 
-1. **Install Windows** on a machine with SVGA. The 3D card of the **Windows 95 3D** preset can be there from the start: Setup leaves it alone.
+1. **Install Windows** with the **Windows 95 3D** preset, after you have chosen **SVGA** as the video adapter in **View → Machine**. The 3D card can be there from the start: Setup leaves it alone.
 2. **Copy the driver** for Windows 95 and the DirectX setup into the folder that is [drive D:](#get-files-into-windows), while the PC is off.
 3. **Start the driver wizard**:
    - *If the card was there when you installed Windows*: open **Control Panel → System → Device Manager**. Under **Other devices**, choose **PCI Multimedia Video Device** and press **Properties**, and then **Update Driver...** on the **Driver** tab.

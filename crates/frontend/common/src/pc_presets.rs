@@ -11,8 +11,10 @@ pub struct PcPreset {
     /// The hardware in a few words, for the user
     pub hardware: &'static str,
     /// Ids and values of [`emu_core::options`], the type of the machine first. What
-    /// is not here, such as the boot order, stays as it is.
-    pub machine: &'static [(&'static str, &'static str)],
+    /// is not here, such as the boot order, stays as it is. See [`Self::options`].
+    machine: &'static [(&'static str, &'static str)],
+    /// Use the processor of this computer, where it has the virtual CPU.
+    virtual_cpu: bool,
     /// The screen that belongs to the machine
     pub filter: DisplayFilter,
     /// Suitable size of the hard disk
@@ -24,6 +26,21 @@ pub struct PcPreset {
 }
 
 impl PcPreset {
+    /// Ids and values of everything in the preset, for this computer
+    pub fn options(&self) -> impl Iterator<Item = (&'static str, &'static str)> {
+        let is_virtual = self.virtual_cpu && emu_pc::virtual_cpu().is_ok();
+        let mode = if is_virtual { "Virtual" } else { "Emulated" };
+        self.machine
+            .iter()
+            .copied()
+            .chain([("processor_mode", mode)])
+    }
+
+    /// What this computer lacks for the preset, and what the user can do about it
+    pub fn missing(&self) -> Option<String> {
+        emu_pc::virtual_cpu().err().filter(|_| self.virtual_cpu)
+    }
+
     /// Name of the motherboard
     pub fn motherboard(&self) -> &'static str {
         let value = self.machine.iter().find(|(id, _)| *id == "machine_type");
@@ -49,6 +66,7 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::Commodore1702,
         hard_disk_mb: 20,
         has_cd_rom: false,
@@ -70,6 +88,7 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 504,
         has_cd_rom: true,
@@ -91,6 +110,7 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 250,
         has_cd_rom: true,
@@ -112,6 +132,7 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 504,
         has_cd_rom: true,
@@ -119,21 +140,22 @@ pub const PC_PRESETS: [PcPreset; 9] = [
     },
     PcPreset {
         name: "Windows 95 3D",
-        hardware: "Pentium MMX, 64 MB, SVGA, 3dfx Voodoo, Sound Blaster 16, modem. \
+        hardware: "Pentium MMX, 64 MB, Voodoo3, Sound Blaster 16, modem. \
                    Needs a fast computer",
         machine: &[
             ("machine_type", "PciPentium"),
             ("cpu_model", "IntelPentiumMMX"),
             ("cpu_speed", "Automatic"),
             ("memory_kb", "65536"),
-            ("video_mode", "SVGA"),
-            ("accelerator", "Voodoo"),
+            ("video_mode", "Voodoo3"),
+            ("accelerator", "None"),
             ("sound_card", "SoundBlaster16"),
             ("ultrasound", "off"),
             ("modem", "Sportster28800"),
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 504,
         has_cd_rom: true,
@@ -156,6 +178,7 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::Commodore1702,
         hard_disk_mb: 20,
         has_cd_rom: false,
@@ -178,21 +201,22 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "None"),
             ("mouse", "Serial"),
         ],
+        virtual_cpu: false,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 250,
         has_cd_rom: false,
         first_step: "Install DOS from its first floppy. A folder with your games can be drive D:.",
     },
     PcPreset {
-        name: "Pentium II PC",
-        hardware: "Pentium II, 128 MB, SVGA, Sound Blaster 16, network card. \
-                   Needs a fast computer",
+        name: "Windows 98",
+        hardware: "Pentium II, 128 MB, Voodoo3, Sound Blaster 16, network card. \
+                   Uses the virtual CPU",
         machine: &[
             ("machine_type", "Pentium440Bx"),
             ("cpu_model", "IntelPentiumII"),
             ("cpu_speed", "Automatic"),
             ("memory_kb", "131072"),
-            ("video_mode", "SVGA"),
+            ("video_mode", "Voodoo3"),
             ("accelerator", "None"),
             ("sound_card", "SoundBlaster16"),
             ("ultrasound", "off"),
@@ -200,21 +224,23 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "Rtl8029"),
             ("mouse", "Ps2"),
         ],
+        virtual_cpu: true,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 4 * 1024,
         has_cd_rom: true,
-        first_step: "Start from the CD of the system, if it is a bootable one.",
+        first_step: "Start from the CD, if it is a bootable one. Install 3dfx's driver for the \
+                     Voodoo3 when Windows is there.",
     },
     PcPreset {
-        name: "Pentium III PC",
-        hardware: "Pentium III, 512 MB, SVGA, Sound Blaster 16, network card. \
-                   Needs a fast computer",
+        name: "Windows XP",
+        hardware: "Pentium III, 512 MB, GeForce 3, Sound Blaster 16, network card. \
+                   Uses the virtual CPU",
         machine: &[
             ("machine_type", "Pentium440Bx"),
             ("cpu_model", "IntelPentiumIII"),
             ("cpu_speed", "Automatic"),
             ("memory_kb", "524288"),
-            ("video_mode", "SVGA"),
+            ("video_mode", "GeForce 3"),
             ("accelerator", "None"),
             ("sound_card", "SoundBlaster16"),
             ("ultrasound", "off"),
@@ -222,10 +248,11 @@ pub const PC_PRESETS: [PcPreset; 9] = [
             ("network_card", "Rtl8029"),
             ("mouse", "Ps2"),
         ],
+        virtual_cpu: true,
         filter: DisplayFilter::VgaMonitor,
         hard_disk_mb: 16 * 1024,
         has_cd_rom: true,
-        first_step: "Start from the CD of the system, if it is a bootable one.",
+        first_step: "Start from the CD. Windows XP has its own driver for the GeForce 3.",
     },
 ];
 
