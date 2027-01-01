@@ -334,7 +334,7 @@ fn run_threaded(threads: usize, chunk: usize) -> (Vec<u8>, Vec<u8>) {
     use crate::memory::Rdram;
     let mut rdp = Rdp::new();
     rdp.set_threads(threads);
-    let mut ram = Rdram::new(RDRAM, rdp.queue());
+    let mut ram = Rdram::new(RDRAM, rdp.queue(), rdp.hidden_ram());
     let cmds = threaded_workload();
     let list = 0x8_0000usize;
     let mut words = Vec::new();
@@ -404,7 +404,7 @@ fn threaded_rdp_matches_single_thread() {
 fn thread_count_can_change_between_batches() {
     use crate::memory::Rdram;
     let mut rdp = Rdp::new();
-    let mut ram = Rdram::new(RDRAM, rdp.queue());
+    let mut ram = Rdram::new(RDRAM, rdp.queue(), rdp.hidden_ram());
     let dmem = [0u8; 4096];
     let list = 0x8_0000usize;
     let cmds = [
@@ -496,7 +496,7 @@ fn a_command_goes_on_in_the_next_buffer() {
     let (first, second) = (0xE10 - 6 * 8, 0xA10);
     for (xbus, waiting) in [(false, false), (true, false), (true, true)] {
         let mut rdp = Rdp::new();
-        let mut ram = Rdram::new(RDRAM, rdp.queue());
+        let mut ram = Rdram::new(RDRAM, rdp.queue(), rdp.hidden_ram());
         let mut dmem = [0u8; 4096];
         let places = (first..).step_by(8).take(6).chain([second, second + 8]);
         for (command, at) in commands.iter().zip(places) {

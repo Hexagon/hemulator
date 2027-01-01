@@ -247,19 +247,25 @@ struct PixelMem {
     color_index: u32,
 }
 
-/// Noise generator state (parallel-rdp `noise.h`).
+/// Sixteen bits of noise for a place in a picture (parallel-rdp `noise.h`).
+#[inline(always)]
+pub(crate) fn noise(x: u32, y: u32, number: u32) -> u32 {
+    const P: u32 = 1103515245;
+    let mut s = [x, y, number];
+    for _ in 0..3 {
+        let yzx = [s[1], s[2], s[0]];
+        s = [0, 1, 2].map(|i| ((s[i] >> 8) ^ yzx[i]).wrapping_mul(P));
+    }
+    s[0] >> 16
+}
+
+/// Noise generator state.
 #[derive(Default)]
 struct Noise(u32);
 
 impl Noise {
     fn reseed(&mut self, x: u32, y: u32, prim: u32) {
-        const P: u32 = 1103515245;
-        let mut s = [x, y, prim];
-        for _ in 0..3 {
-            let yzx = [s[1], s[2], s[0]];
-            s = [0, 1, 2].map(|i| ((s[i] >> 8) ^ yzx[i]).wrapping_mul(P));
-        }
-        self.0 = (s[0] >> 16) & 0xFFFF;
+        self.0 = noise(x, y, prim);
     }
     fn combiner(&self) -> i32 {
         (((self.0 & 7) << 6) | 0x20) as i32

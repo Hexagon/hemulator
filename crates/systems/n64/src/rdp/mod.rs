@@ -40,6 +40,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use super::dpc::CommandInterface;
 use crate::memory::Rdram;
 use queue::Queue;
+pub(crate) use raster::noise;
 use texture::{LoadTileInfo, TileInfo, Tmem, UploadMode};
 
 /// Sign-extend the low `bits` bits of `v`.
@@ -335,13 +336,14 @@ unsafe impl Sync for HiddenAlloc {}
 unsafe impl Send for HiddenRam {}
 
 impl HiddenRam {
-    fn new(len: usize) -> Self {
-        Self::from_bytes(vec![0; len].into_boxed_slice())
+    /// All bits set, as in parallel-rdp: what the CPU draws counts as covered.
+    pub(crate) fn new(len: usize) -> Self {
+        Self::from_bytes(vec![3; len].into_boxed_slice())
     }
 
     /// `len` bytes from `at` on.
     #[inline(always)]
-    fn get(&self, at: usize, len: usize) -> &[u8] {
+    pub(crate) fn get(&self, at: usize, len: usize) -> &[u8] {
         assert!(at <= self.len && len <= self.len - at);
         // SAFETY: in bounds; see the type documentation for sharing.
         unsafe { std::slice::from_raw_parts(self.ptr.add(at), len) }
@@ -366,7 +368,7 @@ impl HiddenRam {
         Self::from_bytes(self.bytes().into())
     }
 
-    fn from_bytes(b: Box<[u8]>) -> Self {
+    pub(crate) fn from_bytes(b: Box<[u8]>) -> Self {
         let len = b.len();
         let ptr = Box::into_raw(b) as *mut u8;
         Self {
@@ -1091,6 +1093,12 @@ impl Rdp {
     /// The queue to the workers, which [`Rdram`]'s fence follows.
     pub(crate) fn queue(&self) -> Arc<Queue> {
         self.queue.clone()
+    }
+
+    /// The 9th bits of RDRAM, in the same storage. It is another one after
+    /// [`Self::reset`] and [`Self::load_state`].
+    pub(crate) fn hidden_ram(&self) -> HiddenRam {
+        self.front.hidden_rdram.clone()
     }
 
     /// Number of rasterizer threads (0: the RDP runs on the emulation

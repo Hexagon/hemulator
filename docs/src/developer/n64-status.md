@@ -26,7 +26,7 @@ For detailed implementation information, see:
 - ✅ **VR4300 CPU** - `emu_core::cpu_vr4300`: full MIPS III integer unit, precise exceptions, 32-entry TLB, I/D caches, FPU with VR4300 unimplemented-operation semantics. Block engine and Cranelift recompiler (x86-64/AArch64), bit-identical to the interpreter. Passes all CPU tests in n64-systemtest.
 - ✅ **Memory Bus** - 8MB RDRAM (Expansion Pak) with modelled RDRAM/RI registers, MI repeat mode, RCP 32-bit bus write semantics, cartridge ROM
 - ✅ **PI** - 16-bit PBUS model (bus latch, posted writes, DMA timing and block algorithm), CIC detection by IPL3 CRC (6101/6102/6103/6105/6106/7102)
-- ✅ **VI** - Software scanout (640x480 raster, scaling, interlace, half-line interrupts)
+- ✅ **VI** - Software scanout (640x480 raster, scaling, interlace, anti-aliasing, dither and divot filters, gamma, half-line interrupts)
 - ✅ **ISViewer** - Debug text output (used by n64-systemtest)
 - ✅ **Cartridge Loading** - Z64/N64/V64 formats with byte-order conversion
 - ✅ **Save States** - the whole machine; loading is bit-exact (picture, sound and RDRAM are the same with and without reloading)
@@ -69,7 +69,7 @@ For detailed implementation information, see:
 
 - ⚠️ **Timing** - CPU stalls for cache misses and uncached reads, and the time the RDP needs per command, are estimates (`cpu_vr4300/mod.rs`, `rdp/timing.rs`); games can depend on a picture taking longer than one video frame. The timing, cycle and CP0-hazard builds of n64-systemtest fail 5 tests
 - ⚠️ **PI bus timing** - reads always succeed, also with BSD timings that are too fast for a real ROM; the demo of MGC 2011 uses that to detect emulators
-- ⚠️ **VI filters** - anti-alias/divot/dither filters and gamma are not applied at scanout
+- ⚠️ **9th bits of RDRAM** - only the RDP writes them, so pixels that the CPU or the RSP draws over a picture of the RDP keep its coverage, which the VI filters use
 - ⚠️ **Speed** - CPU and RSP use recompilers on x86-64/AArch64; the RDP rasterizes on worker threads, eight pixels at a time. A laptop with a Core i7-8850H (6 cores, 2.6 GHz) emulates the 3D scenes measured so far about three times as fast as a console, headless and plugged in (December 25, 2026). Slower computers, power saving modes and processors without AVX2 can fall below full speed in heavy scenes. On hosts that emulate below real time, the GUI drops the backlog and presents every frame
 
 ## Testing
@@ -81,7 +81,7 @@ cargo test --package emu_n64
 External verification (ROMs are not part of the repository):
 - **n64-systemtest** (https://github.com/lemmy-64/n64-systemtest): 3721/3721
 - **nemu64-test** (https://github.com/thelemmy/nemu64-test), its successor with more tests (3.0.0, December 24, 2026): 4715/4715, and 425 of 1630 timing tests
-- **krom RDP tests** (https://github.com/PeterLemon/N64, `RDP/`): shapes match the reference captures; colours differ slightly because the captures include VI filtering
+- **krom RDP tests** (https://github.com/PeterLemon/N64, `RDP/`): shapes match the reference captures; not compared pixel by pixel since the VI filters were added
 
 Headless runner:
 ```bash
@@ -101,8 +101,7 @@ cargo run --release -p emu_n64 --example n64_headless -- rom.z64 600 out.ppm
 ## Development Priorities
 
 1. Performance (native FPU arithmetic in the VR4300 recompiler)
-2. VI filters
-3. Cycle-accurate timing
+2. Cycle-accurate timing
 
 ## References
 

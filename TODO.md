@@ -21,7 +21,7 @@
 - [ ] **RDP 1-cycle LOD_FRAC**: in 1-cycle mode the combiner's LOD_FRAC is computed with the 2-cycle LOD path (parallel-rdp leaves it undefined; krom captures show it is computed). Hardware value for non-trivial LODs unverified. — `crates/systems/n64/src/rdp/raster.rs`
 - [ ] **RDP unsupported TMEM loads**: LOAD_* with mismatched texture-image/tile sizes, 4bpp images or non-RGBA 32-bit tiles are ignored (hardware produces garbage). — `crates/systems/n64/src/rdp/texture.rs`
 - [ ] **RDP chroma key**: SET_KEY_R/GB are stored but the key test is not applied in the blender. — `crates/systems/n64/src/rdp/raster.rs`
-- [ ] **VI filters**: VI scanout implements geometry/scaling/interlace but not anti-aliasing, divot, dither filter or gamma. — `crates/systems/n64/src/vi.rs`
+- [ ] **9th bits of RDRAM**: writes of the CPU, the RSP and DMA do not change the two hidden bits of each 16-bit pixel, which hold the coverage for the VI filters. — `crates/systems/n64/src/memory.rs`
 - [ ] **Transfer Pak**: The accessory slot has no variant for it. — `crates/systems/n64/src/accessory.rs`
 - [ ] **Large Controller Paks**: those with more than one bank (32 KB) are not supported. — `crates/systems/n64/src/accessory.rs`
 

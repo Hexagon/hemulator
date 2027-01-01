@@ -399,6 +399,9 @@ const ACCESSORY_OPTIONS: [(&str, &str); 4] = [
     ("accessory4", "Accessory of controller 4"),
 ];
 
+/// Machine option for what the VI does to the picture on its way out
+const FILTERS_OPTION: &str = "picture_filters";
+
 /// The controller (0-3) with the Controller Pak of a mount point
 fn controller_pak_channel(mount_point_id: &str) -> Option<usize> {
     CONTROLLER_PAK_MOUNTS
@@ -657,14 +660,19 @@ impl System for N64System {
     fn machine_options(&self) -> Vec<MachineOption> {
         let pif = self.cpu.bus().pif();
         let slots = ACCESSORY_OPTIONS.iter().enumerate();
-        slots
-            .map(|(channel, (id, label))| {
-                MachineOption::new(id, label, pif.accessory(channel)).per_game()
-            })
-            .collect()
+        let accessories = slots.map(|(channel, (id, label))| {
+            MachineOption::new(id, label, pif.accessory(channel)).per_game()
+        });
+        let filters = self.cpu.bus().vi().filters;
+        let filters = MachineOption::new(FILTERS_OPTION, "Picture filters", filters);
+        accessories.chain([filters]).collect()
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
+        if id == FILTERS_OPTION {
+            self.cpu.bus_mut().vi_mut().filters = parse(id, value)?;
+            return Ok(());
+        }
         let channel = ACCESSORY_OPTIONS
             .iter()
             .position(|(option, _)| *option == id);
