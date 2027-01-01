@@ -25,6 +25,14 @@ for (let i = 0; i < 12; ++i) PLACES[`F${i + 1}`] = 0x70 + i;
 const PAD_BUTTONS = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 0x20, 0x10, 0x40, 0x80, 1, 2, 4, 8, 0x400];
 const PAD = { up: 1, down: 2, start: 0x10, back: 0x20, a: 0x1000, b: 0x2000 };
 
+// What a TV makes of a gamepad while it takes it for a remote control: the keys, with the
+// buttons and the direction of the left stick that they come from
+const AS_REMOTE = {
+  [KEY.enter]: [0], [KEY.back]: [1], [KEY.up]: [12, 1, -1], [KEY.down]: [13, 1, 1], [KEY.left]: [14, 0, -1], [KEY.right]: [15, 0, 1],
+};
+// Such a key can come a little after the button
+const AS_REMOTE_MS = 250;
+
 // A remote control has no places, only numbers
 const key_number = (event) => REMOTE[event.keyCode] || PLACES[event.code] || event.keyCode;
 
@@ -39,6 +47,10 @@ class Controls {
     this.buttons = new Set();
     // Which gamepad of the browser each player has
     this.places = [];
+    // How the sticks of each were when it was first seen
+    this.rest = [];
+    // When each key of a remote was last held on a gamepad
+    this.as_remote = {};
     this.sent = [];
     this.move = [0, 0];
   }
@@ -109,13 +121,29 @@ class Controls {
     // Some browsers only have gamepads on a page with https
     const all = navigator.getGamepads ? [...navigator.getGamepads()] : [];
     for (const pad of all) {
-      // A player keeps the place when another gamepad is unplugged
-      if (pad && !this.places.includes(pad.index)) {
+      if (!pad) continue;
+      for (const [key, [button, axis, sign]] of Object.entries(AS_REMOTE)) {
+        if (pad.buttons[button]?.pressed || pad.axes[axis] * sign > 0.4) this.as_remote[key] = performance.now();
+      }
+      // A player keeps the place when another gamepad is unplugged. One that nobody uses gets
+      // none, as a device that is no gamepad can be among them.
+      if (!this.places.includes(pad.index) && this.is_used(pad)) {
         const free = this.places.findIndex((place) => !all[place]);
         this.places[free < 0 ? this.places.length : free] = pad.index;
       }
     }
     return this.places.slice(0, 16).map((place) => all[place] || null);
+  }
+
+  is_used(pad) {
+    const rest = this.rest[pad.index] ||= [...pad.axes];
+    return pad.buttons.some((button) => button.pressed) || pad.axes.some((value, i) => Math.abs(value - rest[i]) > 0.5);
+  }
+
+  // Whether a key is from a gamepad, which is read on its own, and not from a remote control
+  is_from_pad(event) {
+    this.pads();
+    return performance.now() - this.as_remote[event.keyCode] < AS_REMOTE_MS;
   }
 
   // Send what has changed. Called often, as gamepads do not tell.

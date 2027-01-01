@@ -16,11 +16,12 @@
 //! | 1 | 1 if a tile looks at the last picture with an offset |
 //! | 2, 2 | Width and height. A new size starts with a black picture |
 //! | 4 | The shape of a pixel: width divided by height (f32) |
-//! | 4 | The number of the picture, which the client sends back when it has shown it |
+//! | 4 | The number of the picture, which the client sends back when it has it ready |
 //! | 4, n | Length, and the exact tiles: see [`step`] |
 //! | 1 | How many JPEG images follow, each with: |
 //! | 2, 2n | How many tiles it has, and their numbers |
 //! | 4, n | Length, and the image, with the tiles in rows of as many as the screen has columns |
+//! | 4 | After the images: when the picture was made, in milliseconds. Only differences count |
 
 use jpeg_encoder::{ColorType, SamplingFactor};
 

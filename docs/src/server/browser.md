@@ -17,7 +17,9 @@ There is nothing to install. The [server](start.md) has to be running, and the d
 
 ![The list of games from the server, in a browser on a computer](/img/server-browser.png)
 
-The first time takes a little longer, as the server unpacks the package. On a phone the game fills the screen, and [the buttons](playing.md#on-a-touch-screen) come up by themselves.
+The first time takes a little longer, as the server unpacks the package. On a phone [the buttons](playing.md#on-a-touch-screen) come up by themselves.
+
+On a phone the game fills the screen. To keep the rest of the browser, choose **Leave full screen** in the menu.
 
 Save the address as a bookmark. If it changes now and then, give the computer a fixed address in your router.
 

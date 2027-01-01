@@ -1331,6 +1331,7 @@ dependencies = [
 name = "emu_server"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "ctrlc",
  "emu_core",
  "emu_frontend",

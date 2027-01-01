@@ -12,7 +12,22 @@ No video codec: the picture is sent as the machine made it, in its own resolutio
 
 - Only what has changed is sent, in tiles of 32 x 32 pixels. Areas that moved are found again and not sent, so scrolling and windows cost little. This is exact, to the last bit.
 - When that is more than the connection carries in time, the heaviest tiles are sent as JPEG, with a quality that follows the connection. They are sent once more, exactly, when they stand still.
-- The client tells which pictures it has shown. `pace.rs` measures the speed with that, and leaves pictures out rather than let them wait in a queue.
+- The client tells which pictures it has ready. `pace.rs` measures the speed with that, and leaves pictures out rather than let them wait in a queue. Pings measure the way to the client and back, so that a long way is filled and not taken for a slow one.
+
+## Uneven networks
+
+Wi-Fi delivers in bunches, and a lost packet holds up all that come after it. So the client lets pictures and sound wait a little, as long as the last seconds have shown to be enough (`web/delivery.js`): pictures 50 ms at most, and sound 45 to 200 ms. On an even network pictures wait a few milliseconds.
+
+"Show numbers" in the menu tells the causes apart: pictures that the server skipped, as too many were on their way, pictures that were the same and not sent, the way there and back, and the longest pause between two pictures. The server logs the sums when a client leaves.
+
+Measured with Chromium through a simulated network, a SNES game where the whole picture turns, before and after:
+
+| Network | Pictures/s that are seen | Gaps in the sound in 20 s |
+| --- | --- | --- |
+| Uneven by 4 ms | 52 → 59 | 0 → 0 |
+| Also stops of 30 to 120 ms, about once a second | 49 → 55 | 2 → 1 at most |
+| Stops of 40 to 220 ms, twice a second | 35 → 43 | 15 → 1 |
+| Even, but 66 ms there and back | 25 → 59 | 0 → 0 |
 
 Measured on a server with four cores at 2.1 GHz and Chromium on the same computer:
 
@@ -32,7 +47,7 @@ A device in the local network comes straight in, if the page that asks is the on
 
 ## Testing
 
-`cargo test -p emu_stream` plays over a real connection, and runs parts of the page in Node.js: what unpacks the picture, the keys and the touch screen.
+`cargo test -p emu_stream` plays over a real connection, and runs parts of the page in Node.js: what unpacks the picture, the keys, the touch screen and the sound.
 
 ## References
 

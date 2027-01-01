@@ -30,11 +30,12 @@ const LONGEST_HEAD: u64 = 16 * 1024;
 const LONGEST_BODY: usize = 4096;
 
 /// The client, which is part of the program
-const FILES: [(&str, &str, &[u8]); 8] = [
+const FILES: [(&str, &str, &[u8]); 9] = [
     ("/", "text/html", include_bytes!("../web/index.html")),
     ("/app.css", "text/css", include_bytes!("../web/app.css")),
     ("/app.js", SCRIPT, include_bytes!("../web/app.js")),
     ("/controls.js", SCRIPT, include_bytes!("../web/controls.js")),
+    ("/delivery.js", SCRIPT, include_bytes!("../web/delivery.js")),
     ("/picture.js", SCRIPT, include_bytes!("../web/picture.js")),
     ("/sound.js", SCRIPT, include_bytes!("../web/sound.js")),
     ("/touch.js", SCRIPT, include_bytes!("../web/touch.js")),
