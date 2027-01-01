@@ -27,11 +27,36 @@ const LONGEST_WAIT: Duration = Duration::from_secs(10);
 const LONGEST_WAIT_IN_TESTS: Duration = Duration::from_secs(600);
 
 static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
+/// That of [`Gpu::chosen`]
+static CARD: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
 
 /// Whether emulated cards may draw with the graphics card of the computer. They may not
 /// until a program says so, so that tests give the same everywhere.
 pub fn allow(is_allowed: bool) {
     IS_ALLOWED.store(is_allowed, Ordering::Relaxed);
+}
+
+/// Why [`Gpu::chosen`] has no card
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Obstacle {
+    /// The user does not let emulated cards have it.
+    NotAllowed,
+    /// There is none that can be used.
+    Missing(String),
+    /// It has stopped working.
+    Lost(String),
+}
+
+/// What is in the way of drawing with the graphics card, as far as is known. Nothing while it
+/// is being opened, or if nobody has asked for it.
+pub fn obstacle() -> Option<Obstacle> {
+    if !IS_ALLOWED.load(Ordering::Relaxed) {
+        return Some(Obstacle::NotAllowed);
+    }
+    match CARD.get()? {
+        Ok(gpu) => gpu.lost().map(|reason| Obstacle::Lost(reason.into())),
+        Err(reason) => Some(Obstacle::Missing(reason.clone())),
+    }
 }
 
 /// An open graphics card
@@ -71,7 +96,11 @@ impl Gpu {
     /// Open the fastest card. The environment variable WGPU_BACKEND can choose the interface:
     /// `vulkan`, `dx12` or `metal`.
     pub fn open(kind: Kind) -> Result<Arc<Self>, String> {
-        let instance = wgpu::Instance::default();
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        // With it, Direct3D's compiler does not optimize in debug builds, and tests miss what it
+        // gets wrong in the program that users have.
+        descriptor.flags.remove(wgpu::InstanceFlags::DEBUG);
+        let instance = wgpu::Instance::new(descriptor);
         let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
         let rank = |info: &wgpu::AdapterInfo| match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 0,
@@ -123,7 +152,6 @@ impl Gpu {
     /// and it works. The first call starts to open it, which takes a moment, so later calls
     /// have it.
     pub fn chosen() -> Option<Arc<Self>> {
-        static CARD: OnceLock<Result<Arc<Gpu>, String>> = OnceLock::new();
         static OPENING: Once = Once::new();
         if !IS_ALLOWED.load(Ordering::Relaxed) {
             return None;
@@ -214,6 +242,15 @@ impl Gpu {
             done,
             submission,
         })
+    }
+
+    /// Wait for the contents, but not longer than this. Are they there, or the card lost?
+    pub fn wait_for(&self, reading: &Reading, longest: Duration) -> bool {
+        let wait = wgpu::PollType::Wait {
+            submission_index: Some(reading.submission.clone()),
+            timeout: Some(longest),
+        };
+        !matches!(self.device.poll(wait), Err(wgpu::PollError::Timeout))
     }
 
     /// Wait for the contents. Commands after [`Gpu::start_read`] are not waited for. Nothing

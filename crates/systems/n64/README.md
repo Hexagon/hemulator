@@ -39,12 +39,13 @@ This crate implements Nintendo 64 emulation for the Hemulator project.
 
 ## Renderer Architecture
 
-The RDP is a CPU software rasterizer (`src/rdp/`), no GPU is needed:
+The RDP is a CPU software rasterizer (`src/rdp/`), no GPU is needed for the original resolution:
 
 - `mod.rs` - command decoding, RDP state, DPC integration (`process_commands`), the threaded front end
 - `queue.rs` - the ring that hands the commands to the workers
 - `worker.rs` - rasterizer worker threads (line-interleaved bands)
 - `raster.rs` - span setup, per-pixel shading (combiner, texture sampling), depth/blend, framebuffer load/store
+- `raster/sharp.rs`, `sharp.wgsl`, `sharp/programs.rs` - the picture once more on the host's GPU, in 2 or 4 times the resolution (machine option `resolution`, `src/sharpness.rs`). Only the VI sees it. The GPU also draws the original resolution, and where that differs from RDRAM (written by the CPU, or a kind of drawing that the GPU leaves out), RDRAM is shown
 - `raster/batch.rs`, `lanes.rs` - the same for eight pixels at a time, for the kinds of drawing that games mostly do
 - `texture.rs` - TMEM, texture loads and sampling
 - `timing.rs` - how long the RDP is busy
@@ -102,6 +103,7 @@ of them, and these variables choose others:
 ```bash
 VR4300_FUZZ=0..2000 cargo test -p emu_core --features vr4300-jit fuzz  # CPU: blocks and native code against single steps
 RSP_FUZZ=0..2000 cargo test -p emu_n64 rsp::fuzz                       # microcode: the same against the interpreter
+SHARP_FUZZ=0..2000 cargo test -p emu_n64 fuzz_sharp                     # the GPU against the processor, needs a card or lavapipe
 RASTER_FUZZ=0..5000 cargo test -p emu_n64 raster::fuzz                 # eight pixels at a time against single ones
 RDP_FUZZ=0..200 cargo test -p emu_n64 rdp::fuzz                        # scenes: drawing threads against none
 ```
