@@ -6,6 +6,7 @@
 //! something else has been there, such as the CPU: those pixels are shown as they are.
 
 use super::*;
+use emu_core::types::Frame;
 use emu_gpu::{wgpu, Gpu};
 use programs::{Blend, Kind, Program, Programs, GENERIC};
 
@@ -122,6 +123,14 @@ pub(crate) struct Sharp {
     programs: Programs,
     /// Use the same program for all kinds.
     pub is_generic: bool,
+    start: std::time::Instant,
+    /// The card has until then, unless it was late for the field before.
+    pub deadline: Option<std::time::Instant>,
+    is_late: bool,
+    /// The last picture on the television, if the card drew it
+    last: Option<Frame>,
+    /// So many fields have been without one.
+    fields_without: u32,
     pixels: wgpu::Buffer,
     layout: wgpu::BindGroupLayout,
     image: wgpu::Buffer,
@@ -228,6 +237,11 @@ impl Sharp {
         Self {
             scale,
             is_generic: false,
+            start: std::time::Instant::now(),
+            deadline: None,
+            is_late: false,
+            last: None,
+            fields_without: 0,
             pixels: gpu.buffer("pixels", MOST_JOBS as u64 * 256 * 8, Usage::STORAGE),
             programs,
             layout,
@@ -264,6 +278,44 @@ impl Sharp {
 
     pub fn scale(&self) -> u32 {
         self.scale
+    }
+
+    pub fn gpu(&self) -> &Gpu {
+        &self.gpu
+    }
+
+    /// The programs are there that everything needs.
+    pub fn is_ready(&self) -> bool {
+        self.programs.is_ready()
+    }
+
+    pub fn age(&self) -> std::time::Duration {
+        self.start.elapsed()
+    }
+
+    /// The television shows pictures from the card.
+    pub fn is_shown(&self) -> bool {
+        self.fields_without < 60
+    }
+
+    /// The television shows this picture from the card, or none.
+    pub fn note(&mut self, frame: Option<&Frame>) {
+        match (frame, &mut self.last) {
+            (Some(frame), Some(last)) if last.pixels.len() == frame.pixels.len() => {
+                last.pixels.copy_from_slice(&frame.pixels);
+                (last.width, last.height) = (frame.width, frame.height);
+            }
+            (frame, last) => *last = frame.cloned(),
+        }
+        self.fields_without = match frame {
+            Some(_) => 0,
+            None => self.fields_without.saturating_add(1),
+        };
+    }
+
+    /// The last picture that [`Self::note`] got
+    pub fn repeat(&self, or: Frame) -> Frame {
+        self.last.clone().unwrap_or(or)
     }
 
     /// A command that is not a draw has been executed.
@@ -319,6 +371,7 @@ impl Sharp {
         (self.state, self.tmem, self.tile_infos) = (None, None, None);
         self.images.clear();
         self.copies.clear();
+        (self.last, self.is_late) = (None, false);
         (self.used, self.cleared) = (0, 0);
     }
 
@@ -964,12 +1017,13 @@ impl Sharp {
         pixel_bytes: u32,
         lines: u32,
         rdram: &Rdram,
-    ) -> Option<Picture<'_>> {
-        let image = *self.images.iter().find(|image| {
+    ) -> Result<Picture<'_>, NoPicture> {
+        let image = self.images.iter().find(|image| {
             let size = image.width * image.height * image.pixel_bytes;
             (image.width, image.pixel_bytes) == (width, pixel_bytes)
                 && (image.address..image.address + size / 2).contains(&address)
-        })?;
+        });
+        let image = *image.ok_or(NoPicture::NotDrawn)?;
         let before = (address - image.address) / pixel_bytes;
         let lines = (lines + before.div_ceil(width)).min(image.height);
         let begin = std::time::Instant::now();
@@ -987,7 +1041,7 @@ impl Sharp {
                 });
                 self.copies.len() - 1
             }
-            None => return None,
+            None => return Err(NoPicture::NotDrawn),
         };
         if !image.is_drawn {
             let copy = &mut self.copies[number];
@@ -998,8 +1052,24 @@ impl Sharp {
         }
         let copy = &mut self.copies[number];
         if let Some(reading) = copy.reading.take() {
-            copy.pixels = self.gpu.finish_read(reading)?;
+            // The game can go on while the card draws, if the picture before is shown for
+            // another field. With more of them, it would be too slow to play anyway.
+            if let Some(deadline) = self
+                .deadline
+                .filter(|_| !self.is_late && self.last.is_some())
+            {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if !self.gpu.wait_for(&reading, left) {
+                    copy.reading = Some(reading);
+                    self.is_late = true;
+                    self.times[1] += begin.elapsed();
+                    return Err(NoPicture::Late);
+                }
+            }
+            let pixels = self.gpu.finish_read(reading);
+            copy.pixels = pixels.ok_or(NoPicture::NotDrawn)?;
         }
+        self.is_late = false;
         self.times[1] += begin.elapsed();
         let begin = std::time::Instant::now();
         let (start, size) = (image.address as usize, pixel_bytes as usize);
@@ -1030,7 +1100,7 @@ impl Sharp {
             }
         }
         self.times[2] += begin.elapsed();
-        Some(Picture {
+        Ok(Picture {
             before,
             scale: image.scale,
             pixels: sharp,
@@ -1049,6 +1119,15 @@ impl Sharp {
         let words = bytes.as_chunks().0.iter();
         Some(words.map(|word| u32::from_le_bytes(*word)).collect())
     }
+}
+
+/// Why there is no picture from the card
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoPicture {
+    /// The card needs more time.
+    Late,
+    /// The RDP has not drawn what the television shows, or the card cannot.
+    NotDrawn,
 }
 
 /// An image as the card has drawn it

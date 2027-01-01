@@ -2045,6 +2045,10 @@ fn main() {
             egui_app.property_pane.update_fps(current_fps);
             let emulation = session.sys.emulation_info();
             if emulation != egui_app.property_pane.emulation {
+                let problem = &emulation.problem;
+                if !problem.is_empty() && *problem != egui_app.property_pane.emulation.problem {
+                    egui_app.status_bar.set_warning(problem.to_string());
+                }
                 egui_app.status_bar.emulation = emulation.clone();
                 egui_app.property_pane.emulation = emulation;
             }

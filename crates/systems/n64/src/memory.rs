@@ -226,7 +226,6 @@ impl Rdram {
     }
 
     /// The contents of a range and its 9th bits
-    #[cfg(feature = "gpu")]
     pub(crate) fn with_hidden(&self, start: usize, len: usize) -> (&[u8], &[u8]) {
         self.wait_read(start, len);
         (

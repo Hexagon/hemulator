@@ -165,8 +165,12 @@ impl Drop for Programs {
         // What is not made yet is not needed any more.
         self.is_closing.store(true, Ordering::Relaxed);
         self.senders = None;
-        for thread in self.threads.iter_mut().filter_map(Option::take) {
-            let _ = thread.join();
+        // One can take seconds to make, and the game does not wait for that. Tests do, since
+        // programs that act as a card can crash when the process ends meanwhile.
+        if cfg!(test) {
+            for thread in self.threads.iter_mut().filter_map(Option::take) {
+                let _ = thread.join();
+            }
         }
     }
 }

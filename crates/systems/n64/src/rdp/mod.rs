@@ -41,8 +41,7 @@ use super::dpc::CommandInterface;
 use crate::memory::Rdram;
 pub(crate) use queue::Queue;
 pub(crate) use raster::noise;
-#[cfg(feature = "gpu")]
-pub(crate) use raster::sharp::Sharp;
+pub(crate) use raster::sharp::{NoPicture, Sharp};
 use texture::{LoadTileInfo, TileInfo, Tmem, UploadMode};
 
 /// Sign-extend the low `bits` bits of `v`.
@@ -1074,7 +1073,6 @@ pub struct Rdp {
     threads: usize,
     queue: Arc<Queue>,
     /// Draws the picture again, in a higher resolution.
-    #[cfg(feature = "gpu")]
     pub(crate) sharp: Option<Box<Sharp>>,
 }
 
@@ -1094,7 +1092,6 @@ impl Rdp {
             pool: None,
             threads: 0,
             queue: Queue::new(),
-            #[cfg(feature = "gpu")]
             sharp: None,
         }
     }
@@ -1156,6 +1153,9 @@ impl Rdp {
         self.cmd = state.cmd;
         self.busy = state.busy;
         self.front = state.renderer;
+        if let Some(sharp) = &mut self.sharp {
+            sharp.forget();
+        }
         self.set_threads(self.threads);
     }
 
@@ -1314,7 +1314,6 @@ impl Rdp {
     /// Execute a command or, with workers, do the front end's part of it and
     /// queue the rest.
     fn run_command(&mut self, cmd_id: u32, w: &[u32], rdram: &mut Rdram) {
-        #[cfg(feature = "gpu")]
         if let Some(sharp) = self.sharp.as_mut().filter(|_| Renderer::is_draw(cmd_id)) {
             sharp.draw(&self.front, cmd_id, w, rdram);
         }
@@ -1348,7 +1347,6 @@ impl Rdp {
                 self.queue.push(w);
             }
         }
-        #[cfg(feature = "gpu")]
         if let Some(sharp) = &mut self.sharp {
             sharp.changed(cmd_id);
         }

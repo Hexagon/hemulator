@@ -26,6 +26,7 @@
 mod filter;
 
 use crate::memory::Rdram;
+use crate::rdp::NoPicture;
 use filter::{Look, Noise, Pixels, MARGIN};
 use serde::{Deserialize, Serialize};
 
@@ -181,13 +182,32 @@ impl Noted {
 /// Which line has been read, how, and how many pixels
 type Read = (Source, Look, usize);
 
+/// Each pixel `times` times in both directions
+fn enlarged(frame: emu_core::types::Frame, times: usize) -> emu_core::types::Frame {
+    if times <= 1 {
+        return frame;
+    }
+    let times_32 = times as u32;
+    let mut large = emu_core::types::Frame::new(frame.width * times_32, frame.height * times_32);
+    let width = frame.width as usize;
+    let lines = large.pixels.chunks_exact_mut(width * times * times);
+    for (line, block) in frame.pixels.chunks_exact(width).zip(lines) {
+        let (first, others) = block.split_at_mut(width * times);
+        for (pixel, out) in line.iter().zip(first.chunks_exact_mut(times)) {
+            out.fill(*pixel);
+        }
+        for other in others.chunks_exact_mut(width * times) {
+            other.copy_from_slice(first);
+        }
+    }
+    large
+}
+
 /// Threads for the filters of a sharp picture
-#[cfg(feature = "gpu")]
 const THREADS: usize = 4;
 
 /// A line of a sharp picture as in RDRAM: its first pixel, the number of them, and those with
 /// their 9th bits
-#[cfg(feature = "gpu")]
 #[derive(Default)]
 struct SharpLine {
     first: usize,
@@ -197,7 +217,6 @@ struct SharpLine {
 }
 
 /// The lines that are in use
-#[cfg(feature = "gpu")]
 struct SharpLines<'a> {
     pixels: &'a [[u8; 4]],
     pixel_bytes: usize,
@@ -205,7 +224,6 @@ struct SharpLines<'a> {
     next: usize,
 }
 
-#[cfg(feature = "gpu")]
 impl<'a> SharpLines<'a> {
     fn new(pixels: &'a [[u8; 4]], pixel_bytes: usize) -> Self {
         Self {
@@ -238,7 +256,6 @@ impl<'a> SharpLines<'a> {
     }
 }
 
-#[cfg(feature = "gpu")]
 impl Memory for SharpLines<'_> {
     fn line(&self, number: usize) -> (&[u8], &[u8]) {
         let is_it = |line: &&SharpLine| line.first == number && line.len != 0;
@@ -629,14 +646,29 @@ impl VideoInterface {
     }
 
     /// The field in a higher resolution, from the picture that the graphics card has drawn.
-    /// Where that is another one than in RDRAM, RDRAM is shown.
-    #[cfg(feature = "gpu")]
+    /// Where that is another one than in RDRAM, RDRAM is shown. Without any, it is `original`
+    /// in the same size.
     pub(crate) fn sharp_field(
         &self,
         sharp: &mut crate::rdp::Sharp,
         rdram: &Rdram,
-    ) -> Option<emu_core::types::Frame> {
-        let look = Look::new(self.status, self.filters)?;
+        original: emu_core::types::Frame,
+    ) -> emu_core::types::Frame {
+        let frame = match self.sharp_picture(sharp, rdram) {
+            Ok(frame) => Some(frame),
+            Err(NoPicture::Late) => return sharp.repeat(original),
+            Err(NoPicture::NotDrawn) => None,
+        };
+        sharp.note(frame.as_ref());
+        frame.unwrap_or_else(|| enlarged(original, sharp.scale() as usize / 2))
+    }
+
+    fn sharp_picture(
+        &self,
+        sharp: &mut crate::rdp::Sharp,
+        rdram: &Rdram,
+    ) -> Result<emu_core::types::Frame, NoPicture> {
+        let look = Look::new(self.status, self.filters).ok_or(NoPicture::NotDrawn)?;
         let bytes = look.bytes_per_pixel;
         let origin = self.origin & 0x7F_FFFF & !(bytes as u32 - 1);
         let area = self.area();
@@ -645,7 +677,13 @@ impl VideoInterface {
         let out_scale = sharp.scale() as usize;
         let mut workspaces = std::mem::take(&mut sharp.workspaces);
         workspaces.resize_with(THREADS, Workspace::default);
-        let picture = sharp.read(origin, self.width, bytes as u32, lines, rdram)?;
+        let picture = match sharp.read(origin, self.width, bytes as u32, lines, rdram) {
+            Ok(picture) => picture,
+            Err(reason) => {
+                sharp.workspaces = workspaces;
+                return Err(reason);
+            }
+        };
         let begin = std::time::Instant::now();
         let (width, scale) = (self.width as usize, picture.scale as usize);
         let wide = width * scale;
@@ -692,11 +730,10 @@ impl VideoInterface {
         });
         sharp.times[2] += begin.elapsed();
         sharp.workspaces = workspaces;
-        Some(frame)
+        Ok(frame)
     }
 
     /// [`Self::line`] for the lines of a higher resolution
-    #[cfg(feature = "gpu")]
     fn sharp_line(
         &self,
         look: Look,

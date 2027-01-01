@@ -353,7 +353,6 @@ fn fuzz_threads() {
 
 /// Replace what `sharp.wgsl` leaves out: the combiner's color of the pixel before, and the
 /// conversion of a texture that has been filtered.
-#[cfg(feature = "gpu")]
 fn drawn_alike(modes: &mut [u32]) {
     let mut first = vec![
         (0, 20, 15),
@@ -392,7 +391,6 @@ fn drawn_alike(modes: &mut [u32]) {
 }
 
 /// The pictures of the graphics card in the resolution of the console are those in RDRAM.
-#[cfg(feature = "gpu")]
 #[test]
 fn fuzz_sharp() {
     let Some(gpu) = emu_gpu::for_tests() else {

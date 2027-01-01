@@ -16,7 +16,6 @@ use batch::Batch;
 mod batch;
 #[cfg(test)]
 mod fuzz;
-#[cfg(feature = "gpu")]
 pub(crate) mod sharp;
 
 static BLENDER_LUT: &[u8; 0x8000] = include_bytes!("blender_lut.dat");

@@ -702,9 +702,8 @@ impl N64Bus {
     /// The VI picture (640x480) at the end of a field of `scanlines` lines.
     pub fn finish_field(&mut self, scanlines: u32) -> Frame {
         let frame = self.vi.finish_field(scanlines, &mut self.rdram);
-        #[cfg(feature = "gpu")]
         if let Some(sharp) = &mut self.rdp.sharp {
-            return self.vi.sharp_field(sharp, &self.rdram).unwrap_or(frame);
+            return self.vi.sharp_field(sharp, &self.rdram, frame);
         }
         frame
     }

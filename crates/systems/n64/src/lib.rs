@@ -32,6 +32,7 @@ mod random;
 mod rdp;
 mod rdram;
 mod rsp;
+mod sharpness;
 #[cfg(test)]
 mod smoke_tests;
 mod sram;
@@ -47,6 +48,7 @@ use emu_core::options::{parse, MachineOption, OptionError};
 use emu_core::{types::Frame, MountKind, MountPointInfo, System};
 use serde::Deserialize;
 use serde_json::Value;
+use sharpness::Sharpness;
 use std::borrow::Cow;
 use thiserror::Error;
 
@@ -117,6 +119,9 @@ pub struct N64System {
     /// Fast-forward idle loops (`HEMU_N64_IDLE_SKIP=0` turns it off, to
     /// check that skipping changes nothing).
     idle_skip: bool,
+    sharpness: Sharpness,
+    /// The graphics card, if it is not the one for all emulated cards
+    gpu: Option<std::sync::Arc<emu_gpu::Gpu>>,
 }
 
 // Re-export controller types for convenience
@@ -145,6 +150,8 @@ impl N64System {
             controller_pak_tags: Default::default(),
             has_save_file: false,
             idle_skip: std::env::var("HEMU_N64_IDLE_SKIP").map_or(true, |v| v.trim() != "0"),
+            sharpness: Sharpness::Original,
+            gpu: None,
         }
     }
 
@@ -320,16 +327,8 @@ impl N64System {
     }
 
     /// Time for collecting the draws, for the card and for the picture since the start
-    #[cfg(feature = "gpu")]
     pub fn sharp_times(&self) -> [std::time::Duration; 3] {
         (self.cpu.bus().rdp().sharp.as_ref()).map_or_else(Default::default, |sharp| sharp.times)
-    }
-
-    /// Show the picture in 2 or 4 times the resolution, drawn by the graphics card.
-    #[cfg(feature = "gpu")]
-    pub fn set_sharpness(&mut self, scale: u32, gpu: std::sync::Arc<emu_gpu::Gpu>) {
-        let sharp = rdp::Sharp::new(gpu, scale);
-        self.cpu.bus_mut().rdp_mut().sharp = Some(Box::new(sharp));
     }
 
     /// Set the number of RDP rasterizer threads (see [`Self::rdp_threads`]).
@@ -414,6 +413,8 @@ const ACCESSORY_OPTIONS: [(&str, &str); 4] = [
 
 /// Machine option for what the VI does to the picture on its way out
 const FILTERS_OPTION: &str = "picture_filters";
+/// Machine option for the resolution of the picture
+const RESOLUTION_OPTION: &str = "resolution";
 
 /// The controller (0-3) with the Controller Pak of a mount point
 fn controller_pak_channel(mount_point_id: &str) -> Option<usize> {
@@ -442,7 +443,8 @@ impl System for N64System {
     }
 
     fn pixel_aspect(&self, frame: &Frame) -> f64 {
-        if frame.height <= 480 {
+        // Pictures of the graphics card are larger in both directions.
+        if frame.height * 640 <= 480 * frame.width {
             return 1.0;
         }
         // A PAL picture, with the lines of both fields
@@ -459,7 +461,8 @@ impl System for N64System {
             C::processor("RSP", "Reality Signal Processor", Interpreter)
                 .with_note("microcode runs as on hardware")
         };
-        EmulationInfo::new(vec![
+        let (note, problem) = self.sharpness_info();
+        let components = vec![
             if self.cpu.cpu.blocks.jit_active() {
                 C::processor("CPU", "NEC VR4300", Jit)
                     .with_note("hot blocks recompiled with Cranelift")
@@ -467,12 +470,13 @@ impl System for N64System {
                 C::processor("CPU", "NEC VR4300", Interpreter)
             },
             rsp,
-            C::lle("Video", "RDP").with_note("pixel-accurate software rasterizer"),
+            C::lle("Video", "RDP").with_note(note),
             C::lle("Video out", "VI"),
             C::lle("Audio", "AI"),
             C::hle("Boot", "PIF ROM (IPL1/IPL2)")
                 .with_note("built-in: emulator sets up the boot state, the cartridge's IPL3 runs as on hardware"),
-        ])
+        ];
+        EmulationInfo::new(components).with_problem(problem)
     }
 
     fn reset(&mut self) {
@@ -494,6 +498,8 @@ impl System for N64System {
                 });
             }
         }
+
+        self.choose_gpu();
 
         // Go on after a breakpoint, or start a new field. Lines per field come
         // from VI_V_SYNC (263 for NTSC, 313 for PAL).
@@ -678,12 +684,18 @@ impl System for N64System {
         });
         let filters = self.cpu.bus().vi().filters;
         let filters = MachineOption::new(FILTERS_OPTION, "Picture filters", filters);
-        accessories.chain([filters]).collect()
+        let resolution = MachineOption::new(RESOLUTION_OPTION, "Resolution", self.sharpness);
+        let resolution = resolution.unused(self.sharpness_unused());
+        accessories.chain([filters, resolution]).collect()
     }
 
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
         if id == FILTERS_OPTION {
             self.cpu.bus_mut().vi_mut().filters = parse(id, value)?;
+            return Ok(());
+        }
+        if id == RESOLUTION_OPTION {
+            self.sharpness = parse(id, value)?;
             return Ok(());
         }
         let channel = ACCESSORY_OPTIONS

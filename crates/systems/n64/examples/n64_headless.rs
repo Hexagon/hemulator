@@ -12,14 +12,19 @@ fn main() {
     let out = args.get(3).cloned().unwrap_or_else(|| "out.ppm".into());
     let mut sys = N64System::new_for_test();
     sys.mount("Cartridge", &rom).expect("mount");
-    // N64_SHARP=2|4: show the picture in that resolution (feature `gpu`).
-    #[cfg(feature = "gpu")]
-    if let Some(scale) = std::env::var("N64_SHARP").ok().and_then(|v| v.parse().ok()) {
+    // N64_SHARP=2|4: show the picture in that resolution.
+    if let Ok(scale) = std::env::var("N64_SHARP") {
+        let value = match scale.as_str() {
+            "4" => "Quadruple",
+            _ => "Double",
+        };
         let gpu = emu_gpu::Gpu::open(emu_gpu::Kind::Real)
             .or_else(|_| emu_gpu::Gpu::open(emu_gpu::Kind::Any))
             .expect("graphics card");
         eprintln!("{}", gpu.name());
-        sys.set_sharpness(scale, gpu);
+        sys.set_graphics_card(gpu);
+        sys.set_machine_option("resolution", value)
+            .expect("resolution");
     }
     let t = std::time::Instant::now();
     let mut frame = None;
@@ -78,7 +83,6 @@ fn main() {
         .filter(|&n| n > 0);
     let mut window_start = std::time::Instant::now();
     let mut longest = std::time::Duration::ZERO;
-    #[cfg(feature = "gpu")]
     let mut window_times = [std::time::Duration::ZERO; 3];
     for i in 0..frames {
         let frame_start = std::time::Instant::now();
@@ -174,7 +178,6 @@ fn main() {
                 n as f64 / (now - window_start).as_secs_f64(),
                 std::mem::take(&mut longest)
             );
-            #[cfg(feature = "gpu")]
             {
                 let times = sys.sharp_times();
                 let [draws, card, picture] = std::array::from_fn(|i| {
