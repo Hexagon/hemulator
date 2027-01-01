@@ -11,9 +11,9 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](../compatibility/index.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
-*Status last reviewed: December 31, 2026.*
+*Status last reviewed: January 1, 2027.*
 
-✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software.
+✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software. 🚧 **Preview**: can still change, so what you make for it may stop working.
 
 ## Nintendo
 
@@ -68,7 +68,7 @@ Each system has its own page, with the files you can open, settings and known li
 
 | System | Status | Needs BIOS | Main gaps |
 |--------|--------|------|-----------|
-| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | ✅ Functional | No | – |
+| <a id="starling-16"></a>**[Starling-16](systems/starling-16.md)** | 🚧 Preview | No | Not finished: games may need changes in later versions |
 
 ## See Also
 
