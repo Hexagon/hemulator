@@ -47,6 +47,7 @@ For detailed implementation information, see:
 - ✅ 1-cycle, 2-cycle, COPY and FILL; combiner, blender (with divider LUT), coverage/AA, alpha compare and dither, Z buffer with compression and all Z modes
 - ✅ Full TMEM model and every texture format incl. TLUT, YUV, LOD/detail/sharpen
 - ✅ Draws straight into RDRAM (hidden 9th bit modelled); DPC STATUS/XBUS behave like hardware (all RDP tests in n64-systemtest pass)
+- ✅ 2 and 4 times the resolution with the host's graphics card (wgpu compute), for the television only; off from the start. Left to the original resolution: YUV textures, conversion of filtered textures, and the combiner's previous pixel
 - ⏳ 1-cycle LOD_FRAC uses the 2-cycle LOD path (hardware value is not documented)
 - ⏳ Unsupported TMEM load size combinations are ignored (hardware produces garbage)
 - ⏳ Chroma key not applied

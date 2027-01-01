@@ -396,11 +396,16 @@ fn fuzz_sharp() {
     let Some(gpu) = emu_gpu::for_tests() else {
         return;
     };
-    let range = chosen("SHARP_FUZZ").unwrap_or(0..200);
+    let chosen = chosen("SHARP_FUZZ");
+    let check_all = (chosen.as_ref()).is_some_and(|range| range.end - range.start == 1);
+    let seeds: Box<dyn Iterator<Item = u64>> = match chosen {
+        Some(range) => Box::new(range),
+        None => Box::new(emu_gpu::test_rounds(200)),
+    };
     let mut sharp = Some(Box::new(Sharp::new(gpu, 2)));
     sharp.as_mut().unwrap().wait();
     let mut bad = 0;
-    for seed in range.clone() {
+    for seed in seeds {
         let mut rng = Rng(!seed);
         let mut ram = vec![0; RAM];
         ram[RAM / 2..].fill_with(|| rng.next() as u8);
@@ -420,7 +425,6 @@ fn fuzz_sharp() {
             scene.rng.pick(&[2, 2, 3])
         };
         let count = width as usize * 200;
-        let check_all = range.end - range.start == 1;
         let mut lists = vec![Vec::new()];
         {
             let format = if size == 2 {
