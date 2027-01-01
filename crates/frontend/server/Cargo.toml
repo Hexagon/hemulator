@@ -1,0 +1,27 @@
+[package]
+name = "emu_server"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "hemu-server"
+path = "src/main.rs"
+
+# No window here either: a server runs without a screen
+[dependencies]
+ctrlc = { version = "3", features = ["termination"] }
+emu_core = { path = "../../core" }
+emu_frontend = { path = "../common" }
+emu_stream = { path = "../../stream" }
+log = "0.4"
+openh264 = "0.9"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

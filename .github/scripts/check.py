@@ -10,7 +10,8 @@ that are not committed. A module is named like its place in the repository:
     pc/disk_image      a module in a system
     core/cpu_6502     a module in emu_core
     core/apu/pokey    a module in a group of emu_core
-    frontend, gui, nat, bridge, dialup, gpu, core   the other crates
+    frontend, gui, nat, bridge, dialup, gpu, stream, server, core
+                      the other crates
 
 It runs rustfmt, Clippy and the tests of the modules. For a module in emu_core
 that also means the modules and systems that use it. The code is searched for
@@ -33,10 +34,12 @@ FOLDERS = {
     "core": "crates/core",
     "dialup": "crates/dialup",
     "gpu": "crates/gpu",
+    "stream": "crates/stream",
     "nat": "crates/nat",
     "bridge": "crates/bridge",
     "frontend": "crates/frontend/common",
     "gui": "crates/frontend/gui",
+    "server": "crates/frontend/server",
 }
 # The recompilers and the graphics card drawing of emu_core are only built with these
 CORE_FEATURES = "emu_core/x86-jit,emu_core/vr4300-jit,emu_core/gpu"
