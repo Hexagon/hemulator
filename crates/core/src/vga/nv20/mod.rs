@@ -506,7 +506,7 @@ impl Vga {
         if regs.has_gamma() {
             let table: [u32; 256] = std::array::from_fn(|i| self.dac_color(i as u8));
             // Most often it changes nothing, and this is done for every line
-            let same = |(i, color): (usize, &u32)| *color == 0xFF00_0000 | i as u32 * 0x01_0101;
+            let same = |(i, color): (usize, &u32)| *color == 0xFF00_0000 | (i as u32 * 0x01_0101);
             if table.iter().enumerate().all(same) {
                 return true;
             }
