@@ -67,6 +67,8 @@ Bits that lock registers of the VGA, or turn it off, do nothing.
 
 The Windows drivers of 3dfx read the first scratch register of the CRT controller ($1C) and compare it with the high byte of the address of the ports. If they differ, the driver gives up without a message and Windows starts with 16 colors. Hemulator's BIOS sets it in each mode.
 
+The specification does not say where a line of a copy from the processor starts when `srcFormat` has a stride instead of packed lines. 3dfx's driver shows it: each line has double words of its own, and a double word with two lines in it, as in the mask of an icon with 16 x 16 pixels, is sent twice.
+
 The BIOS also has to write the registers of the chip at the ports with 32 bits at a time. While a DOS window sets a mode in Windows 95, 3dfx's virtual device driver watches only the first port of each register. Two writes of 16 bits get past it, and the mode of the DOS window then replaces the picture of the desktop.
 
 ## Using the Chip from Rust

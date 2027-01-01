@@ -205,6 +205,25 @@ fn text_comes_from_the_cpu_as_bits() {
     assert_eq!(line(3), [7; 10]);
 }
 
+/// As 3dfx's driver for Windows 9x sends the mask of an icon with 16 x 16 pixels
+#[test]
+fn lines_with_a_stride_have_double_words_of_their_own() {
+    let mut card = Card::desktop();
+    card.blit(0x18, 1);
+    card.blit(0x19, 2);
+    card.blit(0x15, 2);
+    card.blit(0x17, 0);
+    card.blit(0x1A, 4 << 16 | 16);
+    card.blit(0x1B, 0);
+    card.blit(0x1C, 0xCC << 24 | 3);
+    // Two lines in each, the first one below
+    for data in [0x0002_0001, 0x0002_0001, 0x0008_0004, 0x0008_0004] {
+        card.blit(0x20, data);
+    }
+    let set = |y| (0..16).find(|&x| card.pixel(x, y) == 2);
+    assert_eq!([0, 1, 2, 3].map(set), [7, 6, 5, 4].map(Some));
+}
+
 #[test]
 fn copies_convert_the_format() {
     let mut card = Card::desktop();
