@@ -134,6 +134,9 @@ impl Arm9Bus {
     /// Draw a line of both engines' pictures. Lines below the picture only matter for the
     /// windows.
     pub(crate) fn draw_line(&mut self, line: u16) {
+        if line < crate::io::VISIBLE_LINES {
+            self.gpu3d.finish();
+        }
         let io = &self.io.regs;
         let from = Sources {
             io,

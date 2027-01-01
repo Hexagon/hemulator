@@ -4,15 +4,18 @@
 //!
 //! Geometry is as the hardware does it, in 20.12 fixed point: the matrix
 //! stacks, vertices, lighting and texture coordinates. Polygons are clipped
-//! to the view volume, and drawn at VBlank after SWAP_BUFFERS with a depth
-//! buffer (Z or W), Gouraud shading, all texture formats, toon and highlight
-//! shading, shadows, wireframes, alpha test and blending. Edge marking and fog
-//! follow on the finished picture. Not done: anti-aliasing.
+//! to the view volume, and drawn from VBlank after SWAP_BUFFERS, beside the
+//! programs if it is much. There is a depth buffer (Z or W), Gouraud shading,
+//! all texture formats, toon and highlight shading, shadows, wireframes,
+//! alpha test and blending. Edge marking and fog follow on the finished
+//! picture. Not done: anti-aliasing.
 //!
 //! Source: GBATEK, "DS 3D Video".
 
 use crate::gpu::{Region, Vram, HEIGHT, WIDTH};
+use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::thread::JoinHandle;
 
 /// A matrix in 20.12 fixed point, row-vector convention (v' = v × M)
 type Mat = [[i64; 4]; 4];
@@ -155,7 +158,8 @@ pub struct Gpu3d {
     queue: VecDeque<u8>,
     params: Vec<u32>,
     /// The command whose port is being written, and its parameters so far
-    port: Option<(u8, Vec<u32>)>,
+    port: Option<u8>,
+    port_params: Vec<u32>,
 
     mode: u8,
     projection: Mat,
@@ -205,8 +209,11 @@ pub struct Gpu3d {
     vector_result: [i64; 3],
 
     /// The drawn picture: 15-bit color, alpha (0-31) from bit 16; alpha 0
-    /// where nothing was drawn
+    /// where nothing was drawn. Empty while the next one is drawn
     pub picture: Vec<u32>,
+    /// The next picture, and the memory with its textures, which is kept to be used again
+    drawing: Option<JoinHandle<(Vec<u32>, Box<Vram>)>>,
+    textures: Option<Box<Vram>>,
 }
 
 impl Default for Gpu3d {
@@ -215,6 +222,7 @@ impl Default for Gpu3d {
             queue: VecDeque::new(),
             params: Vec::new(),
             port: None,
+            port_params: Vec::new(),
             mode: 0,
             projection: IDENTITY,
             projection_stack: IDENTITY,
@@ -256,6 +264,8 @@ impl Default for Gpu3d {
             position_result: [0; 4],
             vector_result: [0; 3],
             picture: vec![0; WIDTH * HEIGHT],
+            drawing: None,
+            textures: None,
         }
     }
 }
@@ -284,15 +294,16 @@ impl Gpu3d {
                 let Some(count) = param_count(command) else {
                     return;
                 };
-                let (cmd, mut params) = match self.port.take() {
-                    Some((cmd, params)) if cmd == command => (cmd, params),
-                    _ => (command, Vec::new()),
-                };
-                params.push(val);
-                if params.len() >= count {
-                    self.execute(cmd, &params);
-                } else {
-                    self.port = Some((cmd, params));
+                if self.port != Some(command) {
+                    self.port = Some(command);
+                    self.port_params.clear();
+                }
+                self.port_params.push(val);
+                if self.port_params.len() >= count {
+                    self.port = None;
+                    let params = std::mem::take(&mut self.port_params);
+                    self.execute(command, &params);
+                    self.port_params = params;
                 }
             }
             0x600 => {
@@ -326,8 +337,10 @@ impl Gpu3d {
                 return;
             }
             self.queue.pop_front();
-            let params = std::mem::take(&mut self.params);
+            let mut params = std::mem::take(&mut self.params);
             self.execute(command, &params);
+            params.clear();
+            self.params = params;
         }
     }
 
@@ -694,11 +707,13 @@ impl Gpu3d {
         let n = self.vertices.len();
         match self.primitive {
             0 if n == 3 => {
-                let vs = std::mem::take(&mut self.vertices);
+                let vs = [0, 1, 2].map(|i| self.vertices[i]);
+                self.vertices.clear();
                 self.polygon(&vs);
             }
             1 if n == 4 => {
-                let vs = std::mem::take(&mut self.vertices);
+                let vs = [0, 1, 2, 3].map(|i| self.vertices[i]);
+                self.vertices.clear();
                 self.polygon(&vs);
             }
             2 if n == 3 => {
@@ -744,7 +759,14 @@ impl Gpu3d {
         if !show && det != 0.0 {
             return;
         }
-        let clipped = clip_polygon(vs, self.attr & 0x1000 != 0);
+        let is_inside = |v: &Vertex| {
+            let [x, y, z, w] = v.clip;
+            x.abs() <= w && y.abs() <= w && z.abs() <= w
+        };
+        let clipped = match vs.iter().all(is_inside) {
+            true => Cow::Borrowed(vs),
+            false => Cow::Owned(clip_polygon(vs, self.attr & 0x1000 != 0)),
+        };
         if clipped.len() < 3 {
             return;
         }
@@ -774,114 +796,150 @@ impl Gpu3d {
     }
 
     /// Draw the polygons of the last SWAP_BUFFERS, at VBlank. `io` is the
-    /// ARM9's I/O from $04000000.
+    /// ARM9's I/O from $04000000. The picture may come later: see [`Self::finish`].
     pub fn render(&mut self, io: &[u8], vram: &Vram) {
         self.render_from(io, vram, THREADS_FROM);
     }
 
     /// [`Self::render`] with threads if there are `threads_from` pixels or more to draw
     fn render_from(&mut self, io: &[u8], vram: &Vram, threads_from: f32) {
+        self.finish();
         let Some((polygons, settings)) = self.swapped.take() else {
             return;
         };
-        let w_buffer = settings & 2 != 0;
-        let reg16 = |at: usize| u16::from_le_bytes([io[at], io[at + 1]]);
-        let reg32 = |at: usize| u32::from_le_bytes(io[at..at + 4].try_into().unwrap());
-        let disp3dcnt = reg16(0x60);
-        let clear = reg32(0x350);
-        let clear_id = clear >> 24 & 0x3F;
-        // A depth of 15 bits as either buffer sees it: Z/W from -1 to 1, or W
-        let depth_of = |depth: u16| match (depth & 0x7FFF, w_buffer) {
-            (0x7FFF, true) => f32::MAX,
-            (depth, true) => f32::from(depth) * W_STEP,
-            (depth, false) => f32::from(depth) / MOST_DEPTH * 2.0 - 1.0,
-        };
-        let mut depth = vec![depth_of(reg16(0x354)); WIDTH * HEIGHT];
-        let mut marks = vec![clear_id | ((clear >> 15 & 1) * HAS_FOG); WIDTH * HEIGHT];
-        self.picture.fill(clear & 0x1F_7FFF);
-        if disp3dcnt & 0x4000 != 0 {
-            // A picture and its depth from texture slots 2 and 3
-            let (left, top) = (usize::from(io[0x356]), usize::from(io[0x357]));
-            for i in 0..WIDTH * HEIGHT {
-                let (x, y) = ((i % WIDTH + left) & 0xFF, (i / WIDTH + top) & 0xFF);
-                let at = 2 * (y * 256 + x) as u32;
-                let color = u32::from(vram.read16(Region::Tex, 0x4_0000 + at));
-                let far = vram.read16(Region::Tex, 0x6_0000 + at);
-                self.picture[i] = color & 0x7FFF | ((color >> 15) * (31 << 16));
-                depth[i] = depth_of(far);
-                marks[i] = clear_id | (u32::from(far >> 15) * HAS_FOG);
-            }
+        if polygons.iter().map(Polygon::area).sum::<f32>() < threads_from {
+            return draw_picture(&polygons, settings, io, vram, 1, &mut self.picture);
         }
-        let ctx = Context {
-            vram,
-            textures: disp3dcnt & 1 != 0,
-            alpha_test: (disp3dcnt & 4 != 0).then(|| u32::from(io[0x340] & 0x1F)),
-            blending: disp3dcnt & 8 != 0,
-            w_buffer,
-            highlights: disp3dcnt & 2 != 0,
-            toon: std::array::from_fn(|i| rgb(reg16(0x380 + 2 * i).into()).map(u32::from)),
-        };
-        let (mut order, mut translucent): (Vec<&Polygon>, Vec<&Polygon>) =
-            polygons.iter().partition(|p| !p.translucent());
-        order.sort_by_key(|p| p.order());
-        if settings & 1 == 0 {
-            translucent.sort_by_key(|p| p.order());
-        }
-        order.extend(translucent);
-        // Threads draw a part of the lines each, if there is enough to draw.
-        let rows = if order.iter().map(|p| p.area()).sum::<f32>() < threads_from {
-            HEIGHT
-        } else {
-            HEIGHT.div_ceil(THREADS)
-        };
-        let draw = |mut part: Part| {
-            let mut was_mask = false;
-            for polygon in &order {
-                let is_mask = polygon.mode() == SHADOW && polygon.id() == 0;
-                if is_mask && !was_mask {
-                    part.marks.iter_mut().for_each(|marks| *marks &= !IN_SHADOW);
+        // The programs go on meanwhile, with the VBlank. They may change all but the copies.
+        let mut picture = std::mem::take(&mut self.picture);
+        let mut textures = self.textures.take().unwrap_or_default();
+        textures.copy_textures(vram);
+        let io = io[..IO_SIZE].to_vec();
+        self.drawing = Some(std::thread::spawn(move || {
+            draw_picture(&polygons, settings, &io, &textures, THREADS, &mut picture);
+            (picture, textures)
+        }));
+    }
+
+    /// Wait until [`Self::picture`] is the last one.
+    pub fn finish(&mut self) {
+        if let Some(drawing) = self.drawing.take() {
+            match drawing.join() {
+                Ok((picture, textures)) => {
+                    self.picture = picture;
+                    self.textures = Some(textures);
                 }
-                was_mask = is_mask;
-                draw_polygon(&ctx, polygon, &mut part);
+                Err(panic) => std::panic::resume_unwind(panic),
             }
-        };
-        let size = rows * WIDTH;
-        let depths = depth.chunks_mut(size).zip(marks.chunks_mut(size));
-        let parts = self.picture.chunks_mut(size).zip(depths).enumerate();
-        let mut parts = parts.map(|(part, (picture, (depth, marks)))| Part {
-            top: part * rows,
-            picture,
-            depth,
-            marks,
-        });
-        std::thread::scope(|scope| {
-            let own = parts.next();
-            for part in parts {
-                scope.spawn(move || draw(part));
-            }
-            own.map(draw);
-        });
-        if disp3dcnt & 0x20 != 0 {
-            let colors = std::array::from_fn(|i| reg16(0x330 + 2 * i).into());
-            mark_edges(&colors, clear_id, &depth, &marks, &mut self.picture);
         }
-        if disp3dcnt & 0x80 != 0 {
-            let fog = Fog {
-                color: reg32(0x358),
-                only_alpha: disp3dcnt & 0x40 != 0,
-                offset: f32::from(reg16(0x35C) & 0x7FFF),
-                step: f32::from(0x400u16 >> (disp3dcnt >> 8 & 0xF)),
-                table: std::array::from_fn(|i| f32::from(io[0x360 + i] & 0x7F)),
-            };
-            for (i, pixel) in self.picture.iter_mut().enumerate() {
-                if marks[i] & HAS_FOG != 0 {
-                    let depth = if w_buffer {
-                        depth[i] / W_STEP
-                    } else {
-                        (depth[i] + 1.0) / 2.0 * MOST_DEPTH
-                    };
-                    *pixel = fog.over(*pixel, depth.min(MOST_DEPTH));
-                }
+    }
+}
+
+/// Registers up to those of the 3D engine
+const IO_SIZE: usize = 0x3C0;
+
+/// Draw polygons, with a number of threads.
+fn draw_picture(
+    polygons: &[Polygon],
+    settings: u32,
+    io: &[u8],
+    vram: &Vram,
+    threads: usize,
+    picture: &mut [u32],
+) {
+    let w_buffer = settings & 2 != 0;
+    let reg16 = |at: usize| u16::from_le_bytes([io[at], io[at + 1]]);
+    let reg32 = |at: usize| u32::from_le_bytes(io[at..at + 4].try_into().unwrap());
+    let disp3dcnt = reg16(0x60);
+    let clear = reg32(0x350);
+    let clear_id = clear >> 24 & 0x3F;
+    // A depth of 15 bits as either buffer sees it: Z/W from -1 to 1, or W
+    let depth_of = |depth: u16| match (depth & 0x7FFF, w_buffer) {
+        (0x7FFF, true) => f32::MAX,
+        (depth, true) => f32::from(depth) * W_STEP,
+        (depth, false) => f32::from(depth) / MOST_DEPTH * 2.0 - 1.0,
+    };
+    let mut depth = vec![depth_of(reg16(0x354)); WIDTH * HEIGHT];
+    let mut marks = vec![clear_id | ((clear >> 15 & 1) * HAS_FOG); WIDTH * HEIGHT];
+    picture.fill(clear & 0x1F_7FFF);
+    if disp3dcnt & 0x4000 != 0 {
+        // A picture and its depth from texture slots 2 and 3
+        let (left, top) = (usize::from(io[0x356]), usize::from(io[0x357]));
+        for i in 0..WIDTH * HEIGHT {
+            let (x, y) = ((i % WIDTH + left) & 0xFF, (i / WIDTH + top) & 0xFF);
+            let at = 2 * (y * 256 + x) as u32;
+            let color = u32::from(vram.read16(Region::Tex, 0x4_0000 + at));
+            let far = vram.read16(Region::Tex, 0x6_0000 + at);
+            picture[i] = color & 0x7FFF | ((color >> 15) * (31 << 16));
+            depth[i] = depth_of(far);
+            marks[i] = clear_id | (u32::from(far >> 15) * HAS_FOG);
+        }
+    }
+    let ctx = Context {
+        vram,
+        textures: disp3dcnt & 1 != 0,
+        alpha_test: (disp3dcnt & 4 != 0).then(|| u32::from(io[0x340] & 0x1F)),
+        blending: disp3dcnt & 8 != 0,
+        w_buffer,
+        highlights: disp3dcnt & 2 != 0,
+        toon: std::array::from_fn(|i| rgb(reg16(0x380 + 2 * i).into()).map(u32::from)),
+    };
+    let (mut order, mut translucent): (Vec<&Polygon>, Vec<&Polygon>) =
+        polygons.iter().partition(|p| !p.translucent());
+    order.sort_by_key(|p| p.order());
+    if settings & 1 == 0 {
+        translucent.sort_by_key(|p| p.order());
+    }
+    order.extend(translucent);
+    // Threads draw a part of the lines each.
+    let rows = HEIGHT.div_ceil(threads);
+    let draw = |mut part: Part| {
+        let mut was_mask = false;
+        for polygon in &order {
+            let is_mask = polygon.mode() == SHADOW && polygon.id() == 0;
+            if is_mask && !was_mask {
+                part.marks.iter_mut().for_each(|marks| *marks &= !IN_SHADOW);
+            }
+            was_mask = is_mask;
+            draw_polygon(&ctx, polygon, &mut part);
+        }
+    };
+    let size = rows * WIDTH;
+    let depths = depth.chunks_mut(size).zip(marks.chunks_mut(size));
+    let parts = picture.chunks_mut(size).zip(depths).enumerate();
+    let mut parts = parts.map(|(part, (picture, (depth, marks)))| Part {
+        top: part * rows,
+        picture,
+        depth,
+        marks,
+    });
+    std::thread::scope(|scope| {
+        let own = parts.next();
+        for part in parts {
+            scope.spawn(move || draw(part));
+        }
+        own.map(draw);
+    });
+    if disp3dcnt & 0x20 != 0 {
+        let colors = std::array::from_fn(|i| reg16(0x330 + 2 * i).into());
+        mark_edges(&colors, clear_id, &depth, &marks, picture);
+    }
+    if disp3dcnt & 0x80 != 0 {
+        let fog = Fog {
+            color: reg32(0x358),
+            only_alpha: disp3dcnt & 0x40 != 0,
+            offset: f32::from(reg16(0x35C) & 0x7FFF),
+            step: f32::from(0x400u16 >> (disp3dcnt >> 8 & 0xF)),
+            table: std::array::from_fn(|i| f32::from(io[0x360 + i] & 0x7F)),
+        };
+        for (i, pixel) in picture.iter_mut().enumerate() {
+            if marks[i] & HAS_FOG != 0 {
+                let depth = if w_buffer {
+                    depth[i] / W_STEP
+                } else {
+                    (depth[i] + 1.0) / 2.0 * MOST_DEPTH
+                };
+                *pixel = fog.over(*pixel, depth.min(MOST_DEPTH));
             }
         }
     }
@@ -1032,6 +1090,7 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
     let is_mask = mode == SHADOW && id == 0;
     let has_fog = polygon.attr & 0x8000 != 0;
     let textured = ctx.textures && (polygon.teximage >> 26) & 7 != 0;
+    let mut texture = Texture::new(ctx.vram, polygon.teximage, polygon.palette);
     let translucent = polygon.translucent();
     let depth_write = !translucent || polygon.attr & 0x800 != 0;
     let equal = polygon.attr & 0x4000 != 0;
@@ -1043,24 +1102,52 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
         if area.abs() < 1e-6 {
             continue;
         }
+        // 1/W, Z/W, and the color and texture coordinates divided by W change evenly along a
+        // line.
+        let corners = [a, b, c];
+        let numbers = corners.map(|v| {
+            let ([red, green, blue], [s, t]) = (v.color.map(|k| k * v.inv_w), v.tex);
+            [
+                red,
+                green,
+                blue,
+                s * v.inv_w,
+                t * v.inv_w,
+                v.inv_w,
+                v.z,
+                0.0,
+            ]
+        });
+        let sum = |[w0, w1, w2]: [f32; 3]| -> [f32; 8] {
+            std::array::from_fn(|k| w0 * numbers[0][k] + w1 * numbers[1][k] + w2 * numbers[2][k])
+        };
+        let per_area = 1.0 / area;
+        let steps = sum([b.y - c.y, c.y - a.y, a.y - b.y].map(|step| step * per_area));
         let min_x = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
         let max_x = (a.x.max(b.x).max(c.x).ceil() as usize).min(WIDTH);
         let min_y = (a.y.min(b.y).min(c.y).floor().max(0.0) as usize).max(top);
         let max_y = (a.y.max(b.y).max(c.y).ceil() as usize).min(bottom);
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
-            let (from, to) = covered(&[a, b, c], area, py, min_x, max_x);
+            let (mut from, mut to) = covered(&corners, area, py, min_x, max_x);
+            let is_outside = |x: usize| !is_inside(weights(&corners, per_area, x as f32 + 0.5, py));
+            while from < to && is_outside(from) {
+                from += 1;
+            }
+            while from < to && is_outside(to - 1) {
+                to -= 1;
+            }
+            let start = sum(weights(&corners, per_area, from as f32 + 0.5, py));
             for x in from..to {
                 let px = x as f32 + 0.5;
-                let Some([w0, w1, w2]) = weights(&[a, b, c], area, px, py) else {
-                    continue;
-                };
                 let i = (y - top) * WIDTH + x;
-                let inv_w = w0 * a.inv_w + w1 * b.inv_w + w2 * c.inv_w;
+                let along = (x - from) as f32;
+                let inv_w = start[5] + steps[5] * along;
+                let w = 1.0 / inv_w;
                 let z = if ctx.w_buffer {
-                    1.0 / inv_w
+                    w
                 } else {
-                    w0 * a.z + w1 * b.z + w2 * c.z
+                    start[6] + steps[6] * along
                 };
                 let pass = if equal {
                     (z - depth[i]).abs() <= if ctx.w_buffer { 0.01 * z.abs() } else { 0.0005 }
@@ -1080,14 +1167,10 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
                 if mode == SHADOW && (marks[i] & IN_SHADOW == 0 || is_own) {
                     continue;
                 }
-                // Perspective-correct color and texture coordinates. Rounding must not
-                // take a number that is whole to the one below.
-                let pc = |va: f32, vb: f32, vc: f32| {
-                    (w0 * va * a.inv_w + w1 * vb * b.inv_w + w2 * vc * c.inv_w) / inv_w + 1.0 / 64.0
-                };
-                let color: [u32; 3] = std::array::from_fn(|k| {
-                    pc(a.color[k], b.color[k], c.color[k]).clamp(0.0, 31.0) as u32
-                });
+                // Rounding must not take a number that is whole to the one below.
+                let values: [f32; 8] =
+                    std::array::from_fn(|k| (start[k] + steps[k] * along) * w + 1.0 / 64.0);
+                let color = [0, 1, 2].map(|k| values[k].clamp(0.0, 31.0) as u32);
                 let toon = ctx.toon[color[0] as usize];
                 let color = match (mode, ctx.highlights) {
                     (2, false) => toon,
@@ -1096,11 +1179,7 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
                 };
                 let (mut out, mut out_alpha) = (color, alpha);
                 if textured {
-                    let s = pc(a.tex[0], b.tex[0], c.tex[0]);
-                    let t = pc(a.tex[1], b.tex[1], c.tex[1]);
-                    let Some((texel, texel_alpha)) =
-                        texel(ctx.vram, polygon.teximage, polygon.palette, s, t)
-                    else {
+                    let Some((texel, texel_alpha)) = texture.texel(values[3], values[4]) else {
                         continue;
                     };
                     let tc = rgb(u32::from(texel)).map(u32::from);
@@ -1151,13 +1230,16 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, part: &mut Part) {
     }
 }
 
-/// How much each corner counts at a point, or `None` outside the triangle
-#[inline(always)]
-fn weights([a, b, c]: &[&ScreenVertex; 3], area: f32, px: f32, py: f32) -> Option<[f32; 3]> {
-    let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-    let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-    let w2 = 1.0 - w0 - w1;
-    (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then_some([w0, w1, w2])
+/// How much each corner counts at a point
+fn weights([a, b, c]: &[&ScreenVertex; 3], per_area: f32, px: f32, py: f32) -> [f32; 3] {
+    let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) * per_area;
+    let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) * per_area;
+    [w0, w1, 1.0 - w0 - w1]
+}
+
+/// Whether the point with these weights is in the triangle
+fn is_inside(weights: [f32; 3]) -> bool {
+    weights.iter().all(|&weight| weight >= -1e-4)
 }
 
 /// The pixels of a line that a triangle can cover, between `min_x` and `max_x`. It may be a
@@ -1190,105 +1272,141 @@ fn covered(
     (from as usize, (to.max(0.0).ceil() as usize).min(max_x))
 }
 
-/// A texel's 15-bit color and alpha (0-31), or `None` where it is clear
-fn texel(vram: &Vram, teximage: u32, palette: u32, s: f32, t: f32) -> Option<(u16, u32)> {
-    let width = 8i32 << ((teximage >> 20) & 7);
-    let height = 8i32 << ((teximage >> 23) & 7);
-    let wrap = |v: i32, size: i32, repeat: bool, flip: bool| {
-        if !repeat {
-            v.clamp(0, size - 1)
-        } else if flip && v.div_euclid(size) & 1 != 0 {
-            size - 1 - v.rem_euclid(size)
+/// One side of a texture
+#[derive(Clone, Copy)]
+struct Side {
+    /// A power of two
+    size: i32,
+    repeats: bool,
+    flips: bool,
+}
+
+impl Side {
+    fn wrap(self, place: f32) -> u32 {
+        // As floor(), which is a slow call on older processors
+        let v = place as i32;
+        let v = v.saturating_sub((place < v as f32).into());
+        let inside = v & (self.size - 1);
+        let v = if !self.repeats {
+            v.clamp(0, self.size - 1)
+        } else if self.flips && v & self.size != 0 {
+            self.size - 1 - inside
         } else {
-            v.rem_euclid(size)
-        }
-    };
-    let s = wrap(
-        s.floor() as i32,
-        width,
-        teximage & 0x1_0000 != 0,
-        teximage & 0x4_0000 != 0,
-    ) as u32;
-    let t = wrap(
-        t.floor() as i32,
-        height,
-        teximage & 0x2_0000 != 0,
-        teximage & 0x8_0000 != 0,
-    ) as u32;
-    let base = (teximage & 0xFFFF) * 8;
-    let format = (teximage >> 26) & 7;
-    let transparent0 = teximage & (1 << 29) != 0;
-    let i = t * width as u32 + s;
-    let tex = |at: u32| vram.read_region(Region::Tex, at & 0x7_FFFF);
-    let pal = |base: u32, index: u32| vram.read16(Region::TexPal, base + index * 2);
-    let pal_base = palette * 16;
-    let indexed =
-        |index: u32, base: u32| (index != 0 || !transparent0).then(|| (pal(base, index), 31));
-    match format {
-        1 => {
-            let b = u32::from(tex(base + i));
-            let a = b >> 5;
-            let a = a * 4 + a / 2;
-            (a != 0).then(|| (pal(pal_base, b & 0x1F), a))
-        }
-        2 => {
-            let b = u32::from(tex(base + i / 4));
-            indexed((b >> ((i % 4) * 2)) & 3, palette * 8)
-        }
-        3 => {
-            let b = u32::from(tex(base + i / 2));
-            indexed((b >> ((i % 2) * 4)) & 0xF, pal_base)
-        }
-        4 => indexed(u32::from(tex(base + i)), pal_base),
-        5 => compressed_texel(vram, base, width as u32, s, t, pal_base),
-        6 => {
-            let b = u32::from(tex(base + i));
-            let a = b >> 3;
-            (a != 0).then(|| (pal(pal_base, b & 7), a))
-        }
-        _ => {
-            let c = vram.read16(Region::Tex, (base + i * 2) & 0x7_FFFF);
-            (c & 0x8000 != 0).then_some((c & 0x7FFF, 31))
-        }
+            inside
+        };
+        v as u32
     }
 }
 
-/// A texel of the 4×4 compressed format: 2 bits per texel in slot 0 or 2,
-/// and for each block a palette entry in slot 1
-fn compressed_texel(
-    vram: &Vram,
+/// A texture, with the last block that was read if it is compressed
+struct Texture<'a> {
+    vram: &'a Vram,
+    sides: [Side; 2],
     base: u32,
-    width: u32,
-    s: u32,
-    t: u32,
-    pal_base: u32,
-) -> Option<(u16, u32)> {
-    let block = (t / 4) * (width / 4) + s / 4;
-    let word_at = base + block * 4;
-    let row = vram.read_region(Region::Tex, (word_at + t % 4) & 0x7_FFFF);
-    let texel = u32::from(row >> ((s % 4) * 2)) & 3;
-    let slot_offset = word_at & 0x1_FFFF;
-    let info_at = 0x2_0000 + (slot_offset / 2) + if word_at >= 0x4_0000 { 0x1_0000 } else { 0 };
-    let info = u32::from(vram.read16(Region::Tex, info_at));
-    let pal = pal_base + (info & 0x3FFF) * 4;
-    let color = |i: u32| vram.read16(Region::TexPal, pal + i * 2);
-    let mix = |a: u16, b: u16, wa: u32, wb: u32| {
-        let (a, b) = (rgb(u32::from(a)), rgb(u32::from(b)));
-        let c: [u32; 3] =
-            std::array::from_fn(|k| (u32::from(a[k]) * wa + u32::from(b[k]) * wb) / (wa + wb));
-        (c[0] | c[1] << 5 | c[2] << 10) as u16
-    };
-    let c = match (info >> 14, texel) {
-        (_, 0) => color(0),
-        (_, 1) => color(1),
-        (0 | 2, 2) => color(2),
-        (2, 3) => color(3),
-        (0 | 1, 3) => return None,
-        (1, 2) => mix(color(0), color(1), 1, 1),
-        (_, 2) => mix(color(0), color(1), 5, 3),
-        _ => mix(color(0), color(1), 3, 5),
-    };
-    Some((c, 31))
+    format: u32,
+    /// Color 0 of a palette is clear.
+    transparent0: bool,
+    palette: u32,
+    block: Option<(u32, Block)>,
+}
+
+/// The rows and colors of a block of 4 x 4 texels
+type Block = ([u8; 4], [Option<u16>; 4]);
+
+impl<'a> Texture<'a> {
+    fn new(vram: &'a Vram, teximage: u32, palette: u32) -> Self {
+        let side = |size: u32, bit: u32| Side {
+            size: 8 << ((teximage >> size) & 7),
+            repeats: teximage >> bit & 1 != 0,
+            flips: teximage >> (bit + 2) & 1 != 0,
+        };
+        let format = (teximage >> 26) & 7;
+        Self {
+            vram,
+            sides: [side(20, 16), side(23, 17)],
+            base: (teximage & 0xFFFF) * 8,
+            format,
+            transparent0: teximage & (1 << 29) != 0,
+            palette: palette * if format == 2 { 8 } else { 16 },
+            block: None,
+        }
+    }
+
+    fn color(&self, index: u32) -> u16 {
+        let at = self.palette + index * 2;
+        self.vram.read16(Region::TexPal, at)
+    }
+
+    /// A texel's 15-bit color and alpha (0-31), or `None` where it is clear
+    fn texel(&mut self, s: f32, t: f32) -> Option<(u16, u32)> {
+        let (s, t) = (self.sides[0].wrap(s), self.sides[1].wrap(t));
+        let width = self.sides[0].size as u32;
+        let i = t * width + s;
+        let byte = |at: u32| {
+            let at = (self.base + at) & 0x7_FFFF;
+            u32::from(self.vram.read_region(Region::Tex, at))
+        };
+        let indexed =
+            |index: u32| (index != 0 || !self.transparent0).then(|| (self.color(index), 31));
+        match self.format {
+            1 => {
+                let b = byte(i);
+                let a = b >> 5;
+                let a = a * 4 + a / 2;
+                (a != 0).then(|| (self.color(b & 0x1F), a))
+            }
+            2 => indexed((byte(i / 4) >> ((i % 4) * 2)) & 3),
+            3 => indexed((byte(i / 2) >> ((i % 2) * 4)) & 0xF),
+            4 => indexed(byte(i)),
+            5 => {
+                let at = self.base + ((t / 4) * (width / 4) + s / 4) * 4;
+                let (rows, colors) = match self.block {
+                    Some((last, block)) if last == at => block,
+                    _ => self.block.insert((at, self.read_block(at))).1,
+                };
+                let color = rows[t as usize % 4] >> ((s % 4) * 2) & 3;
+                colors[usize::from(color)].map(|color| (color, 31))
+            }
+            6 => {
+                let b = byte(i);
+                let a = b >> 3;
+                (a != 0).then(|| (self.color(b & 7), a))
+            }
+            _ => {
+                let at = (self.base + i * 2) & 0x7_FFFF;
+                let c = self.vram.read16(Region::Tex, at);
+                (c & 0x8000 != 0).then_some((c & 0x7FFF, 31))
+            }
+        }
+    }
+
+    /// A block of the compressed format: 2 bits per texel in slot 0 or 2, and a palette
+    /// entry in slot 1
+    fn read_block(&self, at: u32) -> Block {
+        let rows = [0, 1, 2, 3].map(|row| {
+            let at = (at + row) & 0x7_FFFF;
+            self.vram.read_region(Region::Tex, at)
+        });
+        let second_half = if at >= 0x4_0000 { 0x1_0000 } else { 0 };
+        let info_at = 0x2_0000 + (at & 0x1_FFFF) / 2 + second_half;
+        let info = u32::from(self.vram.read16(Region::Tex, info_at));
+        let color = |i: u32| self.color((info & 0x3FFF) * 2 + i);
+        let (first, second) = (color(0), color(1));
+        let mix = |for_first: u32, for_second: u32| {
+            let (a, b) = (rgb(first.into()), rgb(second.into()));
+            let c: [u32; 3] = std::array::from_fn(|k| {
+                (u32::from(a[k]) * for_first + u32::from(b[k]) * for_second) / 8
+            });
+            (c[0] | c[1] << 5 | c[2] << 10) as u16
+        };
+        let (third, fourth) = match info >> 14 {
+            0 => (color(2), None),
+            1 => (mix(4, 4), None),
+            2 => (color(2), Some(color(3))),
+            _ => (mix(5, 3), Some(mix(3, 5))),
+        };
+        (rows, [Some(first), Some(second), Some(third), fourth])
+    }
 }
 
 #[cfg(test)]
@@ -1326,6 +1444,7 @@ mod tests {
         gpu.write(0x540, 0); // SWAP_BUFFERS
         assert_ne!(gpu.read(0x600).unwrap() & 1 << 27, 0, "busy until VBlank");
         gpu.render(&io(), &vram);
+        gpu.finish();
         let at = |x: usize, y: usize| gpu.picture[y * WIDTH + x];
         assert_eq!(at(128, 96), 0x1F | 31 << 16, "red in the middle");
         assert_eq!(at(2, 2), 31 << 16, "the clear color");
@@ -1372,6 +1491,7 @@ mod tests {
             assert_eq!(gpu.read(0x604), Some(1 | 3 << 16));
             gpu.write(0x540, 0);
             gpu.render(&io(), &vram);
+            gpu.finish();
             gpu.picture
         };
         let absolute = triangle(false);
@@ -1402,6 +1522,7 @@ mod tests {
         draw(&mut gpu);
         gpu.write(0x540, 0);
         gpu.render(io, &Vram::default());
+        gpu.finish();
         (gpu.picture[96 * WIDTH + 128], gpu.picture)
     }
 
@@ -1508,6 +1629,7 @@ mod tests {
         let mut gpu = Gpu3d::default();
         gpu.write(0x540, 0);
         gpu.render(&io, &vram);
+        gpu.finish();
         assert_eq!(gpu.picture[..2], [RED, 0]);
     }
 
@@ -1548,7 +1670,8 @@ mod tests {
             for y in (low..high).step_by(7) {
                 let py = y as f32 + 0.5;
                 let (from, to) = covered(&corners, area, py, 0, WIDTH);
-                let inside = |x: &usize| weights(&corners, area, *x as f32 + 0.5, py).is_some();
+                let inside =
+                    |x: &usize| is_inside(weights(&corners, 1.0 / area, *x as f32 + 0.5, py));
                 let left = (0..from.min(WIDTH)).chain(to..WIDTH).find(inside);
                 assert_eq!(left, None, "line {y} of triangle {n}: {from} to {to}");
             }
@@ -1589,12 +1712,69 @@ mod tests {
             let mut io = io();
             io[0x60] = 1 | 8; // textures and blending
             gpu.render_from(&io, &vram, threads_from);
+            // The program goes on, and may change what is drawn from.
+            vram.set_control(0, 0x80);
+            (0..0x2_0000).for_each(|at| vram.write(0x680_0000 + at, 0));
+            gpu.finish();
             gpu.picture
         };
         let alone = picture(f32::MAX);
         let colors: std::collections::HashSet<_> = alone.iter().collect();
         assert!(colors.len() > 1000, "{} colors", colors.len());
         assert!(alone == picture(0.0));
+    }
+
+    /// How long a scene as in games takes: a floor of large quads, and many small ones, with
+    /// compressed textures. `cargo test --release -p emu_nds --lib speed -- --ignored --nocapture`
+    #[test]
+    #[ignore = "measures and checks nothing"]
+    fn speed() {
+        use std::time::{Duration, Instant};
+        let mut vram = Vram::default();
+        for (bank, control) in [(0, 0x83), (1, 0x8B), (4, 0x83)] {
+            vram.set_control(bank, 0x80);
+            let at = 0x680_0000 + [0, 0x2_0000, 0, 0, 0x8_0000][bank];
+            for i in 0..0x1_0000 {
+                vram.write(at + i, (i * 7 + i / 251) as u8);
+            }
+            vram.set_control(bank, control);
+        }
+        let mut io = io();
+        io[0x60] = 1 | 8;
+        let mut gpu = Gpu3d::default();
+        let (mut sent, mut drawn) = (Duration::ZERO, Duration::ZERO);
+        const PICTURES: u32 = 1000;
+        for _ in 0..PICTURES {
+            let start = Instant::now();
+            gpu.write(0x4A4, 0xC0 | 31 << 16);
+            // Format, 128 x 128, repeated
+            gpu.write(0x4A8, 5 << 26 | 4 << 23 | 4 << 20 | 3 << 16);
+            gpu.write(0x500, 1);
+            for (count, size, z) in [(4, 0x800, 0x400), (38, 0xD8, 0)] {
+                for i in 0..count * count {
+                    let (x, y) = ((i % count) * size, (i / count) * size);
+                    for (dx, dy) in [(0, 0), (size, 0), (size, size), (0, size)] {
+                        let (x, y) = (x + dx, y + dy);
+                        gpu.write(0x480, x & 0x7FFF);
+                        gpu.write(0x488, (x / 4) | (y / 4) << 16);
+                        let place = |v: u32| v.wrapping_sub(0x1000) & 0xFFFF;
+                        gpu.write(0x48C, place(x) | place(y) << 16);
+                        gpu.write(0x48C, z);
+                    }
+                }
+            }
+            gpu.write(0x540, 0);
+            sent += start.elapsed();
+            let start = Instant::now();
+            gpu.render(&io, &vram);
+            gpu.finish();
+            drawn += start.elapsed();
+        }
+        println!(
+            "commands {:?}, drawing {:?}",
+            sent / PICTURES,
+            drawn / PICTURES
+        );
     }
 
     #[test]
