@@ -6,6 +6,7 @@ members = [
   "crates/nat",
   "crates/bridge",
   "crates/gpu",
+  "crates/stream",
   "crates/systems/nes",
   "crates/systems/gb",
   "crates/systems/gba",
@@ -31,6 +32,7 @@ members = [
   "crates/systems/starling",
   "crates/frontend/common",
   "crates/frontend/gui",
+  "crates/frontend/server",
 ]
 
 # Performance optimizations for release builds
