@@ -301,6 +301,50 @@ fn takes_interrupts() {
     }
 }
 
+/// A driver writes to the memory of its card for so long that interrupts come meanwhile. The
+/// emulator goes on with it after each, and the processor of the host takes over after that.
+#[test]
+fn goes_on_with_the_memory_of_a_card_after_interrupts() {
+    // A table and a handler as in the test before, and then:
+    let mut program = vec![
+        0xC7, 0x05, 0x40, 0x10, 0, 0, 0xF0, 0x7C, 8, 0, 0xC7, 0x05, 0x44, 0x10, 0, 0, 0, 0x8E, 0,
+        0, 0x0F, 0x01, 0x1D, 0xE8, 0x7C, 0, 0, 0xFB, // ... sti
+        0xBF, 0, 0, 0, 0xE8, 0x31, 0xDB, // a: mov edi,E8000000h; xor ebx,ebx
+        0xB9, 0, 0x10, 0, 0, // mov ecx,1000h
+        0x88, 0x0F, 0xBA, 50, 0, 0, 0, 0x4A, 0x75,
+        0xFD, // b: mov [edi],cl; mov edx,50; c: dec edx; jnz c
+        0x0F, 0xB6, 0x07, 0x01, 0xC3, // movzx eax,byte [edi]; add ebx,eax
+        0x47, 0x49, 0x75, 0xED, // inc edi; dec ecx; jnz b
+        0x83, 0x3D, 4, 6, 0, 0, 3, 0x72, 0xD8, // cmp dword [604h],3; jb a
+        0xFA, 0x89, 0x1D, 8, 6, 0, 0, // cli; mov [608h],ebx
+        0xB9, 0x40, 0x42, 0x0F, 0, 0x49, 0x75, 0xFD, // mov ecx,1000000; d: dec ecx; jnz d
+    ];
+    program.extend(END);
+    program.resize(0xE8 - 0x35, 0);
+    program.extend([0xFF, 7, 0, 0x10, 0, 0, 0, 0]);
+    program.extend([
+        0x50, 0xFF, 0x05, 4, 6, 0, 0, 0xB0, 0x20, 0xE6, 0x20, 0x58, 0xCF,
+    ]);
+    for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        for (id, value) in [
+            ("machine_type", MachineType::Pentium440Fx.value()),
+            ("cpu_model", CpuModel::IntelPentiumII.value()),
+            ("video_mode", "GeForce 3".into()),
+        ] {
+            pc.set_machine_option(id, &value).unwrap();
+        }
+        pc.boot_delay_frames = 0;
+        run(&mut pc);
+        assert_eq!(pc.processor_mode(), mode);
+        assert_eq!(word(&pc, 0x604), 3, "{mode:?}");
+        // 16 times 0 to 255
+        assert_eq!(word(&pc, 0x608), 16 * 255 * 128, "{mode:?}");
+    }
+}
+
 /// The program changes where a page is, and the emulator executes the INVLPG for it. The
 /// processor of the host must not use the old place then.
 #[test]

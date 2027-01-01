@@ -199,6 +199,9 @@ pub struct Vm {
     has_written: bool,
     /// Instructions emulated since the last time in protected mode
     in_real_mode: u32,
+    /// The program uses the memory of devices so much that the emulator goes on with it in
+    /// the next run: the clock cycles since the last time
+    unused_cycles: Option<u32>,
     /// Goes after the processor, which has it
     _claim: Box<Page>,
 }
@@ -220,6 +223,7 @@ impl Vm {
             has_fpu: false,
             has_written: true,
             in_real_mode: 0,
+            unused_cycles: None,
         })
     }
 
@@ -237,7 +241,13 @@ impl Vm {
             },
         };
         let result = if cpu.can_leave() {
-            self.run_outside(cpu, budget, &mut clock)
+            match self.unused_cycles.take() {
+                None => self.run_outside(cpu, budget, &mut clock),
+                unused => {
+                    self.emulate_accesses(cpu, budget, &mut clock, unused);
+                    Ok(())
+                }
+            }
         } else {
             self.emulate(cpu, &clock);
             Ok(())
@@ -340,7 +350,7 @@ impl Vm {
                 Stop::Instruction => {
                     cpu.step();
                 }
-                Stop::Memory => self.emulate_accesses(cpu, budget, clock),
+                Stop::Memory => self.emulate_accesses(cpu, budget, clock, None),
             }
             clock.tell(cpu, LONGEST_RUN_US);
             advance_devices(cpu);
@@ -352,12 +362,22 @@ impl Vm {
 
     /// Emulate the program for as long as it uses the memory of devices often. Drivers
     /// do so in loops, and each stop of the processor of the host takes much longer.
-    fn emulate_accesses(&mut self, cpu: &mut PcCpu, budget: u32, clock: &mut Clock) {
+    ///
+    /// Such a loop lasts longer than a run does, which ends with the next interrupt. The
+    /// next one goes on with the loop, and with the code that has been decoded. It gets the
+    /// clock cycles since the last access.
+    fn emulate_accesses(
+        &mut self,
+        cpu: &mut PcCpu,
+        budget: u32,
+        clock: &mut Clock,
+        unused_cycles: Option<u32>,
+    ) {
         self.fetch_fpu(cpu);
         let first = cpu.bus().device_accesses();
         let mut last = first;
-        let mut in_blocks = false;
-        let mut unused = 0;
+        let mut in_blocks = unused_cycles.is_some();
+        let mut unused = unused_cycles.unwrap_or(0);
         loop {
             let mut cycles = 0;
             if in_blocks {
@@ -369,12 +389,13 @@ impl Vm {
             }
             clock.tell(cpu, LONGEST_STEP_US);
             advance_devices(cpu);
-            if clock.told >= budget || !cpu.can_leave() || cpu.bus().wants_attention() {
-                return;
-            }
             let accesses = cpu.bus().device_accesses();
             unused = if accesses == last { unused + cycles } else { 0 };
             last = accesses;
+            if clock.told >= budget || !cpu.can_leave() || cpu.bus().wants_attention() {
+                self.unused_cycles = in_blocks.then_some(unused);
+                return;
+            }
             if !in_blocks && accesses.wrapping_sub(first) >= ACCESSES_BEFORE_BLOCKS {
                 // The code that was decoded before is worth nothing now.
                 self.leave(cpu);
