@@ -1,8 +1,8 @@
-# Hemulator for Android TV
+# Hemulator for Android and Android TV
 
-Plays packages from the Hemulator Server (crates/frontend/server) on an Android TV. The app is a small native wrapper around the existing client in crates/stream/web: picture deltas and JPEG tiles, Web Audio, WebSockets, pairing, menus and controller messages are not reimplemented.
+Plays packages from the Hemulator Server (crates/frontend/server) on Android phones, tablets and Android TV. The app is a small native wrapper around the existing client in crates/stream/web: picture deltas and JPEG tiles, Web Audio, WebSockets, pairing, menus and controller messages are not reimplemented.
 
-The app targets Android TV devices with WebView and Android 8.0 (API 26) or later. It needs the server and the TV on the same trusted local network.
+The app targets Android devices with WebView and Android 8.0 (API 26) or later. It uses touch controls on phones and tablets, and TV navigation plus gamepads on Android TV. The device and server need to be on the same trusted local network.
 
 ## Build
 
@@ -32,7 +32,7 @@ The app allows cleartext HTTP and WebSocket connections because the server is in
 
 ## Controls
 
-The existing web client handles the Android TV remote and gamepad input. The activity also maps Android gamepad buttons to the same keyboard fallback used by the TV client when WebView does not expose the Gamepad API.
+The existing web client handles touch, Android TV remote and gamepad input. The activity maps Android gamepad buttons to the same keyboard fallback when WebView does not expose the Gamepad API. The same APK detects TV mode at runtime; there is no separate mobile APK.
 
 ## Verification
 
