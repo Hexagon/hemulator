@@ -298,7 +298,7 @@ fn serve(
     }
     let path = if path.is_empty() { "/" } else { path };
     match fetch(shared, settings, &asked, host, path) {
-        Ok(response) => send_response(answers, settings, response, asked.method == "HEAD"),
+        Ok(response) => send_response(answers, settings, &asked, response),
         Err(error) => {
             let why = match error {
                 Error::HostNotFound | Error::Io(_) | Error::ConnectionFailed => {
@@ -437,9 +437,10 @@ impl Content {
 fn send_response(
     answers: &Answers,
     settings: Settings,
+    asked: &Asked,
     response: Response,
-    head_only: bool,
 ) -> Result<(), Gone> {
+    let head_only = asked.method == "HEAD";
     let (parts, mut body) = response.into_parts();
     let status = parts.status;
     let header = |name: &str| {
@@ -497,7 +498,15 @@ fn send_response(
                 if matches!(content, Content::Html) || safe && matches!(content, Content::Text) {
                     media = "text/html";
                 }
-                change_text(data, parameters, content, settings)
+                let mut headers = asked.headers.iter();
+                let browser = headers.find(|(name, _)| name == "user-agent");
+                let browser = browser.map_or(&[][..], |(_, value)| value);
+                let rules = Rules {
+                    safe,
+                    simple: settings.simple_pages,
+                    styles: settings.simple_pages && page::misreads_styles(browser),
+                };
+                change_text(data, parameters, content, rules, settings.https_helper)
             }
         });
     }
@@ -571,21 +580,22 @@ fn change_text(
     mut text: Vec<u8>,
     parameters: &str,
     content: Content,
-    settings: Settings,
+    rules: Rules,
+    https_helper: bool,
 ) -> Vec<u8> {
-    let (safe, simple) = (settings.safe_mode, settings.simple_pages);
+    let Rules { safe, simple, .. } = rules;
     let is_addition = matches!(content, Content::Style | Content::Script);
     if simple && is_addition && text.len() > page::ADDITION_LIMIT {
         return Vec::new();
     }
-    if settings.https_helper {
+    if https_helper {
         text = replace(&text, b"https://", b"http://");
     }
     if simple {
         text = in_windows_1252(text, parameters, content == Content::Html);
     }
     match content {
-        Content::Html if safe || simple => page::rewrite(&text, Rules { safe, simple }),
+        Content::Html if safe || simple => page::rewrite(&text, rules),
         Content::Style if safe => page::safe_style(&text),
         Content::Text if safe => page::text_as_page(&text),
         _ => text,
@@ -849,7 +859,13 @@ mod tests {
         }
         let response = Response::from_parts(parts, body);
         let (answers, page) = sync_channel(1000);
-        assert!(send_response(&answers, settings, response, false).is_ok());
+        let asked = Asked {
+            method: "GET".into(),
+            target: "/".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        assert!(send_response(&answers, settings, &asked, response).is_ok());
         drop(answers);
         let page = page.iter().flatten();
         page.map(char::from).collect()

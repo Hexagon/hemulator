@@ -196,7 +196,7 @@ Old browsers have known security holes, and the web of today is too heavy for a 
 | **Modem: safe mode** | on | Only web pages and pictures come through. Scripts, ActiveX, Java and downloads are stopped, and so are all programs other than browsers |
 | **Modem: HTTPS helper** | on | Fetches encrypted sites for browsers that cannot |
 | **Modem: smaller pictures** | on | Turns pictures into small JPEG and GIF files that load over a modem and that old browsers know |
-| **Modem: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Translates the characters to those of Windows |
+| **Modem: simpler pages** | on | Leaves out what only new browsers understand, and style sheets and scripts over 32 KB. Internet Explorer 3 gets no style sheets, as it reads those of today wrong. Translates the characters to those of Windows |
 | **Modem: reach local network** | off | Lets the emulated PC reach your own computer and your local network |
 
 Nothing on the internet can connect to the emulated PC, whatever you choose.
