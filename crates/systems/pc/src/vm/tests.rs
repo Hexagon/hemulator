@@ -14,6 +14,8 @@ fn boot(program: &[u8], mode: ProcessorMode) -> Option<PcSystem> {
     // mov ax,10h; mov ds,ax; mov es,ax; mov ss,ax; mov esp,7000h
     code.extend([0x66, 0xB8, 0x10, 0, 0x8E, 0xD8, 0x8E, 0xC0, 0x8E, 0xD0]);
     code.extend([0xBC, 0, 0x70, 0, 0]);
+    // in al,92h; or al,2; out 92h,al. Without A20 the emulator would do everything.
+    code.extend([0xE4, 0x92, 0x0C, 2, 0xE6, 0x92]);
     code.extend(program);
     assert!(code.len() < 0x180);
     code.resize(0x180, 0);
@@ -79,6 +81,33 @@ fn both(program: &[u8], results: &[u32]) -> Option<Vec<u32>> {
 }
 
 use emu_core::options::OptionValue;
+
+/// Else the tests here would only try the emulator.
+#[test]
+fn uses_the_processor_of_the_host() {
+    if let Some(mut pc) = boot(&END, ProcessorMode::Virtual) {
+        run(&mut pc);
+        assert!(pc.cpu.can_leave());
+    }
+}
+
+/// While other programs have the processor of the host, no time goes by for the PC. Windows
+/// 98 stood still otherwise.
+#[test]
+fn time_of_other_programs_does_not_count() {
+    let mut time = super::ThreadTime {
+        at: 1000,
+        unseen: 0,
+    };
+    assert_eq!(time.part(500, 1500, 490, 50), 500);
+    // Away for most of it
+    assert_eq!(time.part(5000, 1900, 20, 50), 70);
+    // Old Windows does not know how long the program ran.
+    assert_eq!(time.part(5000, 1930, 0, 50), 30);
+    // Short runs before were counted already.
+    time.unseen = 100;
+    assert_eq!(time.part(5000, 2080, 0, 50), 50);
+}
 
 #[test]
 fn calculates_the_same() {
@@ -178,7 +207,7 @@ fn takes_interrupts() {
         0xFA,
     ];
     program.extend(END);
-    program.resize(0xE8 - 0x2F, 0);
+    program.resize(0xE8 - 0x35, 0);
     program.extend([0xFF, 7, 0, 0x10, 0, 0, 0, 0]);
     // push eax; inc dword [604h]; mov al,20h; out 20h,al; pop eax; iretd
     program.extend([
