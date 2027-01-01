@@ -1315,7 +1315,7 @@ fn a_graphics_card_draws_in_all_places() {
         return;
     };
     let (mut bytes, mut others) = (0, 0);
-    for seed in 0..60 {
+    for seed in emu_gpu::test_rounds(60) {
         let [processor, card] = [None, Some(gpu.clone())].map(|gpu| {
             let mut t = Test::new();
             t.card.vga.set_nv_gpu(gpu);
@@ -1454,7 +1454,7 @@ fn a_graphics_card_draws_the_same() {
         (t.picture(), depth)
     };
     let (mut pixels, mut others) = (0, 0);
-    for seed in 0..100 {
+    for seed in emu_gpu::test_rounds(100) {
         let (processor, card) = (run(seed, None), run(seed, Some(gpu.clone())));
         let is_near = |a: u32, b: u32| {
             let parts = a.to_le_bytes().into_iter().zip(b.to_le_bytes());

@@ -598,7 +598,7 @@ fn a_graphics_card_draws_the_same_in_any_buffers() {
         }
     }
     let mut pictures = Vec::new();
-    for round in 0..work.rounds() {
+    for round in emu_gpu::test_rounds(60) {
         // The processor draws some of it, as when it is faster.
         cards[1].0.chip.get_mut().pool.rest_card(round % 3 == 1);
         let mut write = |offset: u32, value: u32| {

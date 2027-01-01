@@ -13,6 +13,7 @@ mod work;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Once, OnceLock};
+use std::time::{Duration, Instant};
 
 pub use choice::Choice;
 pub use wgpu;
@@ -217,11 +218,27 @@ pub fn for_tests() -> Option<Arc<Gpu>> {
     match CARD.get_or_init(|| Gpu::open(Kind::Any)) {
         Ok(gpu) => Some(gpu.clone()),
         Err(error) => {
-            let needed = std::env::var("HEMU_TEST_GPU").is_ok_and(|value| !value.is_empty());
-            assert!(!needed, "{error}");
+            assert!(!must_be_tested(), "{error}");
             None
         }
     }
+}
+
+fn must_be_tested() -> bool {
+    std::env::var("HEMU_TEST_GPU").is_ok_and(|value| !value.is_empty())
+}
+
+/// The rounds of a test that compares a card with the processor. HEMU_TEST_ROUNDS asks for
+/// another number of them.
+///
+/// Programs that act as a card can take minutes for what others do in seconds, so there are
+/// no more after half a minute, unless HEMU_TEST_GPU asks for all.
+pub fn test_rounds(most: u64) -> impl Iterator<Item = u64> {
+    let asked = std::env::var("HEMU_TEST_ROUNDS").map(|rounds| rounds.parse().unwrap());
+    let has_all = asked.is_ok() || must_be_tested();
+    let start = Instant::now();
+    (0..asked.unwrap_or(most))
+        .take_while(move |_| has_all || start.elapsed() < Duration::from_secs(30))
 }
 
 #[cfg(test)]

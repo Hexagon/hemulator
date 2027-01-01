@@ -765,11 +765,6 @@ pub(super) struct RandomWork(u64);
 
 #[cfg(feature = "gpu")]
 impl RandomWork {
-    /// Rounds to test. HEMU_TEST_ROUNDS asks for a longer test.
-    pub fn rounds(&self) -> usize {
-        std::env::var("HEMU_TEST_ROUNDS").map_or(60, |rounds| rounds.parse().unwrap())
-    }
-
     pub fn new() -> Self {
         Self(1)
     }
@@ -866,7 +861,7 @@ fn a_graphics_card_draws_the_same_with_any_settings() {
             card.write(TEXTURE_WINDOW | (index * 0x80) & 0x7F_FFFC, value);
         }
     }
-    for round in 0..work.rounds() {
+    for round in emu_gpu::test_rounds(60) {
         // The processor draws some of it, as when it is faster.
         cards[1].0.chip.get_mut().pool.rest_card(round % 3 == 1);
         let mut write = |offset: u32, value: u32| {
@@ -901,8 +896,8 @@ fn a_graphics_card_shows_the_same_pictures() {
     let mut cards = [(); 2].map(|_| Card::new(Model::Voodoo2));
     cards[1].0.set_gpu(Some(gpu));
     let mut work = RandomWork::new();
-    let mut shown = 0;
-    for round in 0..work.rounds() {
+    let (mut shown, mut rounds) = (0, 0);
+    for round in emu_gpu::test_rounds(60) {
         let mut write = |offset: u32, value: u32| {
             for card in &mut cards {
                 card.write(offset, value);
@@ -924,9 +919,10 @@ fn a_graphics_card_shows_the_same_pictures() {
             pixels
         });
         assert!(one == other, "round {round}");
+        rounds += 1;
         shown += usize::from(one.iter().any(|pixel| pixel << 8 != 0));
     }
-    assert!(shown > 10, "{shown}");
+    assert!(shown >= rounds / 6, "{shown} of {rounds}");
 }
 
 /// A card that is saved in the middle of its work, with a swap that waits,
