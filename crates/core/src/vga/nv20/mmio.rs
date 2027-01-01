@@ -31,6 +31,7 @@ const PROM: u32 = 0x30_0000;
 const PCRTC_INTERRUPT: u32 = 0x60_0100;
 const PCRTC_ENABLE: u32 = 0x60_0140;
 const PCRTC_START: u32 = 0x60_0800;
+pub(super) const PCRTC_CONFIG: u32 = 0x60_0804;
 const PCRTC_CURSOR: u32 = 0x60_0810;
 const PRAMDAC_CURSOR: u32 = 0x68_0300;
 const PRAMDAC_NVPLL: u32 = 0x68_0500;
@@ -269,7 +270,7 @@ impl Nv20 {
                     self.fifo = fifo::Fifo::default();
                 }
                 if v & FROM_GRAPH == 0 {
-                    self.graph = graph::Graph::default();
+                    self.graph.reset();
                 }
                 self.plain.insert(register, v);
             }

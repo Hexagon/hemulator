@@ -81,6 +81,8 @@ enum Stop {
 struct Clock {
     start: u64,
     told: u32,
+    /// Time stamp counter of the PC at the start
+    first: u64,
 }
 
 impl Clock {
@@ -90,15 +92,47 @@ impl Clock {
         passed.min(1 << 30) as u32
     }
 
-    fn tell(&mut self, cpu: &mut PcCpu) {
-        let more = self.passed().saturating_sub(self.told);
+    /// Tell the devices of the time since the last call, but at most `most_us`
+    /// microseconds. When it was longer, the host has given its processor to another
+    /// program. The PC stands still meanwhile, or drivers would find that their time is up.
+    fn tell(&mut self, cpu: &mut PcCpu, most_us: f64) {
+        let most = (host_mhz() * most_us) as u32;
+        let passed = self.passed().saturating_sub(self.told);
+        let more = passed.min(most);
+        self.start += (passed - more) as u64;
         cpu.bus_mut().add_cycles(more);
         self.told += more;
+        let stamp = self.first.wrapping_add(self.told as u64);
+        cpu.set_time_stamp(cpu.time_stamp().max(stamp));
     }
 }
 
-/// Instructions that are emulated in one go at most
-const MAX_BURST: u32 = 8192;
+/// The longest time that the program runs before the devices learn of it
+const LONGEST_RUN_US: f64 = 2000.0;
+/// The same for a few instructions in the emulator
+const LONGEST_STEP_US: f64 = 20.0;
+
+/// The devices learn of the time this often while the program uses their memory. Drivers
+/// measure short delays with a timer there, and would wait for the next picture otherwise.
+const DEVICE_STEP_US: f64 = 10.0;
+
+/// Let the time that has passed reach the devices, if it is enough.
+fn advance_devices(cpu: &mut PcCpu) {
+    let bus = cpu.bus_mut();
+    if bus.tick_due((mhz() * DEVICE_STEP_US) as u32) {
+        bus.tick(0, (mhz() * 1_000_000.0) as u64);
+    }
+}
+
+/// Going to the emulator and back takes about as long as this many instructions, which it
+/// decodes one by one. So it waits this long for another access to the memory of a device.
+const STEPS_WITHOUT_ACCESS: u32 = 400;
+/// The same in clock cycles, when the code has been decoded in blocks
+const CYCLES_WITHOUT_ACCESS: u32 = 3000;
+/// Bytes that a program reads or writes there before the code is decoded in blocks
+const ACCESSES_BEFORE_BLOCKS: u32 = 16;
+/// Clock cycles of the emulator between two looks at the time
+const BLOCK_CYCLES: u32 = 1000;
 /// Instructions in real mode before the code of the program is decoded in blocks
 const REAL_MODE_START: u32 = 2000;
 
@@ -112,9 +146,6 @@ pub struct Vm {
     has_fpu: bool,
     /// The program has written to memory, and the emulator does not know where.
     has_written: bool,
-    /// How many instructions the emulator executes when the program uses display memory.
-    /// Others that do the same often follow, and going back and forth takes longer.
-    burst: u32,
     /// Instructions emulated since the last time in protected mode
     in_real_mode: u32,
 }
@@ -128,7 +159,6 @@ impl Vm {
             fpu: None,
             has_fpu: false,
             has_written: true,
-            burst: 1,
             in_real_mode: 0,
         })
     }
@@ -140,17 +170,15 @@ impl Vm {
         let mut clock = Clock {
             start: now(),
             told: 0,
+            first: cpu.time_stamp(),
         };
-        let first = cpu.time_stamp();
         let result = if cpu.can_leave() {
             self.run_outside(cpu, budget, &mut clock)
         } else {
             self.emulate(cpu, &clock);
             Ok(())
         };
-        clock.tell(cpu);
-        let last = first.wrapping_add(clock.told as u64);
-        cpu.set_time_stamp(cpu.time_stamp().max(last));
+        clock.tell(cpu, LONGEST_RUN_US);
         (clock.told, result)
     }
 
@@ -217,7 +245,6 @@ impl Vm {
         let mut state = CpuState::default();
         loop {
             self.enter(cpu, &mut state)?;
-            let begin = clock.passed();
             let stop = self.run_until_stop(cpu, budget, clock);
             self.processor.state(&mut state)?;
             cpu.cpu.set_state(&state);
@@ -235,25 +262,52 @@ impl Vm {
                 Stop::Instruction => {
                     cpu.step();
                 }
-                Stop::Memory => {
-                    // Longer the sooner it comes back
-                    let was_short = clock.passed() - begin < (host_mhz() * 50.0) as u32;
-                    self.burst = match was_short {
-                        true => (self.burst * 2).min(MAX_BURST),
-                        false => (self.burst / 2).max(1),
-                    };
-                    self.fetch_fpu(cpu);
-                    for _ in 0..self.burst {
-                        cpu.step();
-                        if !cpu.can_leave() || cpu.bus().wants_attention() {
-                            break;
-                        }
-                    }
-                }
+                Stop::Memory => self.emulate_accesses(cpu, budget, clock),
             }
-            clock.tell(cpu);
+            clock.tell(cpu, LONGEST_RUN_US);
+            advance_devices(cpu);
             if clock.told >= budget || !cpu.can_leave() || cpu.bus().wants_attention() {
                 return Ok(());
+            }
+        }
+    }
+
+    /// Emulate the program for as long as it uses the memory of devices often. Drivers
+    /// do so in loops, and each stop of the processor of the host takes much longer.
+    fn emulate_accesses(&mut self, cpu: &mut PcCpu, budget: u32, clock: &mut Clock) {
+        self.fetch_fpu(cpu);
+        let first = cpu.bus().device_accesses();
+        let mut last = first;
+        let mut in_blocks = false;
+        let mut unused = 0;
+        loop {
+            let mut cycles = 0;
+            if in_blocks {
+                cycles = cpu.run(BLOCK_CYCLES);
+            }
+            if cycles == 0 {
+                cpu.step();
+                cycles = 1;
+            }
+            clock.tell(cpu, LONGEST_STEP_US);
+            advance_devices(cpu);
+            if clock.told >= budget || !cpu.can_leave() || cpu.bus().wants_attention() {
+                return;
+            }
+            let accesses = cpu.bus().device_accesses();
+            unused = if accesses == last { unused + cycles } else { 0 };
+            last = accesses;
+            if !in_blocks && accesses.wrapping_sub(first) >= ACCESSES_BEFORE_BLOCKS {
+                // The code that was decoded before is worth nothing now.
+                self.leave(cpu);
+                in_blocks = true;
+            }
+            let limit = match in_blocks {
+                true => CYCLES_WITHOUT_ACCESS,
+                false => STEPS_WITHOUT_ACCESS,
+            };
+            if unused >= limit {
+                return;
             }
         }
     }
@@ -269,7 +323,7 @@ impl Vm {
         let mut notifies = cpu.bus().pic.interrupt_pending();
         loop {
             let stop = self.processor.run()?;
-            clock.tell(cpu);
+            clock.tell(cpu, LONGEST_RUN_US);
             let port = match stop {
                 // Meant for the time before
                 Stop::Timer if clock.told < slice => continue,

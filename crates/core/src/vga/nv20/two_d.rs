@@ -99,6 +99,7 @@ impl Kind {
                 (&[Clip, Other, Other, Other, Other, Surface], 0x2FC, 0x300)
             }
             Self::TextureImage => (&[Surface], 0, 0x300),
+            Self::Copy => (&[Memory, Destination], 0, 0),
             _ => return None,
         };
         if method == operation {
@@ -129,6 +130,21 @@ impl Kind {
     }
 }
 
+/// Methods of the GDI object that set the same as this one: its kinds of rectangles and
+/// bitmaps share the clip rectangle, and those of bitmaps also the color, the sizes and the
+/// place. The XP driver sets each where it likes, and then gives the bits of its text.
+pub(super) fn gdi_same(method: u32) -> &'static [usize] {
+    match method {
+        0x5F4 | 0x7EC | 0xBE4 => &[0x5F4, 0x7EC, 0xBE4],
+        0x5F8 | 0x7F0 | 0xBE8 => &[0x5F8, 0x7F0, 0xBE8],
+        0x7F4 | 0xBF0 => &[0x7F4, 0xBF0],
+        // The size in the memory and the size that is drawn
+        0x7F8 => &[0xBF4, 0xBF8],
+        0x7FC | 0xBFC => &[0x7FC, 0xBFC],
+        _ => &[],
+    }
+}
+
 /// Something that an object is set to by its handle or number
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Setting {
@@ -137,6 +153,8 @@ enum Setting {
     Surface,
     /// A memory that the object reads
     Memory,
+    /// A memory that it writes
+    Destination,
     /// Pattern, raster operation or blend factors, which are used when there is one
     Other,
     Operation,
@@ -670,7 +688,7 @@ impl TwoD {
                 0x304 => self.swizzled.destination.offset = v,
                 _ => {}
             },
-            Kind::Copy if method == 0x328 => copy(parameters, memory)?,
+            Kind::Copy if method == 0x328 => copy(parameters, object, memory)?,
             Kind::Blit => match method {
                 0x120..=0x134 => return Ok(self.flip.method(method, v)),
                 0x308 => self.blit(point(p(0x300)), point(p(0x304)), size(v), object, memory)?,
@@ -707,6 +725,7 @@ impl TwoD {
         match setting {
             Setting::Other => {}
             Setting::Memory => object.set(2, 0xFFFF, v, memory),
+            Setting::Destination => object.set(2, 0xFFFF_0000, v << 16, memory),
             Setting::Operation => {
                 if v > 5 {
                     return Err(Refused::Value);
@@ -861,7 +880,7 @@ impl TwoD {
                         p(0xBFC),
                     )
                 } else {
-                    ([None, Some(p(0x7F4))], p(0x7F8), p(0x7F8), p(0x7FC))
+                    ([None, Some(p(0x7F4))], p(0xBF4), p(0xBF8), p(0x7FC))
                 };
                 let colors = colors.map(|color| color.map(|c| self.solid(kind, c, object)));
                 let bits = bits_from_left(v, p(0x304));
@@ -1046,6 +1065,9 @@ impl TwoD {
             let Some(line) = self.upload.y else {
                 break;
             };
+            // The left one of two pixels is in the upper half of its byte. The XP driver sends
+            // the smooth text of Windows like that.
+            let shift = if bits == 4 { shift ^ 4 } else { shift };
             self.upload.row.push(v >> shift & mask);
             if self.upload.row.len() < width as usize {
                 continue;
@@ -1367,10 +1389,11 @@ fn bits_from_left(v: u32, format: u32) -> u32 {
 }
 
 /// Copy lines between two memories
-fn copy(parameters: &[u32], memory: &mut Memory) -> Result<(), Refused> {
+fn copy(parameters: &[u32], object: &Object, memory: &mut Memory) -> Result<(), Refused> {
     let p = |method: usize| parameters[method >> 2];
-    let source = memory.object(p(0x184));
-    let destination = memory.object(p(0x188));
+    // The object keeps them when another one takes its subchannel for a while.
+    let source = memory.object(object.words[2] & 0xFFFF);
+    let destination = memory.object(object.words[2] >> 16);
     let format = p(0x324);
     // Bytes from a byte of a line to the next
     let (step_in, step_out) = (format & 0xFF, format >> 8 & 0xFF);

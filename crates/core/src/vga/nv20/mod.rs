@@ -435,6 +435,15 @@ impl Vga {
         self.nv_packed().map(|regs| regs.start >> 2)
     }
 
+    /// A new start address is for the next line and not for the next picture. Drivers
+    /// that change it in the interrupt at the end of a picture rely on this: they draw in
+    /// the memory of the old picture at once.
+    pub(super) fn nv_starts_at_a_line(&self) -> bool {
+        const NEXT_LINE: u32 = 2;
+        let config = |nv: &Nv20| nv.plain.get(&mmio::PCRTC_CONFIG) == Some(&NEXT_LINE);
+        self.nv_start().is_some() && self.nv.as_deref().is_some_and(config)
+    }
+
     pub(super) fn nv_resolution(&self) -> Option<(usize, usize)> {
         let regs = self.nv_packed()?;
         let high = regs.crtc[CR_HORIZONTAL_8] as usize;
@@ -484,16 +493,23 @@ impl Vga {
             }
             return true;
         }
-        let wide_green = regs.general_control & 1 << 12 != 0;
-        for (out, pixel) in out.iter_mut().zip(bytes.chunks_exact(size)) {
-            *out = if size == 2 {
-                super::gd5446::color_16(u16::from_le_bytes([pixel[0], pixel[1]]), wide_green)
-            } else {
-                u32::from_le_bytes([pixel[0], pixel[1], pixel[2], 0xFF])
-            };
+        if size == 2 {
+            let wide_green = regs.general_control & 1 << 12 != 0;
+            for (out, pixel) in out.iter_mut().zip(bytes.as_chunks().0) {
+                *out = super::gd5446::color_16(u16::from_le_bytes(*pixel), wide_green);
+            }
+        } else {
+            for (out, pixel) in out.iter_mut().zip(bytes.as_chunks().0) {
+                *out = 0xFF00_0000 | u32::from_le_bytes(*pixel);
+            }
         }
         if regs.has_gamma() {
             let table: [u32; 256] = std::array::from_fn(|i| self.dac_color(i as u8));
+            // Most often it changes nothing, and this is done for every line
+            let same = |(i, color): (usize, &u32)| *color == 0xFF00_0000 | (i as u32 * 0x01_0101);
+            if table.iter().enumerate().all(same) {
+                return true;
+            }
             for pixel in out {
                 let [b, g, r, _] = pixel.to_le_bytes().map(usize::from);
                 *pixel = table[r] & 0xFFFF_0000 | table[g] & 0xFF00 | table[b] & 0xFF;

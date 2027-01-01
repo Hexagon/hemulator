@@ -221,3 +221,42 @@ fn forgets_old_pages() {
         assert_eq!(results, [10 * 0x33]);
     }
 }
+
+/// A driver waits with the timer of its card. The time that the program sees there must not
+/// stand still until the next picture, or it waits for seconds: with the GeForce 3, Windows
+/// XP stayed black.
+#[test]
+fn timers_in_the_memory_of_a_card_go_on() {
+    let program = [
+        0xBE, 0, 0x94, 0, 0xE4, 0x8B, 0x3E, // mov esi,E4009400h; mov edi,[esi]
+        0xB9, 100, 0, 0, 0, // mov ecx,100
+        0x8B, 0x1E, // a: mov ebx,[esi]
+        0x8B, 0x06, 0x29, 0xD8, 0x3D, 0x10, 0x27, 0, 0, // b: mov eax,[esi]; sub eax,ebx;
+        0x72, 0xF5, 0x49, 0x75, 0xF0, // cmp eax,10000; jb b; dec ecx; jnz a
+        0x8B, 0x06, 0x29, 0xF8, 0xA3, 4, 6, 0,
+        0, // mov eax,[esi]; sub eax,edi; mov [604h],eax
+    ];
+    let program = [&program[..], &END].concat();
+    for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        for (id, value) in [
+            ("machine_type", MachineType::Pentium440Fx.value()),
+            ("cpu_model", CpuModel::IntelPentiumII.value()),
+            ("video_mode", "GeForce 3".into()),
+        ] {
+            pc.set_machine_option(id, &value).unwrap();
+        }
+        pc.boot_delay_frames = 0;
+        run(&mut pc);
+        assert_eq!(pc.processor_mode(), mode);
+        // 100 times 10 us. Each can take a few ms more when other programs keep the host
+        // busy, but 100 pictures are 1.7 seconds.
+        let ns = word(&pc, 0x604);
+        assert!(
+            (1_000_000..1_000_000_000).contains(&ns),
+            "{mode:?}: {ns} ns"
+        );
+    }
+}
