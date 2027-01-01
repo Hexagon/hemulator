@@ -21,6 +21,7 @@
 //! # References
 //! - Intel: Universal Host Controller Interface (UHCI) Design Guide, revision 1.1
 //! - Intel: 82371SB PIIX3 data sheet (290550), sections 2.4 and 2.8
+//! - Intel: specification updates of the PIIX3 (297658) and PIIX4 (297738), for the revisions
 
 use super::{Answer, UsbDevice};
 use crate::pci::{Function, Identity, Region};
@@ -152,13 +153,15 @@ pub type Sockets<'a> = [Option<&'a mut dyn UsbDevice>; SOCKETS];
 
 /// The configuration space of the controller in the PIIX3 (`0x7020`) or PIIX4
 /// (`0x7112`), as after a reset
-pub fn pci_function(device: u16, revision: u8) -> Function {
+pub fn pci_function(device: u16) -> Function {
     let identity = Identity {
         vendor: 0x8086,
         device,
         // A serial bus controller, USB, UHCI
         class: 0x0C_0300,
-        revision,
+        // All chips that were sold, from stepping B-0. The driver of Windows 98 does not
+        // start the one of the PIIX3 with revision 0, which had errors in its USB part.
+        revision: 1,
     };
     let mut function = Function::new(identity).with_bar(4, Region::Io { size: PORTS });
     // It takes several transfers at once, and answers at medium speed.

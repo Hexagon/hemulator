@@ -1362,7 +1362,8 @@ fn a_usb_mouse_reaches_its_driver() {
 
     let bus = sys.cpu.bus_mut();
     assert_eq!(config(bus, 0x00), 0x7020_8086);
-    assert_eq!(config(bus, 0x08) >> 8, 0x0C_0300);
+    // The driver of Windows 98 does not start revision 0.
+    assert_eq!(config(bus, 0x08), 0x0C03_0001);
     assert_eq!(config(bus, 0x3C) & 0xFFFF, 0x040B);
     let ports = config(bus, 0x20) & !1;
     // The device is not configured, so its endpoint 1 stalls.
