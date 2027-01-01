@@ -1,9 +1,34 @@
 use crate::{BootPriority, CpuModel, MachineType, PcSystem, ProcessorMode};
 use emu_core::System;
+use std::ops::{Deref, DerefMut};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Windows has memory for one virtual machine in a program at a time, and the next one would
+/// go on in the emulator. So the tests take turns.
+struct Pc {
+    pc: PcSystem,
+    _turn: MutexGuard<'static, ()>,
+}
+
+impl Deref for Pc {
+    type Target = PcSystem;
+
+    fn deref(&self) -> &PcSystem {
+        &self.pc
+    }
+}
+
+impl DerefMut for Pc {
+    fn deref_mut(&mut self) -> &mut PcSystem {
+        &mut self.pc
+    }
+}
 
 /// A PC that starts `program` from a floppy in protected mode, with flat segments. `None`
 /// where Windows has no virtual machines, as on most computers that run the tests.
-fn boot(program: &[u8], mode: ProcessorMode) -> Option<PcSystem> {
+fn boot(program: &[u8], mode: ProcessorMode) -> Option<Pc> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     // cli; xor ax,ax; mov ds,ax; lgdt [7D80h]; mov eax,cr0; or al,1; mov cr0,eax;
     // jmp 8:7C20h
     let mut code = vec![
@@ -41,7 +66,7 @@ fn boot(program: &[u8], mode: ProcessorMode) -> Option<PcSystem> {
         println!("not tested: {why}");
         return None;
     }
-    Some(pc)
+    Some(Pc { pc, _turn })
 }
 
 fn word(pc: &PcSystem, address: u32) -> u32 {
