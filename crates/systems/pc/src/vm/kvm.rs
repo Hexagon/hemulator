@@ -112,10 +112,14 @@ impl Processor {
         })
     }
 
-    pub unsafe fn claim_memory(&self, _page: *mut Page) -> Result<(), String> { Ok(()) }
+    pub unsafe fn claim_memory(&self, _page: *mut Page) -> Result<(), String> {
+        Ok(())
+    }
 
     pub unsafe fn map(&mut self, memory: *mut u8, address: u64, length: u64) -> Result<(), String> {
-        if length == 0 { return Ok(()); }
+        if length == 0 {
+            return Ok(());
+        }
         let region = kvm_userspace_memory_region {
             slot: self.slot,
             flags: 0,
