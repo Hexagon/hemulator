@@ -491,6 +491,16 @@ impl DualPic8259 {
         }
     }
 
+    /// Whether the program has switched off IRQ line 0-15
+    pub fn is_masked(&self, irq: u8) -> bool {
+        match irq {
+            0..8 => self.master.imr() & 1 << irq != 0,
+            _ => {
+                self.slave.imr() & 1 << (irq - 8) != 0 || self.master.imr() & 1 << CASCADE_IRQ != 0
+            }
+        }
+    }
+
     /// Pulse IRQ line 0-15 (edge)
     pub fn pulse_irq(&mut self, irq: u8) {
         if irq < 8 {

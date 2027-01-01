@@ -245,6 +245,15 @@ impl Uart8250 {
         self.wire.is_empty()
     }
 
+    /// Time until the character on the receive wire is complete, if there is one
+    pub fn ns_until_received(&self) -> Option<u64> {
+        match self.wire_ns {
+            _ if self.wire.is_empty() => None,
+            0 => Some(self.char_time_ns()),
+            left => Some(left),
+        }
+    }
+
     /// Signal a break condition on the receive line
     pub fn receive_break(&mut self) {
         self.deliver(0);

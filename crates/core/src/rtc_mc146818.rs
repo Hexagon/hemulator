@@ -391,6 +391,14 @@ impl Mc146818 {
         self.irq
     }
 
+    /// Time until the next periodic interrupt, if it is on
+    pub fn ns_until_periodic(&self) -> Option<u64> {
+        if !self.divider_running() || self.regs[REG_B] & REG_B_PIE == 0 {
+            return None;
+        }
+        Some(self.periodic_period_ns()?.saturating_sub(self.periodic_ns))
+    }
+
     /// Advance emulated time by `ns` nanoseconds
     pub fn advance(&mut self, ns: u64) {
         if !self.divider_running() {

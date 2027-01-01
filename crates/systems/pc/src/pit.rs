@@ -99,6 +99,14 @@ impl Pit {
         self.speaker.samples(count)
     }
 
+    /// How many cycles of a CPU running at `cpu_hz` go by until IRQ 0, if it comes. With
+    /// `before`, the cycles after which it is about to come.
+    pub fn cycles_until_irq(&self, cpu_hz: u64, before: bool) -> Option<u32> {
+        let clocks = self.chip.clocks_until_rise(0)? - before as u32;
+        let clocks = (clocks as f64 - self.accumulated_ticks).max(0.0);
+        Some((clocks * cpu_hz as f64 / PIT_FREQUENCY).ceil() as u32)
+    }
+
     /// Clock the PIT for `cpu_cycles` of a CPU running at `cpu_hz`.
     /// Returns true if OUT0 rose (IRQ 0).
     pub fn clock_at(&mut self, cpu_cycles: u32, cpu_hz: u64) -> bool {

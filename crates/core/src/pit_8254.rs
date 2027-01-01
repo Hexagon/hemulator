@@ -375,6 +375,25 @@ impl Counter {
         }
     }
 
+    /// How many CLK pulses it takes until OUT rises. `None` if that is not foreseen.
+    fn clocks_until_rise(&self) -> Option<u32> {
+        let mut counter = self.clone();
+        let mut clocks = 0;
+        // A period has two parts at most, and there are single pulses between them.
+        for _ in 0..8 {
+            let quiet = counter.quiet_clocks();
+            if quiet == u32::MAX {
+                return None;
+            }
+            counter.clocks(quiet);
+            clocks += quiet + 1;
+            if counter.clock() {
+                return Some(clocks);
+            }
+        }
+        None
+    }
+
     /// `n` CLK pulses. Returns the number of rising edges of OUT.
     fn clocks(&mut self, mut n: u32) -> u32 {
         let mut edges = 0;
@@ -494,6 +513,12 @@ impl Pit8254 {
         self.counters[counter].mode
     }
 
+    /// How many clocks it takes until the OUT pin of `counter` rises, if nothing is written
+    /// meanwhile. `None` if it does not, or not before a gate lets it.
+    pub fn clocks_until_rise(&self, counter: usize) -> Option<u32> {
+        self.counters[counter].clocks_until_rise()
+    }
+
     /// Clock all counters `n` times. Returns how many rising edges each
     /// OUT pin produced.
     pub fn tick(&mut self, n: u32) -> [u32; 3] {
@@ -509,6 +534,26 @@ mod tests {
         p.write(CONTROL, c << 6 | 0x30 | mode << 1);
         p.write(c, count as u8);
         p.write(c, (count >> 8) as u8);
+    }
+
+    #[test]
+    fn a_rise_is_foreseen() {
+        for mode in 0..6 {
+            for count in [2, 3, 7, 10, 0x1234, 0] {
+                for before in [0, 1, 2, 3, 5, 1000, 70_000] {
+                    let mut pit = Pit8254::new();
+                    program(&mut pit, 0, mode, count);
+                    if matches!(mode, 1 | 5) {
+                        pit.set_gate(0, false);
+                        pit.set_gate(0, true);
+                    }
+                    pit.tick(before);
+                    let foreseen = pit.clocks_until_rise(0);
+                    let rise = (1..200_000).find(|_| pit.counters[0].clock());
+                    assert_eq!(foreseen, rise, "{mode} {count} {before}");
+                }
+            }
+        }
     }
 
     /// Many clocks at once are the same as one at a time
