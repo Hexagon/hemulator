@@ -45,4 +45,5 @@ button:focus small { color: #E2E5EA; }
 footer { white-space: pre; font-size: .78em; color: #A7AEB9; }
 
 #facts { position: fixed; top: 0; left: 0; padding: .2em .5em; font: 16px/1.4 monospace; color: #fff; background: rgba(0, 0, 0, .7); white-space: pre; pointer-events: none; }
-#facts[hidden] { display: none; }
+#said { position: fixed; left: 50%; bottom: 2em; transform: translateX(-50%); padding: .33em .89em; color: #fff; background: rgba(21, 24, 28, .88); border-radius: .33em; pointer-events: none; }
+#facts[hidden], #said[hidden] { display: none; }

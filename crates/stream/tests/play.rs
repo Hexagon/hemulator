@@ -1,6 +1,6 @@
 //! A client that comes in, plays and leaves, over a real network connection
 
-use emu_stream::{App, Host, Input, Options, Rumble, Server, Stream};
+use emu_stream::{App, Choice, Host, Input, Options, Rumble, Server, Stream};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc::{channel, Sender};
@@ -35,6 +35,19 @@ impl Host for Arcade {
 
     fn connect(&self, stream: Stream) {
         self.streams.send(stream).unwrap();
+    }
+
+    fn menu(&self) -> Vec<Choice> {
+        vec![Choice {
+            id: "1".into(),
+            title: "Jump".into(),
+            note: String::new(),
+            choices: Vec::new(),
+        }]
+    }
+
+    fn choose(&self, id: &str) -> Result<String, String> {
+        (id == "1").then(|| "Done".into()).ok_or("No".into())
     }
 
     fn quit(&self) {
@@ -177,6 +190,15 @@ fn a_client_comes_plays_and_leaves() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(sound.join().unwrap(), Some(vec![1, 0, 255, 255]));
+
+    let menu = r#"{"choices":[{"choices":[],"id":"1","note":"","title":"Jump"}]}"#;
+    assert_eq!(ask(address, "GET", "menu", token, ""), (200, menu.into()));
+    let done = ask(address, "POST", "choose", token, r#"{"id":"1"}"#);
+    assert_eq!(done, (200, r#"{"text":"Done"}"#.into()));
+    assert_eq!(
+        ask(address, "POST", "choose", token, r#"{"id":"2"}"#).0,
+        409
+    );
 
     // The same player comes from another device
     let mut other = Socket::open(address, "play", token);

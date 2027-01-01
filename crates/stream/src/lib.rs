@@ -23,6 +23,7 @@ pub use picture::Encoder;
 pub use session::{Connection, Rumble, Screen, Speaker, Stream};
 
 use pairing::Pairings;
+use serde::Serialize;
 use session::Session;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
@@ -42,6 +43,18 @@ pub struct App {
     pub title: String,
 }
 
+/// Something in the menu of the app that runs
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Choice {
+    /// For [`Host::choose`]. Not used if there are `choices`.
+    pub id: String,
+    pub title: String,
+    /// Small text below it
+    pub note: String,
+    /// A menu of its own
+    pub choices: Vec<Choice>,
+}
+
 /// What the server shows to its clients. It is called from several threads.
 pub trait Host: Send + Sync + 'static {
     fn apps(&self) -> Vec<App>;
@@ -56,6 +69,16 @@ pub trait Host: Send + Sync + 'static {
     fn connect(&self, stream: Stream);
 
     fn quit(&self);
+
+    /// What the player can do with the app that runs, besides leaving it
+    fn menu(&self) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// The player chose something in the menu. Both texts are shown to the player.
+    fn choose(&self, _id: &str) -> Result<String, String> {
+        Err("It is not there any more".to_string())
+    }
 }
 
 #[derive(Debug, Clone)]

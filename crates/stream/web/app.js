@@ -239,20 +239,24 @@ async function play(server, app) {
   });
 }
 
+const go_on = () => {
+  document.body.className = 'playing';
+  $('screen').focus();
+  go_back = pause;
+};
+
 // The game goes on behind this menu. It only pauses when the client leaves.
-function pause() {
+async function pause() {
   controls.let_go();
   if (document.pointerLockElement) document.exitPointerLock();
   document.body.className = 'paused';
-  const go_on = () => {
-    document.body.className = 'playing';
-    $('screen').focus();
-    go_back = pause;
-  };
-  menu({
-    title: game.app.title,
+  const mine = game;
+  let choices = [];
+  const show = () => menu({
+    title: mine.app.title,
     items: [
       ['Go on', go_on],
+      ...choices.map((choice) => pause_item(choice, show)),
       ...(HOME && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
         if (document.fullscreenElement) document.exitFullscreen();
         else document.documentElement.requestFullscreen();
@@ -268,6 +272,40 @@ function pause() {
     back: go_on,
     help: HOME ? MENU_KEYS : 'Arrows: choose    OK: open    Back: go on',
   });
+  const shown = show();
+  try {
+    ({ choices } = await ask(mine.server, 'menu'));
+    // The player may have been faster
+    if (game === mine && shown() && document.body.className === 'paused') show();
+  } catch { /* The rest of the menu still works */ }
+}
+
+// Something that the server can do with the game
+function pause_item({ id, title, note, choices }, back) {
+  const mine = game;
+  if (choices.length) {
+    const open = () => menu({ title, items: choices.map((choice) => pause_item(choice, open)), back });
+    return [title, open, note];
+  }
+  return [title, async () => {
+    try {
+      const { text } = await ask(mine.server, 'choose', { id });
+      if (game !== mine) return;
+      go_on();
+      say(text);
+    } catch (problem) {
+      if (game === mine) tell(problem.message, true);
+    }
+  }, note];
+}
+
+// For a moment, over the game
+let says = 0;
+function say(text) {
+  clearTimeout(says);
+  $('said').textContent = text;
+  $('said').hidden = !text;
+  says = setTimeout(() => { $('said').hidden = true; }, 3000);
 }
 
 async function leave(problem = '', end = false) {

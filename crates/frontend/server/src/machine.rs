@@ -1,12 +1,13 @@
 //! The machine that runs, and the client that plays it
 
+use crate::menu;
 use crate::player::Player;
 use emu_core::types::Frame;
 use emu_frontend::session::Stop;
 use emu_frontend::settings::Settings;
 use emu_frontend::{volume, Runner, Session};
-use emu_stream::{Speaker, Stream};
-use std::path::Path;
+use emu_stream::{Choice, Speaker, Stream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -18,6 +19,8 @@ const LOOK: Duration = Duration::from_millis(50);
 /// A machine that stands still while nobody plays
 pub struct Machine {
     pub app: u32,
+    /// With its files
+    folder: PathBuf,
     shared: Arc<Shared>,
     player: Option<JoinHandle<()>>,
 }
@@ -65,6 +68,7 @@ impl Machine {
         };
         Ok(Self {
             app,
+            folder: project.parent().unwrap_or(Path::new("")).to_path_buf(),
             shared: Arc::new(shared),
             player: None,
         })
@@ -83,6 +87,14 @@ impl Machine {
             Ok(thread) => self.player = Some(thread),
             Err(error) => log::error!("No thread for the client: {error}"),
         }
+    }
+
+    pub fn menu(&self) -> Vec<Choice> {
+        menu::choices(&self.shared.runner.lock(), &self.folder)
+    }
+
+    pub fn choose(&self, id: &str) -> Result<String, String> {
+        menu::choose(&mut self.shared.runner.lock(), &self.folder, id)
     }
 
     /// Turn the machine off, and save what it has written
