@@ -21,6 +21,8 @@ const OBJECTS: usize = 0x160;
 const BUSY: usize = 0x700;
 const TRAPPED_METHOD: usize = 0x704;
 const TRAPPED_DATA: usize = 0x708;
+/// What became of the notifier. The driver clears `NOTIFIED` when it has seen it.
+const NOTIFY_STATE: usize = 0x718;
 const FLIP: usize = 0x71C;
 const FIFO_ACCESS: usize = 0x720;
 /// A window to registers inside the engine
@@ -55,6 +57,12 @@ pub(super) enum Outcome {
 /// Bit of the SOURCE register: the program has asked for the interrupt. Without it, the XP
 /// driver takes the interrupt for an error and starts the engine again.
 const NOTIFICATION: u32 = 1 << 0;
+
+// Bits of the NOTIFY_STATE register. Without the first, the XP driver does not accept
+// NOTIFICATION either.
+const NOTIFIED: u32 = 1 << 16;
+/// The program waits for the interrupt.
+const WAKES: u32 = 1 << 20;
 
 /// Why a method was refused, as bits of the SOURCE register
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -391,6 +399,7 @@ impl Graph {
             }
             if kind == 1 {
                 *self.at(SOURCE) |= NOTIFICATION;
+                *self.at(NOTIFY_STATE) = NOTIFIED | WAKES;
                 self.raise(NOTIFY, address, v);
             }
         }

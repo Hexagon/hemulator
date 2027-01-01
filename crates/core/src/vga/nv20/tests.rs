@@ -573,6 +573,10 @@ fn copies_between_memories_and_their_notifiers() {
     assert_eq!(card.read(0x100), 1 << 12);
     card.write(0x40_0100, 1);
     assert_eq!(card.read(0x40_0108), 0);
+    // There is a notification, and the program waits for it. The driver clears the first.
+    assert_eq!(card.read(0x40_0718), 1 << 20 | 1 << 16);
+    card.write(0x40_0718, 1 << 20);
+    assert_eq!(card.read(0x40_0718), 1 << 20);
     card.assert_fine();
     // Another object has the subchannel for a while. The XP driver does that.
     card.object(0, 0, 0x62);
