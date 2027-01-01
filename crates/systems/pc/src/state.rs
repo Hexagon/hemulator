@@ -350,6 +350,7 @@ impl PcSystem {
         }
         bus.take_host_parts(self.cpu.bus_mut(), &header.media, &media);
         cpu.cpu.memory = bus;
+        cpu.cpu.protected_mode_mut().repair_loaded();
         self.cpu = cpu;
         self.cycles = machine.cycles;
         self.frame_cycles = machine.frame_cycles;

@@ -507,6 +507,23 @@ fn mov_cr0_returns_to_real_mode_with_cached_base() {
     assert_eq!(cpu.segment_cache(3).base, 0x30000);
 }
 
+/// A null selector leaves the limit as it is: ES has all its 64 KB again in real mode.
+#[test]
+fn real_mode_after_a_null_selector() {
+    let mut cpu = boot_pm(CpuModel::Intel80386);
+    let mut code = SETUP0.to_vec();
+    code.extend_from_slice(&[
+        0x31, 0xC0, 0x8E, 0xC0, // XOR AX,AX; MOV ES,AX
+        0x0F, 0x20, 0xC0, 0x24, 0xFE, 0x0F, 0x22, 0xC0, // MOV EAX,CR0; AND AL,FE; MOV CR0,EAX
+        0xB8, 0x00, 0x30, 0x8E, 0xC0, // MOV AX,3000; MOV ES,AX
+        0x26, 0xC7, 0x06, 0x34, 0x12, 0x78, 0x56, // MOV WORD ES:[1234],5678
+    ]);
+    cpu.memory.load(CODE0, &code);
+    run(&mut cpu, 5 + 8);
+    assert!(!cpu.in_protected_mode());
+    assert_eq!(cpu.memory.data[0x31234..0x31236], [0x78, 0x56]);
+}
+
 #[test]
 fn triple_fault_shuts_down() {
     let mut cpu = boot_pm(CpuModel::Intel80286);

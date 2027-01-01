@@ -115,6 +115,28 @@ impl SegmentCache {
             ..Self::real_mode(selector, code)
         }
     }
+
+    /// A null selector has been loaded in protected mode: nothing may be accessed. Like
+    /// the processor, keep the limit, which counts again after a load in real mode.
+    pub(super) fn without_segment(self, selector: u16) -> Self {
+        Self {
+            selector,
+            limit: self.limit,
+            ..Self::default()
+        }
+    }
+
+    /// A load in real mode changes the base only, and makes the segment valid.
+    pub(super) fn with_paragraph(self, selector: u16) -> Self {
+        Self {
+            selector,
+            base: (selector as u32) << 4,
+            access: if self.valid { self.access } else { 0x93 },
+            valid: true,
+            real_mode: true,
+            ..self
+        }
+    }
 }
 
 /// A decoded 8-byte descriptor
@@ -604,10 +626,7 @@ impl<M: Memory8086> Cpu8086<M> {
         }
         if !self.in_protected_mode() {
             self.set_seg_value(idx, sel);
-            self.seg_cache[idx].selector = sel;
-            self.seg_cache[idx].base = (sel as u32) << 4;
-            self.seg_cache[idx].valid = true;
-            self.seg_cache[idx].real_mode = true;
+            self.seg_cache[idx] = self.seg_cache[idx].with_paragraph(sel);
             if self.cache_dirty {
                 self.refresh_dirty();
             }
@@ -621,10 +640,7 @@ impl<M: Memory8086> Cpu8086<M> {
                 return false;
             }
             self.set_seg_value(idx, sel);
-            self.seg_cache[idx] = SegmentCache {
-                selector: sel,
-                ..SegmentCache::default()
-            };
+            self.seg_cache[idx] = self.seg_cache[idx].without_segment(sel);
             return true;
         }
         let Some(d) = self.read_descriptor(sel) else {
@@ -846,7 +862,7 @@ impl<M: Memory8086> Cpu8086<M> {
             let conforming = is_code && c.access & 0x04 != 0;
             if dpl < cpl && !conforming {
                 self.set_seg_value(idx, 0);
-                self.seg_cache[idx] = SegmentCache::default();
+                self.seg_cache[idx] = self.seg_cache[idx].without_segment(0);
             }
         }
     }
@@ -971,7 +987,7 @@ impl<M: Memory8086> Cpu8086<M> {
             if from_v86 {
                 for idx in [SEG_GS, SEG_FS, SEG_DS, SEG_ES] {
                     self.set_seg_value(idx, 0);
-                    self.seg_cache[idx] = SegmentCache::default();
+                    self.seg_cache[idx] = self.seg_cache[idx].without_segment(0);
                 }
             }
         }

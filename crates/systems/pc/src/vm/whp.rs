@@ -493,6 +493,11 @@ impl Processor {
         self.u32_at(exit::EXECUTION_STATE) & 0x40 != 0
     }
 
+    /// Whether the last instruction was an STI or a load of SS
+    fn holds_interrupts(&self) -> bool {
+        self.u32_at(exit::EXECUTION_STATE) & 0x1000 != 0
+    }
+
     /// How long the program has run since the last call, in units of 100 ns. The time in
     /// which the host gave its processor to other programs is not in it. 0 in old Windows
     pub fn run_time_since_last(&mut self) -> u64 {
@@ -516,9 +521,12 @@ impl Processor {
             let place = self.context.0.as_mut_ptr().cast();
             // SAFETY: the context has room for all that the function writes
             let status = unsafe { (self.api.run)(self.partition, 0, place, 256) };
-            // The timer can come while an exception is on its way to the program. The
-            // emulator would not know of it.
-            if status < 0 || self.u32_at(0) != 0x2001 || !self.is_in_exception() {
+            // The timer can come while an exception is on its way to the program, or between
+            // the loads of SS and SP. The emulator would not know of it.
+            if status < 0
+                || self.u32_at(0) != 0x2001
+                || !(self.is_in_exception() || self.holds_interrupts())
+            {
                 break status;
             }
         };
@@ -540,7 +548,7 @@ impl Processor {
                     ip: self.u32_at(exit::EIP),
                     length: self.context.0[exit::LENGTH] & 15,
                     can_interrupt: self.u32_at(exit::EFLAGS) & 0x200 != 0
-                        && self.u32_at(exit::EXECUTION_STATE) & 0x1000 == 0,
+                        && !self.holds_interrupts(),
                 })
             }
             4 => Stop::Shutdown,

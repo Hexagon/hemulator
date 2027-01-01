@@ -52,6 +52,20 @@ pub struct DescriptorTableRegister {
     pub limit: u16,
 }
 
+/// The interrupt table after a reset: the 256 vectors of real mode. Programs store the register
+/// and load it again on their way back to real mode, as Setup of Windows 98 does. The emulator
+/// does not look at the limit there, but the processor of the host does.
+const REAL_MODE_INTERRUPTS: DescriptorTableRegister = DescriptorTableRegister {
+    base: 0,
+    limit: 0x3FF,
+};
+
+/// The table of segments after a reset, as real processors have it
+const NO_SEGMENTS: DescriptorTableRegister = DescriptorTableRegister {
+    base: 0,
+    limit: 0xFFFF,
+};
+
 /// Segment Descriptor (8 bytes)
 ///
 /// Format:
@@ -81,10 +95,18 @@ impl ProtectedModeState {
     pub fn new() -> Self {
         Self {
             msw: 0, // PE=0, starts in real mode
-            gdtr: DescriptorTableRegister { base: 0, limit: 0 },
-            idtr: DescriptorTableRegister { base: 0, limit: 0 },
+            gdtr: NO_SEGMENTS,
+            idtr: REAL_MODE_INTERRUPTS,
             ldtr: 0,
             tr: 0,
+        }
+    }
+
+    /// Before v0.0.53 the interrupt table had no entries after a reset, and save states from then
+    /// still have none.
+    pub fn repair_loaded(&mut self) {
+        if !self.is_protected_mode() && (self.idtr.base, self.idtr.limit) == (0, 0) {
+            self.idtr = REAL_MODE_INTERRUPTS;
         }
     }
 
@@ -158,8 +180,8 @@ impl ProtectedModeState {
     /// Reset protected mode state
     pub fn reset(&mut self) {
         self.msw = 0;
-        self.gdtr = DescriptorTableRegister { base: 0, limit: 0 };
-        self.idtr = DescriptorTableRegister { base: 0, limit: 0 };
+        self.gdtr = NO_SEGMENTS;
+        self.idtr = REAL_MODE_INTERRUPTS;
         self.ldtr = 0;
         self.tr = 0;
     }
@@ -289,6 +311,23 @@ mod tests {
         state.load_gdtr(0x12345678, 0xFFFF);
         assert_eq!(state.gdtr.base, 0x00345678); // 24-bit mask on 80286
         assert_eq!(state.gdtr.limit, 0xFFFF);
+    }
+
+    #[test]
+    fn repairs_the_interrupt_table_of_an_older_version() {
+        let none = DescriptorTableRegister { base: 0, limit: 0 };
+        let mut state = ProtectedModeState::new();
+        state.idtr = none;
+        state.repair_loaded();
+        assert_eq!(state.idtr.limit, 0x3FF);
+        // Of a program: real mode with its own table, and a stop on purpose
+        state.load_idtr(0x1000, 0);
+        state.repair_loaded();
+        assert_eq!(state.idtr.limit, 0);
+        state.idtr = none;
+        state.enable_protected_mode();
+        state.repair_loaded();
+        assert_eq!(state.idtr.limit, 0);
     }
 
     #[test]
