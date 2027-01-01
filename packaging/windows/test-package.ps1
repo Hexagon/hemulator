@@ -14,8 +14,11 @@ function Assert($condition, $message) {
 }
 
 function Start-Hemulator($name, $program, $data) {
-    $text = (& "$program\hemu.exe" --version) -join ' '
-    Assert ($LASTEXITCODE -eq 0) "$name starts: $text"
+    # `&` does not wait for a program with a window
+    $out = Join-Path $work 'version.txt'
+    $p = Start-Process "$program\hemu.exe" '--version' -Wait -PassThru -RedirectStandardOutput $out
+    $text = (Get-Content $out) -join ', '
+    Assert ($p.ExitCode -eq 0) "$name starts: $text"
     if ($Version) { Assert ($text.Contains($Version)) "$name has version $Version" }
 
     # config.json is written before the window opens, which may fail without a GPU.

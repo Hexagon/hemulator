@@ -66,8 +66,9 @@ foreach ($name in 'hemu.exe', 'SDL2.dll', 'LICENSE', 'THIRD-PARTY-LICENSES.txt',
     Assert (Test-Path "$program\$name") "$name is installed"
 }
 Assert (Test-Path $shortcut) 'the Start menu has a shortcut'
-& "$program\hemu.exe" --version
-Assert ($LASTEXITCODE -eq 0) 'the installed program starts'
+# `&` does not wait for a program with a window
+$p = Start-Process "$program\hemu.exe" '--version' -Wait -PassThru
+Assert ($p.ExitCode -eq 0) 'the installed program starts'
 
 # config.json is written before the window opens, which may fail without a GPU.
 $p = Start-Process "$program\hemu.exe" -PassThru
