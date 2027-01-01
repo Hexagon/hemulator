@@ -1,11 +1,12 @@
-//! Command FIFO of the Voodoo2, section 11: the CPU writes packets into the
-//! frame buffer memory and the chip reads them
+//! Command FIFO of the Voodoo2, section 11, and those of the Voodoo3, section 12 of
+//! its manual: the CPU writes packets into the frame buffer memory and the chip reads
+//! them
 
 use super::registers::*;
 use super::{Chip, Command};
 
 /// Registers of the FIFO. Addresses are in bytes.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct CommandFifo {
     base: u32,
     /// First address after the FIFO
@@ -18,6 +19,9 @@ pub(super) struct CommandFifo {
     holes: u32,
     /// Return address of the JSR packet
     caller: u32,
+    /// The size register of the Voodoo3, which also turns the FIFO on
+    #[serde(default)]
+    size: u32,
 }
 
 impl CommandFifo {
@@ -47,8 +51,54 @@ impl CommandFifo {
         }
     }
 
+    /// One of the registers of the Voodoo3: their addresses divided by 4, from the base
+    pub fn read_avenger(&self, register: usize) -> u32 {
+        match register {
+            0 => self.base >> 12,
+            1 => self.size,
+            3 => self.read,
+            5 => self.lowest.wrapping_add(4),
+            7 => self.highest.wrapping_add(4),
+            // Nothing is in the chip.
+            8 => 0x1200_0000 | u32::from(self.depth == 0) << 26,
+            9 => self.depth,
+            10 => self.holes,
+            _ => 0,
+        }
+    }
+
+    pub fn write_avenger(&mut self, register: usize, value: u32) {
+        match register {
+            0 => self.base = value << 12 & 0xFF_F000,
+            1 => self.size = value & 0x7FF,
+            2 => self.depth = self.depth.saturating_add(value & 0xFFFF),
+            3 => self.read = value & 0x1FF_FFFC,
+            5 => self.lowest = value & !3,
+            7 => self.highest = value & !3,
+            9 => self.depth = value & 0xF_FFFF,
+            10 => self.holes = value & 0xFFFF,
+            _ => {}
+        }
+        self.end = self.base + (((self.size & 0xFF) + 1) << 12);
+    }
+
+    /// Whether an FIFO of the Voodoo3 is on, and in the memory of the card
+    // TODO: a FIFO in the memory of the computer, which only AGP cards have
+    pub fn is_on(&self) -> bool {
+        self.size >> 8 & 3 == 1
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.depth == 0
+    }
+
+    /// Whether the chip watches writes to this address
+    pub fn watches(&self, address: u32) -> bool {
+        self.is_on() && self.size & 1 << 10 == 0 && (self.base..self.end).contains(&address)
+    }
+
     /// Note a write to count the words without a gap
-    fn written(&mut self, address: u32) {
+    pub fn written(&mut self, address: u32) {
         if address == self.highest.wrapping_add(4) && self.holes == 0 {
             self.lowest = address;
             self.highest = address;
@@ -102,9 +152,29 @@ impl Chip {
 
     /// Carry out the complete packets
     pub(super) fn run_command_fifo(&mut self) {
+        if self.v3.is_none() {
+            return self.run_packets();
+        }
+        self.run_packets();
+        self.exchange_fifos();
+        self.run_packets();
+        self.exchange_fifos();
+    }
+
+    /// Put the second FIFO of the Voodoo3 in the place of the first
+    fn exchange_fifos(&mut self) {
+        if let Some(parts) = &mut self.v3 {
+            std::mem::swap(&mut self.fifo, &mut parts.second_fifo);
+        }
+    }
+
+    fn run_packets(&mut self) {
         while self.blocked.is_none()
             && self.fifo.depth > 0
-            && self.registers[FBI_INIT7] & COMMAND_FIFO != 0
+            && match self.v3 {
+                Some(_) => self.fifo.is_on(),
+                None => self.registers[FBI_INIT7] & COMMAND_FIFO != 0,
+            }
         {
             let header = self.load_word(self.fifo.read);
             let words = packet_words(header);
@@ -120,6 +190,19 @@ impl Chip {
 
     fn command_register(&mut self, target: u32, value: u32) {
         let register = target as usize & 0xFF;
+        if self.v3.is_some() {
+            return self.execute(if target & 1 << 11 != 0 {
+                Command::Blit {
+                    register: register as u8,
+                    value,
+                }
+            } else {
+                Command::Register {
+                    address: target << 2,
+                    value,
+                }
+            });
+        }
         // The control registers cannot be reached this way
         if immediate(register) {
             return;
@@ -162,9 +245,13 @@ impl Chip {
                 }
             }
             2 => {
+                let second = match self.v3 {
+                    Some(_) => 1 << 11 | super::avenger::FIRST_BLIT,
+                    None => BLT_SRC_BASE as u32,
+                };
                 for index in (0..29).filter(|index| header >> (3 + index) & 1 != 0) {
                     let value = word(self);
-                    self.command_register(BLT_SRC_BASE as u32 + index, value);
+                    self.command_register(second + index, value);
                 }
             }
             3 => self.run_vertices(header, word),
@@ -179,21 +266,31 @@ impl Chip {
                 let start = word(self) & 0x1FF_FFFC;
                 for index in 0..header >> 3 & 0x7_FFFF {
                     let value = word(self);
+                    // A set bit keeps a byte as it is.
+                    let kept = header >> if index == 0 { 26 } else { 22 } & 15;
                     let offset = start + index * 4;
-                    match header >> 30 {
-                        2 => self.execute(Command::Frame {
-                            offset: offset & 0x3F_FFFC,
+                    let command = match header >> 30 {
+                        0 if self.v3.is_some() => Command::Memory {
+                            address: offset,
                             value,
-                            lanes: 3,
-                        }),
-                        3 => self.execute(Command::Texture {
+                            bytes: !kept as u8 & 15,
+                        },
+                        1 if self.v3.is_some() => Command::Yuv { offset, value },
+                        2 => Command::Frame {
+                            offset: offset & self.model.frame_window(),
+                            value,
+                            lanes: 3 & !(kept & 1 | kept >> 1 & 2),
+                        },
+                        3 => Command::Texture {
                             offset: offset & 0x7F_FFFC,
                             value,
-                        }),
-                        _ => {}
-                    }
+                        },
+                        _ => continue,
+                    };
+                    self.execute(command);
                 }
             }
+            // TODO: packet type 6, which gets data from the memory of the computer
             _ => {}
         }
     }
@@ -257,6 +354,7 @@ fn packet_words(header: u32) -> u32 {
         }
         4 => 1 + (header >> 15 & 0x3FFF).count_ones() + (header >> 29),
         5 => 2 + (header >> 3 & 0x7_FFFF),
+        6 => 5,
         _ => 1,
     }
 }

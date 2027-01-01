@@ -375,15 +375,17 @@ impl MachineType {
         use VideoAdapterType::*;
         match self {
             Self::Unrestricted => true,
-            // The SVGA adapter and the GeForce are PCI cards.
-            Self::Xt | Self::At | Self::Isa386 => !matches!(adapter, Svga | GeForce3),
-            // Drivers for the GeForce need a Pentium.
-            Self::Intel420 | Self::Pci486 => !matches!(adapter, Mda | Hercules | Cga | GeForce3),
+            // The SVGA adapter, the Voodoo3 and the GeForce are PCI cards.
+            Self::Xt | Self::At | Self::Isa386 => !matches!(adapter, Svga | Voodoo3 | GeForce3),
+            // Drivers for the last two need a Pentium.
+            Self::Intel420 | Self::Pci486 => {
+                !matches!(adapter, Mda | Hercules | Cga | Voodoo3 | GeForce3)
+            }
             Self::PciPentium | Self::AcpiPentium | Self::Pentium440Bx => {
-                matches!(adapter, Vga | Svga | GeForce3)
+                matches!(adapter, Vga | Svga | Voodoo3 | GeForce3)
             }
             // Its BIOSes look for the adapter on the PCI bus.
-            Self::Pentium440Fx => matches!(adapter, Svga | GeForce3),
+            Self::Pentium440Fx => matches!(adapter, Svga | Voodoo3 | GeForce3),
         }
     }
 

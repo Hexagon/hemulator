@@ -15,7 +15,7 @@ const TRANSPARENT: u32 = 1 << 17;
 const START: u32 = 1 << 31;
 
 /// Place of the next data of a blit from the CPU, from the first pixel
-#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Blitter {
     x: u32,
     y: u32,

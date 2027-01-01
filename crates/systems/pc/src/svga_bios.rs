@@ -14,7 +14,8 @@
 use crate::bios_io::IoOp;
 use crate::geforce_bios;
 use crate::vga_bios::ModeInfo;
-use emu_core::vga::{gd5446, nv20, Model};
+use crate::voodoo3_bios;
+use emu_core::vga::{avenger, gd5446, nv20, Model};
 
 /// Text in the ROM that names the adapter
 pub const OEM_STRING: u16 = 0xE100;
@@ -104,6 +105,7 @@ pub fn modes(model: Model) -> &'static [SvgaMode] {
     match model {
         Model::Gd5446 => &MODES,
         Model::Nv20 => &geforce_bios::MODES,
+        Model::Avenger => &voodoo3_bios::MODES,
         _ => &[],
     }
 }
@@ -112,6 +114,7 @@ pub fn modes(model: Model) -> &'static [SvgaMode] {
 pub fn memory_size(model: Model) -> u32 {
     match model {
         Model::Nv20 => nv20::MEMORY_SIZE as u32,
+        Model::Avenger => avenger::MEMORY_SIZE as u32,
         _ => gd5446::MEMORY_SIZE as u32,
     }
 }
@@ -120,8 +123,9 @@ impl SvgaMode {
     pub fn from_number(number: u8) -> Option<&'static Self> {
         // The chip's BIOS has two numbers for 800x600 with 16 colors
         let number = if number == 0x6A { 0x58 } else { number };
-        // No number is a mode of both adapters
-        let mut all = MODES.iter().chain(&geforce_bios::MODES);
+        // No number is a mode of two adapters
+        let all = MODES.iter().chain(&geforce_bios::MODES);
+        let mut all = all.chain(&voodoo3_bios::MODES);
         all.find(|m| m.number == number)
     }
 
@@ -132,6 +136,10 @@ impl SvgaMode {
     /// Whether it is a mode of the GeForce 3
     pub fn is_of_geforce(&self) -> bool {
         geforce_bios::MODES.contains(self)
+    }
+
+    pub fn is_of_voodoo3(&self) -> bool {
+        voodoo3_bios::MODES.contains(self)
     }
 
     /// Whether the pixels are in bit planes instead of whole bytes
@@ -206,6 +214,9 @@ impl SvgaMode {
         let timing = self.timing();
         if self.is_of_geforce() {
             return geforce_bios::port_ops(self, &timing);
+        }
+        if self.is_of_voodoo3() {
+            return voodoo3_bios::port_ops(self, &timing);
         }
         // The palette can show two pixels at a time, with half the clock
         let doubled = self.bpp == 8 && timing.clock > 85_000_000;

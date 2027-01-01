@@ -2,6 +2,7 @@
 //! combine unit
 
 use super::render::{combine, dither4, Argb, Combine};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::Arc;
 
 // textureMode
@@ -25,6 +26,43 @@ const MULTI_BASE: u32 = 1 << 24;
 const SWIZZLE: u32 = 1 << 25;
 const SWAP: u32 = 1 << 26;
 
+// tLOD of the Voodoo3
+const MIRROR_S: u32 = 1 << 28;
+const MIRROR_T: u32 = 1 << 29;
+
+/// Memory with texels. Addresses beyond its end start again at 0.
+pub(super) trait Texels: Copy {
+    fn byte(self, address: usize) -> u8;
+    /// Of an even address
+    fn short(self, address: usize) -> u16;
+}
+
+impl Texels for &[u8] {
+    #[inline]
+    fn byte(self, address: usize) -> u8 {
+        self[address & (self.len() - 1)]
+    }
+
+    #[inline]
+    fn short(self, address: usize) -> u16 {
+        let address = address & (self.len() - 1) & !1;
+        u16::from_le_bytes([self[address], self[address | 1]])
+    }
+}
+
+/// The Voodoo3 has its textures in the frame buffer memory.
+impl Texels for &[AtomicU16] {
+    #[inline]
+    fn byte(self, address: usize) -> u8 {
+        (self.short(address) >> (address % 2 * 8)) as u8
+    }
+
+    #[inline]
+    fn short(self, address: usize) -> u16 {
+        self[(address / 2) & (self.len() - 1)].load(Ordering::Relaxed)
+    }
+}
+
 /// Smallest level of detail: one texel
 const LAST_LEVEL: usize = 8;
 
@@ -37,6 +75,10 @@ pub(super) struct Registers {
     pub base: [u32; 4],
     pub init: [u32; 2],
     pub ncc: [[u32; 12]; 2],
+    /// Of a Voodoo3: addresses are bytes in the frame buffer memory, and textures can
+    /// be tiled and mirrored.
+    #[serde(default)]
+    pub shared_memory: bool,
 }
 
 impl Registers {
@@ -103,7 +145,14 @@ impl Registers {
 
     /// Byte addresses of the levels in texture memory
     pub fn levels(&self) -> [u32; LAST_LEVEL + 1] {
-        let base = |index: usize| (self.base[index] & 0x7_FFFF) << 3;
+        let base = |index: usize| match self.shared_memory {
+            true => self.base[index] & 0xFF_FFF0,
+            false => (self.base[index] & 0x7_FFFF) << 3,
+        };
+        if self.tile_stride() != 0 {
+            let multiple = self.lod & MULTI_BASE != 0;
+            return std::array::from_fn(|level| base(if multiple { level.min(3) } else { 0 }));
+        }
         let mut address = base(0);
         std::array::from_fn(|level| {
             if self.lod & MULTI_BASE != 0 && (1..=3).contains(&level) {
@@ -117,6 +166,78 @@ impl Registers {
             }
             start
         })
+    }
+
+    /// Tiles in a row of a tiled texture, 0 for a linear one
+    fn tile_stride(&self) -> usize {
+        match self.shared_memory && self.base[0] & 1 != 0 {
+            true => (self.base[0] >> 25).max(1) as usize,
+            false => 0,
+        }
+    }
+
+    /// Byte and line where the levels of a tiled texture start: the second beside the
+    /// first, the third below that, and the others beside it in the same way
+    fn places(&self) -> [(usize, usize); LAST_LEVEL + 1] {
+        let multiple = self.lod & MULTI_BASE != 0;
+        let size = |level: usize| {
+            let (width, height) = self.size(level);
+            let there = self.has_level(level) as usize;
+            let bytes = width * self.texel_bytes();
+            (bytes as usize * there, height as usize * there)
+        };
+        let mut places = [(0, 0); LAST_LEVEL + 1];
+        if !multiple {
+            places[1] = (size(0).0, 0);
+            places[2] = (size(0).0, size(1).1);
+            places[3] = (size(0).0 + size(2).0, size(1).1);
+        }
+        let (left, mut top) = (places[3].0 + size(3).0, places[3].1);
+        for level in 4..=LAST_LEVEL {
+            places[level] = (left, top);
+            top += size(level).1;
+        }
+        places
+    }
+
+    /// The bytes that belong to the texture
+    pub fn range(&self) -> std::ops::Range<usize> {
+        let stride = self.tile_stride();
+        let start = |bytes: u32| bytes as usize;
+        let levels = self.levels();
+        if stride != 0 {
+            let first = levels.iter().copied().map(start).min().unwrap_or(0);
+            let last = levels.iter().copied().map(start).max().unwrap_or(0);
+            return first..last + stride * 4096 * 8;
+        }
+        let used = (self.lod >> 2 & 15) as usize..=(self.lod >> 8 & 15) as usize;
+        let (mut first, mut end) = (usize::MAX, 0);
+        for level in used.filter(|&level| level <= LAST_LEVEL) {
+            let (width, height) = self.size(level);
+            let place = start(levels[level]);
+            first = first.min(place);
+            end = end.max(place + start(width * height * self.texel_bytes()));
+        }
+        first..end
+    }
+
+    /// Address and value of a write to the texture port of a Voodoo3
+    pub fn port(&self, offset: u32, value: u32) -> (usize, u32) {
+        let value = reorder(value, self.lod & SWIZZLE != 0, self.lod & SWAP != 0);
+        let base = (self.base[0] & 0xFF_FFF0) as usize;
+        let stride = self.tile_stride();
+        if stride == 0 {
+            return (base + offset as usize, value);
+        }
+        // The fields are one bit wider with 16 bits per texel.
+        let wide = self.texel_bytes() - 1;
+        let level = (offset >> (16 + wide) & 15).min(LAST_LEVEL as u32) as usize;
+        let t = (offset >> (8 + wide) & 0xFF) as usize;
+        let s = (offset & ((0x100 << wide) - 1)) as usize;
+        let mut single = self.clone();
+        single.lod &= !MULTI_BASE;
+        let (left, top) = single.places()[level];
+        (base + tiled(left + s, top + t, stride), value)
     }
 
     /// Store a 32-bit write to the texture port
@@ -171,6 +292,11 @@ pub(super) struct Sampler {
     format: u32,
     colors: Arc<[Argb; 256]>,
     levels: [u32; LAST_LEVEL + 1],
+    /// Tiles in a row of a tiled texture, 0 for a linear one
+    stride: usize,
+    /// Byte and line where the levels of a tiled texture start
+    places: [(usize, usize); LAST_LEVEL + 1],
+    mirror: [bool; 2],
     width_mask: [i32; LAST_LEVEL + 1],
     height_mask: [i32; LAST_LEVEL + 1],
     /// Limits and bias in 1/256
@@ -205,6 +331,9 @@ impl Sampler {
             format: registers.format(),
             colors,
             levels: registers.levels(),
+            stride: registers.tile_stride(),
+            places: registers.places(),
+            mirror: [MIRROR_S, MIRROR_T].map(|bit| registers.shared_memory && lod & bit != 0),
             width_mask: std::array::from_fn(|level| size(level).0 as i32 - 1),
             height_mask: std::array::from_fn(|level| size(level).1 as i32 - 1),
             lod_min: ((lod & 63) << 6) as i32,
@@ -240,9 +369,9 @@ impl Sampler {
 
     /// The color for the next unit. S, T and W have 32 fraction bits.
     #[allow(clippy::too_many_arguments)]
-    pub fn sample(
+    pub fn sample<T: Texels>(
         &self,
-        memory: &[u8],
+        memory: T,
         (s, t, w): (i64, i64, i64),
         base_lod: i32,
         (x, y): (i32, i32),
@@ -317,7 +446,7 @@ impl Sampler {
     }
 
     #[inline]
-    fn fetch(&self, memory: &[u8], level: usize, s: i32, t: i32, bilinear: bool) -> Argb {
+    fn fetch<T: Texels>(&self, memory: T, level: usize, s: i32, t: i32, bilinear: bool) -> Argb {
         let (s, t) = (s >> level, t >> level);
         if !bilinear {
             return self.texel(memory, level, s >> 16, t >> 16);
@@ -342,28 +471,24 @@ impl Sampler {
     }
 
     #[inline]
-    fn texel(&self, memory: &[u8], level: usize, s: i32, t: i32) -> Argb {
+    fn texel<T: Texels>(&self, memory: T, level: usize, s: i32, t: i32) -> Argb {
         let (last_s, last_t) = (self.width_mask[level], self.height_mask[level]);
-        let s = if self.mode & CLAMP_S != 0 {
-            s.clamp(0, last_s)
-        } else {
-            s & last_s
+        let s = wrapped(s, last_s, self.mode & CLAMP_S != 0, self.mirror[0]);
+        let t = wrapped(t, last_t, self.mode & CLAMP_T != 0, self.mirror[1]);
+        let bytes = 1 + usize::from(self.format >= 8);
+        let offset = match self.stride {
+            0 => (t * (last_s + 1) + s) as usize * bytes,
+            stride => {
+                let (left, top) = self.places[level];
+                tiled(left + s as usize * bytes, top + t as usize, stride)
+            }
         };
-        let t = if self.mode & CLAMP_T != 0 {
-            t.clamp(0, last_t)
-        } else {
-            t & last_t
-        };
-        let index = (t * (last_s + 1) + s) as usize;
-        let mask = memory.len() - 1;
-        let base = self.levels[level] as usize;
+        let address = self.levels[level] as usize + offset;
         if self.format < 8 {
-            return self.colors[usize::from(memory[(base + index) & mask])];
+            return self.colors[usize::from(memory.byte(address))];
         }
-        let address = (base + index * 2) & mask & !1;
-        let low = memory[address];
-        let high = i32::from(memory[address | 1]);
-        let value = i32::from(low) | high << 8;
+        let value = i32::from(memory.short(address));
+        let (low, high) = (value as u8, value >> 8);
         let five = |v: i32| (v & 31) << 3 | (v & 31) >> 2;
         match self.format {
             10 => {
@@ -381,6 +506,28 @@ impl Sampler {
             }
         }
     }
+}
+
+/// Coordinate in a level whose last texel is `last`
+#[inline]
+fn wrapped(at: i32, last: i32, clamp: bool, mirror: bool) -> i32 {
+    // Every second repetition runs backwards.
+    let at = if mirror && at & (last + 1) != 0 {
+        !at
+    } else {
+        at
+    };
+    if clamp {
+        at.clamp(0, last)
+    } else {
+        at & last
+    }
+}
+
+/// Byte offset in an area of tiles with 128 bytes and 32 lines, `stride` in a row
+#[inline]
+pub(super) fn tiled(x: usize, y: usize, stride: usize) -> usize {
+    (y / 32 * stride + x / 128) * 4096 + y % 32 * 128 + x % 128
 }
 
 /// Logarithm to base 2, in 1/256, close enough for a level of detail

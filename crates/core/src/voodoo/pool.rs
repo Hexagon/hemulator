@@ -42,6 +42,13 @@ pub(super) struct Pool {
     idle: bool,
 }
 
+/// A pool with a copy of the memory. This one must be idle.
+impl Clone for Pool {
+    fn clone(&self) -> Self {
+        Self::new(self.shared.copy())
+    }
+}
+
 /// The memory and the counters of the threads in a save state
 pub(super) mod memory {
     use super::*;
@@ -127,7 +134,7 @@ impl Pool {
     }
 
     pub fn draw(&mut self, state: Arc<State>, shape: Shape) {
-        self.note_target(state.layout.color);
+        self.note_target(state.layout.color.base);
         self.jobs.push(Job::Draw { state, shape });
         if self.jobs.len() >= BATCH {
             self.submit();
@@ -271,6 +278,13 @@ impl Pool {
 }
 
 fn run(jobs: &[Job], shared: &Shared, share: Share) {
+    if shared.texture.is_empty() {
+        let textures = [&*shared.frame; 2];
+        for job in jobs {
+            draw(job, shared, &textures, share).add_to(&shared.counters);
+        }
+        return;
+    }
     let guards: Vec<_> = shared
         .texture
         .iter()

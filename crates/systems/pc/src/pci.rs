@@ -46,7 +46,7 @@ use crate::machine::Hardware;
 use crate::memory_modules::{Module, SLOTS};
 use emu_core::pci::{function_number, Function, Identity, PciBus, Region};
 use emu_core::usb::uhci;
-use emu_core::vga::{gd5446, nv20};
+use emu_core::vga::{avenger, gd5446, nv20};
 
 const HOST_BRIDGE: u8 = function_number(0, 0);
 
@@ -175,6 +175,9 @@ const ACCELERATOR_ADDRESS: u32 = 0xE200_0000;
 /// The registers and the memory of the GeForce, which are larger
 const GEFORCE_REGISTERS: u32 = 0xE400_0000;
 const GEFORCE_MEMORY: u32 = 0xE800_0000;
+
+/// The ports of a Voodoo3. Its memory ranges are where a GeForce has them.
+const VOODOO3_PORT: u16 = avenger::BIOS_PORTS;
 
 /// Where the BIOS puts the ports of a network card
 const NETWORK_PORT: u16 = 0xC000;
@@ -384,6 +387,19 @@ pub fn devices(
         // Pin A, and how long it may have the bus
         display.set(0x3C, &[irq, 0x01, 0x05, 0x01]);
         display.set_writable(0x3C, &[0xFF]);
+        if let Some(size) = display_rom {
+            display = display.with_rom(size);
+        }
+        functions.push((places.display, display));
+        irq_places.push(places.display);
+    }
+    if video == VideoAdapterType::Voodoo3 {
+        let mut display = avenger::pci_function();
+        display.set(0x04, &[0x03]);
+        display.set(0x10, &GEFORCE_REGISTERS.to_le_bytes());
+        display.set(0x14, &(GEFORCE_MEMORY | 8).to_le_bytes());
+        display.set(0x18, &(VOODOO3_PORT as u32 | 1).to_le_bytes());
+        display.set(0x3C, &[irq]);
         if let Some(size) = display_rom {
             display = display.with_rom(size);
         }

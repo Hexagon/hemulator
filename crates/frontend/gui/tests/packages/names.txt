@@ -633,6 +633,7 @@ option pc video_mode Hercules
 option pc video_mode MDA
 option pc video_mode SVGA
 option pc video_mode VGA
+option pc video_mode Voodoo3
 option pcengine backup off
 option pcengine backup on
 option pcengine cd_memory ArcadeCard

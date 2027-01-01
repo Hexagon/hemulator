@@ -816,6 +816,7 @@ impl PcCpu {
                     self.cpu.memory.io_write(p, v as u8);
                     self.cpu.memory.io_write(p.wrapping_add(1), (v >> 8) as u8);
                 }
+                IoOp::Out32(p, v) => self.cpu.memory.io_write_dword(p, v),
                 IoOp::In8(p) => {
                     self.cpu.memory.io_read(p);
                 }
@@ -1486,7 +1487,10 @@ impl PcCpu {
         // accesses so a monitor that traps VGA ports sees them
         let record = matches!(
             self.cpu.memory.video_adapter_type(),
-            VideoAdapterType::Vga | VideoAdapterType::Svga | VideoAdapterType::GeForce3
+            VideoAdapterType::Vga
+                | VideoAdapterType::Svga
+                | VideoAdapterType::GeForce3
+                | VideoAdapterType::Voodoo3
         ) && self.hle_from_stub
             && self.cpu.in_v86_mode();
         let snapshot = record.then(|| self.cpu.memory.vga.registers());

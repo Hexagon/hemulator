@@ -112,10 +112,10 @@ The motherboard decides which parts fit, which chips there are and what the buil
 | **386 ISA** | 80386 | 1 to 16 MB | MDA to VGA | – | Sound Blaster 16 | NE2000 | Serial |
 | **420ZX (486)** | 486 models | 2 to 128 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
 | **486 PCI** (only in older projects) | 486 models | 1 to 64 MB | EGA to SVGA | – | All | All | Serial, PS/2 |
-| **430VX (Pentium)** | Pentium, Pentium MMX, AMD K6-2 | 8 to 128 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
-| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX, AMD K6-2 | 16 to 256 MB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
-| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
-| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430VX (Pentium)** | Pentium, Pentium MMX, AMD K6-2 | 8 to 128 MB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **430TX (Pentium, ACPI)** | Pentium, Pentium MMX, AMD K6-2 | 16 to 256 MB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440FX (external BIOS)** | Pentium, Pentium MMX, Pentium II | 16 to 256 MB | SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
+| **440BX (Pentium II and III, AGP)** | Pentium II, Pentium III | 16 MB to 1 GB | VGA, SVGA, Voodoo3, GeForce 3 | ✅ | All | All | Serial, PS/2, USB |
 | **Generic (no limits)** | All | All | All | ✅ | All | All | Serial |
 
 What the built-in BIOS and the chips offer:
@@ -138,7 +138,7 @@ What the built-in BIOS and the chips offer:
 - **420ZX (486)** has the chips that Intel made for a 486 with PCI. The processor moves the data of its disks, as in real ones
 - **486 PCI** has the chips of the 430VX, which no real 486 motherboard had. It is not offered any more, but projects that have it keep it. If you change it to **420ZX (486)**, an installed Windows 95 needs a [repair](../../guides/windows-95-3.1-emulator.md#windows-95-moved-to-420zx-486)
 - The 440FX was made for the Pentium Pro and the Pentium II. It needs [SeaBIOS](#use-another-bios)
-- **440BX (Pentium II and III, AGP)** has the chips of most PCs from 1998 to 2000, and is the only one with more than 256 MB. Its memory comes in modules, so the size is a multiple of 16 MB. The AGP slot is there, but there is no card for it yet: the GeForce 3 goes in a PCI slot
+- **440BX (Pentium II and III, AGP)** has the chips of most PCs from 1998 to 2000, and is the only one with more than 256 MB. Its memory comes in modules, so the size is a multiple of 16 MB. The AGP slot is there, but there is no card for it yet: the Voodoo3 and the GeForce 3 go in a PCI slot
 - **Generic (no limits)** is no real motherboard: every part fits, also where no real PC had it. It is how the PC was before there was a choice, so projects from then open with it, and their parts stay the same. One thing was added since: EGA and later adapters have their BIOS in a ROM of their own, which the desktop of some Linux systems needs. **File → New PC...** always takes a real one. Keep the motherboard of a PC with an installed system: with another one, Windows can ask for new drivers
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
@@ -156,7 +156,7 @@ The built-in BIOS, HemuBIOS, needs no file. To use another one, mount its file a
 
 - A BIOS only works with the chipset it was made for. SeaBIOS stops with a black screen on the others
 - The BIOS file does the start-up test, the start screen, the keyboard and the disks. Power management and ACPI are only there if the BIOS brings them
-- An EGA, VGA, SVGA or GeForce 3 adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
+- An EGA, VGA, SVGA, Voodoo3 or GeForce 3 adapter has its own video BIOS from Hemulator, as a real card has. MDA, Hercules and CGA have none, so the BIOS has to know them
 - **Start from** is stored in the clock memory the way SeaBIOS reads it. Another BIOS may have its own setup for that
 - An installed Windows can ask for new drivers when you change to **440FX (external BIOS)**, since it is another motherboard
 
@@ -212,6 +212,7 @@ Good to know:
 - **EXEGA-II**: an EGA card by Eizo from 1987. It runs what the EGA runs, and programs written for its chips can double the lines of the modes with 200 for monitors with 400. Most programs see no difference
 - **VGA**: all BIOS modes, with up to 256 colors, and modes that programs make themselves by setting the registers
 - **SVGA**: a Cirrus Logic GD5446 with 4 MB. It does everything the VGA does, and up to 1280x1024 with 256 colors, high and true color, and has a blitter and a hardware cursor. DOS programs find its modes through the VESA BIOS extensions 2.0, and Windows 95 has a driver for it
+- **Voodoo3**: the 3dfx card Voodoo3 3000 from 1999 with 16 MB, for the Pentium models. It does everything the VGA does, and is a fast 2D card and a 3D card in one: up to 1600x1200 in true color, Direct3D and Glide. It needs [3dfx's driver](#3d-card) in Windows. 3D has 16-bit color, as on the real card
 - **GeForce 3**: the NVIDIA card from 2001 with 64 MB, for the Pentium models. It does everything the VGA does, shows up to 1600x1200 in true color, and draws in 2D and 3D, with vertex and pixel shaders. The 3D has been tried with OpenGL programs in Linux (the driver `nouveau`), but not with games. The Windows XP in-box driver has been reported to leave a black screen ([#1381](https://github.com/Hexagon/hemulator/issues/1381)), so use an SVGA adapter if installing Windows XP; NVIDIA's own drivers are not verified. The processor of your computer draws the 3D, on several cores, so large pictures with many layers are slow
 
 With the MDA and the Hercules, **Monitor color** in **View → Machine** makes the picture green, amber or white. It changes at once.
@@ -220,7 +221,7 @@ The picture is made line by line, so colors, modes and scrolling can change in t
 
 ### 3D Card
 
-Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a motherboard for the Pentium, or a 486 or later in a generic PC.
+Choose a card under **3D card** in **View → Machine**. It is beside the video adapter and takes over the picture while a program uses it, so it only works in full screen. It needs a motherboard for the Pentium, or a 486 or later in a generic PC. With the video adapter **Voodoo3** the choice is grayed out, because that is a 3D card itself.
 
 - **3dfx Voodoo**: 4 MB, up to 640x480 with a depth buffer
 - **3dfx Voodoo2**: 12 MB, up to 800x600 with a depth buffer, and two textures at a time
@@ -374,7 +375,7 @@ Tested with FreeDOS and mTCP: an address from a DHCP server on the network, conn
 
 ### PCI Bus
 
-The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter or the GeForce 3, the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
+The motherboards with PCI, and generic PCs from the 486, have a PCI bus with a host bridge, a PIIX3 (with ACPI a PIIX4, and with the 420ZX an 82378ZB, which has no IDE controller), the SVGA adapter, the Voodoo3 or the GeForce 3, the 3D card, and the PCI BIOS (INT 1Ah, AH=B1h).
 
 ### Hard Disk and CD-ROM Drive
 
@@ -436,7 +437,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
 | `coprocessor` | `off` | `on`, `off`. With the 80286, 80386, 486 SX and SX2 |
 | `memory_kb` | `640` | 256 to 262144 (256 MB), with `Pentium440Bx` 16384 to 1048576 (1 GB) in steps of 16384 |
-| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `GeForce 3` |
+| `video_mode` | `CGA` | `MDA`, `Hercules`, `CGA`, `EGA`, `EXEGA-II`, `VGA`, `SVGA`, `Voodoo3`, `GeForce 3` |
 | `monitor_color` | `Green` | `Green`, `Amber`, `White`. With the MDA and the Hercules |
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16`, `AudioPci` (motherboards with PCI) |
@@ -463,6 +464,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 - **Network**: only Linux has the [bridge](#bridge) to your own network. Without it nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
+- **Voodoo3**: only as a PCI card, and without the filter that hides the dithering of 3D pictures
 - **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing
 - **Video**: one video adapter at a time, so no monochrome monitor beside a color one. The Hercules has no light pen and none of the fonts of the Hercules Plus. In virtual-8086 mode, pixels and text that the video BIOS draws in graphics modes go straight to video memory, so a program that virtualizes it does not see them
 - **BIOS and DOS services**: the [PC interrupt list](../../references/pc-interrupts.md) says which are supported

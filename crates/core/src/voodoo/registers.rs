@@ -101,6 +101,17 @@ pub(super) const TREX_INIT1: usize = 0xC8;
 pub(super) const NCC_TABLE: usize = 0xC9;
 pub(super) const NCC_TABLE_END: usize = 0xE1;
 
+// Of the Voodoo3, where the older cards have other registers
+pub(super) const COLOR_ADDRESS: usize = 0x7B;
+// The stride of each buffer comes after its address.
+pub(super) const AUX_ADDRESS: usize = 0x7D;
+pub(super) const AUX_STRIDE: usize = 0x7E;
+pub(super) const WINDOW_LEFT_RIGHT: usize = 0x80;
+pub(super) const WINDOW_LOW_HIGH: usize = 0x81;
+pub(super) const SWAP_PENDING: usize = 0x93;
+pub(super) const LEFT_OVERLAY: usize = 0x94;
+pub(super) const RIGHT_OVERLAY: usize = 0x95;
+
 /// Bit of fbiInit7 that turns on the command FIFO
 pub(super) const COMMAND_FIFO: u32 = 1 << 8;
 
