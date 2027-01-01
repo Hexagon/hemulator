@@ -525,16 +525,32 @@ impl Vga {
         true
     }
 
+    /// Where the cursor is, if the driver has said so in the register for it
+    fn nv_cursor_address(&self) -> Option<usize> {
+        let address = self.nv.as_ref()?.plain.get(&mmio::PCRTC_CURSOR_ADDRESS)?;
+        (*address != 0).then_some(*address as usize)
+    }
+
     /// Draw the line of the hardware cursor on row `y`
     pub(super) fn draw_nv_cursor(&self, y: usize, out: &mut [u32]) {
         let Some(regs) = self.nv_packed() else {
             return;
         };
         let crtc = &regs.crtc;
-        if crtc[CR_CURSOR_11] & 1 == 0 {
-            return;
-        }
         let config = regs.cursor_config;
+        let in_crtc = (crtc[CR_CURSOR_24] as usize) << 24
+            | (crtc[CR_CURSOR_17] as usize & 0x7F) << 17
+            | (crtc[CR_CURSOR_11] as usize >> 2) << 11;
+        // Drivers give the place in the CRT controller, or in a register of its own as the
+        // one that comes with Windows XP does. That one never touches the former.
+        let offset = if crtc[CR_CURSOR_11] & 1 != 0 {
+            in_crtc
+        } else {
+            match self.nv_cursor_address() {
+                Some(address) if config & 1 != 0 => address,
+                _ => return,
+            }
+        };
         let size: i32 = if config & 1 << 16 != 0 { 64 } else { 32 };
         let doubled = i32::from(crtc[CR_CURSOR_11] & 2 != 0 || config & 0x10 != 0);
         let left = regs.cursor_position as i16 as i32;
@@ -543,9 +559,6 @@ impl Vga {
         if !(0..size).contains(&line) {
             return;
         }
-        let offset = (crtc[CR_CURSOR_24] as usize) << 24
-            | (crtc[CR_CURSOR_17] as usize & 0x7F) << 17
-            | (crtc[CR_CURSOR_11] as usize >> 2) << 11;
         let in_memory = crtc[CR_CURSOR_17] & 0x80 != 0 || config & 1 << 8 != 0;
         let byte = |at: usize| {
             let at = if in_memory {

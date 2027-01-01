@@ -274,6 +274,29 @@ fn a_packed_mode_is_shown_with_its_cursor() {
         [0xFF00_0000, 0xFFAA_BBCC, 0xFF09_1A2B, 0xFF00_0000]
     );
 
+    // Hidden in the CRT controller. The driver that comes with Windows XP does not use that:
+    // it turns the cursor on with bit 0 here, and has the place in a register.
+    card.vga.nv_register_write(0x60_13D5, 0);
+    let mut shown = |card: &mut Card, config: u32| {
+        card.write(0x60_0810, config);
+        card.vga.render(&mut picture);
+        picture[10 * 1024 + 9..][..2].to_vec()
+    };
+    let hidden = [0xFF00_0000, 0xFF12_3456];
+    assert_eq!(shown(&mut card, 0x0401_1101), hidden, "no place yet");
+    card.write(0x60_080C, 0x20_0000);
+    assert_eq!(card.read(0x60_080C), 0x20_0000);
+    assert_eq!(shown(&mut card, 0x0401_1100), hidden);
+    let arrow = [0xFFAA_BBCC, 0xFF09_1A2B];
+    assert_eq!(shown(&mut card, 0x0401_1101), arrow);
+    assert_eq!(shown(&mut card, 0x0200_1101), arrow);
+    // 16 bits: the first changes nothing but with its highest bit
+    for (i, byte) in [0x1F, 0x80, 0, 0].into_iter().enumerate() {
+        card.vga.nv_memory_write(0x20_0000 + i as u32, byte);
+    }
+    assert_eq!(shown(&mut card, 0x0200_0101), [0xFF00_00FF, 0xFF12_3456]);
+    card.write(0x60_0810, 0);
+
     // The end of the picture raises an interrupt.
     card.write(0x60_0100, 1);
     card.write(0x60_0140, 1);
