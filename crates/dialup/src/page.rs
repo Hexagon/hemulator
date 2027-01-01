@@ -7,6 +7,8 @@
 //! # References
 //! - HTML 4.01, and the tokenization chapter of the HTML standard
 
+use std::ops::Range;
+
 /// What to leave out
 #[derive(Debug, Clone, Copy)]
 pub struct Rules {
@@ -14,6 +16,15 @@ pub struct Rules {
     pub safe: bool,
     /// What only new browsers understand
     pub simple: bool,
+    /// Style sheets, for browsers that read those of today wrong
+    pub styles: bool,
+}
+
+/// Whether the browser with this `User-Agent` reads style sheets wrong. Internet
+/// Explorer 3 was the first with them: it takes a line height of 1.6 for 1.6 pixels,
+/// and draws the lines on top of each other.
+pub fn misreads_styles(browser: &[u8]) -> bool {
+    contains(browser, "MSIE 3.")
 }
 
 /// Style sheets and scripts above this are left out of simple pages. They are
@@ -32,10 +43,18 @@ fn contains(text: &[u8], what: &str) -> bool {
     find(text, 0, what.as_bytes()).is_some()
 }
 
+struct Attribute {
+    /// In lower case
+    name: String,
+    value: Vec<u8>,
+    /// Where it is in the page
+    place: Range<usize>,
+}
+
 struct Tag {
     /// In lower case, with a slash first in an end tag
     name: String,
-    attributes: Vec<(String, Vec<u8>)>,
+    attributes: Vec<Attribute>,
     /// Behind the `>`
     end: usize,
 }
@@ -64,7 +83,8 @@ fn read_tag(page: &[u8], start: usize) -> Option<Tag> {
         let length = 1 + page[at + 1..]
             .iter()
             .position(|&b| is_name_end(b) || b == b'=')?;
-        let attribute = text(&page[at..at + length]);
+        let start = at;
+        let name = text(&page[at..at + length]);
         at += length;
         let mut next = at;
         while page.get(next)?.is_ascii_whitespace() {
@@ -88,7 +108,11 @@ fn read_tag(page: &[u8], start: usize) -> Option<Tag> {
                 at += length;
             }
         }
-        attributes.push((attribute, value));
+        attributes.push(Attribute {
+            name,
+            value,
+            place: start..at,
+        });
     }
     let end = at + 1;
     Some(Tag {
@@ -100,8 +124,8 @@ fn read_tag(page: &[u8], start: usize) -> Option<Tag> {
 
 impl Tag {
     fn attribute(&self, name: &str) -> &[u8] {
-        let found = self.attributes.iter().find(|(own, _)| own == name);
-        found.map_or(&[], |(_, value)| value)
+        let found = self.attributes.iter().find(|own| own.name == name);
+        found.map_or(&[], |found| &found.value)
     }
 
     /// A script of a kind that old browsers would take for their own: data in
@@ -120,6 +144,48 @@ impl Tag {
         self.name == "link" && hints.iter().any(|hint| contains(relation, hint))
     }
 
+    fn is_style_sheet(&self) -> bool {
+        self.name == "link" && contains(self.attribute("rel"), "stylesheet")
+    }
+
+    /// Leave out the attributes that the browser has no use for. Those for scripts,
+    /// screen readers and search engines can be more than half of a page.
+    fn simplify(&mut self, rules: Rules) {
+        self.attributes.retain(|Attribute { name, .. }| {
+            let is_new = name.starts_with("data-")
+                || name.starts_with("aria-")
+                || name.starts_with("item")
+                || matches!(
+                    name.as_str(),
+                    "crossorigin"
+                        | "decoding"
+                        | "fetchpriority"
+                        | "integrity"
+                        | "loading"
+                        | "role"
+                        | "sizes"
+                        | "srcset"
+                        | "typeof"
+                );
+            let is_style = matches!(name.as_str(), "class" | "style");
+            !(rules.simple && is_new || rules.styles && is_style)
+        });
+    }
+
+    fn write(&self, page: &[u8], rules: Rules, result: &mut Vec<u8>) {
+        if rules.safe {
+            self.write_safely(result);
+            return;
+        }
+        result.push(b'<');
+        result.extend(self.name.bytes());
+        for attribute in &self.attributes {
+            result.push(b' ');
+            result.extend(&page[attribute.place.clone()]);
+        }
+        result.push(b'>');
+    }
+
     /// Write the tag with what cannot be executed
     fn write_safely(&self, result: &mut Vec<u8>) {
         let is_plain = |name: &str| {
@@ -133,7 +199,7 @@ impl Tag {
         }
         result.push(b'<');
         result.extend(self.name.bytes());
-        for (name, value) in &self.attributes {
+        for Attribute { name, value, .. } in &self.attributes {
             let is_data = matches!(name.as_str(), "datasrc" | "datafld" | "srcdoc" | "dynsrc");
             if !is_plain(name) || name.starts_with("on") || is_data {
                 continue;
@@ -237,7 +303,11 @@ pub fn safe_style(style: &[u8]) -> Vec<u8> {
 
 /// The page without what `rules` leave out
 pub fn rewrite(page: &[u8], rules: Rules) -> Vec<u8> {
-    let Rules { safe, simple } = rules;
+    let Rules {
+        safe,
+        simple,
+        styles,
+    } = rules;
     let without_zeros: Vec<u8>;
     let page = if safe {
         // Some browsers read over them, also in the middle of a word
@@ -282,12 +352,15 @@ pub fn rewrite(page: &[u8], rules: Rules) -> Vec<u8> {
                 continue;
             }
         }
-        let Some(tag) = read_tag(page, at) else {
+        let Some(mut tag) = read_tag(page, at) else {
             if !safe {
                 result.extend(rest);
             }
             break;
         };
+        let attributes = tag.attributes.len();
+        tag.simplify(rules);
+        let is_changed = tag.attributes.len() < attributes;
         // Behind the end tag of this element
         let element_end = || {
             let name = format!("</{}", tag.name);
@@ -308,7 +381,7 @@ pub fn rewrite(page: &[u8], rules: Rules) -> Vec<u8> {
                 let end = element_end();
                 let content = find(page, tag.end, b"</style").unwrap_or(page.len());
                 let is_script = safe && contains(tag.attribute("type"), "script");
-                if is_script || simple && end - tag.end > ADDITION_LIMIT {
+                if styles || is_script || simple && end - tag.end > ADDITION_LIMIT {
                     // Nothing of it
                 } else if safe {
                     tag.write_safely(&mut result);
@@ -323,9 +396,9 @@ pub fn rewrite(page: &[u8], rules: Rules) -> Vec<u8> {
             "svg" if safe || simple => at = element_end(),
             // The scripts are gone, so what stands in for them is needed
             "noscript" | "/noscript" | "embed" if safe => at = tag.end,
-            _ if simple && tag.is_hint() => at = tag.end,
-            _ if safe => {
-                tag.write_safely(&mut result);
+            _ if simple && tag.is_hint() || styles && tag.is_style_sheet() => at = tag.end,
+            _ if safe || is_changed => {
+                tag.write(page, rules, &mut result);
                 at = tag.end;
             }
             _ => {
@@ -357,7 +430,48 @@ mod tests {
     use super::*;
 
     fn rewritten(page: &str, safe: bool, simple: bool) -> String {
-        String::from_utf8(rewrite(page.as_bytes(), Rules { safe, simple })).unwrap()
+        let rules = Rules {
+            safe,
+            simple,
+            styles: false,
+        };
+        String::from_utf8(rewrite(page.as_bytes(), rules)).unwrap()
+    }
+
+    #[test]
+    fn attributes_for_new_browsers_are_left_out() {
+        let page = "<a data-x='1' HREF=b class=c aria-label=\"d\" onclick='e(\"f\")'>g</a>\
+                    <img src=h srcset=\"i 2x\" loading=lazy ismap><td DATA=1>";
+        assert_eq!(
+            rewritten(page, false, true),
+            "<a HREF=b class=c onclick='e(\"f\")'>g</a><img src=h ismap><td DATA=1>"
+        );
+        assert_eq!(rewritten(page, false, false), page);
+        assert_eq!(
+            rewritten(page, true, true),
+            "<a href=\"b\" class=\"c\">g</a><img src=\"h\" ismap=\"\"><td data=\"1\">"
+        );
+    }
+
+    #[test]
+    fn internet_explorer_3_gets_no_styles() {
+        let browser = |name: &str| misreads_styles(name.as_bytes());
+        assert!(browser("Mozilla/2.0 (compatible; MSIE 3.02; Windows 95)"));
+        assert!(!browser("Mozilla/4.0 (compatible; MSIE 5.0; Windows 3.1)"));
+        assert!(!browser("Opera/9.64 (Windows 95; U; en) Presto/2.1.1"));
+        let page = "<link rel=stylesheet href=a><link rel=next href=b><style>p{}</style>\
+                    <p class=c style=\"line-height:1.6\" align=left>d";
+        for (safe, expected) in [
+            (false, "<link rel=next href=b><p align=left>d"),
+            (true, "<link rel=\"next\" href=\"b\"><p align=\"left\">d"),
+        ] {
+            let rules = Rules {
+                safe,
+                simple: true,
+                styles: true,
+            };
+            assert_eq!(rewrite(page.as_bytes(), rules), expected.as_bytes());
+        }
     }
 
     #[test]
