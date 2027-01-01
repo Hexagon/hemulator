@@ -95,7 +95,7 @@ The **Voodoo3** is one card for both the desktop and 3D. It works with Direct3D 
 
 - It needs 3dfx's [driver kit 1.02.18](https://archive.org/details/voodoo3windows9xdriverkitversion1.02.18)
 - Choose **High Color** after you have installed the driver, not before
-- [DirectX 7](https://archive.org/details/7.0-directx-7) has to be installed for Direct3D
+- [DirectX 7](https://archive.org/details/7.0-directx-7) has to be installed for Direct3D, and a Glide program that we tried crashed without it
 
 Without 3D, the preset **Windows 95** with a 486 and SVGA is enough, and does not need a fast computer. We have not tried the Virtual CPU with Windows 95.
 

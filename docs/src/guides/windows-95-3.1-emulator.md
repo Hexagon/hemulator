@@ -69,9 +69,10 @@ Setup runs from the hard disk here, so the boot floppy needs no CD-ROM driver. W
    cd \WIN95
    setup /is
    ```
-   Windows asks for these files again when you add hardware, so it is good to have them on C:. `/is` skips the ScanDisk check at the start.
+   Windows asks for these files again when you add hardware, so it is good to have them on C:. `/is` skips the ScanDisk check at the start. On some CDs Setup has another name, such as `install` on a Swedish one.
 4. **Follow Setup.** At normal speed it takes ten to fifteen minutes on a Pentium MMX, and clearly longer on a 486DX2. Choose 200% or 400% in the **Emulation** menu if your computer can keep up.
    - On the page **Analyzing Your Computer**, tick **Sound, MIDI, or Video Capture Card**. Setup then finds the Sound Blaster 16 and installs its driver. Without the tick, Windows has no sound.
+   - On the page **Startup Disk**, choose **No**, or eject the boot floppy before you go on. Setup erases the floppy that it makes the startup disk on.
    - Setup does not install the modem. Do that afterwards, under [Dial Up to the Internet](#dial-up-to-the-internet).
 5. **When Setup restarts the PC**, eject the floppy so that it starts from the hard disk. The first start takes several minutes and asks for a time zone and a printer; you can cancel the printer.
 
@@ -91,7 +92,7 @@ You need 3dfx's [Voodoo3 driver kit 1.02.18](https://archive.org/details/voodoo3
 3. **Check the card**: the preset has it. For a PC with another card, choose **Voodoo3** as the video adapter in **View → Machine**, and press **Apply and restart**. The choice under **3D card** is then grayed out, because the Voodoo3 is a 3D card itself.
 4. **Install the driver** from drive D:, and restart Windows.
 5. **Choose High Color (16 bit)** under **Control Panel → Display → Settings**. Do this after the driver is installed. 3D on this card has 16-bit color.
-6. **Install DirectX 7**, and restart. Without it there is no Direct3D.
+6. **Install DirectX 7**, and restart. Without it there is no Direct3D. Do this for Glide games too: the one Glide program that we tried crashed in the driver until DirectX 7 was installed.
 
 Direct3D and Glide programs then use the card.
 
