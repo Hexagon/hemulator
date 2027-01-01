@@ -36,6 +36,6 @@ Simple games can be played, and some commercial games start and can be played to
 
 ## Controls
 
-The buttons are those of the [default mapping](../controls.md). Click or drag with the mouse on the lower screen to use the touch screen. It needs "Mouse Input Enabled" in the Input pane, which is on from the start.
+The buttons are those of the [default mapping](../controls.md). Click or drag with the mouse on the lower screen to use the touch screen. It needs "Mouse Input Enabled" under **View → Controller Settings**, which is on from the start.
 
 For technical details, see [crates/systems/nds/README.md](https://github.com/Hexagon/hemulator/blob/main/crates/systems/nds/README.md).

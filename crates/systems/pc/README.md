@@ -32,10 +32,10 @@ The PC emulator is **functional**: DOS and Windows run, with known gaps. MS-DOS 
 - ✅ **Folder as a hard disk** (`shared_folder.rs`) - The second hard disk can be a folder of the host. It becomes a FAT16 volume in memory with long names (`emu_core::fat::volume`), so the guest needs no driver. Guest writes are compared with what both sides had last, and done in the folder: changed, new and renamed files, but files of the host are never deleted. A volume that does not fit together, as while the guest writes, is left alone and tried again. The disk is made again from the folder when the BIOS starts (POST), if the folder has changed. Verified with MS-DOS 7.1 (SCANDISK finds no errors) and Windows 95
 - ✅ **Motherboards** (`machine.rs`, `MachineType` in the code and in projects) - IBM XT, IBM AT, 386 ISA, 420ZX, 430VX, 430TX, 440FX and 440BX decide the chips, the parts that fit and the functions of the built-in BIOS. All that differs between them is in the table `Hardware`; the bus and the BIOS ask it and never the processor. An installed system depends on what its type shows, so a new chipset is a new type. The XT has an 8255 at 60h-63h with switches, one 8259 and one 8237, resets the keyboard through port 61h and refreshes its memory with DMA channel 0, so a BIOS made for an XT passes its self-test (GLaBIOS 0.4.1). What fits is what was made for the motherboard (`fits_cpu` and so on). When a part is not offered any more, the machines that have it keep it (`keeps_cpu`), so projects from released versions open unchanged. `Unrestricted`, "Generic (no limits)", is every PC from before there were types, and must stay as it is. The tests in `machine_tests.rs` check ports and BIOS functions for each type
 - ✅ **Machine Configuration** - View → Machine changes CPU model and memory size (**Apply and restart**, inserted media stays)
-- ✅ **Presets** - Complete PCs (IBM XT, DOS gaming, Windows 3.1, 95 and 95 3D, Pentium II and III) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
+- ✅ **Presets** - Complete PCs (IBM XT and AT, 386, DOS gaming, Windows 3.1, 95 and 95 3D, Pentium II and III) in `crates/frontend/common/src/pc_presets.rs`, for View → Machine and the guide File → New PC
 - ✅ **Diskette change line** - INT 13h AH=15h/16h report disk swaps so DOS rereads the FAT
 - ✅ **Project Files** - Save/load complete PC configurations with .hemu files
-- ✅ **GUI Mount Point Management** - Mount/eject disks through Property Panel interface
+- ✅ **GUI Mount Point Management** - Mount/eject disks under View → Mount Points
 
 ### Video Adapter Support
 
@@ -323,7 +323,7 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 1. **Launch Hemulator**: Run `hemu` with no arguments
 2. **New PC**: Click "File" → "New PC..." for a preset with a hard disk, saved as a project
 3. **Or an empty PC**: Click "File" → "New Project" → "PC"
-4. **Mount Points Available**: The Property Panel (right side) immediately shows all mount points:
+4. **Mount Points Available**: **View → Mount Points** (side panel, to the left) shows all mount points:
    - **BIOS**: Custom BIOS ROM (optional)
    - **Floppy A**: Primary floppy disk drive
    - **Floppy B**: Secondary floppy disk drive
@@ -331,8 +331,8 @@ The PC emulator has a specialized GUI workflow designed for systems with multipl
 
 ### Mounting Disk Images
 
-**From Property Panel** (recommended for PC systems):
-1. Open the "💿 Mount Points" section in the Property Panel
+**From the side panel** (recommended for PC systems):
+1. Open **View → Mount Points**
 2. Click "Mount..." next to any mount point (BIOS, Floppy A, Floppy B, Hard Drive)
 3. Select a disk image file
 4. The mounted file appears next to the mount point name
@@ -391,7 +391,7 @@ PC systems use `.hemu` project files to save complete system configurations. Thi
 ### Boot Priority
 
 PC systems can boot from different devices. Set boot priority in:
-- **Property Panel**: **View → Machine** → "Start from"
+- **Side panel**: **View → Machine** → "Start from"
 - **.hemu file**, in `machine`: `"boot_priority": "FloppyFirst"` (or `"HardDriveFirst"`, `"FloppyOnly"`, `"HardDriveOnly"`, `"CdFirst"`, `"CdOnly"`)
 
 Bootable CDs (El Torito) start without emulation, or with the image of a floppy or a hard disk. For INT 13h the image is a read-only drive 00h or 80h, and the real drives have the next numbers until the program ends the emulation (AH=4Bh, AL=0). The size of a hard disk image comes from its partition table, so it needs one. The image is read from the disc when the PC reads it, and a save state holds only that it is in use.
@@ -400,7 +400,7 @@ Bootable CDs (El Torito) start without emulation, or with the image of a floppy 
 
 **Quick Testing**:
 1. Create new PC system
-2. Mount floppy image from Property Panel
+2. Mount a floppy image under View → Mount Points
 3. System automatically boots from floppy
 4. No project file needed
 

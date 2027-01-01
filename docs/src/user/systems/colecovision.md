@@ -27,7 +27,7 @@ An 8 KB BIOS is required and not included. It is found by itself if it is next t
 - **Sound**: SN76489 with three tones and noise
 - **Super Game Module**: 32 KB of RAM and a second sound chip (AY-3-8910), which many newer games need. Always connected
 - **Controllers**: two joysticks with two fire buttons, and the keypad of player 1
-- **Steering wheel** (Turbo) and **Roller Controller**, a ball (Slither, Victory): choose one as controller 1 in the Machine section of the property pane, click on the picture and use the mouse
+- **Steering wheel** (Turbo) and **Roller Controller**, a ball (Slither, Victory): choose one as controller 1 under **View → Machine**, click on the picture and use the mouse
 - Save states
 
 ## Known Limitations

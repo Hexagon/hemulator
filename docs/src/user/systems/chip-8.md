@@ -21,7 +21,7 @@ CHIP-8 of the COSMAC VIP (also with two pages, 64x64), CHIP-48, SUPER-CHIP and X
 - The right interpreter for each program. The members of the CHIP-8 family treat some instructions differently, and programs depend on it. Known programs are looked up in the [CHIP-8 database](https://github.com/chip-8/chip-8-database), which also gives their speed; for others, the instructions they use decide
 - SUPER-CHIP: 128x64 pixels, scrolling, 16x16 sprites, large digits
 - XO-CHIP: four colors, 64 KB of memory, sampled sound with variable pitch
-- Save states (**State** menu)
+- Save states (**Emulation → Save State**)
 
 ## Controls
 

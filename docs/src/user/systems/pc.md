@@ -20,7 +20,8 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 - **FreeDOS**
 - **Windows 3.1** and **Windows for Workgroups 3.11**. Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
 - **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
-- **Small Linux 0.8.1**, to a shell
+- **Windows 98 SE** on the 420ZX and 430VX, and **Windows XP** on the 430TX
+- **Linux**: Tiny Core Linux 15, Debian 8 on the 430TX, and Small Linux 0.8.1 to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
 
 ## Set Up a PC
@@ -429,7 +430,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 
 | Setting | Default | Values |
 |---------|---------|--------|
-| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
+| `machine_type` | `Unrestricted` | `Unrestricted`, `Xt`, `At`, `Isa386`, `Intel420`, `Pci486`, `PciPentium`, `AcpiPentium`, `Pentium440Fx`, `Pentium440Bx` |
 | `cpu_model` | `Intel8086` | `Intel8086`, `Intel8088`, `Intel80186`, `Intel80188`, `Intel80286`, `Intel80386`, `Intel80486`, `Intel80486SX`, `Intel80486DX2`, `Intel80486SX2`, `Intel80486DX4`, `IntelPentium`, `IntelPentiumMMX`, `IntelPentiumII`, `IntelPentiumIII`, `AmdK62` |
 | `cpu_speed` | `Automatic` | `Automatic`, or MHz: `4.77`, `6`, `8`, `10`, `12`, `16`, `20`, `25`, `33`, `40`, `50`, `60`, `66`, `75`, `90`, `100`, `120`, `133`, `150`, `166`, `200`, `233`, `266`, `300`, `333`, `350`, `400`, `450` |
 | `processor_mode` | `Emulated` | `Emulated`, `Virtual`. `Virtual` needs 64-bit Windows and a Pentium or later from Intel in `cpu_model`, see [Virtual CPU](#virtual-cpu) |
@@ -459,7 +460,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 - **Sound**: recording is silent, on both sound cards. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
-- **Network**: the card has no bridge to your own network yet, so nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
+- **Network**: only Linux has the [bridge](#bridge) to your own network. Without it nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB
 - **Ports**: no light pen. The parallel port sends only (no EPP or ECP), and the sound devices for it are not emulated
 - **GeForce 3**: no video overlay, second monitor, AGP or smoothed edges, and some effects of pixel shaders (reflections with bump maps) are missing

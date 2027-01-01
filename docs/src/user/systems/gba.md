@@ -24,7 +24,7 @@ Most games run.
 - **Battery saves**: EEPROM, SRAM and Flash (64 and 128 KB), recognized by themselves and kept in `saves/<rom_hash>/saveram.srm`
 - **Clock** in the cartridge, which shows the time of your computer (Pokémon Ruby, Sapphire and Emerald, Boktai)
 - **Rumble**: the gamepad shakes with Drill Dozer and WarioWare: Twisted!
-- **Sunlight** for Boktai: choose how bright it is in the Machine section of the property pane, so you can play in the dark
+- **Sunlight** for Boktai: choose how bright it is under **View → Machine**, so you can play in the dark
 - Save states
 - **Debugger**, also from the command line, see [Advanced Features](../advanced.md)
 

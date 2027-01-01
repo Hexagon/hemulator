@@ -19,7 +19,7 @@ Most NES games run, with 156 mappers. 176 of 181 test ROMs that report as text p
 ## What Works
 
 - Full PPU (video) and APU (audio) emulation
-- Save states (**State** menu)
+- Save states (**Emulation → Save State**)
 - Battery saves for cartridges whose header has the battery flag or whose board has an EEPROM, kept in `saves/<rom_hash>/saveram.srm`
 - NTSC and PAL timing modes (auto-detected)
 - Controller support with customizable key mappings

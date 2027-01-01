@@ -261,7 +261,7 @@ If you discover a security vulnerability, please tell the maintainers without th
 
 - [Open issues](https://github.com/Hexagon/hemulator/issues) are labeled with a priority.
 - [TODO.md](https://github.com/Hexagon/hemulator/blob/main/TODO.md) lists what is missing or simplified, by system and priority, with the file it concerns.
-- "What's Missing" in [Supported Systems](../user/systems.md) gives an overview. The systems marked 🚧 need the most work.
+- "Main gaps" in [Supported Systems](../user/systems.md) gives an overview. The systems marked 🚧 need the most work.
 - The rows with ⚠️ and ❌ on the [reference pages](../references/index.md) are well-defined tasks for those who like CPUs, and the test suites tell when they are done.
 
 Write in the issue that you are working on it, so that nobody does the same work twice.
