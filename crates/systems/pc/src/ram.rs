@@ -13,7 +13,7 @@ pub struct Ram {
     start: NonNull<u8>,
     length: usize,
     /// No other memory has had it, also not one at the same place.
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     id: u64,
 }
 
@@ -25,7 +25,7 @@ impl Ram {
         Self {
             start: NonNull::new(start).unwrap_or_else(|| handle_alloc_error(layout)),
             length,
-            #[cfg(all(windows, target_arch = "x86_64"))]
+            #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
             id: Self::next_id(),
         }
     }
@@ -34,14 +34,14 @@ impl Ram {
         Layout::from_size_align(length.max(1), PAGE).expect("the memory of a PC is small")
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     fn next_id() -> u64 {
         use std::sync::atomic::{AtomicU64, Ordering};
         static NEXT: AtomicU64 = AtomicU64::new(0);
         NEXT.fetch_add(1, Ordering::Relaxed)
     }
 
-    #[cfg(all(windows, target_arch = "x86_64"))]
+    #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
     pub fn id(&self) -> u64 {
         self.id
     }
@@ -103,7 +103,7 @@ mod tests {
             assert!(ram.iter().all(|byte| *byte == 0));
             ram.fill(1);
         }
-        #[cfg(all(windows, target_arch = "x86_64"))]
+        #[cfg(any(all(windows, target_arch = "x86_64"), all(target_os = "linux", target_arch = "x86_64")))]
         assert_ne!(Ram::new(1).id(), Ram::new(1).id());
     }
 }
