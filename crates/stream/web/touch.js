@@ -67,6 +67,8 @@ class Touch {
     this.fingers = new Map();
     this.sent = '{}';
     this.tapped = 0;
+    // How large one is, when the page is wider than the screen
+    this.pixel = 1;
     this.sticky = new Set();
     this.to_type = [];
     this.show({ groups: [], pointer: false, keyboard: false });
@@ -227,12 +229,12 @@ class Touch {
   }
 
   drag(finger, [x, y]) {
-    if (Math.hypot(finger.x - finger.start[0], finger.y - finger.start[1]) > TAP.distance) finger.moved = true;
+    if (Math.hypot(finger.x - finger.start[0], finger.y - finger.start[1]) > TAP.distance * this.pixel) finger.moved = true;
     if (finger.pair) {
       if (!finger.second) return;
       finger.turned = (finger.turned || 0) + y;
-      const steps = Math.trunc(finger.turned / 20);
-      finger.turned -= steps * 20;
+      const steps = Math.trunc(finger.turned / (20 * this.pixel));
+      finger.turned -= steps * 20 * this.pixel;
       for (let i = 0; i < Math.abs(steps); ++i) this.controls.wheel({ deltaY: -steps });
       return;
     }

@@ -120,7 +120,8 @@ impl log::Log for Terminal {
 
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
-            eprintln!("{}: {}", record.level(), record.args());
+            let time = chrono::Local::now().format("%H:%M:%S");
+            eprintln!("{time} {}: {}", record.level(), record.args());
         }
     }
 

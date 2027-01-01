@@ -5,12 +5,13 @@ use crate::pace::Pace;
 use crate::picture::Encoder;
 use crate::{lock, web_socket, Shared};
 use serde::Deserialize;
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::net::{IpAddr, Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use web_socket::Between;
 
 /// A client says something at least every second. One that is silent for so long is gone.
 const SILENCE: Duration = Duration::from_secs(6);
@@ -18,6 +19,10 @@ const SILENCE: Duration = Duration::from_secs(6);
 const STUCK: Duration = Duration::from_secs(10);
 /// In characters
 const LONGEST_PROBLEM: usize = 300;
+/// How often the way to the client and back is measured
+const ASK: Duration = Duration::from_millis(250);
+/// How often the client gets the numbers that only the server knows
+const TELL: Duration = Duration::from_secs(1);
 /// Parts of sound that wait for the network, each as long as a picture. More are left out.
 const MOST_SOUND: usize = 30;
 
@@ -26,6 +31,10 @@ const MOST_SOUND: usize = 30;
 pub struct Rumble {
     pub pad: u16,
     pub strength: [u16; 2],
+}
+
+fn add(count: &AtomicU32) {
+    count.fetch_add(1, Ordering::Relaxed);
 }
 
 /// A client that is ready. The parts can go to different threads.
@@ -55,13 +64,20 @@ impl Socket {
         })
     }
 
+    fn write_raw(&self, data: &[u8]) -> std::io::Result<()> {
+        lock(&self.stream).write_all(data)
+    }
+
     fn write(&self, data: &[u8], is_text: bool) -> bool {
         web_socket::write(&mut *lock(&self.stream), data, is_text).is_ok()
     }
 
-    fn tell_end(&self, reason: &str) {
-        let message = serde_json::json!({ "kind": "end", "reason": reason });
+    fn tell(&self, message: &serde_json::Value) {
         self.write(message.to_string().as_bytes(), true);
+    }
+
+    fn tell_end(&self, reason: &str) {
+        self.tell(&serde_json::json!({ "kind": "end", "reason": reason }));
     }
 
     fn close(&self) {
@@ -78,6 +94,21 @@ pub struct Session {
     /// For [`Stream::input`], until the client is gone
     input: Mutex<Option<Sender<Input>>>,
     closed: AtomicBool,
+    counts: Counts,
+    /// For the times in what is sent
+    start: Instant,
+}
+
+/// What happened to the pictures and the sound, for finding out why it is not smooth
+#[derive(Default)]
+struct Counts {
+    sent: AtomicU32,
+    /// Too much was on its way already
+    skipped: AtomicU32,
+    /// The client showed it already
+    same: AtomicU32,
+    /// Parts of sound that had no room
+    sound: AtomicU32,
 }
 
 struct Sound {
@@ -95,6 +126,29 @@ impl Session {
         self.socket.tell_end(reason);
     }
 
+    fn summary(&self) -> String {
+        let Counts {
+            sent,
+            skipped,
+            same,
+            sound,
+        } = &self.counts;
+        let [sent, skipped, same, sound] =
+            [sent, skipped, same, sound].map(|count| count.load(Ordering::Relaxed));
+        let (trip, longest) = {
+            let pace = lock(&self.pace);
+            (pace.longest_trip(), pace.longest())
+        };
+        format!(
+            "In {} s: {sent} pictures, {skipped} skipped, {same} unchanged, {sound} parts of \
+             sound left out. The longest wait was {} ms for a picture and {} ms for an answer \
+             from the network.",
+            self.start.elapsed().as_secs(),
+            longest.as_millis(),
+            trip.as_millis(),
+        )
+    }
+
     pub fn close(&self) {
         self.closed.store(true, Ordering::Relaxed);
         self.socket.close();
@@ -110,12 +164,28 @@ impl Session {
 pub struct Screen {
     session: Arc<Session>,
     encoder: Encoder,
+    asked: Instant,
+    told: Instant,
+    /// Skipped and the same, at that time
+    before: [u32; 2],
 }
 
 impl Screen {
+    fn new(session: Arc<Session>) -> Self {
+        let now = Instant::now();
+        Self {
+            session,
+            encoder: Encoder::new(),
+            asked: now,
+            told: now,
+            before: [0; 2],
+        }
+    }
+
     /// Whether the client has shown enough of what it got. A picture that comes too early is
     /// better left out than sent, as it would only wait.
-    pub fn is_ready(&self) -> bool {
+    pub fn is_ready(&mut self) -> bool {
+        self.measure();
         let pace = lock(&self.session.pace);
         if pace.silence(Instant::now()) > STUCK {
             log::warn!(
@@ -131,6 +201,32 @@ impl Screen {
         pace.is_ready()
     }
 
+    /// A new picture came before the last one could be sent
+    pub fn skip(&mut self) {
+        add(&self.session.counts.skipped);
+    }
+
+    fn measure(&mut self) {
+        let (session, now) = (&self.session, Instant::now());
+        if now - self.asked >= ASK {
+            self.asked = now;
+            let time = (now - session.start).as_micros() as u64;
+            // The one who reads notices if this fails
+            let _ = web_socket::ping(&mut *lock(&session.socket.stream), &time.to_le_bytes());
+        }
+        if now - self.told >= TELL {
+            self.told = now;
+            let counts = [&session.counts.skipped, &session.counts.same];
+            let counts = counts.map(|count| count.load(Ordering::Relaxed));
+            let [skipped, same] = [0, 1].map(|i| counts[i].wrapping_sub(self.before[i]));
+            self.before = counts;
+            let trip = lock(&session.pace).trip().as_secs_f64() * 1000.0;
+            session.socket.tell(&serde_json::json!({
+                "kind": "facts", "skipped": skipped, "same": same, "trip": trip.round(),
+            }));
+        }
+    }
+
     /// Whether the last picture is worth showing again, since the client does not have it
     /// exactly yet
     pub fn wants_more(&self) -> bool {
@@ -141,12 +237,16 @@ impl Screen {
     /// its height.
     pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
         let budget = lock(&self.session.pace).budget();
+        let time = self.session.start.elapsed().as_millis() as u32;
         let message = self.encoder.encode(pixels, size, pixel_aspect, budget);
-        if let Some((number, message)) = message {
-            lock(&self.session.pace).sent(number, message.len(), Instant::now());
-            if !self.session.socket.write(&message, false) {
-                self.session.close();
-            }
+        let Some((number, mut message)) = message else {
+            return add(&self.session.counts.same);
+        };
+        message.extend(time.to_le_bytes());
+        add(&self.session.counts.sent);
+        lock(&self.session.pace).sent(number, message.len(), Instant::now());
+        if !self.session.socket.write(&message, false) {
+            self.session.close();
         }
     }
 }
@@ -159,7 +259,9 @@ impl Speaker {
     pub fn play(&self, samples: &[i16]) {
         if let Some(sound) = &*lock(&self.0.sound) {
             let data = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-            let _ = sound.parts.try_send(data);
+            if sound.parts.try_send(data).is_err() {
+                add(&self.0.counts.sound);
+            }
         }
     }
 }
@@ -170,7 +272,7 @@ pub struct Connection(Arc<Session>);
 impl Connection {
     pub fn rumble(&self, rumble: Rumble) {
         let [slow, fast] = rumble.strength;
-        self.tell(&serde_json::json!({
+        self.0.socket.tell(&serde_json::json!({
             "kind": "rumble", "pad": rumble.pad, "slow": slow, "fast": fast,
         }));
     }
@@ -183,10 +285,6 @@ impl Connection {
         while self.is_open() && start.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(10));
         }
-    }
-
-    fn tell(&self, message: &serde_json::Value) {
-        self.0.socket.write(message.to_string().as_bytes(), true);
     }
 
     /// Whether the client is still there
@@ -237,7 +335,10 @@ fn let_in(
     shared: &Shared,
 ) -> Option<BufReader<TcpStream>> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
-    let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&socket.stream), data);
+    let pong = |between: Between| match between {
+        Between::Answer(data) => socket.write_raw(data),
+        Between::Pong(_) => Ok(()),
+    };
     let hello = web_socket::read(&mut reader, pong).ok()??;
     let hello: Hello = serde_json::from_str(&hello).ok()?;
     (comes_in || shared.pairings.is_known(&hello.token)).then_some(reader)
@@ -264,20 +365,29 @@ pub fn play(
         pace: Mutex::new(Pace::new()),
         input: Mutex::new(Some(sender)),
         closed: AtomicBool::new(false),
+        counts: Counts::default(),
+        start: Instant::now(),
     });
     shared.set_session(Some(session.clone()));
     shared.host.connect(Stream {
-        screen: Screen {
-            session: session.clone(),
-            encoder: Encoder::new(),
-        },
+        screen: Screen::new(session.clone()),
         speaker: Speaker(session.clone()),
         input,
         connection: Connection(session.clone()),
     });
-    let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&session.socket.stream), data);
+    let between = |between: Between| match between {
+        Between::Answer(data) => session.socket.write_raw(data),
+        Between::Pong(data) => {
+            if let Ok(time) = data.try_into() {
+                let sent = Duration::from_micros(u64::from_le_bytes(time));
+                let trip = session.start.elapsed().saturating_sub(sent);
+                lock(&session.pace).answered(trip);
+            }
+            Ok(())
+        }
+    };
     let why = loop {
-        let text = match web_socket::read(&mut reader, pong) {
+        let text = match web_socket::read(&mut reader, between) {
             Ok(Some(text)) => text,
             Ok(None) => break "it said good-bye".to_string(),
             Err(error) => break error.to_string(),
@@ -299,6 +409,7 @@ pub fn play(
         }
     };
     log::info!("The client {client} is gone: {why}");
+    log::info!("{}", session.summary());
     session.close();
     Ok(())
 }

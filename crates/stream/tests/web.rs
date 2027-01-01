@@ -61,6 +61,11 @@ fn fingers_hold_buttons() {
     run("touch.js", &[]);
 }
 
+#[test]
+fn sound_has_no_gaps_when_it_arrives_in_bunches() {
+    run("sound.js", &[]);
+}
+
 /// Run a file beside this one
 fn run(script: &str, input: &[u8]) {
     let node = Command::new("node")

@@ -52,7 +52,7 @@ The game goes on behind the menu. Use the pause of the game itself if it has one
 | The drives of a computer | Change to another disk in the same package |
 | Ctrl+Alt+Delete | For a PC |
 | Restart | Start the machine again. What is not saved is lost |
-| Show numbers | Pictures per second, and how the network and the sound are doing |
+| Show numbers | Pictures per second, and how the network and the sound are doing. See [Troubleshooting](troubleshooting.md#the-picture-is-slow-or-the-sound-has-gaps) |
 | Leave | Back to the list. The game pauses until you come back |
 | End the game | Turn the machine off |
 

@@ -1,16 +1,21 @@
-//! How much the network and the client can take, from when the client has shown each picture
+//! How much the network and the client can take, from when the client has each picture
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-/// More pictures than this on their way would only make the player wait
-const MOST_WAITING: usize = 3;
+/// So many pictures may be on their way besides those that the distance needs. An uneven
+/// network holds some back for a moment, and the client evens that out.
+const SPARE: usize = 6;
+const MOST_WAITING: usize = 16;
+const PICTURE: f64 = 16.7;
 /// The time that a picture may take. The rest of 16 ms is for the ones that are larger.
 const MILLISECONDS: f64 = 9.0;
 /// Smaller pictures say more about the distance than about the speed
 const LEAST_BYTES: usize = 8000;
 /// Until something is measured: 100 Mbit/s, in bytes per millisecond
 const FIRST_SPEED: f64 = 12_500.0;
+/// How many answers from the network count
+const TRIPS: usize = 8;
 
 pub struct Pace {
     /// The number, the bytes and when it was sent
@@ -18,6 +23,10 @@ pub struct Pace {
     last_shown: Option<Instant>,
     /// Bytes per millisecond
     speed: f64,
+    /// To the client and back, the last ones
+    trips: VecDeque<Duration>,
+    longest_trip: Duration,
+    longest: Duration,
 }
 
 impl Pace {
@@ -26,6 +35,9 @@ impl Pace {
             waiting: VecDeque::new(),
             last_shown: None,
             speed: FIRST_SPEED,
+            trips: VecDeque::new(),
+            longest_trip: Duration::ZERO,
+            longest: Duration::ZERO,
         }
     }
 
@@ -36,7 +48,34 @@ impl Pace {
 
     pub fn is_ready(&self) -> bool {
         let bytes: usize = self.waiting.iter().map(|&(_, bytes, _)| bytes).sum();
-        self.waiting.len() < 2 || self.waiting.len() < MOST_WAITING && bytes < self.budget()
+        // What the way there and back holds does not wait for anything
+        let trip = self.trip().as_secs_f64() * 1000.0;
+        let most = (SPARE + (trip / PICTURE) as usize).min(MOST_WAITING);
+        let room = self.budget() + (self.speed * trip) as usize;
+        self.waiting.len() < 2 || self.waiting.len() < most && bytes < room
+    }
+
+    /// The network has answered after `trip`
+    pub fn answered(&mut self, trip: Duration) {
+        self.longest_trip = self.longest_trip.max(trip);
+        self.trips.push_back(trip);
+        if self.trips.len() > TRIPS {
+            self.trips.pop_front();
+        }
+    }
+
+    /// The way to the client and back, when nothing holds it up
+    pub fn trip(&self) -> Duration {
+        self.trips.iter().min().copied().unwrap_or_default()
+    }
+
+    pub fn longest_trip(&self) -> Duration {
+        self.longest_trip
+    }
+
+    /// From when a picture was sent until the client had it ready
+    pub fn longest(&self) -> Duration {
+        self.longest
     }
 
     /// How long the client has not shown what was sent
@@ -50,17 +89,21 @@ impl Pace {
     }
 
     pub fn shown(&mut self, number: u32, now: Instant) {
+        let trip = self.trip();
         while let Some(&(first, bytes, sent)) = self.waiting.front() {
             // The numbers start again after the highest one
             if number.wrapping_sub(first) > u32::MAX / 2 {
                 break;
             }
             self.waiting.pop_front();
+            self.longest = self.longest.max(now.duration_since(sent));
             if first == number && bytes >= LEAST_BYTES {
-                // It had to wait for the one before it
-                let start = self.last_shown.map_or(sent, |last| last.max(sent));
-                let time = now.duration_since(start).as_secs_f64() * 1000.0;
-                let speed = bytes as f64 / time.max(0.1);
+                // It had to wait for the one before it. The distance is not its fault.
+                let start = sent + trip;
+                let start = self.last_shown.map_or(start, |last| last.max(start));
+                let time = now.saturating_duration_since(start).as_secs_f64() * 1000.0;
+                // Two that arrive together say nothing
+                let speed = (bytes as f64 / time.max(0.5)).min(4.0 * self.speed);
                 // Trouble is answered sooner than it is forgotten
                 let weight = if speed < self.speed { 0.3 } else { 0.05 };
                 self.speed += (speed - self.speed) * weight;
@@ -112,5 +155,22 @@ mod tests {
         pace.shown(0, later);
         assert!(pace.is_ready());
         assert_eq!(pace.silence(later), Duration::ZERO);
+    }
+
+    #[test]
+    fn a_long_way_is_filled_and_does_not_look_slow() {
+        let start = Instant::now();
+        let trip = Duration::from_millis(66);
+        let mut pace = Pace::new();
+        pace.answered(trip);
+        pace.answered(trip * 3);
+        for i in 0..200 {
+            let now = start + Duration::from_millis(16) * i;
+            if let Some(shown) = i.checked_sub(4) {
+                pace.shown(shown, now);
+            }
+            assert!(pace.is_ready(), "{i}");
+            pace.sent(i, 20_000, now);
+        }
     }
 }

@@ -154,7 +154,11 @@ impl Shared {
                 for rumble in rumble {
                     connection.rumble(rumble);
                 }
-                waits |= self.look();
+                let is_new = self.look();
+                if is_new && waits {
+                    screen.skip();
+                }
+                waits |= is_new;
                 // This also finds out whether the client still answers
                 if screen.is_ready() && (waits || screen.wants_more()) {
                     if let Some((frame, aspect)) = &*lock(&self.picture) {

@@ -5,13 +5,14 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const code = fs.readFileSync(path.join(__dirname, '../web/picture.js'), 'utf8');
+const code = ['delivery.js', 'picture.js']
+  .map((file) => fs.readFileSync(path.join(__dirname, '../web', file), 'utf8')).join('\n');
 class ImageData {
   constructor(width, height) {
     this.data = new Uint8ClampedArray(width * height * 4);
   }
 }
-const Picture = vm.runInNewContext(`${code}; Picture`, { ImageData, performance });
+const Picture = vm.runInNewContext(`${code}; Picture`, { ImageData, performance, setTimeout });
 const areas = [];
 const canvas = {
   style: { setProperty() {} },
@@ -33,7 +34,8 @@ async function main() {
     // A message has a buffer of its own
     const message = new Uint8Array(data.subarray(at, at + length)).buffer;
     at += length;
-    const shown = await new Promise((done) => { picture.show(message, done); });
+    const shown = await new Promise((ready, failed) => { picture.show(message, ready, failed); });
+    await picture.last;
     if (shown !== new DataView(message).getUint32(10, true)) throw new Error('Wrong number');
     const pixels = part();
     if (pixels !== picture.pixels.length) throw new Error('Wrong size');

@@ -5,6 +5,10 @@ const SIZE = 32;
 // Red is lowest, and the highest byte says that it covers what is behind. Numbers with a sign
 // are the fast ones.
 const BLACK = 0xff000000 | 0;
+// Milliseconds that a picture waits at most to be shown evenly. More would be felt.
+const MOST_DELAY = 50;
+// The share of the time in which that is enough
+const MOSTLY = 0.8;
 
 class Picture {
   constructor(canvas) {
@@ -18,29 +22,32 @@ class Picture {
     this.last = Promise.resolve();
     this.shown = 0;
     this.milliseconds = 0;
+    this.delivery = new Delivery();
+    this.delay = 0;
+    this.arrived = 0;
+    this.pause = 0;
   }
 
-  // `done` gets the number of the picture when it is shown
-  show(message, done) {
-    const start = performance.now();
+  // How long the picture should wait
+  even_out(made) {
+    const now = performance.now();
+    if (this.arrived) this.pause = Math.max(this.pause, now - this.arrived);
+    this.arrived = now;
+    const late = this.delivery.arrive(made, now);
+    // Slowly, as a jump would be seen too
+    const delay = Math.min(MOST_DELAY, this.delivery.enough(MOSTLY));
+    this.delay += Math.max(-0.1, Math.min(1, delay - this.delay));
+    return this.delay - late;
+  }
+
+  // `ready` gets the number of the picture when it can be shown. `failed` is called if it cannot.
+  show(message, ready, failed) {
     const view = new DataView(message);
     const hasOffset = view.getUint8(1) === 1;
     const [width, height] = [view.getUint16(2, true), view.getUint16(4, true)];
     const aspect = view.getFloat32(6, true);
     const number = view.getUint32(10, true);
-    const isNew = width !== this.width || height !== this.height;
-    if (isNew) {
-      this.width = width;
-      this.height = height;
-      this.image = new ImageData(width, height);
-      this.pixels = new Int32Array(this.image.data.buffer);
-      this.pixels.fill(BLACK);
-      this.old = new Int32Array(this.pixels.length);
-      this.columns = Math.ceil(width / SIZE);
-    }
     const end = 18 + view.getUint32(14, true);
-    if (hasOffset) this.old.set(this.pixels);
-    const areas = this.read(new Uint8Array(message, 18, end - 18), hasOffset ? this.old : this.pixels);
 
     const images = [];
     let at = end + 1;
@@ -54,19 +61,36 @@ class Picture {
       at += 4 + length;
       images.push(createImageBitmap(data).then((bitmap) => ({ tiles, bitmap })));
     }
-    const image = this.image;
-    this.last = Promise.all([this.last, ...images]).then(([, ...ready]) => {
-      if (isNew) {
-        this.canvas.width = width;
-        this.canvas.height = height;
-        this.canvas.style.setProperty('--shape', (width * aspect) / height);
+    // Older servers do not say when it was made
+    const wait = at + 4 <= message.byteLength ? this.even_out(view.getUint32(at, true)) : 0;
+    const bitmaps = Promise.all(images);
+    bitmaps.then(() => ready(number), () => {});
+    const time = wait >= 1 ? new Promise((done) => { setTimeout(done, wait); }) : null;
+    this.last = Promise.all([this.last, bitmaps, time]).then(([, bitmaps]) => {
+      const start = performance.now();
+      if (width !== this.width || height !== this.height) this.resize(width, height, aspect);
+      // Not before, as the next picture is made from this one
+      if (hasOffset) this.old.set(this.pixels);
+      const data = new Uint8Array(message, 18, end - 18);
+      for (const [x, y, w, h] of this.read(data, hasOffset ? this.old : this.pixels)) {
+        this.context.putImageData(this.image, 0, 0, x, y, w, h);
       }
-      for (const [x, y, w, h] of areas) this.context.putImageData(image, 0, 0, x, y, w, h);
-      for (const { tiles, bitmap } of ready) this.draw(tiles, bitmap);
+      for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
       ++this.shown;
       this.milliseconds += performance.now() - start;
-      done(number);
     });
+    this.last.catch(failed);
+  }
+
+  resize(width, height, aspect) {
+    this.width = this.canvas.width = width;
+    this.height = this.canvas.height = height;
+    this.canvas.style.setProperty('--shape', (width * aspect) / height);
+    this.image = new ImageData(width, height);
+    this.pixels = new Int32Array(this.image.data.buffer);
+    this.pixels.fill(BLACK);
+    this.old = new Int32Array(this.pixels.length);
+    this.columns = Math.ceil(width / SIZE);
   }
 
   draw(tiles, bitmap) {

@@ -10,8 +10,6 @@ const HOME = IS_APP ? null : { host: location.hostname, port: Number(location.po
 // Where the other one is, for browsers that let it reach a server at home
 const INSTALL = 'https://hemulator.56k.guru/play/';
 const CAN_INSTALL = HOME && Number(/Chrome\/(\d+)/.exec(navigator.userAgent)?.[1]) >= 147;
-// An installed app has no browser around it
-const IS_FULL = matchMedia('(display-mode: fullscreen)').matches;
 const HAS_TOUCH = !IS_TV && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
 const MENU_KEYS = 'Ctrl+Alt+M, or Select and Start on a gamepad for a second, opens the menu.';
 
@@ -204,11 +202,18 @@ const uses_touch = () => document.documentElement.classList.contains('touch');
 const use_touch = (on) => document.documentElement.classList.toggle('touch', on);
 use_touch(HAS_TOUCH);
 
+// A phone has no room for the rest of the browser. An installed app asks too, as Chrome shows
+// the address there when a page with https talks to a server without.
+let wants_full = HAS_TOUCH;
+function fill_screen() {
+  if (wants_full && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+}
+
 async function play(server, app, takes_over = false) {
   // This is called by what the player did, which a browser wants for sound
   sound.open();
-  // And for this too. A phone has no room for the rest of the browser.
-  if (HAS_TOUCH && !IS_FULL && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
+  // And for this too
+  fill_screen();
   const shown = menu({ title: app.title, note: 'Starting. The first time takes longer.', back: () => open_server(server) });
   try {
     if (!takes_over) {
@@ -250,6 +255,7 @@ async function play(server, app, takes_over = false) {
     if (typeof data === 'string') {
       const message = JSON.parse(data);
       if (message.kind === 'rumble') controls.rumble(message);
+      if (message.kind === 'facts') mine.facts = message;
       if (message.kind === 'end') leave(message.reason);
       return;
     }
@@ -278,6 +284,10 @@ async function play(server, app, takes_over = false) {
     mine.bytes += data.byteLength;
     picture.show(data, (shown) => {
       if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown }));
+    }, (problem) => {
+      if (game !== mine) return;
+      report(problem);
+      leave('This device could not show the picture');
     });
   });
   socket.addEventListener('close', () => {
@@ -298,6 +308,7 @@ window.addEventListener('unhandledrejection', (event) => report(event.reason));
 
 const go_on = () => {
   document.body.className = 'playing';
+  fill_screen();
   $('screen').focus();
   go_back = pause;
 };
@@ -320,9 +331,9 @@ async function pause() {
     items: [
       ['Go on', go_on],
       ...choices.map((choice) => pause_item(choice, show)),
-      ...(!IS_TV && !IS_FULL && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
-        if (document.fullscreenElement) document.exitFullscreen();
-        else document.documentElement.requestFullscreen();
+      ...(!IS_TV && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
+        wants_full = !document.fullscreenElement;
+        if (!wants_full) document.exitFullscreen();
         go_on();
       }]] : []),
       [$('facts').hidden ? 'Show numbers' : 'Hide numbers', () => {
@@ -389,12 +400,21 @@ async function leave(problem = '', end = false) {
 setInterval(() => {
   if (!game) return;
   if (game.socket.readyState === WebSocket.OPEN) game.socket.send('{}');
-  const { picture, bytes } = game;
+  const { picture, bytes, facts } = game;
   const shown = Math.max(1, picture.shown);
-  $('facts').textContent = `${picture.width} x ${picture.height}   ${picture.shown} pictures/s   `
-    + `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s   ${(picture.milliseconds / shown).toFixed(1)} ms to show   `
-    + `${Math.round(sound.wait * 1000)} ms sound waits, ${sound.gaps} gaps`;
-  game.bytes = picture.shown = picture.milliseconds = 0;
+  const ms = (time) => `${Math.round(time)} ms`;
+  // A picture that is skipped was held up, and one that is the same is not sent
+  const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same)` : '';
+  $('facts').textContent = [
+    `${picture.width} x ${picture.height}`,
+    `${picture.shown} pictures/s${others}`,
+    `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
+    `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
+    `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
+    `Picture waits ${ms(picture.delay)}`,
+    `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,
+  ].join('   ');
+  game.bytes = picture.shown = picture.milliseconds = picture.pause = 0;
 }, 1000);
 
 // ---- Keys, mouse and gamepads -------------------------------------------------------------
@@ -448,7 +468,15 @@ if (HAS_TOUCH) {
 }
 
 // The part of the window that the keyboard of a phone leaves
-const fit = () => document.documentElement.style.setProperty('--height', `${visualViewport.height}px`);
+const fit = () => {
+  const { style } = document.documentElement;
+  style.setProperty('--height', `${visualViewport.height}px`);
+  // Wider than the screen, when Chrome asks for the desktop version of a page
+  const { width, height } = window.screen;
+  const across = innerWidth > innerHeight ? Math.max(width, height) : Math.min(width, height);
+  if (HAS_TOUCH) touch.pixel = Math.max(1, innerWidth / across);
+  style.setProperty('--px', `${touch.pixel}px`);
+};
 if (window.visualViewport) {
   visualViewport.addEventListener('resize', fit);
   fit();

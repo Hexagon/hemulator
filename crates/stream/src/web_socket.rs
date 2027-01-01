@@ -16,6 +16,14 @@ const CLOSE: u8 = 8;
 const PING: u8 = 9;
 const PONG: u8 = 10;
 
+/// What comes between the messages
+pub enum Between<'a> {
+    /// Has to be written back
+    Answer(&'a [u8]),
+    /// What [`ping`] sent
+    Pong(&'a [u8]),
+}
+
 /// What the server answers to the key in the request
 pub fn accept(key: &str) -> String {
     let hash = Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
@@ -25,6 +33,12 @@ pub fn accept(key: &str) -> String {
 /// Write a message. Only one thread may do so at a time.
 pub fn write(to: &mut impl Write, data: &[u8], is_text: bool) -> io::Result<()> {
     write_frame(to, if is_text { TEXT } else { BINARY }, data)
+}
+
+/// Ask for an answer with the same `data`, at most 125 bytes. The browser gives it at once,
+/// whatever the page does.
+pub fn ping(to: &mut impl Write, data: &[u8]) -> io::Result<()> {
+    write_frame(to, PING, data)
 }
 
 fn write_frame(to: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
@@ -45,11 +59,10 @@ fn write_frame(to: &mut impl Write, kind: u8, data: &[u8]) -> io::Result<()> {
     to.write_all(&frame)
 }
 
-/// Read the next message as text. `None` when the client says good-bye. `answer` gets what
-/// has to be written back.
+/// Read the next message as text. `None` when the client says good-bye.
 pub fn read(
     from: &mut impl Read,
-    mut answer: impl FnMut(&[u8]) -> io::Result<()>,
+    mut between: impl FnMut(Between) -> io::Result<()>,
 ) -> io::Result<Option<String>> {
     let broken = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
     let mut message = Vec::new();
@@ -84,10 +97,13 @@ pub fn read(
             PING => {
                 let mut pong = Vec::new();
                 write_frame(&mut pong, PONG, &data)?;
-                answer(&pong)?;
+                between(Between::Answer(&pong))?;
                 continue;
             }
-            PONG => continue,
+            PONG => {
+                between(Between::Pong(&data))?;
+                continue;
+            }
             _ => return Err(broken("Unknown kind of message")),
         }
         if start[0] & FINAL != 0 {
@@ -109,7 +125,7 @@ mod tests {
 
     #[test]
     fn messages_are_read_also_in_parts() {
-        let none = |_: &[u8]| -> io::Result<()> { panic!("nothing to answer") };
+        let none = |_: Between| -> io::Result<()> { panic!("nothing to answer") };
         // From section 5.7 of the standard
         let hello = [
             0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58,
@@ -142,8 +158,10 @@ mod tests {
             b'y',
         ];
         let mut answers: Vec<u8> = Vec::new();
-        let text = read(&mut &parts[..], |answer| {
-            answers.extend(answer);
+        let text = read(&mut &parts[..], |between| {
+            if let Between::Answer(answer) = between {
+                answers.extend(answer);
+            }
             Ok(())
         });
         assert_eq!(text.unwrap().unwrap(), "Hey");
