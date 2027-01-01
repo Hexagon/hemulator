@@ -4,7 +4,7 @@
 //!
 //! There are no caches, so the memory types (MTRR and PAT) only keep what is
 //! written to them, and there is never a machine check to report. The performance
-//! counters stand still. The local APIC is turned off and stays off, as the BIOS
+//! counters are always 0. The local APIC is turned off and stays off, as the BIOS
 //! left it on many boards for one processor; CPUID then says that there is none.
 //!
 //! References: Intel 64 and IA-32 SDM volume 2 (instruction set) and volume 3,
@@ -24,8 +24,10 @@ const CR4_P6: u32 = CR4_PENTIUM | paging::CR4_PAE | paging::CR4_PGE | CR4_PCE | 
 const MSR_SYSENTER_CS: u32 = 0x174;
 const MSR_SYSENTER_ESP: u32 = 0x175;
 const MSR_SYSENTER_EIP: u32 = 0x176;
-/// The first of the two performance counters
-const MSR_PERF_COUNTER: u32 = 0xC1;
+/// The two performance counters. They are 0 whatever is written to them, so that a system that
+/// tries them leaves them alone. If Linux believed in them, it would use RDPMC, which the
+/// processor of the host refuses in a virtual machine: it stopped at the end of a shutdown.
+const MSR_PERF_COUNTERS: std::ops::RangeInclusive<u32> = 0xC1..=0xC2;
 
 const MSR_APIC_BASE: u32 = 0x1B;
 /// Memory type range registers: how many there are, and the first and last ones
@@ -117,7 +119,7 @@ impl<M: Memory8086> Cpu8086<M> {
         1
     }
 
-    /// RDPMC: the counters have what WRMSR put there
+    /// RDPMC: the counters are 0
     fn rdpmc(&mut self) -> u32 {
         if self.cr4 & CR4_PCE == 0 && !self.check_cpl0() {
             return 2;
@@ -126,9 +128,8 @@ impl<M: Memory8086> Cpu8086<M> {
             self.raise_gp(0);
             return 2;
         }
-        let v = self.msr(MSR_PERF_COUNTER + self.cx);
-        self.ax = v as u32;
-        self.dx = (v >> 32) as u32 & 0xFF;
+        self.ax = 0;
+        self.dx = 0;
         10
     }
 
@@ -147,6 +148,9 @@ impl<M: Memory8086> Cpu8086<M> {
 
     /// A model-specific register
     pub(super) fn msr(&self, index: u32) -> u64 {
+        if MSR_PERF_COUNTERS.contains(&index) && self.model.supports_p6_instructions() {
+            return 0;
+        }
         if let Some(v) = self.msrs.get(&index) {
             return *v;
         }

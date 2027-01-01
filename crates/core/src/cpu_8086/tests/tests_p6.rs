@@ -243,12 +243,13 @@ fn fxsave_keeps_everything_that_fxrstor_brings_back() {
 
 #[test]
 fn rdpmc_and_ud2() {
-    // wrmsr C2h / mov ecx,1 / xor eax,eax / rdpmc
+    // wrmsr C2h / rdmsr / mov ebx,eax / mov ecx,1 / mov eax,ecx / rdpmc. The counter does not
+    // keep the value, which tells Linux that there is none.
     let code = [
-        0x0F, 0x30, 0xB9, 1, 0, 0, 0, 0x31, 0xC0, 0x31, 0xD2, 0x0F, 0x33,
+        0x0F, 0x30, 0x0F, 0x32, 0x89, 0xC3, 0xB9, 1, 0, 0, 0, 0x89, 0xC8, 0x0F, 0x33,
     ];
-    let cpu = p6([1234, 0xC2, 0x5605, 0], &code);
-    assert_eq!((cpu.ax, cpu.dx), (1234, 5));
+    let cpu = p6([1234, 0xC2, 0x5605, 7], &code);
+    assert_eq!((cpu.ax, cpu.bx, cpu.dx), (0, 0, 0));
     assert!(faulted(&p6([0, 2, 0, 0], &[0x0F, 0x33])));
     assert!(faulted(&p6([0; 4], &[0x0F, 0x0B])));
 }
