@@ -31,6 +31,7 @@ The card is `Vga::with_model(Model::Nv20)` in [`crates/core/src/vga/nv20/`](http
 | 3D: texture formats, cube maps, volumes, mipmaps, S3TC, shadow maps | ✅ Without borders in memory and anisotropic filters |
 | 3D: texture shaders | 🚧 Textures, coordinates as colors, culling, offsets, dot products for 2D textures and depth, lookups by alpha and red or green and blue. Offsets with a scale and dot products for cube maps, volumes and reflections are missing |
 | 3D: register combiners with eight stages and the final one | ✅ |
+| 3D: pictures with 8, 15, 16 and 32 bits, unused bits as zeros or ones | ✅ Without the formats with 7 bits of alpha and with green and blue alone |
 | 3D: depth, stencil, alpha test, blending, logic operations, dither, clears | ✅ |
 | Smooth edges, several samples for a pixel | ❌ |
 | Video overlay, TV output, second head | ❌ |

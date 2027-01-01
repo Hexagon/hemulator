@@ -23,12 +23,19 @@ pub(super) enum ColorFormat {
     X8R8G8B8,
     A8R8G8B8,
     B8,
+    /// As X8R8G8B8 and X1R5G5B5, with zeros instead of ones in the bits without a use
+    Z8R8G8B8,
+    Z1R5G5B5,
+    X1R5G5B5,
 }
 
 impl ColorFormat {
     pub(super) fn new(v: u32) -> Option<Self> {
         Some(match v & 0xF {
+            1 => Self::Z1R5G5B5,
+            2 => Self::X1R5G5B5,
             3 => Self::R5G6B5,
+            4 => Self::Z8R8G8B8,
             5 => Self::X8R8G8B8,
             8 => Self::A8R8G8B8,
             9 => Self::B8,
@@ -39,7 +46,7 @@ impl ColorFormat {
     pub(super) fn size(self) -> usize {
         match self {
             Self::B8 => 1,
-            Self::R5G6B5 => 2,
+            Self::R5G6B5 | Self::Z1R5G5B5 | Self::X1R5G5B5 => 2,
             _ => 4,
         }
     }
@@ -49,6 +56,7 @@ impl ColorFormat {
         let all = match self {
             Self::B8 => [0xFF, 0, 0, 0],
             Self::R5G6B5 => [0x1F, 0x7E0, 0xF800, 0],
+            Self::Z1R5G5B5 | Self::X1R5G5B5 => [0x1F, 0x3E0, 0x7C00, 0x8000],
             _ => [0xFF, 0xFF00, 0xFF_0000, 0xFF00_0000],
         };
         let parts = all.into_iter().zip(parts);
@@ -60,11 +68,17 @@ impl ColorFormat {
     fn decode(self, v: u32) -> [f32; 4] {
         match self {
             Self::A8R8G8B8 => color(v),
-            Self::X8R8G8B8 => color(v | 0xFF00_0000),
+            Self::X8R8G8B8 | Self::Z8R8G8B8 => color(v | 0xFF00_0000),
             Self::B8 => [0.0, 0.0, (v & 0xFF) as f32 / 255.0, 1.0],
             Self::R5G6B5 => [
                 (v >> 11) as f32 / 31.0,
                 (v >> 5 & 0x3F) as f32 / 63.0,
+                (v & 0x1F) as f32 / 31.0,
+                1.0,
+            ],
+            Self::Z1R5G5B5 | Self::X1R5G5B5 => [
+                (v >> 10 & 0x1F) as f32 / 31.0,
+                (v >> 5 & 0x1F) as f32 / 31.0,
                 (v & 0x1F) as f32 / 31.0,
                 1.0,
             ],
@@ -84,9 +98,15 @@ impl ColorFormat {
         match self {
             Self::A8R8G8B8 => a << 24 | r << 16 | g << 8 | b,
             Self::X8R8G8B8 => 0xFF << 24 | r << 16 | g << 8 | b,
+            Self::Z8R8G8B8 => r << 16 | g << 8 | b,
             Self::B8 => b,
             Self::R5G6B5 => {
                 part(0, 31, threshold) << 11 | part(1, 63, threshold) << 5 | part(2, 31, threshold)
+            }
+            Self::Z1R5G5B5 | Self::X1R5G5B5 => {
+                let unused = ((self == Self::X1R5G5B5) as u32) << 15;
+                let [r, g, b] = [0, 1, 2].map(|i| part(i, 31, threshold));
+                unused | r << 10 | g << 5 | b
             }
         }
     }
@@ -245,7 +265,7 @@ impl Output {
                 equation: r.get(0x350),
             }),
             logic: r.on(0x17BC).then(|| r.get(0x17C0)),
-            dither: r.on(0x310) && format == ColorFormat::R5G6B5,
+            dither: r.on(0x310) && format.size() == 2,
             mask,
             is_whole: mask | !format.mask([true; 4]) == u32::MAX,
         })
