@@ -32,6 +32,7 @@ const PCRTC_INTERRUPT: u32 = 0x60_0100;
 const PCRTC_ENABLE: u32 = 0x60_0140;
 const PCRTC_START: u32 = 0x60_0800;
 pub(super) const PCRTC_CONFIG: u32 = 0x60_0804;
+pub(super) const PCRTC_CURSOR_ADDRESS: u32 = 0x60_080C;
 const PCRTC_CURSOR: u32 = 0x60_0810;
 const PRAMDAC_CURSOR: u32 = 0x68_0300;
 const PRAMDAC_NVPLL: u32 = 0x68_0500;
