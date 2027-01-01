@@ -25,7 +25,8 @@ pub struct Sources<'a> {
 pub struct Engine2d {
     /// Engine B
     b: bool,
-    /// The picture before master brightness, in 15-bit color. The capture takes it.
+    /// The layers before master brightness, in 15-bit color, for the capture: also while the
+    /// screen shows VRAM. Only up to date while that capture is on
     pub picture: Vec<u16>,
     /// As it goes to the screen
     pub screen: Vec<u32>,
@@ -113,8 +114,16 @@ impl Engine2d {
         let engine = engine(self.b, from.io);
         let dispcnt = engine.reg32(0);
         let mode = (dispcnt >> 16) & if self.b { 1 } else { 3 };
-        let line: Line = match mode {
-            1 if dispcnt & 0x80 == 0 => self.draw_layers(&engine, dispcnt, y, from),
+        let is_blank = dispcnt & 0x80 != 0;
+        // The capture of engine A is on, and not of the 3D picture alone.
+        let is_captured = !self.b && engine.reg32(0x64) & (1 << 31 | 1 << 24) == 1 << 31;
+        let layers = match mode == 1 || is_captured {
+            true if !is_blank => self.draw_layers(&engine, dispcnt, y, from),
+            _ => [0x7FFF; WIDTH],
+        };
+        self.picture[y * WIDTH..][..WIDTH].copy_from_slice(&layers);
+        let mut line: Line = match mode {
+            1 => layers,
             2 => {
                 // VRAM display: a bitmap straight from bank A to D
                 let bank = LCDC_OFFSETS[(dispcnt >> 18 & 3) as usize] + (2 * y * WIDTH) as u32;
@@ -123,8 +132,6 @@ impl Engine2d {
             // Display off, blank, or main memory display (not yet): white
             _ => [0x7FFF; WIDTH],
         };
-        self.picture[y * WIDTH..][..WIDTH].copy_from_slice(&line);
-        let mut line = line;
         if mode != 0 {
             master_brightness(engine.reg16(0x6C), &mut line);
         }
@@ -961,6 +968,32 @@ mod tests {
         assert!(render(false, &io, &palette, &oam, &vram, &[])
             .iter()
             .all(|&c| c == 0xFFFF_FFFF));
+    }
+
+    /// Alice in Wonderland shows bank D, and captures what engine A draws to it.
+    #[test]
+    fn the_capture_gets_the_layers_while_vram_is_shown() {
+        let mut vram = Vram::default();
+        vram.set_control(3, 0x80); // D: for the CPU
+        vram.write(0x0686_0000, 0x1F);
+        let mut io = io();
+        // DISPCNT: VRAM display of bank D
+        io[2] = 2 | 3 << 2;
+        let mut palette = vec![0; 0x800];
+        palette[..2].copy_from_slice(&0x03E0u16.to_le_bytes());
+        // DISPCAPCNT: engine A's picture to bank D, 256x192
+        io[0x64..0x68].copy_from_slice(&(1u32 << 31 | 3 << 20 | 3 << 16).to_le_bytes());
+        let mut engine = Engine2d::new(false);
+        let from = Sources {
+            io: &io,
+            palette: &palette,
+            oam: &[2; 0x800],
+            vram: &vram,
+            three_d: &[],
+        };
+        engine.draw_line(0, &from);
+        assert_eq!(engine.screen[0], 0xFFFF_0000);
+        assert_eq!(engine.picture[0], 0x03E0);
     }
 
     const RED: u32 = 0xFFFF_0000;
