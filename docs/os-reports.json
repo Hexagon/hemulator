@@ -328,7 +328,7 @@
       "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.49",
-        "note": "Installs from the CD and runs, with SVGA and Sound Blaster 16. Both network cards work, with a web page in Internet Explorer 5 (tried in 0.0.50). Modem, 3D card and programs have not been tested",
+        "note": "Installs from the CD and runs, with SVGA and Sound Blaster 16. Both network cards work, with a web page in Internet Explorer 5 (tried in 0.0.50). The Voodoo3 works with 3dfx's driver, with Direct3D and Glide (tried in 0.0.52). Modem and programs have not been tested",
         "reports": [
           1259
         ]
@@ -373,7 +373,7 @@
       "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.49",
-        "note": "Professional SP3 installs from the CD and runs, with SVGA, Sound Blaster 16 and network card, and turns the PC off. Modem, web pages and programs have not been tested",
+        "note": "Professional SP3 installs from the CD and runs, with SVGA, Sound Blaster 16 and network card, and turns the PC off. The GeForce 3 and the Voodoo3 work, with Direct3D (tried in 0.0.52). Modem, web pages and programs have not been tested",
         "reports": []
       }
     }

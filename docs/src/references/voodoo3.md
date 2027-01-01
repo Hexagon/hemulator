@@ -33,7 +33,11 @@ The chip without its VGA is `Avenger` in [`crates/core/src/voodoo/avenger/`](htt
 | Filter that hides the dithering of 3D pictures | ❌ |
 | Time to draw | ❌ Drawing takes no time |
 
-Checked with 3dfx's own driver (1.02.18) in Windows 95: the desktop up to 1024x768 with 32 bits, a DOS window and full-screen DOS and back, the 30 test programs of the Glide 2 SDK, and samples of the DirectX 5 SDK in a window and in full screen. Windows 98, 2000 and XP have not been tried yet.
+Checked with 3dfx's own driver (1.02.18) in Windows 95: the desktop up to 1024x768 with 32 bits, a DOS window and full-screen DOS and back, the 30 test programs of the Glide 2 SDK, and samples of the DirectX 5 SDK in a window and in full screen.
+
+The same driver works in Windows 98 SE: the desktop up to 1024x768 with 32 bits, the tests of DirectDraw and Direct3D in `dxdiag`, and four of the Glide test programs.
+
+In Windows XP, its own driver (`3dfxvs.dll` 5.00.2489.0028) shows the desktop up to 1024x768 with 32 bits, and passes the tests of DirectDraw and Direct3D 7, 8 and 9 in `dxdiag`. It has no Glide. 3dfx's driver for Windows 2000 adds it, and two of the Glide test programs work with it. Windows 2000 has not been tried.
 
 ## Address Range
 
