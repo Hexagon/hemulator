@@ -3,11 +3,11 @@ plugins {
 }
 
 android {
-    namespace = "guru.hemulator.androidtv"
+    namespace = "guru.k56.hemulator"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "guru.hemulator.androidtv"
+        applicationId = "guru.k56.hemulator"
         minSdk = 26
         targetSdk = 35
         versionCode = 1
