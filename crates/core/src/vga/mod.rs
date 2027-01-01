@@ -497,6 +497,7 @@ impl Vga {
 
     pub fn plane_byte_mut(&mut self, plane: usize, offset: usize) -> &mut u8 {
         let position = self.position(plane, offset);
+        self.nv_changed(position..position + 1);
         &mut self.memory[position]
     }
 
@@ -529,6 +530,7 @@ impl Vga {
     /// Clear all four planes
     pub fn clear_memory(&mut self) {
         self.memory.fill(0);
+        self.nv_changed(0..self.memory.len());
     }
 
     /// True when the attribute controller selects a graphics mode
@@ -1017,6 +1019,7 @@ impl Vga {
         let plane_off = plane_off & self.plane_mask();
         if self.writes_bytes_unchanged() {
             let at = self.position(0, plane_off);
+            self.nv_changed(at..at + 4);
             for p in 0..4 {
                 if planes & (1 << p) != 0 {
                     self.memory[at + p] = value;
@@ -1076,6 +1079,7 @@ impl Vga {
             let offset = start + i;
             self.memory[((offset & !3 & planes) * 4 + (offset & 3)) & all] = value;
         }
+        self.nv_changed(0..self.memory.len());
         true
     }
 

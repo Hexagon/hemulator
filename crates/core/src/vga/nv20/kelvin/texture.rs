@@ -357,6 +357,65 @@ impl Description {
     }
 }
 
+/// For the card, as `gpu.wgsl` reads it. The numbers of the formats and of what is outside
+/// are those of the enumerations.
+#[cfg(feature = "gpu")]
+impl Texture<'static> {
+    /// Whether the card can read it
+    pub(super) fn is_aligned(&self) -> bool {
+        self.range().start % 4 == 0
+    }
+
+    /// Returns where the unit begins that it is for
+    pub(super) fn encode(&self, words: &mut Vec<u32>) -> usize {
+        let d = &self.description;
+        let pack = |color: &[f32; 4]| {
+            let [r, g, b, a] = color.map(|v| (v * 255.0 + 0.5) as u32);
+            a << 24 | r << 16 | g << 8 | b
+        };
+        // The copy and the palette come first.
+        let is_copy = d.range.is_empty();
+        let (base, length) = match is_copy {
+            true => (words.len() * 4, self.bytes.len()),
+            false => (d.range.start, d.range.len()),
+        };
+        if is_copy {
+            let bytes = self.bytes.chunks(4);
+            words.extend(bytes.map(|bytes| {
+                let mut word = [0; 4];
+                word[..bytes.len()].copy_from_slice(bytes);
+                u32::from_le_bytes(word)
+            }));
+        }
+        let palette = words.len();
+        words.extend(d.palette.iter().map(pack));
+        let unit = words.len();
+        // The place of the texture in its unit
+        words.resize(unit + 8, 0);
+        let flags = [
+            d.is_rectangle,
+            d.is_cube,
+            d.has_depth,
+            d.is_smooth[0],
+            d.is_smooth[1],
+            d.has_mipmaps,
+            d.blends_levels,
+            is_copy,
+        ];
+        let flags = (0..).zip(flags).map(|(bit, flag)| (flag as u32) << bit);
+        words.extend([d.format as u32, flags.sum(), d.pitch as u32, d.side as u32]);
+        words.extend(d.wrap.map(|wrap| wrap as u32));
+        words.extend([d.bias, d.limits[0], d.limits[1]].map(f32::to_bits));
+        words.extend([pack(&d.border), d.comparison, d.levels.len() as u32 - 1]);
+        words.extend([base, length, palette].map(|v| v as u32));
+        for level in &d.levels {
+            words.push(level.offset as u32);
+            words.extend(level.size.map(|v| v as u32));
+        }
+        unit
+    }
+}
+
 impl Texture<'static> {
     /// Where it is in the memory of the card. Empty if it is a copy.
     pub(super) fn range(&self) -> &Range<usize> {

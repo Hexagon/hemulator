@@ -31,21 +31,28 @@ pub(super) const TEXTURES: usize = 9;
 pub(super) const DISTANCE: usize = 25;
 pub(super) type Numbers = [f32; NUMBERS];
 
+/// A number with 32 bits after the point. The graphics card of the computer calculates with
+/// the same, so that it gives the same depth to the last bit.
+pub(super) fn fixed(v: f64) -> i64 {
+    (v * 4_294_967_296.0).round() as i64
+}
+
 /// A triangle on the screen
 #[derive(Debug)]
 pub(super) struct Shape {
     /// The rows and columns that it may be in
-    rows: Range<i32>,
+    pub(super) rows: Range<i32>,
     columns: Range<i32>,
     /// For each edge a number that is not negative inside: at the center of the pixel
     /// at the origin, and what is added for the next column and row
     edges: [[i64; 3]; 3],
     /// Pixel where the numbers below begin, and what the next column and row add
-    first: [i32; 2],
-    start: Numbers,
+    pub(super) first: [i32; 2],
+    pub(super) start: Numbers,
     pub(super) dx: Numbers,
     pub(super) dy: Numbers,
-    depth: [f64; 3],
+    /// The same for the depth, as [`fixed`] numbers
+    pub(super) depth: [i64; 3],
 }
 
 impl Shape {
@@ -133,12 +140,12 @@ impl Shape {
             start,
             dx,
             dy,
-            depth,
+            depth: depth.map(fixed),
         })
     }
 
     /// The columns of a row that are inside
-    fn span(&self, y: i32) -> Range<i32> {
+    pub(super) fn span(&self, y: i32) -> Range<i32> {
         let (mut start, mut end) = (self.columns.start as i64, self.columns.end as i64);
         for [at, dx, dy] in self.edges {
             let v = at + dy * y as i64;
@@ -161,9 +168,9 @@ impl Shape {
 
 /// The parts of the picture that are drawn: ranges of columns for ranges of rows
 #[derive(Debug)]
-struct Clip {
-    rows: Range<i32>,
-    columns: Vec<Range<i32>>,
+pub(super) struct Clip {
+    pub(super) rows: Range<i32>,
+    pub(super) columns: Vec<Range<i32>>,
 }
 
 /// Work out what is inside one of the eight rectangles, or outside all of them. No
@@ -219,12 +226,12 @@ fn clips(r: &Registers, width: [i32; 2], height: [i32; 2]) -> Vec<Clip> {
 
 /// Where the pixels of a surface are
 #[derive(Debug, Clone, Copy)]
-struct Layout {
-    pitch: usize,
+pub(super) struct Layout {
+    pub(super) pitch: usize,
     /// Bytes for a pixel
-    size: usize,
+    pub(super) size: usize,
     /// Logarithms of width and height if the bits of X and Y alternate
-    swizzle: Option<(u32, u32)>,
+    pub(super) swizzle: Option<(u32, u32)>,
 }
 
 impl Layout {
@@ -502,6 +509,9 @@ pub(super) fn clear(r: &Registers, what: u32, memory: &mut Memory) -> Result<(),
                 }
             }
         }
+        if mask != 0 {
+            memory.changed(plane.range.clone());
+        }
         plane.give_back(memory);
     }
     Ok(())
@@ -509,17 +519,20 @@ pub(super) fn clear(r: &Registers, what: u32, memory: &mut Memory) -> Result<(),
 
 /// What is drawn with the same settings
 #[derive(Debug)]
-struct Scene<'a> {
-    shapes: Vec<Shape>,
+pub(super) struct Scene<'a> {
+    pub(super) shapes: Vec<Shape>,
     /// Rows that it may be in
-    rows: Range<i32>,
-    shader: Shader<'a>,
+    pub(super) rows: Range<i32>,
+    pub(super) shader: Shader<'a>,
     output: Output,
-    clips: Vec<Clip>,
-    layouts: [Layout; 2],
+    pub(super) clips: Vec<Clip>,
+    pub(super) layouts: [Layout; 2],
+    /// For the graphics card of the computer, if there is one
+    #[cfg(feature = "gpu")]
+    pub(super) state: Vec<u32>,
     stipple: Option<[u32; 32]>,
-    /// Limits of the depth
-    depth: [f64; 2],
+    /// Limits of the depth, as [`fixed`] numbers
+    depth: [i64; 2],
     /// No pixel is left out after its colors are known.
     is_early: bool,
 }
@@ -528,12 +541,13 @@ struct Scene<'a> {
 /// small to divide among threads.
 #[derive(Debug, Default)]
 pub(in crate::vga::nv20) struct Batch {
-    scenes: Vec<Scene<'static>>,
+    pub(super) scenes: Vec<Scene<'static>>,
     target: Option<Target>,
     /// Rows, and the color and the depth of them in the memory of the card
-    rows: Range<i32>,
-    used: [Range<usize>; 2],
+    pub(super) rows: Range<i32>,
+    pub(in crate::vga::nv20) used: [Range<usize>; 2],
     shapes: usize,
+    pub(super) pixels: i64,
     /// See [`LITTLE_WORK`]
     work: i64,
     /// Number of threads, or 0 for as many as are worth it
@@ -545,6 +559,10 @@ fn overlap(a: &Range<usize>, b: &Range<usize>) -> bool {
 }
 
 impl Batch {
+    pub(in crate::vga::nv20) fn is_empty(&self) -> bool {
+        self.scenes.is_empty()
+    }
+
     /// Whether a range of the memory is drawn in
     pub(in crate::vga::nv20) fn draws_in(&self, range: &Range<usize>) -> bool {
         !self.scenes.is_empty() && self.used.iter().any(|used| overlap(used, range))
@@ -562,9 +580,7 @@ impl Batch {
 
     /// Draw it in the memory of the card
     pub(in crate::vga::nv20) fn draw(self, card: &mut [u8]) {
-        if !self.scenes.is_empty() {
-            self.draw_in(card, [None, None]);
-        }
+        self.draw_in(card, [None, None]);
     }
 
     /// Draw in the memory of the card, or in copies
@@ -689,20 +705,34 @@ pub(super) fn draw(
     };
     let textures = Shader::describe(r, &used, memory)?;
     let work = 1 + 3 * textures.iter().flatten().count() as i64;
-    let work = shapes.iter().map(Shape::size).sum::<i64>() * work;
+    let pixels = shapes.iter().map(Shape::size).sum::<i64>();
     let shader = Shader::new(r, textures);
     let is_depth_limited = r.get(0x1D78) >> 4 & 0xF == 0;
-    let deepest = output.deepest() as f64;
+    let depths = if is_depth_limited {
+        [0.0, output.deepest() as f32]
+    } else {
+        [0x394, 0x398].map(|method| r.float(method).clamp(0.0, output.deepest() as f32))
+    };
+    let depths = depths.map(|v| fixed(v as f64));
+    let is_early = !shader.can_discard() && !output.has_alpha_test();
+    #[cfg(feature = "gpu")]
+    let has_card = memory.graphics.as_ref().is_some_and(|card| card.draws());
     let batch = &mut memory.batch;
     batch.rows = all_rows;
     batch.used = used;
-    batch.work += work;
+    batch.pixels += pixels;
+    batch.work += pixels * work;
     batch.shapes += shapes.len();
     batch.threads = threads;
     batch.scenes.push(Scene {
         shapes,
         rows,
-        is_early: !shader.can_discard() && !output.has_alpha_test(),
+        is_early,
+        #[cfg(feature = "gpu")]
+        state: match has_card {
+            true => super::gpu::encode_state(r, &output, depths, is_early),
+            false => Vec::new(),
+        },
         shader,
         output,
         clips,
@@ -710,16 +740,15 @@ pub(super) fn draw(
         stipple: r
             .on(0x147C)
             .then(|| std::array::from_fn(|i| r.get(0x1480 + i * 4))),
-        depth: if is_depth_limited {
-            [0.0, deepest]
-        } else {
-            [0x394, 0x398].map(|method| (r.float(method) as f64).clamp(0.0, deepest))
-        },
+        depth: depths,
     });
     batch.target = Some(target);
     if copies.iter().any(Option::is_some) {
         let [color, depth] = &mut copies;
         let bytes = [color, depth].map(|plane| plane.as_mut()?.copy.as_deref_mut());
+        for range in &memory.batch.used {
+            memory.changed(range.clone());
+        }
         std::mem::take(&mut memory.batch).draw_in(memory.card, bytes);
         for plane in copies.into_iter().flatten() {
             plane.give_back(memory);
@@ -762,7 +791,8 @@ impl Scene<'_> {
     ) {
         let row = (y - shape.first[1]) as f32;
         let start: Numbers = std::array::from_fn(|i| shape.start[i] + shape.dy[i] * row);
-        let depth_start = shape.depth[0] + shape.depth[2] * (y - shape.first[1]) as f64;
+        let [depth, depth_dx, depth_dy] = shape.depth;
+        let depth_start = depth.wrapping_add(depth_dy.wrapping_mul((y - shape.first[1]) as i64));
         let in_band = [0, 1].map(|i| {
             if self.layouts[i].swizzle.is_some() {
                 y
@@ -776,8 +806,11 @@ impl Scene<'_> {
                 continue;
             }
             let column = x - shape.first[0];
-            let limit = |depth: f64| (depth.max(self.depth[0]).min(self.depth[1]) + 0.5) as u32;
-            let depth = limit(depth_start + shape.depth[1] * column as f64);
+            let limit = |depth: i64| {
+                let depth = depth.max(self.depth[0]).min(self.depth[1]);
+                ((depth + (1 << 31)) >> 32) as u32
+            };
+            let depth = limit(depth_start.wrapping_add(depth_dx.wrapping_mul(column as i64)));
             let at_depth = self.layouts[1].pixel(x, in_band[1]);
             if self.is_early && self.output.uses_depth() {
                 let Some(bytes) = band.depth.get_mut(at_depth.clone()) else {
@@ -801,7 +834,7 @@ impl Scene<'_> {
                 // A depth from a texture is between 0 and 1.
                 let depth = match new_depth {
                     Some(v) if !(0.0..=1.0).contains(&v) => continue,
-                    Some(v) => limit(v as f64 * self.output.deepest() as f64),
+                    Some(v) => limit(fixed(v as f64 * self.output.deepest() as f64)),
                     None => depth,
                 };
                 if self.output.uses_depth() {

@@ -1344,6 +1344,49 @@ fn textures_are_read_before_something_covers_them() {
     t.card.assert_fine();
 }
 
+/// The graphics card of the computer draws the same, but for the last step of a color and
+/// some pixels where a small difference decides between two.
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_draws_the_same() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let run = |seed, gpu: Option<_>| {
+        let mut next = random(seed);
+        let mut t = Test::new();
+        t.card.vga.set_nv_gpu(gpu);
+        let words: Vec<u32> = (0..0x2000).map(|_| next(1 << 31) << 1 ^ next(2)).collect();
+        t.words(TEXTURES, &words);
+        t.waits = true;
+        for _ in 0..2 {
+            random_scene(&mut t, TEXTURES, &mut next);
+        }
+        t.kick();
+        t.card.assert_fine();
+        let depth: Vec<u32> = (0..64)
+            .flat_map(|y| t.card.pixels(256 + y, 0..64))
+            .collect();
+        (t.picture(), depth)
+    };
+    let (mut pixels, mut others) = (0, 0);
+    for seed in 0..100 {
+        let (processor, card) = (run(seed, None), run(seed, Some(gpu.clone())));
+        let is_near = |a: u32, b: u32| {
+            let parts = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+            parts.into_iter().all(|(a, b)| a.abs_diff(b) <= 2)
+        };
+        let colors = processor.0.iter().zip(&card.0);
+        let wrong = colors.filter(|(a, b)| !is_near(**a, **b)).count();
+        let deep = processor.1.iter().zip(&card.1);
+        let wrong_depth = deep.filter(|(a, b)| a != b).count();
+        (pixels, others) = (pixels + 4096, others + wrong + wrong_depth);
+    }
+    assert_eq!(gpu.lost(), None);
+    assert!(others * 1000 < pixels, "{others} of {pixels}");
+    println!("{others} of {pixels} are others");
+}
+
 /// Sum of the pictures with random settings, to compare two versions of the code
 #[test]
 #[ignore = "prints a number"]

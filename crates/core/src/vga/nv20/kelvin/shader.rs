@@ -319,6 +319,56 @@ impl Shader<'static> {
     }
 }
 
+/// For the card, as `gpu.wgsl` reads it
+#[cfg(feature = "gpu")]
+impl Shader<'static> {
+    /// Whether the card can read the textures
+    pub(super) fn is_aligned(&self) -> bool {
+        let mut textures = self.units.iter().filter_map(|unit| unit.texture.as_ref());
+        textures.all(Texture::is_aligned)
+    }
+
+    /// Add the units. Returns their places
+    pub(super) fn encode_units(&self, words: &mut Vec<u32>) -> Vec<u32> {
+        let mut places = Vec::new();
+        for unit in &self.units {
+            let operation = match unit.operation {
+                // Nothing to read
+                operation if operation.has_texture() && unit.texture.is_none() => continue,
+                Operation::Nothing => continue,
+                Operation::Texture => 1,
+                Operation::PassThrough => 2,
+                Operation::Cull => 3,
+                Operation::Offset => 4,
+                Operation::AlphaRed => 5,
+                Operation::GreenBlue => 6,
+                Operation::Dot => 7,
+                Operation::DotTexture => 8,
+                Operation::DotDepth => 9,
+            };
+            let start = match &unit.texture {
+                Some(texture) => texture.encode(words),
+                None => {
+                    words.resize(words.len() + 24, 0);
+                    words.len() - 24
+                }
+            };
+            let signs = (0..).zip(unit.is_less.into_iter().chain([unit.expands]));
+            let signs = signs.map(|(bit, sign)| (sign as u32) << bit).sum();
+            let previous = unit.previous as u32;
+            words[start..start + 4].copy_from_slice(&[
+                unit.index as u32,
+                operation,
+                previous,
+                signs,
+            ]);
+            words[start + 4..start + 8].copy_from_slice(&unit.matrix.map(f32::to_bits));
+            places.push(start as u32);
+        }
+        places
+    }
+}
+
 impl Shader<'_> {
     /// The textures that are needed, with copies of those that cannot be read where
     /// they are

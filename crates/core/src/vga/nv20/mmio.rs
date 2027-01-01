@@ -190,6 +190,7 @@ impl Vga {
     pub fn nv_memory_write(&mut self, offset: u32, v: u8) {
         if let Some(byte) = self.memory.get_mut(offset as usize) {
             *byte = v;
+            self.nv_changed(offset as usize..offset as usize + 1);
         }
     }
 }
@@ -323,6 +324,10 @@ impl Nv20 {
     /// Carry out what is in the FIFO, until there is no more or it has to wait
     pub(super) fn run(&mut self, memory: &mut [u8], system: &mut dyn DeviceMemory) {
         let mut memory = memory::Memory::new(memory, system);
+        #[cfg(feature = "gpu")]
+        {
+            memory.graphics = Some(&mut self.graphics);
+        }
         self.graph.time = self.timer.ns;
         self.active = self.fifo.run(&mut self.graph, &mut memory);
         // Nothing waits when the processor goes on.

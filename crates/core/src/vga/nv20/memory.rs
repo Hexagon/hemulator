@@ -2,6 +2,8 @@
 //! descriptions of a range in the instance memory
 
 use super::kelvin::Batch;
+#[cfg(feature = "gpu")]
+use super::kelvin::Card;
 use crate::pci_device::DeviceMemory;
 use serde::{Deserialize, Serialize};
 
@@ -29,6 +31,9 @@ pub(super) struct Memory<'a> {
     /// Triangles that are not drawn yet. [`Self::read`] and [`Self::write`] draw them
     /// first if it makes a difference.
     pub(super) batch: Batch,
+    /// The graphics card of the computer
+    #[cfg(feature = "gpu")]
+    pub(super) graphics: Option<&'a mut Card>,
 }
 
 /// A range of memory
@@ -59,12 +64,30 @@ impl<'a> Memory<'a> {
             card,
             system,
             batch: Batch::default(),
+            #[cfg(feature = "gpu")]
+            graphics: None,
         }
     }
 
     /// Draw what waits
     pub(super) fn draw(&mut self) {
-        std::mem::take(&mut self.batch).draw(self.card);
+        let batch = std::mem::take(&mut self.batch);
+        if batch.is_empty() {
+            return;
+        }
+        #[cfg(feature = "gpu")]
+        if let Some(card) = &mut self.graphics {
+            return card.draw(batch, self.card);
+        }
+        batch.draw(self.card);
+    }
+
+    /// Something other than the graphics card of the computer writes to the memory.
+    pub(super) fn changed(&self, _range: std::ops::Range<usize>) {
+        #[cfg(feature = "gpu")]
+        if let Some(card) = &self.graphics {
+            card.changed(_range);
+        }
     }
 
     pub(super) fn instance(&self, offset: u32) -> u32 {
@@ -73,6 +96,8 @@ impl<'a> Memory<'a> {
 
     pub(super) fn set_instance(&mut self, offset: u32, v: u32) {
         instance_write(self.card, offset, v);
+        let at = instance_address(self.card.len(), offset as usize & !3);
+        self.changed(at..at + 4);
     }
 
     /// The object at an address of the instance memory in units of 16 bytes
@@ -175,6 +200,7 @@ impl<'a> Memory<'a> {
             }
             if let Some(bytes) = memory.card.get_mut(start..start + data.len()) {
                 bytes.copy_from_slice(data);
+                memory.changed(start..start + data.len());
             }
         })
     }

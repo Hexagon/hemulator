@@ -251,6 +251,49 @@ impl Output {
         })
     }
 
+    /// The first words of a state for the card, as `gpu.wgsl` reads it, with whether there is
+    /// a stipple and a fog
+    #[cfg(feature = "gpu")]
+    pub(super) fn encode(&self, is_early: bool, [has_stipple, has_fog]: [bool; 2]) -> Vec<u32> {
+        let (alpha, depth) = (
+            self.alpha.unwrap_or_default(),
+            self.depth.unwrap_or_default(),
+        );
+        let flags = [
+            self.is_short,
+            self.depth.is_some(),
+            depth.1,
+            self.stencil.is_some(),
+            self.blend.is_some(),
+            self.logic.is_some(),
+            self.dither,
+            self.alpha.is_some(),
+            is_early,
+            has_stipple,
+            has_fog,
+            self.uses_color(),
+            self.uses_depth(),
+        ];
+        let flags = (0..).zip(flags).map(|(bit, flag)| (flag as u32) << bit);
+        let mut words = vec![
+            flags.sum(),
+            self.format as u32,
+            alpha.0 & 7,
+            alpha.1,
+            depth.0 & 7,
+        ];
+        words.extend(self.stencil.as_ref().map_or([0; 7], |s| {
+            let [a, b, c] = s.operations;
+            [s.function & 7, s.reference, s.mask, s.write_mask, a, b, c]
+        }));
+        words.extend(self.blend.as_ref().map_or([0; 7], |b| {
+            let [red, green, blue, alpha] = b.constant.map(f32::to_bits);
+            [b.source, b.destination, b.equation, red, green, blue, alpha]
+        }));
+        words.extend([self.logic.unwrap_or_default(), self.mask]);
+        words
+    }
+
     pub(super) fn uses_depth(&self) -> bool {
         self.depth.is_some() || self.stencil.is_some()
     }

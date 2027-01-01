@@ -154,6 +154,10 @@ pub(super) struct Nv20 {
     active: bool,
     #[serde(skip)]
     rom: Vec<u8>,
+    /// The graphics card of the computer, which draws the 3D if it may
+    #[cfg(feature = "gpu")]
+    #[serde(skip)]
+    graphics: kelvin::Card,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -414,6 +418,7 @@ impl Vga {
         };
         let at = self.nv_window(offset, CR_WRITE_BANK);
         self.memory[at] = v;
+        self.nv_changed(at..at + 1);
         true
     }
 
@@ -580,8 +585,41 @@ impl Vga {
         }
     }
 
+    /// Something other than the 3D of a GeForce 3 writes to the memory.
+    #[inline]
+    pub(super) fn nv_changed(&self, _range: std::ops::Range<usize>) {
+        #[cfg(feature = "gpu")]
+        if let Some(nv) = &self.nv {
+            nv.graphics.changed(_range);
+        }
+    }
+
+    /// Let the GeForce 3 draw with the graphics card of the computer when it is faster than
+    /// the processor. To be called for each picture
+    #[cfg(feature = "gpu")]
+    pub(super) fn offer_nv_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        if let Some(nv) = &mut self.nv {
+            nv.graphics.offer(gpu, self.memory.len());
+        }
+    }
+
+    /// Draw the 3D of a GeForce 3 with this graphics card, or with the processor
+    #[cfg(feature = "gpu")]
+    pub fn set_nv_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        if let Some(nv) = &mut self.nv {
+            nv.graphics.set(gpu, self.memory.len());
+        }
+    }
+
+    /// The graphics card of the computer that may draw for a GeForce 3
+    #[cfg(feature = "gpu")]
+    pub(super) fn nv_gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {
+        self.nv.as_ref()?.graphics.gpu()
+    }
+
     /// Memory of a GeForce 3, for a BIOS
     pub fn nv_memory(&mut self) -> Option<&mut [u8]> {
+        self.nv_changed(0..self.memory.len());
         self.nv.is_some().then_some(&mut self.memory[..])
     }
 }
