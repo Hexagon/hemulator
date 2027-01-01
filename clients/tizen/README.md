@@ -33,7 +33,7 @@ tizen install -n Hemulator.wgt -t NAME_OF_THE_TV -- FOLDER_OF_THE_APP
 
 ## Build
 
-Needs Linux, CMake 3.21, and [Samsung's Emscripten 1.39.4.7](https://developer.samsung.com/smarttv/develop/extension-libraries/webassembly/download.html). Ordinary Emscripten lacks the sockets and the player.
+Needs Linux, CMake 3.21, and [Samsung's Emscripten 1.39.4.7](https://developer.samsung.com/smarttv/develop/extension-libraries/webassembly/download.html). Ordinary Emscripten lacks the sockets and the player. With Python 3.12 or later it also needs `setuptools`.
 
 ```
 (cd emsdk && ./emsdk activate latest-fastcomp)

@@ -52,6 +52,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # Samsung's Emscripten needs distutils, which 3.12 removed
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
       - name: Cache Samsung's Emscripten
         uses: actions/cache@v6
         with:
