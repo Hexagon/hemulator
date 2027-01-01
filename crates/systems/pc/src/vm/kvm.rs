@@ -259,47 +259,34 @@ impl Processor {
 
     pub fn run(&mut self) -> Result<Stop, String> {
         let exit = self.vcpu.run().map_err(|e| error("running KVM", e))?;
-        match exit {
-            VcpuExit::IoIn(port, data) => {
-                let r = self
-                    .vcpu
-                    .get_regs()
-                    .map_err(|e| error("reading KVM registers", e))?;
-                Ok(Stop::Port(Port {
-                    number: port,
-                    size: data.len() as u8,
-                    is_write: false,
-                    eax: r.rax as u32,
-                    ip: r.rip as u32,
-                    length: 0,
-                    can_interrupt: r.rflags & 0x200 != 0,
-                }))
-            }
+        let (port, size, is_write, eax) = match exit {
+            VcpuExit::IoIn(port, data) => (port, data.len() as u8, false, 0),
             VcpuExit::IoOut(port, data) => {
-                let r = self
-                    .vcpu
-                    .get_regs()
-                    .map_err(|e| error("reading KVM registers", e))?;
                 let eax = data
                     .iter()
                     .enumerate()
                     .fold(0, |v, (i, b)| v | (*b as u32) << (i * 8));
-                Ok(Stop::Port(Port {
-                    number: port,
-                    size: data.len() as u8,
-                    is_write: true,
-                    eax,
-                    ip: r.rip as u32,
-                    length: 0,
-                    can_interrupt: r.rflags & 0x200 != 0,
-                }))
+                (port, data.len() as u8, true, eax)
             }
-            VcpuExit::MmioRead(..) | VcpuExit::MmioWrite(..) => Ok(Stop::Memory),
-            VcpuExit::Hlt => Ok(Stop::Halt),
-            VcpuExit::Shutdown => Ok(Stop::Shutdown),
-            VcpuExit::Debug(..) => Ok(Stop::Debug(0)),
-            VcpuExit::Intr | VcpuExit::IrqWindowOpen => Ok(Stop::CanInterrupt),
-            other => Err(format!("KVM stopped with {other:?}")),
-        }
+            VcpuExit::MmioRead(..) | VcpuExit::MmioWrite(..) => return Ok(Stop::Memory),
+            VcpuExit::Hlt => return Ok(Stop::Halt),
+            VcpuExit::Shutdown => return Ok(Stop::Shutdown),
+            VcpuExit::Debug(..) => return Ok(Stop::Debug(0)),
+            VcpuExit::Intr | VcpuExit::IrqWindowOpen => return Ok(Stop::CanInterrupt),
+            other => return Err(format!("KVM stopped with {other:?}")),
+        };
+        let r = self
+            .vcpu
+            .get_regs()
+            .map_err(|e| error("reading KVM registers", e))?;
+        Ok(Stop::Port(Port {
+            number: port,
+            size,
+            is_write,
+            eax: if is_write { eax } else { r.rax as u32 },
+            ip: r.rip as u32,
+            length: 0,
+            can_interrupt: r.rflags & 0x200 != 0,
+        }))
     }
 }
