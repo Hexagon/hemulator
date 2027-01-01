@@ -169,6 +169,22 @@ fn stretching_repeats_pixels() {
     }
 }
 
+/// 3dfx's driver for Windows 95 does so when the program draws a bitmap larger.
+#[test]
+fn stretching_goes_upwards_too() {
+    let mut card = Card::desktop();
+    card.fill(0, 0, 1, 1, 1);
+    card.fill(0, 1, 1, 1, 2);
+    card.blit(0x16, 2 << 16 | 1);
+    card.blit(0x1A, 4 << 16 | 1);
+    // The lowest lines of both
+    card.blit(0x17, 1 << 16);
+    card.blit(0x1B, 8 << 16 | 3);
+    card.blit(0x1C, 0xCC << 24 | 1 << 15 | 1 << 8 | 2);
+    let line: Vec<u32> = (4..10).map(|y| card.pixel(3, y)).collect();
+    assert_eq!(line, [0, 1, 1, 2, 2, 0]);
+}
+
 #[test]
 fn raster_operations_and_patterns() {
     let mut card = Card::desktop();

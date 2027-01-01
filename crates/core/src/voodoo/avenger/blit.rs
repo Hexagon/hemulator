@@ -515,7 +515,9 @@ impl Blitter {
         );
         let (mut sx, sy) = position(self.registers[SRC_XY]);
         let (mut dx, mut dy) = position(self.registers[DST_XY]);
-        let upwards = !stretched && command & BOTTOM_TO_TOP != 0;
+        // The specification says that there is no direction when it stretches, but 3dfx's
+        // driver gives the lowest lines and this bit.
+        let upwards = command & BOTTOM_TO_TOP != 0;
         if !stretched && command & RIGHT_TO_LEFT != 0 {
             // The corner is on the right. A line is read whole before it is written, so
             // that the order in it does not matter.
