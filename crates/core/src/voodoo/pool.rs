@@ -402,6 +402,10 @@ impl Pool {
         if self.jobs.is_empty() {
             return;
         }
+        #[cfg(feature = "gpu")]
+        if (self.gpu()).is_some_and(|gpu| gpu.lost().is_some()) {
+            self.give_up_gpu();
+        }
         let jobs = std::mem::take(&mut self.jobs);
         #[cfg(feature = "gpu")]
         if self.card.draws() {
@@ -471,11 +475,16 @@ impl Pool {
         #[cfg(feature = "gpu")]
         if self.card.draws() {
             self.hand_over();
-            let painter = self.card.painter.as_mut().expect("it draws");
-            if !painter.read_buffer(_buffer, &self.shared) {
-                self.give_up_gpu();
+            // It may have stopped there.
+            if let Some(painter) = &mut self.card.painter {
+                if !painter.read_buffer(_buffer, &self.shared) {
+                    self.give_up_gpu();
+                    // No thread has these batches.
+                    self.drawn.clear();
+                    self.idle = true;
+                }
+                return;
             }
-            return;
         }
         if batch > self.batches {
             self.hand_over();

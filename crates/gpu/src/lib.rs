@@ -19,6 +19,13 @@ pub use choice::Choice;
 pub use wgpu;
 pub use work::{span, Changed, Lists, Tiles, TILE};
 
+/// A card that takes longer than this has stopped. Operating systems restart it after a few
+/// seconds.
+const LONGEST_WAIT: Duration = Duration::from_secs(10);
+/// The same for a program that acts as a card, in tests. That of Direct3D can need a quarter
+/// of a minute for the first picture.
+const LONGEST_WAIT_IN_TESTS: Duration = Duration::from_secs(600);
+
 static IS_ALLOWED: AtomicBool = AtomicBool::new(false);
 
 /// Whether emulated cards may draw with the graphics card of the computer. They may not
@@ -32,6 +39,8 @@ pub struct Gpu {
     device: wgpu::Device,
     queue: wgpu::Queue,
     name: String,
+    /// It has stopped if it does not answer for so long.
+    longest_wait: Duration,
     /// Why it stopped working
     lost: Arc<OnceLock<String>>,
 }
@@ -102,6 +111,10 @@ impl Gpu {
             device,
             queue,
             name: format!("{} ({})", info.name, info.backend),
+            longest_wait: match info.device_type {
+                wgpu::DeviceType::Cpu => LONGEST_WAIT_IN_TESTS,
+                _ => LONGEST_WAIT,
+            },
             lost,
         }))
     }
@@ -133,6 +146,11 @@ impl Gpu {
         self.lost.get().map(String::as_str)
     }
 
+    /// The card cannot be used any more.
+    fn stop(&self, reason: impl Into<String>) {
+        let _ = self.lost.set(reason.into());
+    }
+
     pub fn device(&self) -> &wgpu::Device {
         &self.device
     }
@@ -157,12 +175,13 @@ impl Gpu {
     pub fn read(&self, parts: &[(&wgpu::Buffer, std::ops::Range<u64>)]) -> Option<Vec<u8>> {
         match self.start_read(parts) {
             Some(reading) => self.finish_read(reading),
-            None => Some(Vec::new()),
+            // There was nothing to read.
+            None => self.lost().is_none().then(Vec::new),
         }
     }
 
     /// The same without the wait. The contents are those after the commands so far. Nothing
-    /// if the parts are empty.
+    /// if the parts are empty or the card is lost.
     pub fn start_read(&self, parts: &[(&wgpu::Buffer, std::ops::Range<u64>)]) -> Option<Reading> {
         let size: u64 = parts.iter().map(|(_, range)| range.end - range.start).sum();
         if size == 0 {
@@ -181,7 +200,10 @@ impl Gpu {
             commands.copy_buffer_to_buffer(buffer, range.start, &target, at, size);
             at += size;
         }
-        let submission = self.queue.submit([commands.finish()]);
+        let Some(submission) = self.queue.submit([commands.finish()]) else {
+            self.stop("it takes no commands");
+            return None;
+        };
         let (sender, done) = channel();
         target.map_async(wgpu::MapMode::Read, .., move |result| {
             // Nobody listens if the contents are not needed after all.
@@ -190,21 +212,33 @@ impl Gpu {
         Some(Reading {
             target,
             done,
-            submission: submission?,
+            submission,
         })
     }
 
     /// Wait for the contents. Commands after [`Gpu::start_read`] are not waited for. Nothing
-    /// if the card is lost.
+    /// if the card is lost, and then it stays so.
     pub fn finish_read(&self, reading: Reading) -> Option<Vec<u8>> {
         let wait = wgpu::PollType::Wait {
             submission_index: Some(reading.submission),
-            timeout: None,
+            timeout: Some(self.longest_wait),
         };
-        self.device.poll(wait).ok()?;
-        reading.done.recv().ok()?.ok()?;
-        let bytes = reading.target.get_mapped_range(..).ok()?.to_vec();
-        self.lost().is_none().then_some(bytes)
+        let bytes = self.device.poll(wait).map_err(|e| e.to_string());
+        let bytes = bytes.and_then(|_| {
+            // Another thread that waits for the card may be the one that says so.
+            let result = reading.done.recv_timeout(self.longest_wait);
+            let result = result.map_err(|e| e.to_string())?;
+            result.map_err(|e| e.to_string())?;
+            let bytes = reading.target.get_mapped_range(..);
+            Ok(bytes.map_err(|e| e.to_string())?.to_vec())
+        });
+        match bytes {
+            Ok(bytes) => self.lost().is_none().then_some(bytes),
+            Err(reason) => {
+                self.stop(reason);
+                None
+            }
+        }
     }
 }
 
@@ -222,6 +256,20 @@ pub fn for_tests() -> Option<Arc<Gpu>> {
             None
         }
     }
+}
+
+/// Run an ignored test in a process of its own, with a card that it can take away from itself.
+/// `name` is its whole name.
+pub fn test_alone(name: &str) {
+    if for_tests().is_none() {
+        return;
+    }
+    let program = std::env::current_exe().expect("the tests have a file");
+    let status = std::process::Command::new(program)
+        .args([name, "--exact", "--ignored", "--nocapture"])
+        .status()
+        .expect("it starts");
+    assert!(status.success(), "{name}: {status}");
 }
 
 fn must_be_tested() -> bool {
@@ -265,5 +313,25 @@ mod tests {
         assert_eq!(gpu.finish_read(reading).unwrap(), [1, 2, 3, 4]);
         assert_eq!(gpu.read(&[(&buffer, 8..12)]).unwrap(), [5; 4]);
         assert_eq!(gpu.lost(), None);
+    }
+
+    #[test]
+    fn a_card_that_stops_is_lost() {
+        test_alone("tests::alone_a_card_stops");
+    }
+
+    #[test]
+    #[ignore = "takes the card away: run by a_card_that_stops_is_lost"]
+    fn alone_a_card_stops() {
+        let gpu = for_tests().unwrap();
+        let buffer = gpu.buffer("test", 64, wgpu::BufferUsages::COPY_SRC);
+        gpu.device().destroy();
+        assert_eq!(gpu.read(&[(&buffer, 0..4)]), None);
+        assert!(gpu.lost().is_some());
+        // Nothing of this stops the program.
+        let buffer = gpu.buffer("test", 64, wgpu::BufferUsages::COPY_SRC);
+        gpu.queue().write_buffer(&buffer, 8, &[1, 2, 3, 4]);
+        assert_eq!(gpu.read(&[(&buffer, 0..4)]), None);
+        assert_eq!(gpu.read(&[]), None);
     }
 }
