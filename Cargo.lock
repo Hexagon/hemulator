@@ -1055,6 +1055,7 @@ dependencies = [
  "base64",
  "chd",
  "chrono",
+ "cfg-if",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
