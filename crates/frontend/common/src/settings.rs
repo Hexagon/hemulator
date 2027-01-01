@@ -394,7 +394,7 @@ pub struct Settings {
     #[serde(default = "default_reopen_machines")]
     pub reopen_machines: bool,
     /// Emulated 3D cards draw with the graphics card of this computer
-    #[serde(default = "default_use_gpu")]
+    #[serde(default)]
     pub use_gpu: bool,
     #[serde(default)]
     pub square_pixels: bool, // Ignore the shape of the pixels on the original screen
@@ -442,10 +442,6 @@ fn default_interface_size() -> u16 {
     100
 }
 
-fn default_use_gpu() -> bool {
-    true
-}
-
 fn default_reopen_machines() -> bool {
     true
 }
@@ -470,7 +466,7 @@ impl Default for Settings {
             side_panel: SidePanel::default(),
             library_folders: Vec::new(),
             reopen_machines: default_reopen_machines(),
-            use_gpu: default_use_gpu(),
+            use_gpu: false,
             inspector_beside: false,
             interface_size: default_interface_size(),
             square_pixels: false,

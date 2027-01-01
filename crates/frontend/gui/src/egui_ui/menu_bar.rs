@@ -83,7 +83,7 @@ impl MenuBar {
             single_mount_system: false,
             save_slots_of: None,
             reopen_machines: true,
-            use_gpu: true,
+            use_gpu: false,
             inspector_beside: false,
             interface_size: 100,
             save_slots: None,
