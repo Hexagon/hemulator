@@ -211,16 +211,9 @@ pub struct Cards {
     pub sound: Option<Function>,
 }
 
-/// The registers of the USB controller: the PIIX4 has a newer number for it, and the
-/// PIIX4E is a later revision.
+/// The registers of the USB controller: the PIIX4 has a newer number for it.
 fn usb_controller(hardware: &Hardware, irq: u8) -> Function {
-    let mut usb = if hardware.is_440bx {
-        uhci::pci_function(0x7112, 1)
-    } else if hardware.acpi {
-        uhci::pci_function(0x7112, 0)
-    } else {
-        uhci::pci_function(0x7020, 0)
-    };
+    let mut usb = uhci::pci_function(if hardware.acpi { 0x7112 } else { 0x7020 });
     usb.set(0x04, &[0x05]);
     usb.set(0x20, &(USB_PORT as u32 | 1).to_le_bytes());
     usb.set(0x3C, &[irq]);
