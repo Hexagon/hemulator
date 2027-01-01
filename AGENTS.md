@@ -475,6 +475,7 @@ The frontend has two crates. `crates/frontend/common` (`emu_frontend`) is the ma
 - A panic in that thread ends the machine, not the program. In any other thread it ends the program (`crash.rs`)
 - Only one machine writes to a file: `RuntimeState::claim_files` claims those that are mounted (`claims.rs`), and nothing may write to a medium without `may_write`
 - What the frontend can do with any system is in the trait `Machine` in `crates/frontend/common/src/system/mod.rs`. What differs between systems goes in the system's own file beside it. Match on `EmulatorSystem` only for what a single system has
+- Controls reach a system through `controls::apply`. A frontend only says which keys and gamepads are held down (trait `InputDevices`). How loud a system is played is in `volume.rs`
 - The release only sets the version of the GUI crate. `emu_frontend` gets the version as an argument
 
 ### ROM Loading

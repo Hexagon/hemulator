@@ -18,14 +18,16 @@ use egui_ui::input_panel::InputView;
 use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
-    archive, atari2600_input, c64, claims, display_filter, frame_pacing, hemu_project, input,
-    library, loader, machine, media, mouse, new_pc, package, pc_presets, project, rom_detect,
+    archive, atari2600_input, c64, claims, controls, display_filter, frame_pacing, hemu_project,
+    input, library, loader, machine, media, mouse, new_pc, package, pc_presets, project,
+    rom_detect,
     screenshot::save_screenshot,
     session::{Mounted, Stop},
     settings,
     slots::*,
     storage, EmulatorSystem, Session,
 };
+use input_mapper::WindowDevices;
 use machines::Machine;
 use media::flush_disk_images;
 use rodio::DeviceSinkBuilder;
@@ -38,36 +40,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use window_backend::{string_to_key, Key, Sdl2EguiBackend, WindowBackend};
 
-/// Read all players' input (keyboard + gamepads) and feed it to the
-/// emulated controllers. Every system goes through the same generic
-/// bindings (`settings::InputConfig::resolve`); only the conversion to the
-/// system's controller format differs ([`emu_frontend::system::Machine::set_pad`]).
+/// Feed the keys and gamepads of the window to the emulated controllers.
 fn apply_controller_input(
     sys: &mut EmulatorSystem,
     window: &mut dyn WindowBackend,
     input: &settings::InputConfig,
 ) {
-    let system = sys.system_name().to_string();
-    let pads = if input.bindings.gamepad_enabled {
-        window.gamepads()
-    } else {
-        Vec::new()
-    };
-    for port in 0..sys.controller_ports() {
-        // TODO: Let the user pin a specific controller to a player (see TODO.md)
-        let pad = pads.get(port).map(|(id, _)| *id);
-        let bindings = input.resolve(Some(&system), port);
-        let state = input_mapper::read_pad_state(&*window, &bindings, pad, input.bindings.deadzone);
-        // Ports beyond the first count as plugged in when a gamepad is
-        // assigned to them (matters for systems that detect controllers)
-        let connected = match sys {
-            EmulatorSystem::PC(_) => bindings.keys.values().any(|keys| !keys.is_empty()),
-            _ => port == 0,
-        };
-        sys.set_pad(port, &state, connected || pad.is_some());
-        if let Some(pad) = pad {
-            window.set_rumble(pad, sys.rumble(port));
-        }
+    for (pad, strength) in controls::apply(sys, &WindowDevices(window), input) {
+        window.set_rumble(pad, strength);
     }
 }
 
@@ -107,7 +87,8 @@ fn apply_c64_input(
             bindings.keys.clear();
         }
         let pad = pads.get(player).map(|(id, _)| *id);
-        let state = input_mapper::read_pad_state(window, &bindings, pad, input.bindings.deadzone);
+        let devices = WindowDevices(window);
+        let state = controls::read_pad_state(&devices, &bindings, pad, input.bindings.deadzone);
         c64::apply(sys, player, &state, config);
     }
 }
