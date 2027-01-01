@@ -1055,7 +1055,6 @@ dependencies = [
  "base64",
  "chd",
  "chrono",
- "cfg-if",
  "cranelift-codegen",
  "cranelift-frontend",
  "cranelift-jit",
@@ -1271,6 +1270,7 @@ name = "emu_pc"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "cfg-if",
  "emu_bridge",
  "emu_core",
  "emu_dialup",
