@@ -80,6 +80,7 @@ The profile `release-quick` builds fast after a change. Use `cargo build --relea
 | [`crates/frontend/gui`](crates/frontend/gui/) | The program `hemu`: window, menus and debugging tools, with SDL2 and egui |
 | [`crates/frontend/server`](crates/frontend/server/) | `hemu-server`: plays packaged machines on thin clients in the network |
 | [`crates/stream`](crates/stream/) | `emu_stream`: sends picture and sound to a client and takes its input, for any program |
+| [`clients`](clients/) | The thin clients: the app for Samsung TVs |
 | [`crates/nat`](crates/nat/), [`crates/bridge`](crates/bridge/), [`crates/dialup`](crates/dialup/) | Router, bridge to the local network and internet provider for the emulated computers |
 | [`docs`](docs/) | Source of the documentation site |
 | [`test_roms`](test_roms/) | Free test programs, most with source |

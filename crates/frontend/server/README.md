@@ -39,7 +39,7 @@ One machine runs at a time. It pauses when the client leaves, and goes on when i
 
 - Encoding with the graphics card (#1483). OpenH264 on the processor is enough for 720p. 1080p takes up to 69 ms per picture for a picture where everything moves.
 - A menu in the picture, covers, light guns, pens and typing of text from a client without a keyboard (#1484). The mouse only works for the PC.
-- The client for Samsung TVs (#1482). No real gamepad and no client other than Moonlight Embedded has been tried.
+- The [app for Samsung TVs](../../../clients/tizen/README.md) has not run on a TV yet. No real gamepad and no client other than Moonlight Embedded has been tried.
 
 H.264 is covered by patents in some countries. The license that Cisco pays for covers only Cisco's own builds of OpenH264, not this one, which is built from source.
 

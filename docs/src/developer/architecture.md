@@ -49,7 +49,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_msx` | MSX and MSX2 |
 | `emu_pc`, `emu_chip8`, `emu_starling` | PC, CHIP-8, Starling-16 |
 
-Three more crates carry the network of emulated computers: `emu_nat` is a router with address translation, `emu_bridge` connects to a network of the host, and `emu_dialup` the internet provider that answers the modem. `emu_gpu` opens the graphics card of the host, which can draw for the 3dfx cards of the PC. `emu_stream` sends picture and sound to clients on the network with the protocol of Moonlight, and takes their input. It knows nothing about emulators. `emu_server` is the program that plays packaged machines through it.
+Three more crates carry the network of emulated computers: `emu_nat` is a router with address translation, `emu_bridge` connects to a network of the host, and `emu_dialup` the internet provider that answers the modem. `emu_gpu` opens the graphics card of the host, which can draw for the 3dfx cards of the PC. `emu_stream` sends picture and sound to clients on the network with the protocol of Moonlight, and takes their input. It knows nothing about emulators. `emu_server` is the program that plays packaged machines through it. The clients are in `clients/`, in C++: `clients/core` is the same for all devices, and `clients/tizen` is the app for Samsung TVs.
 
 What each one can do is described in [Supported Systems](../user/systems.md).
 

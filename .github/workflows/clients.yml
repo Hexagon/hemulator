@@ -1,0 +1,82 @@
+name: Clients
+
+# The thin clients in clients/ are not part of the Cargo workspace. Words in the title
+# of a pull request do not matter here: it runs when something that it tests changes.
+
+on:
+  push:
+    branches: [ main ]
+    paths: &paths
+      - 'clients/**'
+      - 'crates/stream/**'
+      - '.github/workflows/clients.yml'
+  pull_request:
+    branches: [ main ]
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build
+
+      - name: Build
+        run: |
+          cmake -S clients/core -B build/clients -G Ninja
+          cmake --build build/clients
+
+      - name: Test
+        run: build/clients/client_tests
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Play from a real server
+        run: |
+          cargo build -p emu_stream --example pattern
+          python3 clients/core/tests/with_server.py target/debug/examples/pattern build/clients/hemu-client
+
+  tizen:
+    runs-on: ubuntu-latest
+    env:
+      SDK_URL: https://developer.samsung.com/smarttv/file/a5013a65-af11-4b59-844f-2d34f14d19a9
+      SDK_SHA256: 448c61e0ffdcc013536600eeb2e764abfa4ec49177489a563be27e3d2a5d8f4e
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Cache Samsung's Emscripten
+        uses: actions/cache@v6
+        with:
+          path: ~/sdk.zip
+          key: tizen-emscripten-${{ env.SDK_SHA256 }}
+
+      - name: Get Samsung's Emscripten
+        run: |
+          [ -e ~/sdk.zip ] || curl -fL --retry 3 -o ~/sdk.zip "$SDK_URL"
+          echo "$SDK_SHA256  $HOME/sdk.zip" | sha256sum -c
+          unzip -q ~/sdk.zip -d ~/sdk
+          cd ~/sdk/emscripten-release-bundle/emsdk
+          ./emsdk activate latest-fastcomp
+
+      - name: Build
+        run: clients/tizen/build.sh ~/sdk/emscripten-release-bundle/emsdk
+
+      - name: Try it in Chrome
+        run: |
+          npm install --no-save --prefix clients/tizen/tests playwright-core@1.66.1
+          node clients/tizen/tests/menu.js
+          node clients/tizen/tests/starts.js
+
+      # Not signed: see clients/tizen/README.md for how to put it on a TV
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hemulator-tv
+          path: clients/tizen/build/app
