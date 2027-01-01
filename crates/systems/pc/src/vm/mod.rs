@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 mod whp;
 
+pub use whp::available;
 use whp::{Page, Processor};
 
 /// So much faster than the host does time go by for the PC while its processor works. The

@@ -661,14 +661,14 @@ impl PropertyPane {
     /// The preset with the hardware that is chosen now
     fn chosen_preset(&self) -> Option<&'static PcPreset> {
         self.presets.iter().find(|preset| {
-            let mut machine = preset.machine.iter();
-            machine.all(|&(id, value)| self.chosen_value(id) == Some(value))
+            let mut options = preset.options();
+            options.all(|(id, value)| self.chosen_value(id) == Some(value))
         })
     }
 
     /// Pick everything in the preset, to be applied like other choices.
     fn pick_preset(&mut self, preset: &'static PcPreset) {
-        for &(id, value) in preset.machine {
+        for (id, value) in preset.options() {
             self.machine_choices.remove(id);
             if self.chosen_value(id) != Some(value) {
                 self.machine_choices.insert(id, value.into());
@@ -1338,7 +1338,7 @@ mod tests {
         assert!(pane.chosen_preset().is_none() && pane.preset_filter.is_none());
 
         let preset = &PC_PRESETS[4];
-        for &(id, value) in preset.machine {
+        for (id, value) in preset.options() {
             pc.set_machine_option(id, value).unwrap();
         }
         pane.machine_options = pc.machine_options();

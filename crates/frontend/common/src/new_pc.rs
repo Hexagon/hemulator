@@ -38,8 +38,8 @@ pub fn create(
         window_height: window.1,
         display_filter: request.preset.filter,
     });
-    let machine = request.preset.machine.iter();
-    project.machine = machine.map(|&(id, v)| (id.into(), v.into())).collect();
+    let options = request.preset.options();
+    project.machine = options.map(|(id, v)| (id.into(), v.into())).collect();
     for (id, file) in &request.media {
         let file = relative_path(file, dir);
         project.mounts.insert(id.to_string(), file);
@@ -116,11 +116,18 @@ mod tests {
         for preset in &PC_PRESETS {
             let path = dir.join(format!("{}.hemu", preset.name));
             create(&request(preset), &path, (800, 600), 1).unwrap();
-            let opened = open(&path);
+            let opened = project::open(&path, &Settings::default()).unwrap();
+            // Another test may have the only virtual CPU of this program.
+            let is_not_here = opened.runtime_state.not_here.contains_key("processor_mode");
+            let problems = &opened.problems;
+            assert_eq!(problems.len(), is_not_here as usize, "{problems:?}");
             // The values are written as the PC itself writes them, which the
             // Machine section needs to recognize a preset.
             let options = opened.sys.machine_options();
-            for &(id, value) in preset.machine {
+            for (id, value) in preset.options() {
+                if id == "processor_mode" && is_not_here {
+                    continue;
+                }
                 let option = options.iter().find(|option| option.id == id);
                 assert_eq!(option.unwrap().value, value, "{}: {id}", preset.name);
             }
@@ -131,7 +138,7 @@ mod tests {
                 id == "boot_priority" || network.contains(&id)
             };
             let mut hardware = options.iter().filter(|option| option.restarts);
-            let in_preset = |id| preset.machine.iter().any(|(other, _)| *other == id);
+            let in_preset = |id| preset.options().any(|(other, _)| other == id);
             assert!(hardware.all(|o| in_preset(o.id) || is_apart(o.id)));
             assert_eq!(opened.runtime_state.display_filter, Some(preset.filter));
             assert!(opened.sys.is_mounted("HardDrive"));

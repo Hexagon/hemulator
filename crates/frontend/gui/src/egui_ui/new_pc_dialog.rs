@@ -105,6 +105,10 @@ impl NewPcDialog {
         let motherboard = format!("Motherboard: {}", preset.motherboard());
         ui.label(RichText::new(motherboard).weak());
         ui.label(RichText::new(preset.hardware).weak());
+        if let Some(missing) = preset.missing() {
+            let note = format!("{missing} The processor is emulated instead, which is slow.");
+            ui.label(RichText::new(note).color(super::theme::AMBER));
+        }
         ui.label(RichText::new(format!("Screen filter: {}", preset.filter.name())).weak());
 
         ui.add_space(8.0);

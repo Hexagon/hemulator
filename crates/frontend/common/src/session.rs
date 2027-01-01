@@ -15,6 +15,7 @@ use crate::system::{create_system, EmulatorSystem};
 use crate::{machine, project, slots, RuntimeState};
 use emu_core::options::OptionError;
 use emu_core::types::Frame;
+use emu_pc::ProcessorMode;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -252,6 +253,22 @@ impl Session {
         (path, message)
     }
 
+    /// Let the emulator run the PC from now on. Returns whether the virtual CPU did.
+    fn leave_virtual_cpu(&mut self) -> bool {
+        match &mut self.sys {
+            EmulatorSystem::PC(pc) if pc.processor_mode() == ProcessorMode::Virtual => {
+                pc.set_processor_mode(ProcessorMode::Emulated).is_ok()
+            }
+            _ => false,
+        }
+    }
+
+    fn take_virtual_cpu(&mut self) {
+        if let EmulatorSystem::PC(pc) = &mut self.sys {
+            let _ = pc.set_processor_mode(ProcessorMode::Virtual);
+        }
+    }
+
     /// Start the machine of a project. After an error the last one goes on as before.
     pub fn open_project(
         &mut self,
@@ -259,7 +276,15 @@ impl Session {
         settings: &Settings,
     ) -> Result<OpenedProject, String> {
         self.save_media();
-        let opened = project::open(path, settings)?;
+        // Windows has one virtual CPU for each program, so the new PC cannot have it
+        // while this one does.
+        let gives_up_cpu = self.leave_virtual_cpu();
+        let opened = project::open(path, settings).inspect_err(|_| {
+            if gives_up_cpu {
+                // If it fails, the PC goes on with the emulated one.
+                self.take_virtual_cpu();
+            }
+        })?;
         self.sys = opened.sys;
         self.runtime = opened.runtime_state;
         self.rom_hash = opened.rom_hash;
