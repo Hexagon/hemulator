@@ -1,5 +1,6 @@
 //! What the ARM9 (ARM946E-S) sees, and its system control coprocessor (CP15).
 
+use crate::gpu2d::{Engine2d, Sources};
 use crate::gpu3d::Gpu3d;
 use crate::io::{self, Io, Shared, ARM9, DMA_ARM9};
 use emu_core::cpu_arm7tdmi::{Arm7Tdmi, MemoryArm7};
@@ -31,6 +32,8 @@ pub struct Arm9Bus {
     /// borrows them in between
     pub(crate) shared: Shared,
     pub(crate) io: Io,
+    /// Engine A and B
+    pub(crate) gpu2d: [Engine2d; 2],
     pub(crate) gpu3d: Gpu3d,
     pub(crate) palette: Vec<u8>,
     pub(crate) oam: Vec<u8>,
@@ -68,6 +71,7 @@ impl Arm9Bus {
         Self {
             shared,
             io: Io::new(ARM9, IO_SIZE),
+            gpu2d: [Engine2d::new(false), Engine2d::new(true)],
             gpu3d: Gpu3d::default(),
             palette: vec![0; PALETTE_SIZE],
             oam: vec![0; OAM_SIZE],
@@ -125,6 +129,29 @@ impl Arm9Bus {
     /// Main RAM, from $02000000
     pub fn main_ram(&self) -> &[u8] {
         &self.shared.main_ram
+    }
+
+    /// Draw a line of both engines' pictures. Lines below the picture only matter for the
+    /// windows.
+    pub(crate) fn draw_line(&mut self, line: u16) {
+        let io = &self.io.regs;
+        let from = Sources {
+            io,
+            palette: &self.palette,
+            oam: &self.oam,
+            vram: &self.shared.vram,
+            three_d: &self.gpu3d.picture,
+        };
+        for engine in &mut self.gpu2d {
+            if line == 0 {
+                engine.place(0, io);
+                engine.place(1, io);
+            }
+            engine.follow_windows(line, io);
+            if line < io::VISIBLE_LINES {
+                engine.draw_line(line.into(), &from);
+            }
+        }
     }
 
     /// Run the DMA channels that wait for `when`
@@ -197,6 +224,11 @@ impl Arm9Bus {
         }
         self.io.write(offset, bytes, &mut self.shared);
         let len = bytes.len() as u32;
+        // Where affine backgrounds begin: BG2X to BG2Y and BG3X to BG3Y
+        if offset & 0xFE8 == 0x28 {
+            let engine = &mut self.gpu2d[(offset >> 12 & 1) as usize];
+            engine.place((offset >> 4 & 1) as usize, &self.io.regs);
+        }
         for (i, at) in (offset..offset + len).enumerate() {
             let bank = match at {
                 0x240..=0x246 => at - 0x240,

@@ -30,7 +30,6 @@ Simple games can be played, and some commercial games start and can be played to
 - 3D graphics have no cartoon shading, fog, outlines, shadows or smooth edges
 - 3D games may be slower than the real console
 - No sound capture, which some games use for echo and surround effects
-- No windows, blending or mosaic
 - The console's settings (language, name) cannot be changed
 - No save states
 

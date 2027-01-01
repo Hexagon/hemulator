@@ -20,6 +20,7 @@ pub mod backup;
 pub mod card;
 pub mod debugger;
 pub mod gpu;
+pub mod gpu2d;
 pub mod gpu3d;
 pub mod io;
 pub mod sound;
@@ -86,6 +87,8 @@ pub enum NdsError {
 pub const ARM7_CYCLES_PER_FRAME: u64 = 560_190;
 /// Lines of a frame, visible or not
 const LINES: u16 = 263;
+/// ARM7 cycles at the end of each line that are not seen, of 2130
+const HBLANK_CYCLES: u64 = 2130 - 1606;
 /// The ARM9 runs at twice the ARM7's clock
 const ARM9_CLOCK_RATIO: u64 = 2;
 /// Clock of the ARM7
@@ -308,17 +311,22 @@ impl NdsSystem {
         }
     }
 
-    /// Draw both engines' pictures onto the screens POWCNT1 gives them
-    fn render(&mut self) {
+    /// The pictures are done: capture one if the program wants it, and put them on the
+    /// screens that POWCNT1 gives them.
+    fn show(&mut self) {
         let bus = &mut self.arm9.memory;
-        let three_d = &bus.gpu3d.picture;
-        let (io, palette, oam, vram) = (&bus.io.regs, &bus.palette, &bus.oam, &bus.shared.vram);
-        let a = gpu::draw(false, io, palette, oam, vram, three_d);
-        let b = gpu::render(true, io, palette, oam, vram, three_d);
-        gpu::capture(&mut bus.io.regs, &mut bus.shared.vram, &a, three_d);
-        let a = gpu::finish(false, &bus.io.regs, a);
+        let [a, b] = &bus.gpu2d;
+        let (io, vram) = (&mut bus.io.regs, &mut bus.shared.vram);
+        gpu::capture(io, vram, &a.picture, &bus.gpu3d.picture);
         let a_on_top = bus.io.reg16(0x304) & 0x8000 != 0;
-        self.screens = if a_on_top { [a, b] } else { [b, a] };
+        let [top, bottom] = &mut self.screens;
+        let (for_a, for_b) = if a_on_top {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        for_a.copy_from_slice(&a.screen);
+        for_b.copy_from_slice(&b.screen);
     }
 
     /// Power on: clear the RAM, and start the cartridge as the BIOS would
@@ -439,7 +447,10 @@ impl NdsSystem {
                 }
             };
             while left > 0 {
-                let slice = left.min(SLICE);
+                let slice = match left.checked_sub(HBLANK_CYCLES) {
+                    None | Some(0) => left.min(SLICE),
+                    Some(seen) => seen.min(SLICE),
+                };
                 if let Err((cpu, end)) = self.run_slice(slice, stop.take()) {
                     self.shown_cpu = cpu;
                     self.stop = Some(Stop {
@@ -451,16 +462,33 @@ impl NdsSystem {
                     return;
                 }
                 left -= slice;
+                if left == HBLANK_CYCLES {
+                    self.start_hblank(line);
+                }
             }
         }
+    }
+
+    /// What happens at the end of a line: the line is drawn with the registers as they are
+    /// now, and programs get time to change them for the next one.
+    fn start_hblank(&mut self, line: u16) {
+        let bus = &mut self.arm9.memory;
+        bus.shared.hblank = true;
+        bus.draw_line(line);
+        bus.io.hblank_irq();
+        if line < io::VISIBLE_LINES {
+            bus.dma_event(io::timing::HBLANK);
+        }
+        self.arm7.memory.io.hblank_irq();
     }
 
     /// What happens at the start of a line: the picture, DMA, interrupts and
     /// timers
     fn start_line(&mut self, line: u16, per_line: u64) {
         self.arm9.memory.shared.vcount = line;
+        self.arm9.memory.shared.hblank = false;
         if line == io::VISIBLE_LINES {
-            self.render();
+            self.show();
             // The 3D frame of the last SWAP_BUFFERS, shown from the next
             let bus = &mut self.arm9.memory;
             bus.gpu3d.render(&bus.io.regs, &bus.shared.vram);
@@ -720,8 +748,7 @@ impl System for NdsSystem {
                 .with_note("the GBA's core with ARMv5TE; GBA BIOS calls stand in"),
             Component::processor("CPU", "ARM7TDMI", Execution::Interpreter)
                 .with_note("the GBA's core; GBA BIOS calls stand in"),
-            Component::lle("Video", "2D engines A and B")
-                .with_note("no windows, blending or mosaic yet"),
+            Component::lle("Video", "2D engines A and B"),
             Component::lle("Video", "3D engine")
                 .with_note("no toon shading, fog, edges or shadows yet"),
             Component::lle("Audio", "16-channel sound").with_note("no sound capture yet"),
@@ -1097,6 +1124,27 @@ mod tests {
         assert_eq!(run(at(SIDE + 200, BOTTOM_SCREEN + 100)), (3200, 0x3F));
         assert_eq!(run(at(SIDE + 200, TOP_SCREEN + 100)), (0, 0x7F));
         assert_eq!(run(at(SIDE - 1, BOTTOM_SCREEN)), (0, 0x7F));
+    }
+
+    #[test]
+    fn dma_changes_the_picture_from_line_to_line() {
+        let mut sys = NdsSystem::new();
+        let bus = &mut sys.arm9.memory;
+        bus.boot_setup();
+        // The backdrop from a table, a color for each line
+        for line in 0..192 {
+            bus.write_halfword(0x0200_0000 + 2 * line, line as u16);
+        }
+        bus.write_word(0x0400_0000, 0x1_0000);
+        bus.write_word(0x0400_00B0, 0x0200_0000);
+        bus.write_word(0x0400_00B4, 0x0500_0000);
+        // On, at each HBlank, 16 bits, to the same place
+        bus.write_word(0x0400_00B8, 1 << 31 | 2 << 27 | 1 << 25 | 2 << 21 | 1);
+        sys.run_frame();
+        let color = |line: usize| sys.screen(false)[line * gpu::WIDTH];
+        assert_eq!(color(0), bgr555(0));
+        assert_eq!([color(5), color(100)], [bgr555(4), bgr555(99)]);
+        assert_eq!(sys.arm9.memory.read_halfword(0x0500_0000), 191);
     }
 
     #[test]

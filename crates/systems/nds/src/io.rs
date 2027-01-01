@@ -193,6 +193,8 @@ pub struct Shared {
     pub main_ram: Vec<u8>,
     /// Line being drawn
     pub vcount: u16,
+    /// The line is at its end, which is not seen
+    pub hblank: bool,
     pub ipc: Ipc,
     /// Pressed keys, KEYINPUT bits (0 = pressed): A, B, Select, Start,
     /// Right, Left, Up, Down, R, L
@@ -385,16 +387,19 @@ impl Io {
             | u16::from(vcount == setting) << 2
     }
 
-    /// Interrupts for a new line: VBlank, HBlank and VCount match, as DISPSTAT
-    /// allows them
+    /// The interrupt of the HBlank, if DISPSTAT allows it
+    pub fn hblank_irq(&mut self) {
+        if self.reg16(reg::DISPSTAT) & 0x10 != 0 {
+            self.iflags |= irq::HBLANK;
+        }
+    }
+
+    /// Interrupts for a new line: VBlank and VCount match, as DISPSTAT allows them
     pub fn line_irqs(&mut self, vcount: u16) {
         let stored = self.reg16(reg::DISPSTAT);
         let setting = stored >> 8 | (stored & 0x80) << 1;
         if vcount == VISIBLE_LINES && stored & 0x08 != 0 {
             self.iflags |= irq::VBLANK;
-        }
-        if stored & 0x10 != 0 {
-            self.iflags |= irq::HBLANK;
         }
         if vcount == setting && stored & 0x20 != 0 {
             self.iflags |= irq::VCOUNT;
@@ -415,7 +420,7 @@ impl Io {
     /// `None` for a plain register
     fn live_register(&self, offset: u32, shared: &Shared) -> Option<u16> {
         Some(match offset {
-            reg::DISPSTAT => self.dispstat(shared.vcount),
+            reg::DISPSTAT => self.dispstat(shared.vcount) | u16::from(shared.hblank) << 1,
             reg::VCOUNT => shared.vcount,
             reg::KEYINPUT => shared.keys,
             // X and Y (0 = pressed), pen (0 = on the screen), hinge open
@@ -592,6 +597,8 @@ pub const DMA_ARM7: DmaKind = DmaKind {
 pub mod timing {
     pub const IMMEDIATE: u32 = 0;
     pub const VBLANK: u32 = 1;
+    /// Each line of the picture, on the ARM9
+    pub const HBLANK: u32 = 2;
     /// A word from the cartridge is ready, on the ARM9
     pub const CARD_ARM9: u32 = 5;
     /// The same on the ARM7
