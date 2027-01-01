@@ -368,7 +368,6 @@ impl PcCpu {
     pub(crate) fn can_leave(&self) -> bool {
         self.cpu.can_leave() && self.cpu.memory.is_memory_plain()
     }
-
     /// Execute one instruction
     pub fn step(&mut self) -> u32 {
         // Check if the next instruction is a BIOS/DOS interrupt we need to handle
@@ -397,10 +396,8 @@ impl PcCpu {
         let cs = self.cpu.cs;
         let ip = self.cpu.ip;
         let physical_addr = self.cpu.code_linear_address();
-
         // Peek at the instruction without advancing IP
         let opcode = self.mem_read(physical_addr);
-
         // BIOS HLE trap (F1 nn) inside the ROM
         if cs == self.trap_segment()
             && opcode == crate::bios::HLE_TRAP_OPCODE
@@ -409,7 +406,6 @@ impl PcCpu {
             let trap = self.mem_read(physical_addr + 1);
             return self.hle_trap(trap, ip as u16);
         }
-
         // Enable PC tracing - only compute logging conditions if trace logging is enabled
         if LogConfig::global().should_log(LogCategory::CPU, LogLevel::Trace) {
             // Only log if we're in the boot sector region or low memory (not ROM)
@@ -434,7 +430,6 @@ impl PcCpu {
                 }
             }
         }
-
         // Handle INT instructions
         // We intercept INTs and handle them in Rust, but we must properly simulate
         // the CPU's INT behavior: push FLAGS/CS/IP, clear IF/TF
@@ -442,17 +437,14 @@ impl PcCpu {
         if opcode == 0xCD && self.cpu.memory.external_bios.is_none() {
             // This is an INT instruction, check the interrupt number
             let int_num = self.mem_read(physical_addr + 1);
-
             // Log interrupts for debugging (skip VIDEO_INTERRUPT to reduce noise)
             // Some frequently-called interrupts are only logged at trace level
             let cs = self.cpu.cs;
             let ip = self.cpu.ip;
             let ah = ((self.cpu.ax >> 8) & 0xFF) as u8;
-
             // Determine appropriate log level for this interrupt
             let is_high_frequency = (int_num == 0x28 && ah == 0x02) // DOS idle
                 || (int_num == 0x16 && ah == 0x01); // Keyboard check (non-blocking)
-
             if is_high_frequency {
                 // Only log these at trace level to avoid spam
                 log(LogCategory::Interrupts, LogLevel::Trace, || {
@@ -470,10 +462,8 @@ impl PcCpu {
                     )
                 });
             }
-
             // Determine interrupt handling priority based on interrupt range
             let priority = get_interrupt_priority(int_num);
-
             // BIOS and hardware vectors point at ROM stubs after POST, so the
             // INT instruction simply goes through the IVT and programs can
             // hook them. The inline path is only a fallback for a vector that
@@ -485,7 +475,6 @@ impl PcCpu {
                 }
                 InterruptPriority::Os => !self.is_interrupt_overridden(int_num),
             };
-
             if use_emulated_handler {
                 self.used_bios = true;
                 if let Some(cycles) = self.dispatch_hle(int_num) {
@@ -493,11 +482,9 @@ impl PcCpu {
                 }
             }
         }
-
         // Execute normally
         self.cpu.step()
     }
-
     /// The segment of the ROM that calls into the emulator: the built-in BIOS,
     /// or the ROM of the video adapter when the BIOS is from a file
     fn trap_segment(&self) -> u16 {
@@ -507,7 +494,6 @@ impl PcCpu {
             0xF000
         }
     }
-
     /// Run the Rust implementation of interrupt service `int_num`.
     /// Handlers expect CS:IP at a two-byte `INT nn` (or `F1 nn` trap) and
     /// advance IP past it.
@@ -538,7 +524,6 @@ impl PcCpu {
             _ => return None,
         })
     }
-
     /// Read a byte at a linear address as the running code sees it: in
     /// virtual-8086 mode through the page tables of the V86 monitor, so
     /// BIOS services work on the caller's memory. Pages that are not present
@@ -556,13 +541,11 @@ impl PcCpu {
             }
         }
     }
-
     fn note_missing_page(&self, addr: u32, write: bool) {
         if self.missing_page.get().is_none() {
             self.missing_page.set(Some((addr, write)));
         }
     }
-
     /// Run a part of the BIOS that is written in Rust, in place of the trap
     /// instruction at CS:IP. Called from virtual-8086 mode it may use a page
     /// that is not present. Then everything it did to the memory and the
@@ -588,7 +571,6 @@ impl PcCpu {
         self.cpu.firmware_page_fault(call, addr, write);
         None
     }
-
     /// Note a page fault if the stack of a service stub is not all there:
     /// the frame of the INT instruction, and the room below it that every
     /// service uses. Looking first keeps a service from running twice.
@@ -608,17 +590,14 @@ impl PcCpu {
         }
         false
     }
-
     /// Read a byte at segment:offset as the running code sees it
     pub(crate) fn read_far_byte(&self, segment: u16, offset: u16) -> u8 {
         self.mem_read(self.cpu.linear_address(segment, offset))
     }
-
     /// Write a byte at segment:offset as the running code sees it
     fn write_far_byte(&mut self, segment: u16, offset: u16, val: u8) {
         self.mem_write(self.cpu.linear_address(segment, offset), val);
     }
-
     /// Write a byte at a linear address as the running code sees it (see
     /// [`Self::mem_read`]). Writes to pages that are not present are dropped;
     /// the routine gets a page fault when it is done.
@@ -637,7 +616,6 @@ impl PcCpu {
         }
         self.cpu.memory.write(p, val);
     }
-
     /// Read IVT entry `n` as (segment, offset)
     fn interrupt_vector(&self, n: u8) -> (u16, u16) {
         let addr = (n as u32) * 4;
@@ -645,7 +623,6 @@ impl PcCpu {
         let seg = self.mem_read(addr + 2) as u16 | (self.mem_read(addr + 3) as u16) << 8;
         (seg, off)
     }
-
     pub(crate) fn set_interrupt_vector(&mut self, n: u8, seg: u16, off: u16) {
         let addr = (n as u32) * 4;
         self.mem_write(addr, off as u8);
@@ -653,17 +630,14 @@ impl PcCpu {
         self.mem_write(addr + 2, seg as u8);
         self.mem_write(addr + 3, (seg >> 8) as u8);
     }
-
     pub(crate) fn read_word_linear(&self, addr: u32) -> u16 {
         self.mem_read(addr) as u16 | (self.mem_read(addr + 1) as u16) << 8
     }
-
     /// Whether the routine of [`Self::firmware_call`] met a page that is not
     /// there, and will run again
     pub(crate) fn is_page_missing(&self) -> bool {
         self.missing_page.get().is_some()
     }
-
     /// Execute a BIOS ROM trap (`F1 nn` at F000:ip)
     fn hle_trap(&mut self, trap: u8, ip: u16) -> u32 {
         use crate::bios::*;
@@ -766,7 +740,6 @@ impl PcCpu {
             }
         }
     }
-
     /// Leave a service stub through the ROM port program runner: the
     /// encoded `ops` and the registers the runner uses are placed below the
     /// stub's IRET frame at SS:SP (layout in [`crate::bios_io`]) and
@@ -805,7 +778,6 @@ impl PcCpu {
         self.cpu.ds = ss;
         self.cpu.ip = RUNNER_OFFSET as u32;
     }
-
     /// Perform recorded accesses directly (the caller may access every
     /// port involved): ports through the bus, memory through the caller's
     /// address space (page tables in V86 mode)
@@ -882,7 +854,6 @@ impl PcCpu {
             }
         }
     }
-
     /// POST work done in Rust: interrupt vectors, interrupt controllers,
     /// BIOS data area and CMOS configuration
     pub(crate) fn bios_post(&mut self) {
@@ -930,12 +901,10 @@ impl PcCpu {
         use crate::vga_int10::FONT_8X8_OFFSET;
         self.set_interrupt_vector(0x1F, BIOS_SEG, FONT_8X8_OFFSET + 0x400);
         self.set_interrupt_vector(0x43, BIOS_SEG, FONT_8X8_OFFSET);
-
         // A program that restarts the PC with a jump to the BIOS, as KEYB does for
         // Ctrl+Alt+Delete, can leave the keyboard off with scan codes waiting.
         self.cpu.memory.kbc.reset();
         self.cpu.memory.update_irq_lines();
-
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
         // 6 enabled on the master, IRQ 8, 13 and 14 on the slave
         if at_chips {
@@ -949,7 +918,6 @@ impl PcCpu {
             }
             self.cpu.memory.io_write(0x0A, 0x00);
         }
-
         self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
@@ -958,7 +926,6 @@ impl PcCpu {
         let ram = self.cpu.memory.memory_kb() * 1024;
         self.cpu.set_up_memory_types(ram);
     }
-
     /// How to reach a hard disk without the BIOS, for INT 13h AH=48h (the device
     /// parameter table extension of EDD-1.1)
     fn set_drive_table(&mut self, drive: u8) {
@@ -1004,7 +971,6 @@ impl PcCpu {
             self.mem_write(address, byte);
         }
     }
-
     /// The parameter tables of the hard disks, which INT 41h and INT 46h point
     /// at. They are in the extended BIOS data area, as on real machines. An XT has
     /// none, and gets them in the vectors above BFh, which BASIC in ROM used.
