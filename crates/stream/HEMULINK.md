@@ -1,0 +1,301 @@
+# HemuLink
+
+HemuLink is the working name for Hemulator's client/server stream protocol.
+
+This document describes the current implementation and records open design questions. It is not
+yet a stable public standard. Wire compatibility must not be assumed until a protocol version
+and conformance tests have been defined. The code decides where the two differ: `src/http.rs`,
+`src/session.rs`, `src/input.rs`, `src/picture.rs` and, for the client, `web/`.
+
+What is said about behavior is marked: *measured* with the way it was done, or *not proven*.
+
+## Goals
+
+HemuLink targets interactive play on a trusted local network:
+
+- keep input-to-display latency low;
+- avoid a queue of obsolete pictures;
+- preserve exact pixels when the connection can carry them;
+- work in browsers and in apps that have the same page (Samsung TV, and the Android app in PR #1506);
+- keep the server independent of the emulated system;
+- avoid requiring a video codec for the baseline implementation.
+
+The server uses one TCP port, normally 8640. HTTP serves the client and JSON API.
+Two WebSocket connections carry the live session:
+
+- `/play`: picture data from server to client and JSON control messages in both directions;
+- `/sound`: audio data from server to client, after a JSON message with the sample rate.
+
+## Who may connect
+
+Nothing is encrypted, so HemuLink is for a network that you trust.
+
+A client comes straight in, without a code, when all of this is true (`src/neighbor.rs`):
+
+- its address is a private, link-local or loopback one;
+- `Host` is an IP address or a local name: one without a dot, or in `.local`, `.lan`, `.home` or `.internal`;
+- `Origin` is missing, is the server itself, is the trusted page (`https://hemulator.56k.guru`), or is `file://`.
+
+`Origin` keeps out other web pages that are open in the same browser. `file://` is what the WebSockets of an installed app on a Samsung TV send (*measured* on a TV from 2025 with Tizen 10). Pages without an address of their own send `null`, which is not let in.
+
+All others need a token, and so does everybody when the server runs with `--code`. This includes an app whose page has another origin, such as `https://appassets.androidplatform.net` in PR #1506. The client sends the six digits that the server shows to `POST /api/pair` and gets a token, which it keeps. The server stores only a hash of it. The code is another one after each use and after five wrong tries.
+
+## HTTP API
+
+Requests and answers are JSON. An error has a status of 400 or more, and its body is text for the player. The token is sent as `Authorization: Bearer TOKEN`.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET /api/server` | | `{"name"}`. For everybody |
+| `POST /api/pair` | `{"code"}` | `{"token"}`, or 403. For everybody |
+| `GET /api/apps` | | `{"apps": [{"id", "title"}], "running": id or null, "playing": bool}` |
+| `POST /api/start` | `{"app": id}` | Starts an app and ends another that runs, or goes on with it |
+| `GET /api/controls` | | What to show on a touch screen (`src/touch.rs`) |
+| `GET /api/menu` | | `{"choices": [{"id", "title", "note", "choices"}]}` of the app that runs |
+| `POST /api/choose` | `{"id"}` | `{"text"}` for the player, or 409 |
+| `POST /api/quit` | | Ends the app that runs |
+
+401 says that a token is needed.
+
+## A session
+
+1. The client asks for `/api/apps`. If `playing` is true, somebody else plays, and the client asks the player before it goes on.
+2. `POST /api/start`.
+3. The client opens `/play` and sends `{"token": "..."}` first, or `{}` if it has none.
+4. When the first picture arrives, it opens `/sound` in the same way. The server takes the sound only from the address that plays.
+5. The client sends something at least once a second, `{}` if there is nothing to say. The server lets it go after 6 seconds of silence, or when a picture has not been ready for 10 seconds.
+6. When the client leaves, the game pauses and keeps its state until somebody starts it again or calls `/api/quit`.
+
+One client plays at a time. A new one on `/play` takes over at once, and the one before it gets `{"kind": "end", "reason": "Another device plays now"}`. The server does not ask, so step 1 is up to the client. The same app goes on as it was. Starting another one ends the app that runs, and what is not saved is lost.
+
+## Picture stream
+
+A picture is a binary message, with the lowest byte first:
+
+| Bytes | Field |
+| --- | --- |
+| 1 | Message kind, `PICTURE = 1` |
+| 1 | 1 if a tile looks at the last picture with an offset, so that the client has to keep a copy |
+| 2, 2 | Width and height. A new size starts with a black picture |
+| 4 | Pixel aspect ratio, width divided by height (`f32`) |
+| 4 | Picture number. It starts again at 0 after the highest one |
+| 4, n | Length, and the exact tiles |
+| 1 | Number of JPEG images, each with: |
+| 2, 2n | number of tiles, and their numbers |
+| 4, n | length, and the image |
+| 4 | When the picture was made, in milliseconds. Only differences count |
+
+Servers before PR #1511 do not send the time. A client takes it as missing if the message ends before it, and ignores what may follow it.
+
+The picture is divided into 32 x 32 pixel tiles, numbered from the left and then down. Those at the right and bottom edge are cut off. Every picture is made from the one before it, so a client must unpack all of them, in order, also those that it does not show.
+
+### Exact tiles
+
+A tile starts with one of these bytes:
+
+| Byte | Meaning |
+| --- | --- |
+| 0 to 250 | Pass so many tiles, which stay as they are |
+| 0xFB | Steps follow, without the last picture |
+| 0xFC | The whole tile is in the last picture, at the current offset |
+| 0xFD | Steps follow, with the current offset |
+| 0xFE | A new offset, x and y (`i16` each), and then steps |
+| 0xFF | The end |
+
+The offset is 0, 0 at the start of a picture. It is added to the place of a pixel to find the one in the last picture.
+
+The steps fill the tile row by row. "The last color" is that of the pixel before, and black at the start of a tile. The client keeps 64 recent colors, all black at the start of a picture.
+
+| Byte | Meaning |
+| --- | --- |
+| 0x00 to 0x3F | The recent color with this number |
+| 0x40 to 0x7F | The last color, with two bits each for red, green and blue, less 2, added |
+| 0x80 to 0xBF | Green: the lowest six bits, less 32, added. The next byte has how much more is added to red (high four bits, less 8) and to blue (low four bits, less 8) |
+| 0xC0 to 0xDF | A run of 1 to 32 pixels from the last picture, at the offset |
+| 0xE0 to 0xEF | A run of 1 to 16 pixels of the last color |
+| 0xF0 to 0xFB | A run of 1 to 12 pixels, each as the one above it |
+| 0xFE | Red, green and blue follow |
+
+Sums are kept to 8 bits. The longest run of each kind is followed by a byte to add to it. If that is 255, two more bytes have the number to add instead. Runs go on in the next row of the tile.
+
+A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highest six bits of `color * 0x9E3779B1`, kept to 32 bits. `color` has red in the lowest byte, then green and blue.
+
+### Rough tiles
+
+When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (40 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
+
+### Pacing
+
+The client answers each picture with its number when it is unpacked and can be shown, not when it is on the screen:
+
+```json
+{"shown": 42}
+```
+
+The name is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
+
+The server measures the way there and back with a WebSocket ping every 250 ms. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+
+### Showing it
+
+- Show a picture only when it is complete. The web page drew its canvas with `desynchronized: true`, and a phone then showed half-drawn pictures: torn sideways, or with the colors of two pictures. It is off since PR #1511, except on TVs, where it was not tried without. *Measured*: 3,105 pictures that were sent exactly were the same on the canvas as on the server, to the pixel. A screen recording shows single half-drawn pictures before the change, and the player saw none after it.
+- Let pictures wait a little, see [uneven networks](#uneven-networks).
+
+## Sound stream
+
+The server first sends a JSON message such as `{"rate": 48000}`. Binary messages follow, each with about as much sound as one picture takes: interleaved stereo, signed 16-bit PCM, lowest byte first. If the client does not take them, up to 30 wait, and more are left out.
+
+There is no negotiated codec, channel layout or sample format, and no time or number. The client counts the samples instead to know when a part was made. It cannot see that a part was left out.
+
+The web page plays each part where the one before it ends. It changes the speed by at most 0.5 %, or 1.2 % when much is missing or too much waits, as the clocks of the server and the sound card are never quite the same.
+
+## Messages on `/play`
+
+From the client, as JSON text. Those with a `kind` are input (`src/input.rs`):
+
+| Message | Meaning |
+| --- | --- |
+| `{"token"}` | The first message |
+| `{"shown": number}` | A picture is ready |
+| `{"problem": text}` | For the log of the server, at most 300 characters. A TV shows no errors |
+| `{"kind": "key", "code", "down"}` | `code` is a virtual key of Windows, by its place on a US keyboard |
+| `{"kind": "mouseMove", "x", "y"}` | How far, right and down are positive |
+| `{"kind": "mouseButton", "button", "down"}` | 1 left, 2 middle, 3 right |
+| `{"kind": "wheel", "steps"}` | Up is positive |
+| `{"kind": "pad", "index", "connected", "buttons", "triggers", "sticks"}` | All of a gamepad. `connected` has a bit for each gamepad, `triggers` are 0 to 255, and `sticks` are -32768 to 32767 with right and up positive |
+| `{"kind": "hold", "values": {id: 0 to 1}}` | All that is held on the touch screen, by the `id` from `/api/controls`. What is not there is released |
+
+JSON that is none of these says that the client is still there.
+
+From the server:
+
+| Message | Meaning |
+| --- | --- |
+| `{"kind": "rumble", "pad", "slow", "fast"}` | The two motors, 0 to 65535 |
+| `{"kind": "facts", "skipped", "same", "rough", "trip"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms |
+| `{"kind": "end", "reason"}` | It ends, with text for the player |
+
+A client should ignore kinds that it does not know. The vocabulary follows what the web page needs, and has no version.
+
+### Gamepads on a TV
+
+Samsung describes [two modes](https://developer.samsung.com/smarttv/accessory/gamepad.html): in one a gamepad acts as a remote control, with A as Enter and B as Return, and in the other, for games, the app gets all buttons. With an Xbox controller on a TV with Tizen 10, B opened the menu of Hemulator, X the quick settings of the TV, and most other buttons did nothing. So that looks like the first mode.
+
+*Not proven*: whether the Gamepad API gives the app the controller at all there, and how an app gets the mode for games, which Samsung does not say. Since PR #1511 the page leaves out keys that a gamepad it can read also causes, gives no player to devices that nobody uses, and reports what the TV gives it. See issue #1512.
+
+## Uneven networks
+
+Wi-Fi delivers in bunches. TCP keeps the order, so what is lost or late also holds up all that comes after it. Picture and sound have a connection each, but go through the same air, so they stop together. That is why both lagged at once in the first trial on a phone, where pictures were shown as they arrived and only 45 to 110 ms of sound waited.
+
+The client evens it out (`web/delivery.js`). It compares when a part arrived with when it was made, and remembers the last 8 seconds:
+
+- Pictures wait as long as is enough for 80 % of that time, 50 ms at most. On an even network that is a few milliseconds.
+- Sound waits as long as is enough for all of it and 20 ms more, from 45 to 200 ms.
+
+This is not synchronization: picture and sound are not held together.
+
+*Measured* with Chromium through a simulated network, a SNES game where the whole picture turns, before and after PR #1511:
+
+| Network | Pictures/s that are seen | Gaps in the sound in 20 s |
+| --- | --- | --- |
+| Uneven by 4 ms | 52 → 59 | 0 → 0 |
+| Also stops of 30 to 120 ms, about once a second | 49 → 55 | 2 → 1 at most |
+| Stops of 40 to 220 ms, twice a second | 35 → 43 | 15 → 1 |
+| Even, but 66 ms there and back | 25 → 59 | 0 → 0 |
+
+*Measured* on an Android phone over Wi-Fi, a NES game for 146 seconds: 7,917 pictures, 4 skipped, 863 unchanged, no sound left out. The longest wait was 120 ms for a picture and 63 ms for an answer to a ping. The player found picture, sound and controls smooth. *Not proven*: how much of that is from a better network, as the phone had another address than in the first trial.
+
+### What the numbers say
+
+"Show numbers" in the menu has them for each second, and the server logs the sums when a client leaves.
+
+| Number | Meaning |
+| --- | --- |
+| Skipped | There was no room on the way. The network or the client is too slow |
+| The same, unchanged | The picture was like the one before and was not sent. Nothing is wrong, so a low number of pictures per second alone says little |
+| Rough | At least one tile was not exact on the client after it |
+| Longest pause | Between two pictures that arrive, in the page |
+| Gaps | The sound ran out |
+
+## Current transport choice
+
+WebSocket is a good compatibility baseline:
+
+- browsers support it without a native extension;
+- Android WebView should be able to use the same client, *not proven* (PR #1506);
+- it provides ordered, reliable messages over TCP;
+- text and binary messages can share one connection;
+- HTTP discovery and streaming use one port.
+
+WebSocket is not assumed to be optimal for every future workload. Its TCP foundation means that
+loss or congestion can delay later data. The pacing skips pictures before they are sent, and the
+client evens out short stops, but neither removes transport head-of-line blocking.
+
+## Performance work in progress
+
+These questions are deliberately open. Experiments must use the same content, connection and
+devices rather than judging from codec names alone.
+
+### Picture representation
+
+- Is the current exact tile coder faster end-to-end than LZ4 or another lossless block format?
+- Does a fast lossless codec reduce total latency on LAN and Wi-Fi despite sending more bytes?
+- What is the crossover point where JPEG encoding is cheaper than transmitting exact tiles?
+- Would WebP lossless improve the total of encode, transfer and decode time?
+- Should the server choose a codec per tile using a measured cost model?
+- How much does tile size affect CPU, bandwidth and canvas upload cost: 16, 32, 64 or adaptive?
+- Can the client decode exact tiles off the main thread without increasing presentation delay?
+- How much delay does a canvas without `desynchronized` add on a TV, and does a TV show half-drawn pictures with it?
+
+### Audio
+
+- Should sound chunks carry timestamps or sequence numbers, so that a part that was left out is noticed?
+- The wait follows the network since PR #1511. Is its delay acceptable on a real TV, and should picture and sound be held together?
+- Is raw PCM still the right default for local play, or should a low-latency codec be optional?
+- Should audio and picture share one congestion controller?
+
+### Transport
+
+- Does one WebSocket for picture/input and one for sound remain the best arrangement?
+- Would one WebSocket with explicit stream IDs reduce overhead or worsen congestion?
+- Would raw TCP materially improve performance? The expected gain is small because WebSocket
+  framing is small compared with picture payloads, but raw TCP would remove browser compatibility.
+- Could WebTransport over QUIC provide useful unreliable datagrams for obsolete pictures while
+  retaining reliable streams for controls and audio?
+- Would WebRTC data channels help on difficult networks, or add too much setup and platform
+  complexity for a local-only server?
+- Is a custom UDP mode worth the loss, reordering and recovery work?
+- How do these choices behave in Android WebView, desktop Chromium, Firefox, Tizen and with
+  Bluetooth gamepads?
+
+### Measurement
+
+Every transport or codec experiment should report:
+
+- server encode time;
+- client decode and canvas upload time;
+- bytes per displayed picture;
+- displayed pictures per second;
+- input-to-display latency;
+- audio underruns and jitter;
+- CPU usage on server and client;
+- behavior on a quiet LAN and a constrained Wi-Fi link.
+
+The first benchmark corpus should contain a text-heavy NES frame, a scrolling SNES frame, a
+moving desktop window and a continuously changing 3D frame.
+
+## Compatibility direction
+
+Before calling HemuLink stable, the project should add:
+
+1. a protocol version and capability negotiation;
+2. negotiated sample formats;
+3. sequence numbers and error behavior for every stream;
+4. normative limits for message sizes and tile counts;
+5. conformance vectors for picture decoding and control messages;
+6. a compatibility policy for old clients;
+7. a security decision for encrypted transport and pairing-token lifetime.
+
+Until then, this file is an implementation note and a WIP decision record. Old and new pages and
+servers do meet already, since installed apps have a page of their own. So only add to the
+messages: new fields at the end of a picture, and new kinds of JSON, which the other side ignores.
