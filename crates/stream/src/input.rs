@@ -1,6 +1,7 @@
 //! What the player does, as the client sends it
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 /// Something that the player did
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -26,6 +27,11 @@ pub enum Input {
         steps: i8,
     },
     Pad(Pad),
+    /// All that is held on the touch screen, by the `id` of [`crate::Button`], from 0 to 1.
+    /// What is not there is released.
+    Hold {
+        values: BTreeMap<String, f32>,
+    },
 }
 
 /// All of a gamepad

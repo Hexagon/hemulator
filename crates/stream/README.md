@@ -28,11 +28,11 @@ The page takes 0.1 to 6 ms to show one of them.
 
 ## Who may play
 
-A new client types the code of six digits that the server shows, and gets a key of its own, which it keeps. Nothing is encrypted, so use it in a network that you trust. One client plays at a time.
+A device in the local network comes straight in, if the page that asks is the one of the server itself (`neighbor.rs`). All others, or all with `Options::code`, type the code of six digits that the server shows, and get a key of their own, which they keep. Nothing is encrypted, so use it in a network that you trust. One client plays at a time.
 
 ## Testing
 
-`cargo test -p emu_stream` plays over a real connection, and runs the code of the page that unpacks the picture in Node.js.
+`cargo test -p emu_stream` plays over a real connection, and runs parts of the page in Node.js: what unpacks the picture, the keys and the touch screen.
 
 ## References
 
@@ -40,3 +40,4 @@ A new client types the code of six digits that the server shows, and gets a key 
 - [The QOI format](https://qoiformat.org) by Dominic Szablewski (the specification is in the public domain), for the idea of short steps from the color before
 - [jpeg-encoder](https://crates.io/crates/jpeg-encoder) (MIT or Apache-2.0, and the IJG license)
 - [Gamepad API](https://www.w3.org/TR/gamepad/) and [Web Audio API](https://www.w3.org/TR/webaudio/)
+- [Pointer Events](https://www.w3.org/TR/pointerevents/)

@@ -844,6 +844,13 @@ impl PadState {
         }
     }
 
+    /// Combine with another controller for the same player
+    pub fn add(&mut self, other: &PadState) {
+        for (value, more) in self.values.iter_mut().zip(other.values) {
+            *value = value.max(more);
+        }
+    }
+
     /// Analog stick position in -1.0..=1.0 (x right, y up)
     pub fn stick(&self) -> (f32, f32) {
         (

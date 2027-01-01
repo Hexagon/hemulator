@@ -7,14 +7,17 @@
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
 //! | `GET /api/apps` | `{"apps": [{"id", "title"}], "running": id or null}` |
 //! | `POST /api/start` with `{"app"}` | Starts an app, or goes on with it if it runs |
+//! | `GET /api/controls` | What to show on a touch screen, see [`crate::Controls`] |
 //! | `GET /api/menu` | `{"choices": [...]}` of the app that runs, see [`crate::Choice`] |
 //! | `POST /api/choose` with `{"id"}` | `{"text"}` for the player |
 //! | `POST /api/quit` | Ends the app that runs |
 //! | `/play`, `/sound` | A WebSocket each, see [`crate::session`] |
 //!
-//! All but the first three need the token, as `Authorization: Bearer`. An error is text for the
+//! All but the first three are for clients that come straight in, see [`crate::neighbor`], and
+//! for those with a token as `Authorization: Bearer`. An error is text for the
 //! player.
 
+use crate::neighbor::is_neighbor;
 use crate::{session, web_socket, Shared};
 use serde::Deserialize;
 use serde_json::json;
@@ -27,13 +30,14 @@ const LONGEST_HEAD: u64 = 16 * 1024;
 const LONGEST_BODY: usize = 4096;
 
 /// The client, which is part of the program
-const FILES: [(&str, &str, &[u8]); 7] = [
+const FILES: [(&str, &str, &[u8]); 8] = [
     ("/", "text/html", include_bytes!("../web/index.html")),
     ("/app.css", "text/css", include_bytes!("../web/app.css")),
     ("/app.js", SCRIPT, include_bytes!("../web/app.js")),
     ("/controls.js", SCRIPT, include_bytes!("../web/controls.js")),
     ("/picture.js", SCRIPT, include_bytes!("../web/picture.js")),
     ("/sound.js", SCRIPT, include_bytes!("../web/sound.js")),
+    ("/touch.js", SCRIPT, include_bytes!("../web/touch.js")),
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
 ];
 const SCRIPT: &str = "text/javascript";
@@ -42,6 +46,8 @@ const SCRIPT: &str = "text/javascript";
 struct Request {
     method: String,
     path: String,
+    host: String,
+    origin: Option<String>,
     token: String,
     web_socket_key: Option<String>,
     body: Vec<u8>,
@@ -79,6 +85,8 @@ pub fn serve(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
     let Some(request) = read(&stream)? else {
         return write(&mut stream, &Answer::error("400 Bad Request", "No request"));
     };
+    let comes_in =
+        !shared.options.code && is_neighbor(client, &request.host, request.origin.as_deref());
     if let Some(key) = &request.web_socket_key {
         let play = match &*request.path {
             "/play" => session::play,
@@ -91,16 +99,16 @@ pub fn serve(mut stream: TcpStream, shared: &Shared) -> io::Result<()> {
              Connection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n\r\n",
             web_socket::accept(key)
         )?;
-        return play(&stream, client, shared);
+        return play(&stream, client, comes_in, shared);
     }
-    write(&mut stream, &answer(&request, client, shared))
+    write(&mut stream, &answer(&request, client, comes_in, shared))
 }
 
 fn not_found() -> Answer {
     Answer::error("404 Not Found", "There is nothing here")
 }
 
-fn answer(request: &Request, client: IpAddr, shared: &Shared) -> Answer {
+fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) -> Answer {
     let route = (&*request.method, &*request.path);
     if let ("GET", path) = route {
         if let Some(&(_, kind, data)) = FILES.iter().find(|(name, ..)| *name == path) {
@@ -118,7 +126,7 @@ fn answer(request: &Request, client: IpAddr, shared: &Shared) -> Answer {
         ("POST", "/api/pair") => return pair(request, client, shared),
         _ => {}
     }
-    if !shared.pairings.is_known(&request.token) {
+    if !comes_in && !shared.pairings.is_known(&request.token) {
         return Answer::error("401 Unauthorized", "The server does not know this client");
     }
     let host = &shared.host;
@@ -146,6 +154,7 @@ fn answer(request: &Request, client: IpAddr, shared: &Shared) -> Answer {
             }
             Answer::json(&json!({}))
         }
+        ("GET", "/api/controls") => Answer::json(&json!(host.controls())),
         ("GET", "/api/menu") => Answer::json(&json!({ "choices": host.menu() })),
         ("POST", "/api/choose") => {
             #[derive(Deserialize)]
@@ -219,6 +228,8 @@ fn read(stream: &TcpStream) -> io::Result<Option<Request>> {
         match &*name.to_ascii_lowercase() {
             "content-length" => length = value.parse().unwrap_or(usize::MAX),
             "sec-websocket-key" => request.web_socket_key = Some(value.to_string()),
+            "host" => request.host = value.to_string(),
+            "origin" => request.origin = Some(value.to_string()),
             "authorization" => {
                 request.token = value.strip_prefix("Bearer ").unwrap_or_default().into();
             }

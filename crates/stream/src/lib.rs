@@ -5,22 +5,26 @@
 //! itself has, so that any device with a browser can play.
 //!
 //! - [`http`]: the page, the list of apps and starting one
-//! - [`pairing`]: a new client needs the code that the server shows
+//! - [`neighbor`]: who comes straight in, from the local network
+//! - [`pairing`]: all others need the code that the server shows, once
 //! - [`session`]: a client that plays. It has one connection for the picture and the input, and
 //!   one for the sound
 //! - [`picture`]: packs the picture, and [`pace`] says how small it has to be
 
 mod http;
 mod input;
+mod neighbor;
 mod pace;
 mod pairing;
 mod picture;
 mod session;
+mod touch;
 mod web_socket;
 
 pub use input::{buttons, Input, Pad};
 pub use picture::Encoder;
 pub use session::{Connection, Rumble, Screen, Speaker, Stream};
+pub use touch::{Button, Controls, Group, Kind, Place};
 
 use pairing::Pairings;
 use serde::Serialize;
@@ -70,6 +74,11 @@ pub trait Host: Send + Sync + 'static {
 
     fn quit(&self);
 
+    /// What a client with a touch screen shows over the picture
+    fn controls(&self) -> Controls {
+        Controls::default()
+    }
+
     /// What the player can do with the app that runs, besides leaving it
     fn menu(&self) -> Vec<Choice> {
         Vec::new()
@@ -90,6 +99,8 @@ pub struct Options {
     pub port: u16,
     /// Where the list of clients is kept
     pub folder: PathBuf,
+    /// Every new client needs the code, also in the local network
+    pub code: bool,
     /// Stereo frames per second of what [`Speaker::play`] gets
     pub sound_rate: u32,
 }
@@ -101,6 +112,7 @@ impl Options {
             address: Ipv4Addr::UNSPECIFIED.into(),
             port: PORT,
             folder: folder.into(),
+            code: false,
             sound_rate,
         }
     }
@@ -188,7 +200,7 @@ impl Server {
         self.address
     }
 
-    /// What a new client has to type. It is another one each time that it was used.
+    /// What a new client has to type, if it does not come straight in. It is another one each time that it was used.
     pub fn code(&self) -> String {
         self.shared.pairings.code()
     }

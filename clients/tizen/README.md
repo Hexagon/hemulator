@@ -6,7 +6,7 @@ It is made for TVs from 2022 (Tizen 6.5) and later. **It has not run on a TV yet
 
 ## Use
 
-Start `hemu-server FOLDER` on a computer in the same network. Add its address in the app, and type the code that the server shows.
+Start `hemu-server FOLDER` on a computer in the same network. Add its address in the app, and type the code that the server shows, once.
 
 | Remote | In the menu | In a game |
 |---|---|---|

@@ -200,22 +200,33 @@ enum Said {
 /// What a client says first
 #[derive(Deserialize)]
 struct Hello {
+    #[serde(default)]
     token: String,
 }
 
-/// Read the first message, and check that the client may come in
-fn let_in(stream: &TcpStream, socket: &Socket, shared: &Shared) -> Option<BufReader<TcpStream>> {
+/// Read the first message, and check that the client may come in, if `comes_in` does not say so
+fn let_in(
+    stream: &TcpStream,
+    socket: &Socket,
+    comes_in: bool,
+    shared: &Shared,
+) -> Option<BufReader<TcpStream>> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let pong = |data: &[u8]| std::io::Write::write_all(&mut *lock(&socket.stream), data);
     let hello = web_socket::read(&mut reader, pong).ok()??;
     let hello: Hello = serde_json::from_str(&hello).ok()?;
-    shared.pairings.is_known(&hello.token).then_some(reader)
+    (comes_in || shared.pairings.is_known(&hello.token)).then_some(reader)
 }
 
 /// A client wants the picture of the app that runs. Returns when it is gone.
-pub fn play(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Result<()> {
+pub fn play(
+    stream: &TcpStream,
+    client: IpAddr,
+    comes_in: bool,
+    shared: &Shared,
+) -> std::io::Result<()> {
     let socket = Socket::new(stream)?;
-    let Some(mut reader) = let_in(stream, &socket, shared) else {
+    let Some(mut reader) = let_in(stream, &socket, comes_in, shared) else {
         return Ok(());
     };
     let (sender, input) = channel();
@@ -256,9 +267,14 @@ pub fn play(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Res
 }
 
 /// The client that plays wants the sound too. Returns when it is gone.
-pub fn listen(stream: &TcpStream, client: IpAddr, shared: &Shared) -> std::io::Result<()> {
+pub fn listen(
+    stream: &TcpStream,
+    client: IpAddr,
+    comes_in: bool,
+    shared: &Shared,
+) -> std::io::Result<()> {
     let socket = Socket::new(stream)?;
-    let Some(mut reader) = let_in(stream, &socket, shared) else {
+    let Some(mut reader) = let_in(stream, &socket, comes_in, shared) else {
         return Ok(());
     };
     let Some(session) = shared.session().filter(|session| session.client == client) else {

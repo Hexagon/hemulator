@@ -1,6 +1,8 @@
 //! What the player does, for the machine
 
+use crate::touch;
 use emu_frontend::controls::{self, InputDevices};
+use emu_frontend::input::PadState;
 use emu_frontend::keys::Key;
 use emu_frontend::mouse::{self, WholeCounts};
 use emu_frontend::settings::Settings;
@@ -14,6 +16,8 @@ pub struct Player {
     /// The keys that are down, as virtual keys of Windows
     keys: BTreeSet<u8>,
     pads: BTreeMap<u16, Pad>,
+    /// Buttons on the screen of the client
+    touch: PadState,
     /// Left, right and middle
     mouse: [bool; 3],
     counts: WholeCounts,
@@ -25,8 +29,8 @@ impl Player {
     /// Something that the player did. It reaches the machine at once.
     pub fn act(&mut self, input: &Input, session: &mut Session, settings: &Settings) {
         let sys = &mut session.sys;
-        match *input {
-            Input::Key { code, down } => {
+        match input {
+            &Input::Key { code, down } => {
                 if down {
                     self.keys.insert(code);
                 } else {
@@ -46,20 +50,28 @@ impl Player {
                     }
                 }
             }
-            Input::Pad(pad) => {
+            Input::Hold { values } => {
+                self.touch = PadState::default();
+                for (name, value) in values {
+                    if let Some(button) = touch::button(name) {
+                        self.touch.feed(button, *value);
+                    }
+                }
+            }
+            &Input::Pad(pad) => {
                 self.pads.insert(pad.index, pad);
                 // The mask tells which ones are left
                 self.pads
                     .retain(|&index, _| index < 16 && pad.connected >> index & 1 != 0);
             }
-            Input::MouseMove { x, y } => {
+            &Input::MouseMove { x, y } => {
                 let scale = settings.input.mouse_sensitivity * mouse::speed(sys.system_type());
                 let [x, y] = self.counts.take([x, y].map(|d| f32::from(d) * scale));
                 if let EmulatorSystem::PC(pc) = sys {
                     pc.mouse_motion(x, y);
                 }
             }
-            Input::MouseButton { button, down } => {
+            &Input::MouseButton { button, down } => {
                 let place = match button {
                     1 => 0,
                     2 => 2,
@@ -72,7 +84,7 @@ impl Player {
                     pc.mouse_buttons(left, right, middle);
                 }
             }
-            Input::Wheel { steps } => {
+            &Input::Wheel { steps } => {
                 if let EmulatorSystem::PC(pc) = sys {
                     pc.mouse_wheel(steps.into());
                 }
@@ -99,7 +111,10 @@ impl Player {
                     bindings.keys.clear();
                 }
                 let (pad, deadzone) = (pads.get(number).copied(), input.bindings.deadzone);
-                let state = controls::read_pad_state(self, &bindings, pad, deadzone);
+                let mut state = controls::read_pad_state(self, &bindings, pad, deadzone);
+                if number == 0 {
+                    state.add(&self.touch);
+                }
                 c64::apply(sys, number, &state, config);
             }
             return Vec::new();
@@ -128,6 +143,7 @@ impl Player {
             self.act(&input, session, settings);
         }
         self.pads.clear();
+        self.touch = PadState::default();
         self.hold(session, settings);
     }
 }
@@ -194,6 +210,10 @@ impl InputDevices for Player {
             "righttrigger" => trigger(pad.triggers[1]),
             _ => 0,
         }
+    }
+
+    fn touch(&self) -> PadState {
+        self.touch
     }
 }
 
@@ -306,6 +326,24 @@ mod tests {
         // The first one is unplugged
         player.act(&pad(1, 2, 0), &mut session, &settings);
         assert_eq!(player.gamepads(), [1]);
+    }
+
+    #[test]
+    fn a_stick_on_the_screen_goes_half_way() {
+        let (mut player, mut session) = (Player::default(), Session::new());
+        let settings = Settings::default();
+        let input = |values: &[(&str, f32)]| Input::Hold {
+            values: values.iter().map(|(n, v)| (n.to_string(), *v)).collect(),
+        };
+        let held = input(&[("Z", 1.0), ("StickLeft", 0.5), ("Nothing", 1.0)]);
+        player.act(&held, &mut session, &settings);
+        let state = player.touch();
+        assert!(state.pressed(VirtualButton::Z) && !state.pressed(VirtualButton::A));
+        assert_eq!(state.n64_stick(), (-43, 0));
+        // The next one has all that is still held
+        player.act(&input(&[("A", 1.0)]), &mut session, &settings);
+        let state = player.touch();
+        assert!(state.pressed(VirtualButton::A) && !state.pressed(VirtualButton::Z));
     }
 
     #[test]

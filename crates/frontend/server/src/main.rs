@@ -7,6 +7,7 @@ mod machine;
 mod machines;
 mod menu;
 mod player;
+mod touch;
 
 use arguments::{Command, Serve};
 use catalog::Catalog;
@@ -72,6 +73,7 @@ fn run(serve: Serve) -> Result<(), String> {
 
     let mut options = Options::new(serve.name, data, SAMPLE_RATE);
     options.port = serve.port;
+    options.code = serve.code;
     let server = Server::start(options, Machines::new(catalog, settings))
         .map_err(|error| format!("The server did not start: {error}"))?;
     let address = own_address().unwrap_or(Ipv4Addr::LOCALHOST.into());
@@ -84,7 +86,12 @@ fn run(serve: Serve) -> Result<(), String> {
     while let Err(RecvTimeoutError::Timeout) = quits.recv_timeout(Duration::from_millis(500)) {
         let now = server.code();
         if now != code {
-            println!("The code for a new client is {now}");
+            let who = if serve.code {
+                "a new device"
+            } else {
+                "the app on a TV, or a device outside the local network,"
+            };
+            println!("The code for {who} is {now}");
             code = now;
         }
     }

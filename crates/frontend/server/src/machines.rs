@@ -3,7 +3,7 @@
 use crate::catalog::{Catalog, Entry};
 use crate::machine::Machine;
 use emu_frontend::settings::Settings;
-use emu_stream::{App, Choice, Host, Stream};
+use emu_stream::{App, Choice, Controls, Host, Stream};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub struct Machines {
@@ -71,6 +71,11 @@ impl Host for Machines {
         if let Some(machine) = self.running().take() {
             machine.close();
         }
+    }
+
+    fn controls(&self) -> Controls {
+        let running = self.running();
+        running.as_ref().map(Machine::controls).unwrap_or_default()
     }
 
     fn menu(&self) -> Vec<Choice> {

@@ -21,6 +21,11 @@ pub trait InputDevices {
 
     /// From -32768 to 32767, triggers from 0
     fn pad_axis(&self, pad: u32, name: &str) -> i16;
+
+    /// Buttons on a touch screen, which are the first player's and need no bindings
+    fn touch(&self) -> PadState {
+        PadState::default()
+    }
 }
 
 /// Read the input of all players and feed it to the emulated controllers. Returns how
@@ -41,7 +46,10 @@ pub fn apply(
         // TODO: Let the user pin a specific controller to a player (see TODO.md)
         let pad = pads.get(port).copied();
         let bindings = input.resolve(Some(&system), port);
-        let state = read_pad_state(devices, &bindings, pad, input.bindings.deadzone);
+        let mut state = read_pad_state(devices, &bindings, pad, input.bindings.deadzone);
+        if port == 0 {
+            state.add(&devices.touch());
+        }
         // Ports beyond the first count as plugged in when a gamepad is
         // assigned to them (matters for systems that detect controllers)
         let connected = match sys {

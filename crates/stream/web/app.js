@@ -5,9 +5,10 @@
 const DEFAULT_PORT = 8640;
 // The server that this page is from
 const HOME = location.protocol.startsWith('http') ? { host: location.hostname, port: Number(location.port || 80) } : null;
+const HAS_TOUCH = Boolean(HOME) && navigator.maxTouchPoints > 0 && matchMedia('(pointer: coarse)').matches;
 const MENU_KEYS = 'Ctrl+Alt+M, or Select and Start on a gamepad for a second, opens the menu.';
 
-const HELP = HOME ? 'Arrows: choose    Enter: open    Esc: go back' : 'Arrows: choose    OK: open    Back: go back';
+const HELP = HAS_TOUCH ? '' : HOME ? 'Arrows: choose    Enter: open    Esc: go back' : 'Arrows: choose    OK: open    Back: go back';
 
 const $ = (id) => document.getElementById(id);
 const fill = (id, ...children) => {
@@ -147,7 +148,6 @@ async function open_server(server, note = '', error = false) {
   let name;
   try {
     ({ name } = await ask(server, 'server'));
-    if (!server.token) throw new Refused();
     const { apps, running } = await ask(server, 'apps');
     if (!shown()) return;
     const row = (app, small) => [app.title, () => play(server, app), small];
@@ -164,7 +164,7 @@ async function open_server(server, note = '', error = false) {
         }]]),
       ],
       back: HOME ? undefined : () => server_menu(),
-      help: HOME ? MENU_KEYS : undefined,
+      help: HAS_TOUCH ? '' : HOME ? MENU_KEYS : undefined,
     });
   } catch (problem) {
     if (problem instanceof Refused) {
@@ -183,10 +183,16 @@ const controls = new Controls((input) => {
   if (game && game.socket.readyState === WebSocket.OPEN) game.socket.send(JSON.stringify(input));
 });
 const in_game = () => document.body.classList.contains('playing');
+const touch = new Touch($('touch'), controls, () => pause());
+const uses_touch = () => document.documentElement.classList.contains('touch');
+const use_touch = (on) => document.documentElement.classList.toggle('touch', on);
+use_touch(HAS_TOUCH);
 
 async function play(server, app) {
   // This is called by what the player did, which a browser wants for sound
   sound.open();
+  // And for this too. A phone has no room for the rest of the browser.
+  if (HAS_TOUCH && !document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
   const shown = menu({ title: app.title, note: 'Starting. The first time takes longer.', back: () => open_server(server) });
   try {
     await ask(server, 'start', { app: app.id });
@@ -227,6 +233,9 @@ async function play(server, app) {
       document.body.className = 'playing';
       canvas.focus();
       go_back = pause;
+      ask(server, 'controls').then((has) => {
+        if (game === mine) touch.show(has);
+      }).catch(() => {});
       window.webapis?.appcommon?.setScreenSaver(webapis.appcommon.AppCommonScreenSaverState.SCREEN_SAVER_OFF);
     }
     mine.bytes += data.byteLength;
@@ -245,9 +254,15 @@ const go_on = () => {
   go_back = pause;
 };
 
+const let_go = () => {
+  touch.let_go();
+  controls.let_go();
+};
+
 // The game goes on behind this menu. It only pauses when the client leaves.
 async function pause() {
-  controls.let_go();
+  let_go();
+  touch.type(false);
   if (document.pointerLockElement) document.exitPointerLock();
   document.body.className = 'paused';
   const mine = game;
@@ -270,7 +285,7 @@ async function pause() {
       ['End the game', () => leave('', true)],
     ],
     back: go_on,
-    help: HOME ? MENU_KEYS : 'Arrows: choose    OK: open    Back: go on',
+    help: HAS_TOUCH ? '' : HOME ? MENU_KEYS : 'Arrows: choose    OK: open    Back: go on',
   });
   const shown = show();
   try {
@@ -311,7 +326,8 @@ function say(text) {
 async function leave(problem = '', end = false) {
   if (!game) return;
   const { server, socket, listener } = game;
-  controls.let_go();
+  let_go();
+  touch.type(false);
   game = null;
   socket.close();
   if (listener) listener.close();
@@ -344,7 +360,11 @@ function move_focus(step) {
   item.scrollIntoView({ block: 'nearest' });
 }
 
+// The keyboard of a phone has no keys. What it types is read from the field.
+const is_typed = (event) => event.target === touch.field && !event.code;
+
 window.addEventListener('keydown', (event) => {
+  if (is_typed(event)) return;
   const code = event.keyCode;
   const wants_menu = event.ctrlKey && event.altKey && event.code === 'KeyM';
   if (code === KEY.back || wants_menu || (code === KEY.escape && !in_game())) {
@@ -360,10 +380,35 @@ window.addEventListener('keydown', (event) => {
 window.addEventListener('keyup', (event) => {
   if (controls.key(event, false)) event.preventDefault();
 });
-window.addEventListener('blur', () => controls.let_go());
+window.addEventListener('blur', let_go);
+
+// Some devices have both, and the one that is used last counts
+window.addEventListener('pointerdown', (event) => {
+  const is_touch = event.pointerType === 'touch';
+  if (!HOME || !in_game() || uses_touch() === is_touch) return;
+  if (is_touch) event.preventDefault();
+  use_touch(is_touch);
+}, true);
+
+// The button or gesture for going back is for the menu, and not for the page before this one
+if (HAS_TOUCH) {
+  history.pushState(null, '');
+  window.addEventListener('popstate', () => {
+    history.pushState(null, '');
+    go_back();
+  });
+}
+
+// The part of the window that the keyboard of a phone leaves
+const fit = () => document.documentElement.style.setProperty('--height', `${visualViewport.height}px`);
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', fit);
+  fit();
+}
 
 window.addEventListener('mousedown', (event) => {
-  if (!in_game()) return;
+  // A tap on a button over the picture is a click too
+  if (!in_game() || uses_touch()) return;
   event.preventDefault();
   controls.release_lost(event);
   // The first click only gives the mouse to the game
@@ -411,6 +456,8 @@ function steer_menu() {
 setInterval(() => {
   if (!in_game()) return steer_menu();
   controls.look();
+  // With a gamepad the buttons are only in the way
+  if (uses_touch() && controls.pads().some((pad) => pad && pad_buttons(pad))) use_touch(false);
   // Select and Start for a second open the menu
   const both = PAD.back | PAD.start;
   if (!controls.pads().some((pad) => pad && (pad_buttons(pad) & both) === both)) menu_since = 0;
