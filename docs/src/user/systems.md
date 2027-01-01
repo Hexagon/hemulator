@@ -61,7 +61,7 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="atari-800"></a>**[Atari 400/800, XL and XE](systems/atari-800.md)** | 🚧 In Development | Optional | Not yet checked with games; protected disks, turbo tapes |
 | <a id="c64-commodore-64"></a>**[Commodore 64](systems/c64.md)** | ✅ Functional | **Yes** (ROMs) | Second drive, printer, some cartridge types |
 | <a id="msx-and-msx2"></a>**[MSX and MSX2](systems/msx.md)** | ✅ Functional | Only for BASIC on the MSX2 | Printer |
-| <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | Windows 98 and later little tested, Windows XP GeForce 3 driver, connections to the PC from outside, recording sound |
+| <a id="pc-dos-ibm-pc-xt"></a><a id="pcdos-ibm-pcxt"></a>**[PC (DOS and Windows)](systems/pc.md)** | ✅ Functional | Optional | games in Windows 98 and later little tested, connections to the PC from outside, recording sound |
 | <a id="chip-8"></a>**[CHIP-8](systems/chip-8.md)** | ✅ Fully Working | No | Mega-CHIP |
 
 ## Made Up for Hemulator
