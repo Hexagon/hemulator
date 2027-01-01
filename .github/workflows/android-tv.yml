@@ -1,0 +1,42 @@
+name: Android TV
+
+on:
+  push:
+    branches: [main, 'feature/**']
+    paths:
+      - 'clients/android-tv/**'
+      - 'crates/stream/web/**'
+  pull_request:
+    branches: [main, 'feature/**']
+    paths:
+      - 'clients/android-tv/**'
+      - 'crates/stream/web/**'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build the APK
+        run: gradle -p clients/android-tv :app:assembleDebug
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: hemulator-android-tv-debug
+          path: clients/android-tv/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
