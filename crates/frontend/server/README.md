@@ -39,7 +39,7 @@ One machine runs at a time. It pauses when the client leaves, and goes on when i
 ## What is missing
 
 - Covers, light guns, pens and typing of text from a client without a keyboard (#1484). The mouse only works for the PC.
-- An app for Samsung TVs (#1482) and Android TV (#1485) with the same page. No TV and no real gamepad has been tried.
+- An app for Android TV (#1485). The [app for Samsung TVs](../../../clients/tizen/README.md) has the same page (#1482). No TV and no real gamepad has been tried.
 
 ## References
 

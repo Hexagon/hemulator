@@ -7,6 +7,8 @@ const DEFAULT_PORT = 8640;
 const HOME = location.protocol.startsWith('http') ? { host: location.hostname, port: Number(location.port || 80) } : null;
 const MENU_KEYS = 'Ctrl+Alt+M, or Select and Start on a gamepad for a second, opens the menu.';
 
+const HELP = HOME ? 'Arrows: choose    Enter: open    Esc: go back' : 'Arrows: choose    OK: open    Back: go back';
+
 const $ = (id) => document.getElementById(id);
 const fill = (id, ...children) => {
   $(id).textContent = '';
@@ -59,7 +61,7 @@ let menu_number = 0;
 
 // `items` are [text, action, small text]. Returns whether this menu is still the one that is
 // shown, for answers that come later.
-function menu({ title, note = '', error = false, items = [], back, help = 'Arrows: choose    Enter: open    Esc: go back' }) {
+function menu({ title, note = '', error = false, items = [], back, help = HELP }) {
   const number = ++menu_number;
   $('title').textContent = title;
   tell(note, error);
@@ -327,7 +329,7 @@ window.addEventListener('mousedown', (event) => {
   event.preventDefault();
   // The first click only gives the mouse to the game
   if (HOME && !document.pointerLockElement) {
-    const asked = document.documentElement.requestPointerLock();
+    const asked = document.documentElement.requestPointerLock?.();
     if (asked) asked.catch(() => {});
   } else {
     controls.mouse_button(event.button, true);
