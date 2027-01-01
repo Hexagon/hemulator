@@ -410,11 +410,8 @@ impl PcSystem {
     }
 
     #[cfg(not(any(
-
         all(windows, target_arch = "x86_64"),
-
         all(target_os = "linux", target_arch = "x86_64")
-
     )))]
     pub fn set_processor_mode(&mut self, mode: ProcessorMode) -> Result<(), String> {
         match mode {
@@ -1499,11 +1496,8 @@ impl System for PcSystem {
             }
 
             #[cfg(any(
-
                 all(windows, target_arch = "x86_64"),
-
                 all(target_os = "linux", target_arch = "x86_64")
-
             ))]
             if let Some(cycles) = self.run_vm(cycles_per_frame - cycles_this_frame, cpu_hz) {
                 cycles_this_frame += cycles;
@@ -1575,11 +1569,8 @@ impl System for PcSystem {
         }
 
         #[cfg(any(
-
             all(windows, target_arch = "x86_64"),
-
             all(target_os = "linux", target_arch = "x86_64")
-
         ))]
         if let Some(vm) = &mut self.vm {
             // For save states and the debugger
