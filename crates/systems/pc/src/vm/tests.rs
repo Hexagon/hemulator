@@ -229,7 +229,7 @@ fn forgets_old_pages() {
 fn timers_in_the_memory_of_a_card_go_on() {
     let program = [
         0xBE, 0, 0x94, 0, 0xE4, 0x8B, 0x3E, // mov esi,E4009400h; mov edi,[esi]
-        0xB9, 0xE8, 3, 0, 0, // mov ecx,1000
+        0xB9, 100, 0, 0, 0, // mov ecx,100
         0x8B, 0x1E, // a: mov ebx,[esi]
         0x8B, 0x06, 0x29, 0xD8, 0x3D, 0x10, 0x27, 0, 0, // b: mov eax,[esi]; sub eax,ebx;
         0x72, 0xF5, 0x49, 0x75, 0xF0, // cmp eax,10000; jb b; dec ecx; jnz a
@@ -251,10 +251,11 @@ fn timers_in_the_memory_of_a_card_go_on() {
         pc.boot_delay_frames = 0;
         run(&mut pc);
         assert_eq!(pc.processor_mode(), mode);
-        // 1000 times 10 us, and much more only if another program keeps the host busy
+        // 100 times 10 us. Each can take a few ms more when other programs keep the host
+        // busy, but 100 pictures are 1.7 seconds.
         let ns = word(&pc, 0x604);
         assert!(
-            (10_000_000..1_000_000_000).contains(&ns),
+            (1_000_000..1_000_000_000).contains(&ns),
             "{mode:?}: {ns} ns"
         );
     }

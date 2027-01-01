@@ -45,7 +45,7 @@ Writing the push buffer instance at 322Ch or switching channels loads the DMA co
 
 The OpenGL driver of Mesa 8.0.4 draws eight test scenes on it without an error. They look like those of Mesa's software renderer, with small differences at edges, in highlights and in the interpolation of colors. That driver uses neither vertex programs nor texture shaders: those are checked with unit tests written from the documentation. Random commands do not stop the emulator. No game has been tried, and nothing has been compared with a real card.
 
-The driver in Windows XP (`nv4_disp.dll` 6.14.0010.5673) shows the desktop with 1024x768 and 32 bits for each pixel. The tests of DirectDraw and Direct3D 7, 8 and 9 in `dxdiag` have been run with it, with the virtual processor.
+The driver in Windows XP (`nv4_disp.dll` 6.14.0010.5673) shows the desktop with 1024x768 and 32 bits for each pixel. The tests of DirectDraw and Direct3D 7, 8 and 9 in `dxdiag` pass with it, both with the virtual CPU and with an emulated Pentium MMX. Games have not been tried with it.
 
 For investigating a blank screen, a `--debug-dump-cycles` dump on a PC with the GeForce 3 includes a device-state section with the current display mode, blanking-related VGA registers, programmed and latched scanout starts, PCI configuration and selected interrupt and FIFO registers. This is a snapshot, not a trace of the driver.
 
