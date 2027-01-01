@@ -190,11 +190,25 @@ impl Vram {
             .map_or(0, |(bank, at)| self.banks[bank][at])
     }
 
+    /// Bytes at an offset that is a multiple of N, a power of two. 0 where no bank is.
+    fn read_row<const N: usize>(&self, region: Region, offset: u32) -> [u8; N] {
+        let found = self.find(region, offset);
+        found.map_or([0; N], |(bank, at)| {
+            *self.banks[bank][at..].first_chunk().unwrap()
+        })
+    }
+
     pub(crate) fn read16(&self, region: Region, offset: u32) -> u16 {
-        u16::from_le_bytes([
-            self.read_region(region, offset),
-            self.read_region(region, offset + 1),
-        ])
+        if offset % PAGE == PAGE - 1 {
+            // In two pages
+            return u16::from_le_bytes([
+                self.read_region(region, offset),
+                self.read_region(region, offset + 1),
+            ]);
+        }
+        self.find(region, offset).map_or(0, |(bank, at)| {
+            u16::from_le_bytes([self.banks[bank][at], self.banks[bank][at + 1]])
+        })
     }
 }
 
@@ -447,6 +461,18 @@ fn draw_layers(
             continue; // Large bitmap (mode 6): not yet
         };
         let prio = bgcnt & 3;
+        if layer == Layer::Text {
+            for y in 0..HEIGHT {
+                text_line(engine, dispcnt, bg, bgcnt, y, vram, region, |x, pixel| {
+                    let i = y * WIDTH + x;
+                    if prio <= priority[i] {
+                        out[i] = resolve(pixel);
+                        priority[i] = prio;
+                    }
+                });
+            }
+            continue;
+        }
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let i = y * WIDTH + x;
@@ -454,7 +480,7 @@ fn draw_layers(
                     continue;
                 }
                 let pixel = match layer {
-                    Layer::Text => text_pixel(engine, dispcnt, bg, bgcnt, x, y, vram, region),
+                    Layer::Text => unreachable!("drawn above"),
                     Layer::Bitmap => bitmap_pixel(engine, bg, bgcnt, x, y, vram, region),
                     Layer::Affine | Layer::ExtendedTiles => affine_tile_pixel(
                         engine,
@@ -506,18 +532,20 @@ fn extended_color(vram: &Vram, region: Region, slot: u32, palette: u32, index: u
     vram.read16(region, slot * 0x2000 + palette * 0x200 + index * 2)
 }
 
-/// Pixel of a text background, `None` if transparent
+/// Draw line `y` of a text background, a tile at a time. `put` gets its pixels that are
+/// not transparent.
 #[allow(clippy::too_many_arguments)]
-fn text_pixel(
+#[inline(always)]
+fn text_line(
     engine: &Engine,
     dispcnt: u32,
     bg: usize,
     bgcnt: u16,
-    x: usize,
     y: usize,
     vram: &Vram,
     region: Region,
-) -> Option<Pixel> {
+    mut put: impl FnMut(usize, Pixel),
+) {
     let (mut char_base, mut screen_base) = (
         u32::from((bgcnt >> 2) & 0xF) * 0x4000,
         u32::from((bgcnt >> 8) & 0x1F) * 0x800,
@@ -531,43 +559,57 @@ fn text_pixel(
     let height = if size & 2 != 0 { 512 } else { 256 };
     let hofs = usize::from(engine.reg16(0x10 + 4 * bg) & 0x1FF);
     let vofs = usize::from(engine.reg16(0x12 + 4 * bg) & 0x1FF);
-    let (sx, sy) = ((x + hofs) % width, (y + vofs) % height);
-    let block = sx / 256 + sy / 256 * (width / 256);
-    let entry_at =
-        screen_base + (block * 0x800 + ((sy % 256) / 8 * 32 + (sx % 256) / 8) * 2) as u32;
-    let entry = vram.read16(region, entry_at);
-    let tile = u32::from(entry & 0x3FF);
-    let mut px = (sx % 8) as u32;
-    let mut py = (sy % 8) as u32;
-    if entry & 0x400 != 0 {
-        px = 7 - px;
-    }
-    if entry & 0x800 != 0 {
-        py = 7 - py;
-    }
-    if bgcnt & 0x80 != 0 {
-        let index = vram.read_region(region, char_base + tile * 64 + py * 8 + px);
-        if index == 0 {
-            return None;
+    let sy = (y + vofs) % height;
+    let mut x = 0;
+    while x < WIDTH {
+        let sx = (x + hofs) % width;
+        let block = sx / 256 + sy / 256 * (width / 256);
+        let entry_at =
+            screen_base + (block * 0x800 + ((sy % 256) / 8 * 32 + (sx % 256) / 8) * 2) as u32;
+        let entry = vram.read16(region, entry_at);
+        let tile = u32::from(entry & 0x3FF);
+        let flip_x = if entry & 0x400 != 0 { 7 } else { 0 };
+        let flip_y = if entry & 0x800 != 0 { 7 } else { 0 };
+        let py = (sy % 8) as u32 ^ flip_y;
+        let palette = u32::from(entry >> 12);
+        let first = sx % 8;
+        // A line of a tile is always inside a page of VRAM.
+        let pixels = first..8.min(first + WIDTH - x);
+        let start = x;
+        x += pixels.len();
+        if bgcnt & 0x80 != 0 {
+            let row = vram.read_row::<8>(region, char_base + tile * 64 + py * 8);
+            for px in pixels {
+                let index = row[px ^ flip_x];
+                if index == 0 {
+                    continue;
+                }
+                let pixel = if dispcnt & (1 << 30) != 0 {
+                    // Extended palettes: BG0 and BG1 can take slots 2 and 3
+                    let slot = bg as u32 + if bg < 2 && bgcnt & 0x2000 != 0 { 2 } else { 0 };
+                    let ext = engine.region(Region::BgExtA, Region::BgExtB);
+                    Pixel::Direct(extended_color(vram, ext, slot, palette, u32::from(index)))
+                } else {
+                    Pixel::Index(usize::from(index))
+                };
+                put(start + px - first, pixel);
+            }
+        } else {
+            let row = vram.read_row::<4>(region, char_base + tile * 32 + py * 4);
+            let row = u32::from_le_bytes(row);
+            if row == 0 {
+                continue;
+            }
+            for px in pixels {
+                let index = row >> (4 * (px ^ flip_x)) & 0xF;
+                if index != 0 {
+                    put(
+                        start + px - first,
+                        Pixel::Index((palette * 16 + index) as usize),
+                    );
+                }
+            }
         }
-        if dispcnt & (1 << 30) != 0 {
-            // Extended palettes: BG0 and BG1 can take slots 2 and 3
-            let slot = bg as u32 + if bg < 2 && bgcnt & 0x2000 != 0 { 2 } else { 0 };
-            let ext = engine.region(Region::BgExtA, Region::BgExtB);
-            let palette = u32::from(entry >> 12);
-            return Some(Pixel::Direct(extended_color(
-                vram,
-                ext,
-                slot,
-                palette,
-                u32::from(index),
-            )));
-        }
-        Some(Pixel::Index(usize::from(index)))
-    } else {
-        let byte = vram.read_region(region, char_base + tile * 32 + py * 4 + px / 2);
-        let index = if px & 1 != 0 { byte >> 4 } else { byte & 0xF };
-        (index != 0).then(|| Pixel::Index(usize::from(entry >> 12) * 16 + usize::from(index)))
     }
 }
 

@@ -65,9 +65,20 @@ registers, so the debugger reads the ARM7's memory from there. Its reads take
 nothing from the IPC FIFO or the cartridge.
 
 A stop leaves a turn half done, and the next frame goes on from there. Without
-breakpoints and traces each CPU runs in `run_cpu`, the only place that calls the
-CPU core without a look at its accesses: with more callers the compiler does
-not put the core into the loop, and the emulation gets up to 15 % slower.
+breakpoints and traces each CPU runs in `run_cpu`.
+
+## Speed
+
+- `Arm7Tdmi::run_until` runs a CPU for its turn. It looks for interrupts only
+  after a write to something else than RAM (`MemoryArm7::take_changed`), and a
+  CPU that waits for an interrupt skips the rest of its turn.
+- Main RAM and the TCMs come first in each access. Where the TCMs are is worked
+  out when CP15 changes.
+- Text backgrounds are drawn a tile at a time. Four threads draw the 3D picture
+  when there is enough to draw.
+
+`examples/speed.rs` measures a cartridge, and its sum over pictures, sound and
+memory shows if a change that should only be faster changes anything else.
 
 ## Touch Screen
 

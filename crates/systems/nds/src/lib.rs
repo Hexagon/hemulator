@@ -36,7 +36,7 @@ use emu_core::{MountKind, MountPointInfo, System};
 use io::Shared;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use thiserror::Error;
 
 /// Width of one screen
@@ -134,16 +134,11 @@ struct Stop {
     end: u64,
 }
 
-/// Run a CPU to `end` in its cycles.
-///
-/// This is the only place where it runs without a look at its accesses to data.
-/// With more of them, the compiler does not put the CPU core into the loop, and
-/// the emulation gets up to 15 % slower.
+/// Run a CPU to `end` in its cycles, without a look at its accesses to data. Interrupts from
+/// outside come between the turns.
 #[inline(never)]
 fn run_cpu<M: MemoryArm7>(cpu: &mut Arm7Tdmi<M>, end: u64) {
-    while cpu.get_state().cycles < end {
-        cpu.step();
-    }
+    cpu.run_until(end);
 }
 
 /// The DS, as far as it goes
@@ -317,22 +312,9 @@ impl NdsSystem {
     fn render(&mut self) {
         let bus = &mut self.arm9.memory;
         let three_d = &bus.gpu3d.picture;
-        let a = gpu::draw(
-            false,
-            &bus.io.regs,
-            &bus.palette,
-            &bus.oam,
-            &bus.shared.vram,
-            three_d,
-        );
-        let b = gpu::render(
-            true,
-            &bus.io.regs,
-            &bus.palette,
-            &bus.oam,
-            &bus.shared.vram,
-            three_d,
-        );
+        let (io, palette, oam, vram) = (&bus.io.regs, &bus.palette, &bus.oam, &bus.shared.vram);
+        let a = gpu::draw(false, io, palette, oam, vram, three_d);
+        let b = gpu::render(true, io, palette, oam, vram, three_d);
         gpu::capture(&mut bus.io.regs, &mut bus.shared.vram, &a, three_d);
         let a = gpu::finish(false, &bus.io.regs, a);
         let a_on_top = bus.io.reg16(0x304) & 0x8000 != 0;
@@ -522,12 +504,13 @@ impl NdsSystem {
     }
 
     fn draw(&self) -> Frame {
+        /// The console around the screens, which never changes
+        static SHELL: LazyLock<Vec<u32>> = LazyLock::new(|| {
+            let line = |y| (0..FRAME_WIDTH).map(move |x| shell(x, y, SCREEN_OFF));
+            (0..FRAME_HEIGHT).flat_map(line).collect()
+        });
         let mut frame = Frame::new(FRAME_WIDTH, FRAME_HEIGHT);
-        for y in 0..FRAME_HEIGHT {
-            for x in 0..FRAME_WIDTH {
-                frame.pixels[(y * FRAME_WIDTH + x) as usize] = shell(x, y, SCREEN_OFF);
-            }
-        }
+        frame.pixels.copy_from_slice(&SHELL);
         for (screen, top) in self.screens.iter().zip([TOP_SCREEN, BOTTOM_SCREEN]) {
             for (row, line) in screen.as_chunks::<{ gpu::WIDTH }>().0.iter().enumerate() {
                 let start = ((top + row as u32) * FRAME_WIDTH + SIDE) as usize;

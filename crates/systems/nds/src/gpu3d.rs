@@ -109,6 +109,15 @@ impl Polygon {
         (self.attr >> 16) & 0x1F
     }
 
+    /// Pixels of the rectangle around it, for a guess of the work
+    fn area(&self) -> f32 {
+        let size = |value: fn(&ScreenVertex) -> f32| {
+            let values = || self.vertices.iter().map(value);
+            values().fold(0.0, f32::max) - values().fold(f32::MAX, f32::min)
+        };
+        size(|v| v.x) * size(|v| v.y)
+    }
+
     fn translucent(&self) -> bool {
         let alpha = self.alpha();
         (alpha != 0 && alpha != 31) || matches!((self.teximage >> 26) & 7, 1 | 6)
@@ -742,6 +751,11 @@ impl Gpu3d {
     /// Draw the polygons of the last SWAP_BUFFERS, at VBlank. `io` is the
     /// ARM9's I/O from $04000000.
     pub fn render(&mut self, io: &[u8], vram: &Vram) {
+        self.render_from(io, vram, THREADS_FROM);
+    }
+
+    /// [`Self::render`] with threads if there are `threads_from` pixels or more to draw
+    fn render_from(&mut self, io: &[u8], vram: &Vram, threads_from: f32) {
         let Some((polygons, w_buffer)) = self.swapped.take() else {
             return;
         };
@@ -771,13 +785,42 @@ impl Gpu3d {
             blending: disp3dcnt & 8 != 0,
             w_buffer,
         };
-        let (opaque, translucent): (Vec<&Polygon>, Vec<&Polygon>) =
+        let (mut order, translucent): (Vec<&Polygon>, Vec<&Polygon>) =
             polygons.iter().partition(|p| !p.translucent());
-        for polygon in opaque.into_iter().chain(translucent) {
-            draw_polygon(&ctx, polygon, &mut self.picture, &mut depth);
-        }
+        order.extend(translucent);
+        // Threads draw a part of the lines each, if there is enough to draw.
+        let rows = if order.iter().map(|p| p.area()).sum::<f32>() < threads_from {
+            HEIGHT
+        } else {
+            HEIGHT.div_ceil(THREADS)
+        };
+        let draw = |part: usize, picture: &mut [u32], depth: &mut [f32]| {
+            for polygon in &order {
+                draw_polygon(&ctx, polygon, part * rows, picture, depth);
+            }
+        };
+        let size = rows * WIDTH;
+        let parts = self.picture.chunks_mut(size).zip(depth.chunks_mut(size));
+        std::thread::scope(|scope| {
+            let mut own = None;
+            for (part, (picture, depth)) in parts.enumerate() {
+                if part == 0 {
+                    own = Some((picture, depth));
+                } else {
+                    scope.spawn(move || draw(part, picture, depth));
+                }
+            }
+            if let Some((picture, depth)) = own {
+                draw(0, picture, depth);
+            }
+        });
     }
 }
+
+/// Parts that the picture is divided into, with a thread for each
+const THREADS: usize = 4;
+/// Pixels around the polygons from which it is worth to start the threads
+const THREADS_FROM: f32 = 20_000.0;
 
 /// Clip a polygon to -W ≤ X, Y, Z ≤ W. Without `far_plane` a polygon that
 /// crosses the far plane is not drawn.
@@ -817,7 +860,14 @@ struct Context<'a> {
     w_buffer: bool,
 }
 
-fn draw_polygon(ctx: &Context, polygon: &Polygon, picture: &mut [u32], depth: &mut [f32]) {
+/// Draw a polygon in a part of the picture that starts with the line `top`.
+fn draw_polygon(
+    ctx: &Context,
+    polygon: &Polygon,
+    top: usize,
+    picture: &mut [u32],
+    depth: &mut [f32],
+) {
     let alpha = polygon.alpha();
     let mode = (polygon.attr >> 4) & 3;
     if alpha == 0 || mode == 3 {
@@ -828,6 +878,7 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, picture: &mut [u32], depth: &m
     let depth_write = !translucent || polygon.attr & 0x800 != 0;
     let equal = polygon.attr & 0x4000 != 0;
     let v = &polygon.vertices;
+    let bottom = top + picture.len() / WIDTH;
     for i in 1..v.len() - 1 {
         let (a, b, c) = (&v[0], &v[i], &v[i + 1]);
         let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
@@ -836,19 +887,17 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, picture: &mut [u32], depth: &m
         }
         let min_x = a.x.min(b.x).min(c.x).floor().max(0.0) as usize;
         let max_x = (a.x.max(b.x).max(c.x).ceil() as usize).min(WIDTH);
-        let min_y = a.y.min(b.y).min(c.y).floor().max(0.0) as usize;
-        let max_y = (a.y.max(b.y).max(c.y).ceil() as usize).min(HEIGHT);
+        let min_y = (a.y.min(b.y).min(c.y).floor().max(0.0) as usize).max(top);
+        let max_y = (a.y.max(b.y).max(c.y).ceil() as usize).min(bottom);
         for y in min_y..max_y {
             let py = y as f32 + 0.5;
-            for x in min_x..max_x {
+            let (from, to) = covered(&[a, b, c], area, py, min_x, max_x);
+            for x in from..to {
                 let px = x as f32 + 0.5;
-                let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
-                let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 < -1e-4 || w1 < -1e-4 || w2 < -1e-4 {
+                let Some([w0, w1, w2]) = weights(&[a, b, c], area, px, py) else {
                     continue;
-                }
-                let i = y * WIDTH + x;
+                };
+                let i = (y - top) * WIDTH + x;
                 let inv_w = w0 * a.inv_w + w1 * b.inv_w + w2 * c.inv_w;
                 let z = if ctx.w_buffer {
                     1.0 / inv_w
@@ -910,6 +959,45 @@ fn draw_polygon(ctx: &Context, polygon: &Polygon, picture: &mut [u32], depth: &m
             }
         }
     }
+}
+
+/// How much each corner counts at a point, or `None` outside the triangle
+#[inline(always)]
+fn weights([a, b, c]: &[&ScreenVertex; 3], area: f32, px: f32, py: f32) -> Option<[f32; 3]> {
+    let w0 = ((b.x - px) * (c.y - py) - (b.y - py) * (c.x - px)) / area;
+    let w1 = ((c.x - px) * (a.y - py) - (c.y - py) * (a.x - px)) / area;
+    let w2 = 1.0 - w0 - w1;
+    (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then_some([w0, w1, w2])
+}
+
+/// The pixels of a line that a triangle can cover, between `min_x` and `max_x`. It may be a
+/// pixel more at each end, as the exact look at each pixel follows.
+fn covered(
+    [a, b, c]: &[&ScreenVertex; 3],
+    area: f32,
+    py: f32,
+    min_x: usize,
+    max_x: usize,
+) -> (usize, usize) {
+    if area.abs() < 16.0 {
+        return (min_x, max_x); // Rounding has too much to say about thin ones.
+    }
+    let (mut from, mut to) = (min_x as f32, max_x as f32);
+    // Each weight changes evenly along the line. Find where it gets less than 0.
+    for (p, q) in [(b, c), (c, a), (a, b)] {
+        if (p.y - q.y).abs() < 0.05 {
+            continue;
+        }
+        let step = (p.y - q.y) / area;
+        let start = ((p.x * (q.y - py) - q.x * (p.y - py)) / area) + 1e-3;
+        let zero = -start / step;
+        if step > 0.0 {
+            from = from.max(zero - 2.0);
+        } else {
+            to = to.min(zero + 2.0);
+        }
+    }
+    (from as usize, (to.max(0.0).ceil() as usize).min(max_x))
 }
 
 /// A texel's 15-bit color and alpha (0-31), or `None` where it is clear
@@ -1105,6 +1193,92 @@ mod tests {
             .filter(|(a, b)| **a != *b)
             .count();
         assert_eq!(different, 0, "relative and absolute triangle pixels differ");
+    }
+
+    #[test]
+    fn no_covered_pixel_is_left_out() {
+        let mut seed = 1u32;
+        let mut random = |range: f32| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            (seed >> 8) as f32 / (1 << 24) as f32 * range
+        };
+        for n in 0..20_000 {
+            // Every other one is thin: its corners are near one line.
+            let (x, y) = (random(256.0), random(192.0));
+            let mut corner = |k: f32| ScreenVertex {
+                x: if n % 2 == 0 {
+                    random(256.0)
+                } else {
+                    (x + k * 60.0 + random(1.5)).min(256.0)
+                },
+                y: if n % 2 == 0 {
+                    random(192.0)
+                } else {
+                    (y + k * random(0.5)).min(192.0)
+                },
+                z: 0.0,
+                inv_w: 1.0,
+                color: [0.0; 3],
+                tex: [0.0; 2],
+            };
+            let (a, b, c) = (corner(0.0), corner(1.0), corner(2.0));
+            let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let corners = [&a, &b, &c];
+            let low = a.y.min(b.y).min(c.y) as usize;
+            let high = (a.y.max(b.y).max(c.y).ceil() as usize).min(HEIGHT);
+            for y in (low..high).step_by(7) {
+                let py = y as f32 + 0.5;
+                let (from, to) = covered(&corners, area, py, 0, WIDTH);
+                let inside = |x: &usize| weights(&corners, area, *x as f32 + 0.5, py).is_some();
+                let left = (0..from.min(WIDTH)).chain(to..WIDTH).find(inside);
+                assert_eq!(left, None, "line {y} of triangle {n}: {from} to {to}");
+            }
+        }
+    }
+
+    #[test]
+    fn threads_draw_the_same_picture() {
+        let picture = |threads_from: f32| {
+            let mut gpu = Gpu3d::default();
+            let mut vram = Vram::default();
+            vram.set_control(0, 0x80);
+            for at in 0..0x2_0000 {
+                vram.write(0x680_0000 + at, (at * 7 + at / 251) as u8 | 0x80);
+            }
+            vram.set_control(0, 0x83); // textures
+            let mut seed = 1u32;
+            let mut random = || {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                seed >> 8
+            };
+            for n in 0..300 {
+                let alpha = if n % 3 == 0 { 31 } else { random() % 31 + 1 };
+                gpu.write(0x4A4, 0xC0 | alpha << 16);
+                // Direct colors, 64 x 64, repeated, on two of three
+                let texture = if n % 3 == 1 { 0 } else { 0x1F33_0000 };
+                gpu.write(0x4A8, texture | (random() % 0x1000));
+                gpu.write(0x500, 0);
+                for _ in 0..3 {
+                    gpu.write(0x480, random() & 0x7FFF);
+                    gpu.write(0x488, random() & 0x0FFF_0FFF);
+                    let xy = (random() % 0x2000) | (random() % 0x2000) << 16;
+                    gpu.write(0x48C, xy.wrapping_sub(0x1000_1000));
+                    gpu.write(0x48C, random() % 0x800);
+                }
+            }
+            gpu.write(0x540, 0);
+            let mut io = io();
+            io[0x60] = 1 | 8; // textures and blending
+            gpu.render_from(&io, &vram, threads_from);
+            gpu.picture
+        };
+        let alone = picture(f32::MAX);
+        let colors: std::collections::HashSet<_> = alone.iter().collect();
+        assert!(colors.len() > 1000, "{} colors", colors.len());
+        assert!(alone == picture(0.0));
     }
 
     #[test]

@@ -249,6 +249,24 @@ impl Shared {
     }
 }
 
+/// Read from RAM that is mirrored, at an address that is a multiple of N. Its size is a
+/// power of two, or 0 while the other CPU has it.
+#[inline(always)]
+pub fn read_ram<const N: usize>(ram: &[u8], addr: u32) -> [u8; N] {
+    let at = addr as usize & ram.len().wrapping_sub(1);
+    let bytes = ram.get(at..).and_then(|ram| ram.first_chunk());
+    bytes.copied().unwrap_or([0; N])
+}
+
+/// Write to RAM as [`read_ram`] reads it.
+#[inline(always)]
+pub fn write_ram<const N: usize>(ram: &mut [u8], addr: u32, bytes: [u8; N]) {
+    let at = addr as usize & ram.len().wrapping_sub(1);
+    if let Some(ram) = ram.get_mut(at..).and_then(|ram| ram.first_chunk_mut()) {
+        *ram = bytes;
+    }
+}
+
 /// Size of the shared work RAM
 const SHARED_WRAM_SIZE: usize = 32 * 1024;
 

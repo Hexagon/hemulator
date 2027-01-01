@@ -239,6 +239,12 @@ pub trait MemoryArm7 {
         false
     }
 
+    /// Whether the program has changed something since the last call that can request an
+    /// interrupt or a halt, such as an I/O register. See [`Arm7Tdmi::run_until`].
+    fn take_changed(&mut self) -> bool {
+        true
+    }
+
     /// Whether a fast interrupt (the FIQ input) is requested
     fn fiq_pending(&self) -> bool {
         false
@@ -1518,6 +1524,41 @@ impl<M: MemoryArm7> Arm7Tdmi<M> {
         }
 
         (self.cycles - start_cycles) as u32
+    }
+
+    /// Waiting for an interrupt
+    #[inline]
+    pub fn is_halted(&self) -> bool {
+        self.halted
+    }
+
+    /// Run until `cycles`, the same as calls of [`Self::step`] but faster. Interrupts may
+    /// only come from what the program itself does until then, and the memory has to tell it
+    /// with [`MemoryArm7::take_changed`].
+    #[inline(always)]
+    pub fn run_until(&mut self, cycles: u64) {
+        const { assert!(!M::ABORTS) };
+        while self.cycles < cycles {
+            self.memory.take_changed();
+            self.step();
+            let interrupt = self.memory.halt_irq_pending() || self.memory.fiq_pending();
+            if interrupt || self.memory.take_changed() {
+                continue;
+            }
+            if self.halted {
+                // Nothing wakes it
+                self.cycles = self.cycles.max(cycles);
+                return;
+            }
+            // Without interrupts and waits only the instructions are left.
+            while self.cycles < cycles && !self.halted && self.intr_wait_flags == 0 {
+                self.fill_pipeline();
+                self.execute();
+                if self.memory.take_changed() {
+                    break;
+                }
+            }
+        }
     }
 
     /// [`Self::step`] with a look at the breakpoints on data, see
