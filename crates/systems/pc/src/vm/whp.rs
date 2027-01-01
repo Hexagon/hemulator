@@ -144,6 +144,12 @@ mod register {
     pub const EIP: u32 = 0x10;
     pub const TIME_STAMP: u32 = 0x2000;
     pub const SYSENTER: [u32; 3] = [0x2005, 0x2007, 0x2006];
+    /// Those of [`emu_core::cpu_8086::MEMORY_TYPE_REGISTERS`], in the same order
+    pub const MEMORY_TYPES: [u32; 29] = [
+        0x200E, 0x2010, 0x2040, 0x2011, 0x2041, 0x2012, 0x2042, 0x2013, 0x2043, 0x2014, 0x2044,
+        0x2015, 0x2045, 0x2016, 0x2046, 0x2017, 0x2047, 0x2070, 0x2071, 0x2072, 0x2073, 0x2074,
+        0x2075, 0x2076, 0x2077, 0x2078, 0x2079, 0x207A, 0x2004,
+    ];
     /// Bit 0: no interrupts until the next instruction is done, as after STI
     pub const INTERRUPT_STATE: u32 = 0x8000_0001;
     pub const NOTIFY: u32 = 0x8000_0004;
@@ -447,6 +453,19 @@ impl Processor {
             part(32 + 16 * i, values.0[8 + i]);
         }
         Ok(state)
+    }
+
+    pub fn set_memory_types(&self, types: &[u64; 29]) -> Result<(), String> {
+        let mut values = Values([0; 40]);
+        let all = types.iter().map(|v| *v as u128);
+        values.0.iter_mut().zip(all).for_each(|(to, v)| *to = v);
+        self.set(&register::MEMORY_TYPES, &values)
+    }
+
+    pub fn memory_types(&self) -> Result<[u64; 29], String> {
+        let mut values = Values([0; 40]);
+        self.get(&register::MEMORY_TYPES, &mut values)?;
+        Ok(std::array::from_fn(|i| values.0[i] as u64))
     }
 
     /// Stop when the program can take an interrupt.

@@ -38,6 +38,14 @@ const MSR_MCG_STATUS: u32 = 0x17A;
 /// The control, status, address and miscellaneous registers of five banks
 const MSR_MC_BANKS: std::ops::Range<u32> = 0x400..0x414;
 
+/// The registers that say what kind of memory is where: the type of all that no range has,
+/// eight ranges with a start and a mask, those with a fixed address below 1 MB, and the PAT
+pub const MEMORY_TYPE_REGISTERS: [u32; 29] = [
+    0x2FF, 0x200, 0x201, 0x202, 0x203, 0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20A, 0x20B,
+    0x20C, 0x20D, 0x20E, 0x20F, 0x250, 0x258, 0x259, 0x268, 0x269, 0x26A, 0x26B, 0x26C, 0x26D,
+    0x26E, 0x26F, MSR_PAT,
+];
+
 /// What FXSAVE writes for the FPU and MMX, and where the XMM registers follow
 const FXSAVE_SIZE: usize = 160;
 /// Where it has MXCSR. After that comes the mask of its bits, which is 0 on the
@@ -175,6 +183,53 @@ impl<M: Memory8086> Cpu8086<M> {
             _ if MSR_MC_BANKS.contains(&index) && index % 4 == 1 => value == 0,
             _ => true,
         }
+    }
+
+    /// Say what kind of memory is where, as the BIOS of a PC with a P6 processor does. Windows
+    /// leaves the registers alone when the BIOS has not turned them on, and then tells
+    /// drivers that there is no write combining. Some take no for an answer badly.
+    pub fn set_up_memory_types(&mut self, ram: u32) {
+        const WRITE_PROTECT: u64 = 0x0505_0505_0505_0505;
+        const WRITE_BACK: u64 = 0x0606_0606_0606_0606;
+        const ON: u64 = 0x800;
+        const FIXED_RANGES_ON: u64 = 0x400;
+        /// Of the memory modules. Two ranges or more are left for the system.
+        const STEP: u32 = 16 << 20;
+        if !self.model.supports_p6_instructions() {
+            return;
+        }
+        let (mut at, mut left) = (0, ram.next_multiple_of(STEP));
+        let mut ranges = 0x200..0x210;
+        while left != 0 {
+            // The largest ones first, so that each starts at a multiple of its size
+            let size = 1 << left.ilog2();
+            let mask = 0xF_FFFF_FFFF & !(size as u64 - 1);
+            for value in [at | 6, mask | ON] {
+                let register = ranges.next().expect("at most six ranges for 1 GB");
+                self.msrs.insert(register, value);
+            }
+            at += size as u64;
+            left -= size;
+        }
+        // 640 KB of memory, and the ROMs of the display adapter and the BIOS
+        for register in [0x250, 0x258] {
+            self.msrs.insert(register, WRITE_BACK);
+        }
+        for register in [0x268, 0x26E, 0x26F] {
+            self.msrs.insert(register, WRITE_PROTECT);
+        }
+        self.msrs.insert(0x2FF, ON | FIXED_RANGES_ON);
+    }
+
+    /// The values of [`MEMORY_TYPE_REGISTERS`], if the processor has them
+    pub fn memory_types(&self) -> Option<[u64; 29]> {
+        let has_them = self.model.supports_p6_instructions();
+        has_them.then(|| MEMORY_TYPE_REGISTERS.map(|register| self.msr(register)))
+    }
+
+    pub fn set_memory_types(&mut self, values: &[u64; 29]) {
+        self.msrs
+            .extend(MEMORY_TYPE_REGISTERS.into_iter().zip(*values));
     }
 
     /// SYSENTER: to ring 0, at the address in the model-specific registers

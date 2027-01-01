@@ -2,7 +2,7 @@
 //! FXSAVE, 4 MB pages, global pages and CPUID
 
 use super::tests_386_system::{flat32_with, Mem, CODE, HANDLER, IDT, PD, PT0};
-use crate::cpu_8086::{Cpu8086, CpuModel};
+use crate::cpu_8086::{ArrayMemory, Cpu8086, CpuModel};
 
 /// Run `code` in ring 0 on a Pentium II with some registers set. #GP goes to
 /// the same HLT as #UD, #NM and #PF.
@@ -379,6 +379,25 @@ fn model_specific_registers() {
     assert_eq!(write(0xFE, 0x508), None, "read only");
     assert_eq!(write(0x401, 0), Some(0));
     assert_eq!(write(0x401, 1), None, "only to clear it");
+}
+
+#[test]
+fn memory_types_of_the_bios() {
+    const MB: u32 = 1 << 20;
+    let types = |ram, model| {
+        let mut cpu = Cpu8086::with_model(ArrayMemory::new(), model);
+        cpu.set_up_memory_types(ram);
+        cpu.memory_types()
+    };
+    let read = |ram| types(ram, CpuModel::IntelPentiumII).unwrap();
+    let all = read(128 * MB);
+    assert_eq!(all[..4], [0xC00, 6, 0xF_F800_0800, 0]);
+    assert_eq!(all[28], 0x0007_0406_0007_0406);
+    assert_eq!(read(1024 * MB)[1..4], [6, 0xF_C000_0800, 0]);
+    // Two are left for the system when six have the memory.
+    let all = read(1008 * MB);
+    assert_eq!(all[11..14], [0x3E00_0006, 0xF_FF00_0800, 0]);
+    assert_eq!(types(64 * MB, CpuModel::IntelPentiumMMX), None);
 }
 
 /// Entries of 64 bits: the first 2 MB by a table, the next 2 MB by one entry to
