@@ -14,8 +14,8 @@ use super::texture::ENCODED_SAMPLER;
 use emu_gpu::{wgpu, Gpu};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 /// Width and height of a square
 const TILE: usize = 16;
@@ -26,6 +26,9 @@ const PASS: usize = 12;
 const PASS_DISTANCE: usize = 256;
 /// Words of the work that are collected at most
 const MOST_WORK: usize = 4 << 20;
+/// Pixels to draw in one go. The operating system restarts a card that does not answer for
+/// two seconds, and a slow one draws a hundred million pixels in a second.
+const MOST_PIXELS: u32 = 16 << 20;
 
 /// Values in a part of [`Changed`]
 const PART: usize = 2048;
@@ -98,48 +101,65 @@ struct Tiles {
     touched: Vec<(u32, u32)>,
 }
 
-pub(super) struct Painter {
-    gpu: Arc<Gpu>,
+/// The programs in the form that a graphics card runs
+pub(super) struct Built {
     pipelines: [wgpu::ComputePipeline; 3],
     groups: wgpu::BindGroupLayout,
-    frame: wgpu::Buffer,
-    texture: wgpu::Buffer,
-    counters: wgpu::Buffer,
-    /// These two grow with the work.
-    data: wgpu::Buffer,
-    settings: wgpu::Buffer,
-    /// For each texture memory, what the card has not seen
-    pub textures: Vec<Changed>,
-
-    // The work that is being collected
-    words: Vec<u32>,
-    passes: Vec<Pass>,
-    /// Settings of the passes
-    pass_words: Vec<u32>,
-    states: HashMap<usize, u32>,
-    colors: HashMap<usize, u32>,
-    tiles: Tiles,
-
-    /// Parts of the frame buffer memory that the card has drawn and the processor has not
-    /// seen, with the address of the buffer they belong to if it is known
-    drawn: Vec<(Option<usize>, Range<usize>)>,
 }
 
-fn bytes(words: &[u32]) -> Vec<u8> {
-    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+/// The programs for a graphics card, which builds them once. That can take seconds.
+pub(super) struct Programs {
+    gpu: Weak<Gpu>,
+    shares_textures: bool,
+    built: OnceLock<Arc<Built>>,
+    is_started: AtomicBool,
 }
 
-fn packed(color: Argb) -> u32 {
-    u32::from_be_bytes(color.map(|part| part as u8))
+impl Programs {
+    /// `shares_textures`: they are in the frame buffer memory, as on the Voodoo3
+    pub fn of(gpu: &Arc<Gpu>, shares_textures: bool) -> Arc<Self> {
+        static ALL: Mutex<Vec<Arc<Programs>>> = Mutex::new(Vec::new());
+        let mut all = ALL.lock().unwrap();
+        all.retain(|programs| programs.gpu.strong_count() > 0);
+        let known = all.iter().find(|programs| {
+            programs.shares_textures == shares_textures
+                && std::ptr::eq(programs.gpu.as_ptr(), Arc::as_ptr(gpu))
+        });
+        if let Some(programs) = known {
+            return programs.clone();
+        }
+        let programs = Arc::new(Self {
+            gpu: Arc::downgrade(gpu),
+            shares_textures,
+            built: OnceLock::new(),
+            is_started: AtomicBool::new(false),
+        });
+        all.push(programs.clone());
+        programs
+    }
+
+    /// Whether the card can draw now. The first call starts to build the programs beside
+    /// the emulation.
+    pub fn are_ready(self: &Arc<Self>, gpu: &Arc<Gpu>) -> bool {
+        if self.built.get().is_none() && !self.is_started.swap(true, Ordering::Relaxed) {
+            let (programs, gpu) = (self.clone(), gpu.clone());
+            std::thread::spawn(move || programs.get_or_build(&gpu));
+        }
+        self.built.get().is_some()
+    }
+
+    fn get_or_build(&self, gpu: &Gpu) -> Arc<Built> {
+        let build = || Arc::new(Built::new(gpu, self.shares_textures));
+        self.built.get_or_init(build).clone()
+    }
 }
 
-impl Painter {
-    pub fn new(gpu: Arc<Gpu>, shared: &Shared) -> Self {
-        use wgpu::BufferUsages as Usage;
+impl Built {
+    fn new(gpu: &Gpu, shares_textures: bool) -> Self {
         let device = gpu.device();
         let source = format!(
             "const SHARED_TEXTURES: bool = {};\n{}",
-            shared.texture.is_empty(),
+            shares_textures,
             include_str!("gpu.wgsl")
         );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -182,13 +202,56 @@ impl Painter {
                 cache: None,
             })
         });
+        Self { pipelines, groups }
+    }
+}
+
+pub(super) struct Painter {
+    gpu: Arc<Gpu>,
+    programs: Arc<Built>,
+    frame: wgpu::Buffer,
+    texture: wgpu::Buffer,
+    counters: wgpu::Buffer,
+    /// These two grow with the work.
+    data: wgpu::Buffer,
+    settings: wgpu::Buffer,
+    /// For each texture memory, what the card has not seen
+    pub textures: Vec<Changed>,
+
+    // The work that is being collected
+    words: Vec<u32>,
+    passes: Vec<Pass>,
+    /// Settings of the passes
+    pass_words: Vec<u32>,
+    states: HashMap<usize, u32>,
+    colors: HashMap<usize, u32>,
+    tiles: Tiles,
+    pixels: u32,
+
+    /// Parts of the frame buffer memory that the card has drawn and the processor has not
+    /// seen, with the address of the buffer they belong to if it is known
+    drawn: Vec<(Option<usize>, Range<usize>)>,
+}
+
+fn bytes(words: &[u32]) -> Vec<u8> {
+    words.iter().flat_map(|word| word.to_le_bytes()).collect()
+}
+
+fn packed(color: Argb) -> u32 {
+    u32::from_be_bytes(color.map(|part| part as u8))
+}
+
+impl Painter {
+    pub fn new(gpu: Arc<Gpu>, shared: &Shared) -> Self {
+        use wgpu::BufferUsages as Usage;
+        let programs = Programs::of(&gpu, shared.texture.is_empty());
+        let programs = programs.get_or_build(&gpu);
         let texture_bytes: usize = (shared.texture.iter())
             .map(|memory| memory.read().unwrap().len())
             .sum();
         let both = Usage::STORAGE | Usage::COPY_SRC;
         Self {
-            pipelines,
-            groups,
+            programs,
             frame: gpu.buffer("frame", shared.frame.len() as u64 * 4, both),
             texture: gpu.buffer("textures", texture_bytes.max(4) as u64, Usage::STORAGE),
             counters: gpu.buffer("counters", 16, both),
@@ -201,6 +264,7 @@ impl Painter {
             states: HashMap::new(),
             colors: HashMap::new(),
             tiles: Tiles::default(),
+            pixels: 0,
             drawn: Vec::new(),
             gpu,
         }
@@ -229,7 +293,8 @@ impl Painter {
                 },
                 Job::Stores(stores) => self.stores(stores),
             }
-            if self.words.len() > MOST_WORK || index + 1 == jobs.len() {
+            let is_full = self.words.len() > MOST_WORK || self.pixels > MOST_PIXELS;
+            if is_full || index + 1 == jobs.len() {
                 self.dispatch(shared);
             }
         }
@@ -543,6 +608,7 @@ impl Painter {
     fn dispatch(&mut self, shared: &Shared) {
         use wgpu::BufferUsages as Usage;
         self.end_tiles();
+        self.pixels = 0;
         self.states.clear();
         self.colors.clear();
         let passes = std::mem::take(&mut self.passes);
@@ -589,14 +655,14 @@ impl Painter {
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("voodoo"),
-            layout: &self.groups,
+            layout: &self.programs.groups,
             entries: &entries,
         });
         let mut commands = device.create_command_encoder(&Default::default());
         {
             let mut compute = commands.begin_compute_pass(&Default::default());
             for (index, pass) in passes.iter().enumerate() {
-                compute.set_pipeline(&self.pipelines[pass.program as usize]);
+                compute.set_pipeline(&self.programs.pipelines[pass.program as usize]);
                 compute.set_bind_group(0, &group, &[(index * PASS_DISTANCE) as u32]);
                 compute.dispatch_workgroups(pass.groups as u32, 1, 1);
             }

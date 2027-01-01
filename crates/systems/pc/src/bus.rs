@@ -1128,9 +1128,9 @@ impl PcBus {
         }
         let gpu = emu_gpu::Gpu::chosen();
         if let Some(card) = &mut self.voodoo {
-            card.set_gpu(gpu.clone());
+            card.offer_gpu(gpu.clone());
         }
-        self.vga.set_gpu(gpu);
+        self.vga.offer_gpu(gpu);
     }
 
     /// The graphics card of the computer that draws for a 3D card

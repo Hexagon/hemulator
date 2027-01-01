@@ -151,6 +151,18 @@ impl Pool {
         }
     }
 
+    /// The same as [`Pool::set_gpu`], but the threads draw until the graphics card is ready
+    #[cfg(feature = "gpu")]
+    pub fn offer_gpu(&mut self, gpu: Option<Arc<emu_gpu::Gpu>>) {
+        let shares_textures = self.shared.texture.is_empty();
+        let is_ready = gpu
+            .as_ref()
+            .is_none_or(|gpu| super::gpu::Programs::of(gpu, shares_textures).are_ready(gpu));
+        if is_ready {
+            self.set_gpu(gpu);
+        }
+    }
+
     #[cfg(feature = "gpu")]
     pub fn gpu(&self) -> Option<Arc<emu_gpu::Gpu>> {
         self.painter.as_ref().map(|painter| painter.gpu().clone())

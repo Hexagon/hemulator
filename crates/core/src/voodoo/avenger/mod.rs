@@ -423,6 +423,13 @@ impl Avenger {
         self.chip.get_mut().pool.set_gpu(gpu);
     }
 
+    /// The same, but go on with the processor while the graphics card gets ready, which can
+    /// take seconds. To be called again until [`Self::gpu`] has it.
+    #[cfg(feature = "gpu")]
+    pub fn offer_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+        self.chip.get_mut().pool.offer_gpu(gpu);
+    }
+
     /// The graphics card of the computer that draws
     #[cfg(feature = "gpu")]
     pub fn gpu(&self) -> Option<std::sync::Arc<emu_gpu::Gpu>> {

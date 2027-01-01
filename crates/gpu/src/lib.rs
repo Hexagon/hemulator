@@ -45,10 +45,11 @@ pub enum Kind {
 }
 
 impl Gpu {
-    /// Open the fastest card
+    /// Open the fastest card. The environment variable WGPU_BACKEND can choose the interface:
+    /// `vulkan`, `dx12` or `metal`.
     pub fn open(kind: Kind) -> Result<Arc<Self>, String> {
         let instance = wgpu::Instance::default();
-        let backends = wgpu::Backends::PRIMARY;
+        let backends = wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY);
         let rank = |info: &wgpu::AdapterInfo| match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 0,
             wgpu::DeviceType::IntegratedGpu => 1,
@@ -59,7 +60,13 @@ impl Gpu {
         let adapter = pollster::block_on(instance.enumerate_adapters(backends))
             .into_iter()
             .filter(|a| kind == Kind::Any || a.get_info().device_type != wgpu::DeviceType::Cpu)
-            .min_by_key(|a| rank(&a.get_info()))
+            // The same card can be there twice. Vulkan builds programs faster than Direct3D.
+            .min_by_key(|a| {
+                (
+                    rank(&a.get_info()),
+                    a.get_info().backend != wgpu::Backend::Vulkan,
+                )
+            })
             .ok_or("no graphics card with Vulkan, Direct3D 12 or Metal")?;
         let info = adapter.get_info();
         let descriptor = wgpu::DeviceDescriptor {

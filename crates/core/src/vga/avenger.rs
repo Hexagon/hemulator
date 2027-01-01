@@ -246,11 +246,12 @@ impl Vga {
         true
     }
 
-    /// Let the Voodoo3 draw with the graphics card of the computer, or with the processor
+    /// Let the Voodoo3 draw with the graphics card of the computer when it is ready, or with
+    /// the processor
     #[cfg(feature = "gpu")]
-    pub fn set_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
+    pub fn offer_gpu(&mut self, gpu: Option<std::sync::Arc<emu_gpu::Gpu>>) {
         if let Some(v3) = &mut self.v3 {
-            v3.chip.set_gpu(gpu);
+            v3.chip.offer_gpu(gpu);
         }
     }
 

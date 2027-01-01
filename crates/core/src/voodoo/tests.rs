@@ -738,6 +738,27 @@ fn others_draw_the_same_picture() {
     }
 }
 
+/// The processor draws until the graphics card is ready
+#[cfg(feature = "gpu")]
+#[test]
+fn a_graphics_card_takes_over_when_it_is_ready() {
+    let Some(gpu) = emu_gpu::for_tests() else {
+        return;
+    };
+    let mut card = Card::new(Model::Voodoo2);
+    card.0.offer_gpu(Some(gpu.clone()));
+    card.flat([(0, 0), (64, 0), (0, 64)], [255, 0, 0]);
+    while card.0.gpu().is_none() {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        card.0.offer_gpu(Some(gpu.clone()));
+    }
+    card.flat([(64, 0), (64, 64), (0, 64)], [0, 0, 255]);
+    assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0xF800, 0x1F));
+    card.0.offer_gpu(None);
+    assert!(card.0.gpu().is_none());
+    assert_eq!((card.pixel(1, 1), card.pixel(62, 62)), (0xF800, 0x1F));
+}
+
 /// Work with random settings, for cards that must do the same with it
 #[cfg(feature = "gpu")]
 pub(super) struct RandomWork(u64);
