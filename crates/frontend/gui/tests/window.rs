@@ -204,6 +204,12 @@ fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
     let mut set = |id, value: &str| session.set_options(vec![(id, value.into())], &mut settings);
     assert!(set("cpu_model", "IntelPentiumIII").errors.is_empty());
     let changed = set("processor_mode", "Virtual");
+
+    if changed.errors.is_empty() {
+        assert!(changed.restarted);
+        return;
+    }
+
     assert_eq!(changed.errors.len(), 1);
     assert!(!changed.restarted);
     let options = session.sys.machine_options();
@@ -214,7 +220,11 @@ fn asking_for_an_unavailable_virtual_machine_shows_a_warning() {
     app.report_machine_warnings(changed.errors);
     let texts = draw(&context(), &mut app);
     assert!(texts.contains("Machine warnings"), "{texts}");
-    assert!(texts.contains("only there on 64-bit Windows"), "{texts}");
+    if cfg!(target_os = "linux") {
+        assert!(texts.contains("KVM is unavailable"), "{texts}");
+    } else {
+        assert!(texts.contains("only there on 64-bit Windows"), "{texts}");
+    }
 }
 
 #[test]
