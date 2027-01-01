@@ -133,6 +133,19 @@ impl Vram {
         }
     }
 
+    /// Take over the textures and their palettes of another one.
+    pub(crate) fn copy_textures(&mut self, from: &Self) {
+        for region in [Region::Tex, Region::TexPal] {
+            let pages = &from.pages[region as usize];
+            self.pages[region as usize].clone_from(pages);
+            for (bank, start) in pages.iter().flatten() {
+                let (bank, start) = (usize::from(*bank), *start as usize);
+                let page = start..start + PAGE as usize;
+                self.banks[bank][page.clone()].copy_from_slice(&from.banks[bank][page]);
+            }
+        }
+    }
+
     /// Bank and offset in it of a region's byte
     fn find(&self, region: Region, offset: u32) -> Option<(usize, usize)> {
         let pages = &self.pages[region as usize];

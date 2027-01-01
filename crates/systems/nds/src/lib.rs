@@ -315,6 +315,7 @@ impl NdsSystem {
     /// screens that POWCNT1 gives them.
     fn show(&mut self) {
         let bus = &mut self.arm9.memory;
+        bus.gpu3d.finish();
         let [a, b] = &bus.gpu2d;
         let (io, vram) = (&mut bus.io.regs, &mut bus.shared.vram);
         gpu::capture(io, vram, &a.picture, &bus.gpu3d.picture);
