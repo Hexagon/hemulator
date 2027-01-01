@@ -53,6 +53,7 @@ Choose **Show numbers** in the menu, and try the same game in Hemulator on the s
 
 - Press a button on it after the game has started, as browsers do not show it before that.
 - Use Chrome or Edge. Firefox has no gamepads on a page like this one.
+- On a TV, choose **Show numbers** in the menu. The line then ends with the gamepads and keys that the TV gives the app. Include it if you report a problem.
 
 ## Something Else
 

@@ -268,6 +268,7 @@ async function play(server, app, takes_over = false) {
         else sound.play(event.data);
       });
       document.body.className = 'playing';
+      if (IS_TV) report(`The TV gives: ${devices()}`);
       canvas.focus();
       go_back = pause;
       ask(server, 'controls').then((has) => {
@@ -414,6 +415,7 @@ setInterval(() => {
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,
   ].join('   ');
+  if (IS_TV) $('facts').textContent += `   ${devices()}`;
   game.bytes = picture.shown = picture.milliseconds = picture.pause = 0;
 }, 1000);
 
@@ -431,9 +433,35 @@ function move_focus(step) {
 // The keyboard of a phone has no keys. What it types is read from the field.
 const is_typed = (event) => event.target === touch.field && !event.code;
 
+// What a TV gives the app. Shown with the numbers and in the log of the server, since TVs
+// differ in what they do with a gamepad.
+let last_key = '';
+function devices() {
+  if (!navigator.getGamepads) return `No gamepads in this app   ${last_key}`;
+  const pads = [...navigator.getGamepads()].filter(Boolean).map((pad) => {
+    const held = pad.buttons.flatMap((button, i) => (button.pressed ? [i] : []));
+    const axes = pad.axes.map((value) => value.toFixed(1)).join(' ');
+    return `Gamepad ${pad.index} "${pad.id}" ${pad.mapping || 'not standard'}, player ${controls.places.indexOf(pad.index) + 1 || '-'}, buttons ${held.join(' ') || '-'}, sticks ${axes}`;
+  });
+  return [...(pads.length ? pads : ['No gamepad']), last_key].join('   ');
+}
+
 window.addEventListener('keydown', (event) => {
   if (is_typed(event)) return;
   const code = event.keyCode;
+  if (IS_TV) {
+    const from_pad = controls.is_from_pad(event);
+    last_key = `Key ${code} "${event.key}" "${event.code}"${from_pad ? ' from the gamepad' : ''}`;
+    // Not what somebody writes on a keyboard
+    if (!event.repeat && event.key.length !== 1) report(`The TV gives: ${last_key}`);
+    if (from_pad) return event.preventDefault();
+    // The button may be told after the key
+    if (code === KEY.back && controls.places.length) {
+      event.preventDefault();
+      setTimeout(() => controls.is_from_pad(event) || go_back(), 80);
+      return;
+    }
+  }
   const wants_menu = event.ctrlKey && event.altKey && event.code === 'KeyM';
   if (code === KEY.back || wants_menu || (code === KEY.escape && !in_game())) {
     event.preventDefault();
@@ -545,6 +573,11 @@ setInterval(() => {
     pause();
   }
 }, 4);
+
+// A TV may only give gamepads to an app that asks for these events
+for (const kind of ['gamepadconnected', 'gamepaddisconnected']) {
+  window.addEventListener(kind, () => IS_TV && report(`${kind}. The TV gives: ${devices()}`));
+}
 
 // The keys of a remote that an app has to ask for. Not all remotes have them.
 for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']) {

@@ -6,8 +6,12 @@ const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
+let pads = [];
+let now = 1000;
+const navigator = { getGamepads: () => pads };
+const performance = { now: () => now };
 const code = fs.readFileSync(path.join(__dirname, '../web/controls.js'), 'utf8');
-const Controls = vm.runInNewContext(`${code}; Controls`, { navigator: {} });
+const Controls = vm.runInNewContext(`${code}; Controls`, { navigator, performance });
 const sent = [];
 const controls = new Controls(({ code: number, down }) => sent.push([number, down]));
 const press = (place, keyCode, down, modifiers = {}) => {
@@ -41,3 +45,34 @@ press('Digit2', 50, true, { state: 'AltGraph' });
 press('Digit2', 50, false, { state: 'AltGraph' });
 press('AltRight', 18, false);
 check([0x11, true], [0x11, false], [0xa5, true], [50, true], [50, false], [0xa5, false]);
+
+// A device that nobody uses is no player, also when its sticks rest at an end
+const pad = (index, pressed = [], axes = [0, 0, 0, 0]) => ({
+  index, axes, buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: pressed.includes(i), value: 0 })),
+});
+const players = () => controls.pads().map((one) => one && one.index);
+pads = [pad(0, [], [-1, -1, 0, 0]), pad(1)];
+assert.deepStrictEqual([...players()], []);
+pads = [pads[0], pad(1, [2])];
+assert.deepStrictEqual([...players()], [1]);
+pads = [pads[0], pad(1)];
+assert.deepStrictEqual([...players()], [1]);
+pads = [pads[0], pads[1], pad(2, [], [0, 0, 0, 0])];
+players();
+pads[2] = pad(2, [], [0, 1, 0, 0]);
+assert.deepStrictEqual([...players()], [1, 2]);
+
+// B on a gamepad is not Back on the remote control, also when the key comes a little later
+const is_from_pad = (keyCode) => controls.is_from_pad({ keyCode });
+pads = [null, pad(1)];
+now += 1000;
+assert(!is_from_pad(10009) && !is_from_pad(13) && !is_from_pad(38));
+pads = [null, pad(1, [1])];
+assert(is_from_pad(10009) && !is_from_pad(13));
+pads = [null, pad(1)];
+now += 100;
+assert(is_from_pad(10009));
+now += 1000;
+assert(!is_from_pad(10009));
+pads = [null, pad(1, [], [0, -1, 0, 0])];
+assert(is_from_pad(38) && !is_from_pad(40));
