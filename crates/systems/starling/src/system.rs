@@ -178,7 +178,8 @@ impl System for StarlingSystem {
     fn emulation_info(&self) -> emu_core::emulation::EmulationInfo {
         use emu_core::emulation::{Component as C, EmulationInfo, Execution::*};
         EmulationInfo::new(vec![
-            C::processor("CPU", "Motorola 68000", Interpreter),
+            C::processor("CPU", "Motorola 68000", Interpreter)
+                .with_note("preview: games may need changes in later versions"),
             C::lle("Video", "Two HuC6270 + HuC6202 + HuC6260"),
             C::lle("Audio", "HuC6280 PSG"),
             C::lle("I/O", "Two pads and an EEPROM"),

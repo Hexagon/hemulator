@@ -2,6 +2,8 @@
 
 A 16-bit console that never existed, made up from real chips of its time.
 
+**Preview**: the machine, its language and its formats can still change, and games made now may need changes.
+
 Games, the guides for making them, and the hardware are in a [repository of their own](https://github.com/Oliodh/Starling) with the site [starling.56k.guru](https://starling.56k.guru):
 - [Games](https://starling.56k.guru/games/)
 - [Make a game](https://starling.56k.guru/guides/starling-16-first-game/)

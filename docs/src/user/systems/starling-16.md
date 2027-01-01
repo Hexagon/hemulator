@@ -12,7 +12,9 @@ aliases:
 
 # Starling-16
 
-**Status**: ✅ Functional
+**Status**: 🚧 Preview
+
+> **The Starling-16 is not finished.** The machine and its language can still change, so games made now may need changes to run in later versions of Hemulator.
 
 A 16-bit console that never existed, made up for Hemulator from real chips of its time. It has a site of its own, **[starling.56k.guru](https://starling.56k.guru)**, with games, guides and all about the hardware.
 
@@ -35,4 +37,4 @@ If a game in Lua has a mistake, the console shows the line and what is wrong.
 ## Known Limitations
 
 - The project for games in C has not been tried with a compiler yet
-- Games for the Starling-16 of version 0.0.51 and earlier may need changes, since the language is stricter now
+- Games and save states from this version may not work in later ones
