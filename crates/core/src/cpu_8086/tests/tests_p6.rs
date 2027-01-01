@@ -400,6 +400,21 @@ fn memory_types_of_the_bios() {
     assert_eq!(types(64 * MB, CpuModel::IntelPentiumMMX), None);
 }
 
+/// A save state from before the BIOS set them up has none, which means that they are off.
+#[test]
+fn memory_types_of_the_last_system_go_away() {
+    let mut cpu = Cpu8086::with_model(ArrayMemory::new(), CpuModel::IntelPentiumII);
+    let off = cpu.memory_types().unwrap();
+    assert!(off[..28].iter().all(|v| *v == 0));
+    assert_eq!(off[28], 0x0007_0406_0007_0406);
+    cpu.set_up_memory_types(64 << 20);
+    let first = cpu.memory_types();
+    // Every range, and the PAT
+    cpu.set_memory_types(&[1; 29]);
+    cpu.set_up_memory_types(64 << 20);
+    assert_eq!(cpu.memory_types(), first);
+}
+
 /// Entries of 64 bits: the first 2 MB by a table, the next 2 MB by one entry to
 /// the same memory, and 6 MB as a page at 4 GB
 fn long_entries(memory: &mut Mem) {

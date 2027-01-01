@@ -301,8 +301,10 @@ impl Vm {
             }
             let types = cpu.cpu.memory_types();
             if let Some(types) = types.filter(|_| self.memory_types != types) {
-                self.processor.set_memory_types(&types)?;
-                self.memory_types = Some(types);
+                // The processor of another computer may refuse those of a save state. The
+                // emulator keeps them then.
+                let is_set = self.processor.set_memory_types(&types).is_ok();
+                self.memory_types = is_set.then_some(types);
             }
             self.has_fpu = true;
         }

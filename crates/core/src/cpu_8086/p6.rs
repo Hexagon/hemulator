@@ -198,6 +198,10 @@ impl<M: Memory8086> Cpu8086<M> {
         if !self.model.supports_p6_instructions() {
             return;
         }
+        // A program can start the BIOS again by a jump, and those of the last system are there.
+        for register in MEMORY_TYPE_REGISTERS {
+            self.msrs.remove(&register);
+        }
         let (mut at, mut left) = (0, ram.next_multiple_of(STEP));
         let mut ranges = 0x200..0x210;
         while left != 0 {
