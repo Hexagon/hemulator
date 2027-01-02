@@ -4,8 +4,11 @@
 
 const DEFAULT_PORT = 8640;
 // The page is from a server, or an app: one that a browser installs (clients/web), or that of a TV
-const IS_TV = !location.protocol.startsWith('http');
-const IS_APP = IS_TV || Boolean(document.documentElement.dataset.app);
+const IS_TV = !location.protocol.startsWith('http')
+  || new URLSearchParams(location.search).get('androidTv') === '1';
+const IS_APP = IS_TV
+  || location.hostname === 'appassets.androidplatform.net'
+  || Boolean(document.documentElement.dataset.app);
 const HOME = IS_APP ? null : { host: location.hostname, port: Number(location.port || 80) };
 // Where the other one is, for browsers that let it reach a server at home
 const INSTALL = 'https://hemulator.56k.guru/play/';
