@@ -689,6 +689,10 @@ pub struct PcBus {
     /// ([`Self::add_host_cycles`])
     #[serde(skip)]
     host_cycles: u32,
+    /// How often the program has read the count of the timer since its interrupt came, which
+    /// it has not answered ([`Self::timer_was_read`])
+    #[serde(skip)]
+    timer_reads: u32,
 }
 
 /// A number that tells one disc from another: from how long it is, its tracks
@@ -868,6 +872,7 @@ impl PcBus {
             unsettled_cycles: 0,
             device_accesses: Default::default(),
             host_cycles: 0,
+            timer_reads: 0,
         };
 
         // Initialize Interrupt Vector Table (IVT) in low RAM
@@ -2932,7 +2937,10 @@ impl PcBus {
                 v
             }
             // PIT counters (latched/live count, honoring the access mode)
-            0x40 => self.pit.read_channel(0),
+            0x40 => {
+                self.timer_was_read();
+                self.pit.read_channel(0)
+            }
             0x41 => self.pit.read_channel(1),
             0x42 => self.pit.read_channel(2),
             // PIT Mode/Command register
