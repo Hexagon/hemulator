@@ -3,20 +3,30 @@
 
 Usage: update_changelog.py CHANGELOG.md <tag> <YYYY-MM-DD> <notes.md>
 
+Only regular releases get a section. A pre-release, such as v0.0.40-1, changes
+nothing: its changes are in the notes of the regular release that follows it.
+
 Idempotent: if a section for <tag> already exists, nothing is changed.
 """
 import pathlib
+import re
 import sys
 
 HEADER = (
     "# Changelog\n\n"
     "All notable changes to Hemulator are documented here. "
-    "This file is updated automatically by the release workflow.\n"
+    "This file is updated automatically by the release workflow.\n\n"
+    "Only regular releases are listed. The changes of a pre-release are listed "
+    "under the regular release that follows it.\n"
 )
 
 
 def main() -> int:
     changelog_path, tag, date, notes_path = sys.argv[1:5]
+    if not re.fullmatch(r"v\d+\.\d+\.\d+", tag):
+        print(f"{tag} is not a regular release, {changelog_path} is not changed")
+        return 0
+
     changelog = pathlib.Path(changelog_path)
     notes = pathlib.Path(notes_path).read_text(encoding="utf-8").strip()
 
