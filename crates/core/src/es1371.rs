@@ -104,6 +104,9 @@ mod converter {
     }
 }
 
+/// In the legacy register: software raises the interrupt itself
+const FORCE_INTERRUPT: u32 = 1 << 24;
+
 const CODEC_READ: u32 = 1 << 23;
 const CODEC_READY: u32 = 1 << 31;
 
@@ -271,7 +274,7 @@ impl Es1371 {
 
     /// The interrupt pin
     pub fn irq(&self) -> bool {
-        self.waiting() != 0
+        self.waiting() != 0 || self.legacy & FORCE_INTERRUPT != 0
     }
 
     // --------------------------------------------------------------
@@ -725,6 +728,19 @@ mod tests {
         assert!(!machine.chip.irq());
         machine.pass(SECOND_NS / 1000);
         assert!(machine.chip.irq());
+    }
+
+    /// The driver of Creative for Windows 98 tries it so, and turns the card off if nothing
+    /// comes.
+    #[test]
+    fn software_can_raise_the_interrupt() {
+        let mut machine = Machine::new();
+        machine.chip.write_ports(0, 0x1B, &[1], None);
+        assert!(machine.chip.irq());
+        // No part of the chip has asked for it.
+        assert_eq!(machine.read(0x04), 0x7FFF_FEC0);
+        machine.chip.write_ports(0, 0x1B, &[0], None);
+        assert!(!machine.chip.irq());
     }
 
     #[test]
