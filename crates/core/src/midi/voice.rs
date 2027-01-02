@@ -69,6 +69,19 @@ impl Envelope {
         }
     }
 
+    /// Longer or shorter times. Own choice, since GS gives no unit: the attack
+    /// doubles with 8 steps, from 10 ms at least, and the others with 16.
+    fn modify(&mut self, tone: &Tone) {
+        let times = |v: i8, steps: f32| 2f32.powf(v as f32 / steps);
+        if tone.attack > 0 {
+            self.attack = self.attack.min(1.0 / (0.01 * RATE));
+        }
+        self.attack /= times(tone.attack, 8.0);
+        self.decay /= times(tone.decay, 16.0);
+        let release = self.release / times(tone.release, 16.0);
+        self.release = release.min(1.0 / (0.01 * RATE));
+    }
+
     fn advance(&mut self, mut samples: f32) {
         while samples > 0.0 {
             match self.stage {
@@ -142,6 +155,39 @@ impl Envelope {
     }
 }
 
+/// What a new note gets from its channel, and keeps
+#[derive(Debug, Clone)]
+pub struct Tone {
+    /// -64 to 63, 0 for the sound as it is
+    pub attack: i8,
+    pub decay: i8,
+    pub release: i8,
+    pub vibrato_delay: i8,
+    pub cents: f32,
+    pub gain: f32,
+    /// -500 to 500, instead of the place that the sound has
+    pub pan: Option<f32>,
+    /// Parts of what the channel sends to the effects
+    pub reverb: f32,
+    pub chorus: f32,
+}
+
+impl Default for Tone {
+    fn default() -> Self {
+        Self {
+            attack: 0,
+            decay: 0,
+            release: 0,
+            vibrato_delay: 0,
+            cents: 0.0,
+            gain: 1.0,
+            pan: None,
+            reverb: 1.0,
+            chorus: 1.0,
+        }
+    }
+}
+
 /// A slow triangle wave
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Lfo {
@@ -159,10 +205,11 @@ impl Lfo {
         }
     }
 
-    fn advance(&mut self, samples: f32) {
+    /// `rate` is how much faster than its own it runs
+    fn advance(&mut self, samples: f32, rate: f32) {
         let running = (samples - self.delay).max(0.0);
         self.delay = (self.delay - samples).max(0.0);
-        self.phase = (self.phase + running * self.step).fract();
+        self.phase = (self.phase + running * self.step * rate).fract();
     }
 
     /// Starts at 0 and goes up
@@ -181,6 +228,8 @@ struct Filter {
     /// Not a number before the first setting
     #[serde(with = "crate::serde_state::f32_bit")]
     cents: f32,
+    #[serde(default)]
+    q: i32,
     on: bool,
 }
 
@@ -188,10 +237,15 @@ impl Filter {
     fn set(&mut self, cents: f32, q: i32) {
         // This is above what the ear hears
         self.on = cents < 13_500.0 || q > 0;
-        if !self.on || self.cents == cents {
+        if !self.on {
+            self.state = [0.0; 2];
+            return;
+        }
+        if self.cents == cents && self.q == q {
             return;
         }
         self.cents = cents;
+        self.q = q;
         // The peak is over the level of low tones by q tenths of dB, which get
         // half of that weaker
         let q = db_to_gain(q.clamp(0, 960) as f32 / 10.0 - 3.01);
@@ -218,8 +272,14 @@ pub struct Controls {
     pub gain: f32,
     /// -500 to 500
     pub pan: f32,
-    /// More vibrato, in cents
+    /// More vibrato, or less, in cents
     pub vibrato: f32,
+    /// How much faster than its own it is
+    pub vibrato_rate: f32,
+    /// Added to the one of the sound, in cents
+    pub cutoff: f32,
+    /// Added to the one of the sound, in tenths of dB
+    pub resonance: i32,
     pub reverb: f32,
     pub chorus: f32,
 }
@@ -246,6 +306,12 @@ pub struct Voice {
     until_release: bool,
     cents: f32,
     gain: f32,
+    /// Instead of the place of the sound
+    #[serde(default)]
+    pan: Option<f32>,
+    /// Parts of the reverb and chorus of the channel
+    #[serde(default = "whole")]
+    sends: [f32; 2],
     volume: Envelope,
     modulation: Envelope,
     mod_lfo: Lfo,
@@ -253,6 +319,11 @@ pub struct Voice {
     filter: Filter,
     /// Gain at the end of the last block, for both sides
     sides: Option<[f32; 2]>,
+}
+
+/// For save states from before voices had their own parts
+fn whole() -> [f32; 2] {
+    [1.0; 2]
 }
 
 impl std::fmt::Debug for Voice {
@@ -278,7 +349,7 @@ impl Voice {
         self.region.loop_end <= self.region.pcm.len()
     }
 
-    pub fn new(channel: u8, key: u8, velocity: u8, mut region: Region) -> Self {
+    pub fn new(channel: u8, key: u8, velocity: u8, mut region: Region, tone: &Tone) -> Self {
         use generator::*;
         let g = region.generators;
         // A zone can sound the same for all keys or velocities
@@ -311,6 +382,14 @@ impl Voice {
         // banks count on that.
         let gain = (velocity as f32 / 127.0).powi(2)
             * db_to_gain((g[ATTENUATION] as f32 * -0.04).min(12.0));
+        let envelope = |first| {
+            let mut envelope = Envelope::new(&g, first, note);
+            envelope.modify(tone);
+            envelope
+        };
+        let mut vib_lfo = Lfo::new(g[VIB_LFO_DELAY], g[VIB_LFO_FREQUENCY]);
+        // Own choice: 25 ms for a step
+        vib_lfo.delay = (vib_lfo.delay + tone.vibrato_delay as f32 * 0.025 * RATE).max(0.0);
         Self {
             channel,
             key,
@@ -319,12 +398,14 @@ impl Voice {
             position: (start as u64) << 32,
             looping: g[SAMPLE_MODES] & 1 != 0 && loop_end >= loop_start + 2,
             until_release: g[SAMPLE_MODES] & 3 == 3,
-            cents: cents as f32,
-            gain,
-            volume: Envelope::new(&g, VOL_ENV, note),
-            modulation: Envelope::new(&g, MOD_ENV, note),
+            cents: cents as f32 + tone.cents,
+            gain: gain * tone.gain,
+            pan: tone.pan,
+            sends: [tone.reverb, tone.chorus],
+            volume: envelope(VOL_ENV),
+            modulation: envelope(MOD_ENV),
             mod_lfo: Lfo::new(g[MOD_LFO_DELAY], g[MOD_LFO_FREQUENCY]),
-            vib_lfo: Lfo::new(g[VIB_LFO_DELAY], g[VIB_LFO_FREQUENCY]),
+            vib_lfo,
             filter: Filter {
                 cents: f32::NAN,
                 ..Filter::default()
@@ -369,8 +450,8 @@ impl Voice {
         let first = self.sides.is_none();
         self.volume.advance(samples);
         self.modulation.advance(samples);
-        self.mod_lfo.advance(samples);
-        self.vib_lfo.advance(samples);
+        self.mod_lfo.advance(samples, 1.0);
+        self.vib_lfo.advance(samples, controls.vibrato_rate);
         if matches!(
             self.volume.stage,
             Stage::Decay | Stage::Sustain | Stage::Release
@@ -383,22 +464,27 @@ impl Voice {
             envelope * g[by_envelope] as f32 + lfo * g[by_lfo] as f32
         };
 
+        // Less vibrato than none would be vibrato again
+        let own = g[VIB_LFO_TO_PITCH] as f32;
+        let vibrato = (own.abs() + controls.vibrato).max(0.0).copysign(own);
         let cents = self.cents
             + controls.cents
             + sum(MOD_ENV_TO_PITCH, MOD_LFO_TO_PITCH)
-            + self.vib_lfo.value() * (g[VIB_LFO_TO_PITCH] as f32 + controls.vibrato);
+            + self.vib_lfo.value() * vibrato;
         let step = self.region.rate as f64 / SAMPLE_RATE as f64 * 2f64.powf(cents as f64 / 1200.0);
         let step = (step.min(1000.0) * 4_294_967_296.0) as u64;
 
-        let cutoff = g[FILTER_CUTOFF] as f32 + sum(MOD_ENV_TO_FILTER, MOD_LFO_TO_FILTER);
-        self.filter.set(cutoff, g[FILTER_Q]);
+        let cutoff =
+            g[FILTER_CUTOFF] as f32 + sum(MOD_ENV_TO_FILTER, MOD_LFO_TO_FILTER) + controls.cutoff;
+        self.filter
+            .set(cutoff, (g[FILTER_Q] + controls.resonance).max(0));
 
         let gain = self.volume.gain()
             * self.gain
             * controls.gain
             * db_to_gain(lfo * g[MOD_LFO_TO_VOLUME] as f32 / 10.0)
             / 32_768.0;
-        let pan = (g[PAN] as f32 + controls.pan).clamp(-500.0, 500.0);
+        let pan = (self.pan.unwrap_or(g[PAN] as f32) + controls.pan).clamp(-500.0, 500.0);
         let (right, left) = ((pan / 1000.0 + 0.5) * std::f32::consts::FRAC_PI_2).sin_cos();
         let target = [left * gain, right * gain];
         // A short attack is that of the sample itself
@@ -410,8 +496,8 @@ impl Voice {
         };
         let change = [0, 1].map(|side| (target[side] - sides[side]) / samples);
         self.sides = Some(target);
-        let reverb = (g[REVERB] as f32 / 1000.0 + controls.reverb).clamp(0.0, 1.0);
-        let chorus = (g[CHORUS] as f32 / 1000.0 + controls.chorus).clamp(0.0, 1.0);
+        let reverb = (g[REVERB] as f32 / 1000.0 + controls.reverb * self.sends[0]).clamp(0.0, 1.0);
+        let chorus = (g[CHORUS] as f32 / 1000.0 + controls.chorus * self.sends[1]).clamp(0.0, 1.0);
 
         // Nothing sounds yet, and the sample waits
         if self.volume.stage == Stage::Delay {

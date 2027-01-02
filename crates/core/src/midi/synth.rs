@@ -2,14 +2,15 @@
 //!
 //! The channels have the controllers of General MIDI level 1, and those of level
 //! 2 that music for games uses: bank select, both effects, sostenuto, and master
-//! volume. Channel 10 plays drums. Of Roland's GS, the reset message and the one
-//! that makes other channels play drums are known.
+//! volume. Channel 10 plays drums. What Roland's GS adds is in `gs.rs`.
 //!
-//! Not implemented: portamento, mono mode, the soft pedal, NRPNs, and the
-//! modulators of a SoundFont.
+//! Not implemented: portamento, mono mode, the soft pedal, the parameters of
+//! Yamaha's XG, and the modulators of a SoundFont.
 //!
 //! References: MIDI Manufacturers Association, General MIDI System Level 1
 //! (1991) and MIDI 1.0 Detailed Specification; Roland SC-55mkII owner's manual.
+
+mod gs;
 
 use super::effects::{Chorus, Reverb};
 use super::soundfont::SoundFont;
@@ -27,8 +28,6 @@ const VOICES: usize = 96;
 const DRUMS: u16 = 128;
 /// So that music with many instruments has room
 const GAIN: f32 = 0.4;
-/// Blocks that the reverb needs to fade away
-const TAIL: usize = 5 * SAMPLE_RATE as usize / BLOCK;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Channel {
@@ -53,6 +52,8 @@ struct Channel {
     /// 14 bits, 2000h in the middle
     fine_tune: [u8; 2],
     coarse_tune: u8,
+    #[serde(default)]
+    gs: gs::Part,
 }
 
 impl Channel {
@@ -77,6 +78,7 @@ impl Channel {
             bend_range: [2, 0],
             fine_tune: [0x40, 0],
             coarse_tune: 0x40,
+            gs: gs::Part::default(),
         }
     }
 
@@ -89,6 +91,14 @@ impl Channel {
         self.sostenuto = false;
         self.bend = 0;
         self.parameter = Self::NO_PARAMETER;
+        self.gs.choose_none();
+    }
+
+    fn choose_program(&mut self, v: u8) {
+        self.program = v;
+        if self.drums {
+            self.gs.new_kit();
+        }
     }
 
     fn data_entry(&mut self, byte: usize, v: u8) {
@@ -108,12 +118,18 @@ impl Channel {
             let fine = (self.fine_tune[0] as i32) << 7 | self.fine_tune[1] as i32;
             cents += (fine - 0x2000) as f32 / 81.92;
             cents += (self.coarse_tune as f32 - 64.0) * 100.0;
+            cents += self.gs.cents();
         }
         Controls {
             cents,
             gain: (part(self.volume) * part(self.expression)).powi(2),
             pan: (self.pan as f32 - 64.0) / 64.0 * 500.0,
-            vibrato: (part(self.modulation) + part(self.pressure)) * 50.0,
+            vibrato: part(self.modulation) * self.gs.wheel_depth()
+                + part(self.pressure) * 50.0
+                + self.gs.vibrato(),
+            vibrato_rate: self.gs.vibrato_rate(),
+            cutoff: self.gs.cutoff(),
+            resonance: self.gs.resonance(),
             reverb: part(self.reverb) * 0.2,
             chorus: part(self.chorus) * 0.2,
         }
@@ -130,6 +146,11 @@ pub struct Synth {
     parser: Parser,
     channels: [Channel; 16],
     master: f32,
+    #[serde(default)]
+    gs: gs::Master,
+    /// For notes that sound from a random side
+    #[serde(default)]
+    random: u32,
     voices: Vec<Voice>,
     reverb: Reverb,
     chorus: Chorus,
@@ -147,6 +168,8 @@ impl Synth {
             parser: Parser::default(),
             channels: std::array::from_fn(Channel::new),
             master: 1.0,
+            gs: gs::Master::default(),
+            random: 0,
             voices: Vec::with_capacity(VOICES),
             reverb: Reverb::new(),
             chorus: Chorus::new(),
@@ -171,6 +194,9 @@ impl Synth {
         self.voices.iter_mut().for_each(Voice::stop);
         self.channels = std::array::from_fn(Channel::new);
         self.master = 1.0;
+        self.gs = gs::Master::default();
+        self.reverb.reset();
+        self.chorus.reset();
     }
 
     /// Voices that sound now
@@ -191,7 +217,7 @@ impl Synth {
     fn render(&mut self) {
         self.block = [[0.0; 2]; BLOCK];
         if !self.voices.is_empty() {
-            self.tail = TAIL;
+            self.tail = (self.reverb.tail() * SAMPLE_RATE as f32) as usize / BLOCK;
         } else if self.tail == 0 {
             return;
         } else {
@@ -207,25 +233,36 @@ impl Synth {
         let gain = GAIN * self.master;
         let controls = self.channels.each_ref().map(|channel| {
             let controls = channel.controls();
+            let tune = if channel.drums { 0.0 } else { self.gs.cents() };
             Controls {
+                cents: controls.cents + tune,
+                pan: controls.pan + self.gs.pan,
                 gain: controls.gain * gain,
                 ..controls
             }
         });
         self.voices
             .retain_mut(|voice| voice.render(&controls[voice.channel as usize], &mut buses));
+        self.chorus.add(&chorus, &mut self.block, &mut reverb);
         self.reverb.add(&reverb, &mut self.block);
-        self.chorus.add(&chorus, &mut self.block);
     }
 
-    fn channel_message(&mut self, status: u8, [first, second]: [u8; 2]) {
-        let number = status & 0xF;
+    fn channel_message(&mut self, status: u8, data: [u8; 2]) {
+        for number in 0..16 {
+            let part = &self.channels[number as usize].gs;
+            if part.listens_to(number, status & 0xF) {
+                self.part_message(number, status >> 4, data);
+            }
+        }
+    }
+
+    fn part_message(&mut self, number: u8, kind: u8, [first, second]: [u8; 2]) {
         let channel = &mut self.channels[number as usize];
-        match status >> 4 {
+        match kind {
             0x9 if second > 0 => self.note_on(number, first, second),
             0x8 | 0x9 => self.note_off(number, first),
             0xB => self.control(number, first, second),
-            0xC => channel.program = first,
+            0xC => channel.choose_program(first),
             0xD => channel.pressure = first,
             0xE => channel.bend = ((second as i16) << 7 | first as i16) - 0x2000,
             // Pressure of a single key
@@ -262,6 +299,12 @@ impl Synth {
 
     fn note_on(&mut self, number: u8, key: u8, velocity: u8) {
         let channel = &self.channels[number as usize];
+        let Some(velocity) = channel.gs.velocity(key, velocity) else {
+            return;
+        };
+        // Steps of the golden ratio spread well
+        self.random = self.random.wrapping_add(0x9E37_79B9);
+        let tone = channel.gs.tone(channel.drums, key, self.random >> 16);
         let (bank, program) = self.preset(channel);
         // The same string is struck again
         for voice in &mut self.voices {
@@ -272,7 +315,7 @@ impl Synth {
         let regions = self.font.regions(bank, program, key, velocity);
         let new: Vec<_> = regions
             .into_iter()
-            .map(|region| Voice::new(number, key, velocity, region))
+            .map(|region| Voice::new(number, key, velocity, region, &tone))
             .collect();
         // Such as an open hi-hat, which ends when it is closed
         for voice in &mut self.voices {
@@ -331,10 +374,16 @@ impl Synth {
         match controller {
             0 => channel.bank = v,
             1 => channel.modulation = v,
-            6 => channel.data_entry(0, v),
+            6 => {
+                channel.data_entry(0, v);
+                channel.gs.data_entry(v);
+            }
             38 => channel.data_entry(1, v),
             7 => channel.volume = v,
-            10 => channel.pan = v,
+            10 => {
+                channel.pan = v;
+                channel.gs.place(false);
+            }
             11 => channel.expression = v,
             64 => {
                 channel.sustain = on;
@@ -353,9 +402,16 @@ impl Synth {
             91 => channel.reverb = v,
             93 => channel.chorus = v,
             // A parameter that is not registered: data entry is for that one
-            98 | 99 => channel.parameter = Channel::NO_PARAMETER,
-            100 => channel.parameter[1] = v,
-            101 => channel.parameter[0] = v,
+            98 | 99 => {
+                channel.parameter = Channel::NO_PARAMETER;
+                if !self.gs.only_general {
+                    channel.gs.choose(99 - controller as usize, v);
+                }
+            }
+            100 | 101 => {
+                channel.parameter[101 - controller as usize] = v;
+                channel.gs.choose_none();
+            }
             120 => {
                 let voices = self.voices.iter_mut();
                 voices
@@ -383,21 +439,16 @@ impl Synth {
     fn exclusive(&mut self, data: &[u8]) {
         match *data {
             // General MIDI on, level 1 or 2, or off
-            [0x7E, _, 9, 1..=3] => self.reset(),
+            [0x7E, _, 9, mode @ 1..=3] => {
+                self.reset();
+                self.gs.only_general = mode != 2;
+            }
             // XG on
             [0x43, _, 0x4C, 0, 0, 0x7E, 0] => self.reset(),
             // Master volume
             [0x7F, _, 4, 1, _, high] => self.master = (high as f32 / 127.0).powi(2),
-            // GS, model 42h, data set: address, data and checksum
-            [0x41, _, 0x42, 0x12, 0x40, 0, 0x7F, _, _] => self.reset(),
-            [0x41, _, 0x42, 0x12, 0x40, part @ 0x10..=0x1F, 0x15, map, _] => {
-                let number = match part & 0xF {
-                    0 => 9,
-                    part @ 1..=9 => part - 1,
-                    part => part,
-                };
-                self.channels[number as usize].drums = map != 0;
-            }
+            // Data set for model 42h, the Sound Canvas
+            [0x41, _, 0x42, 0x12, ref message @ ..] => self.gs_data(message),
             _ => {}
         }
     }
@@ -414,7 +465,7 @@ mod tests {
         (0..310).map(|i| wave(i) as i16).collect()
     }
 
-    fn synth_with(settings: &[(usize, i16)], presets: &[(u16, u16)]) -> Synth {
+    pub(super) fn synth_with(settings: &[(usize, i16)], presets: &[(u16, u16)]) -> Synth {
         let mut zone = settings.to_vec();
         zone.extend([(generator::SAMPLE_MODES, 1), (generator::SAMPLE, 0)]);
         let wave = build::Wave {
@@ -426,7 +477,7 @@ mod tests {
         Synth::new(Arc::new(SoundFont::new(file, None).unwrap()))
     }
 
-    fn synth(settings: &[(usize, i16)]) -> Synth {
+    pub(super) fn synth(settings: &[(usize, i16)]) -> Synth {
         let mut synth = synth_with(settings, &[(0, 0), (128, 0)]);
         // Without reverb
         for channel in 0xB0..=0xBF {
@@ -435,21 +486,21 @@ mod tests {
         synth
     }
 
-    fn send(synth: &mut Synth, bytes: &[u8]) {
+    pub(super) fn send(synth: &mut Synth, bytes: &[u8]) {
         bytes.iter().for_each(|&v| synth.write(v));
     }
 
-    fn play(synth: &mut Synth, seconds: f32) -> Vec<[f32; 2]> {
+    pub(super) fn play(synth: &mut Synth, seconds: f32) -> Vec<[f32; 2]> {
         let count = (seconds * SAMPLE_RATE as f32) as usize;
         (0..count).map(|_| synth.sample()).collect()
     }
 
-    fn peak(sound: &[[f32; 2]], side: usize) -> f32 {
+    pub(super) fn peak(sound: &[[f32; 2]], side: usize) -> f32 {
         sound.iter().map(|f| f[side].abs()).fold(0.0, f32::max)
     }
 
     /// From the times that the wave goes up through zero
-    fn pitch(sound: &[[f32; 2]]) -> f32 {
+    pub(super) fn pitch(sound: &[[f32; 2]]) -> f32 {
         let ups: Vec<_> = (1..sound.len())
             .filter(|&i| sound[i - 1][0] < 0.0 && sound[i][0] >= 0.0)
             .collect();
@@ -457,7 +508,7 @@ mod tests {
         (ups.len() - 1) as f32 * SAMPLE_RATE as f32 / (last - first) as f32
     }
 
-    fn assert_near(v: f32, expected: f32, part: f32) {
+    pub(super) fn assert_near(v: f32, expected: f32, part: f32) {
         assert!((v / expected - 1.0).abs() < part, "{v}, not {expected}");
     }
 
