@@ -45,6 +45,7 @@ pub enum Command {
 
     Reset,
     SendCtrlAltDelete,
+    PowerButton,
     Pause,
     Resume,
     /// Pause, or resume if paused
@@ -102,6 +103,8 @@ pub enum Needs {
     Machine,
     /// An emulated PC, running or paused
     Pc,
+    /// A PC with a power button that a system can answer
+    PowerButton,
     /// A machine whose game or disks can have save states
     SaveStates,
     /// A game that can be taken out
@@ -130,7 +133,7 @@ const fn entry(
 }
 
 /// The commands that need no choice, in the order of the menus
-pub static COMMANDS: [Entry; 41] = [
+pub static COMMANDS: [Entry; 42] = [
     entry(
         Command::OpenGame,
         Needs::Nothing,
@@ -245,6 +248,12 @@ pub static COMMANDS: [Entry; 41] = [
         Needs::Pc,
         "Send Ctrl+Alt+Delete",
         "Send the key combination directly to the emulated PC",
+    ),
+    entry(
+        Command::PowerButton,
+        Needs::PowerButton,
+        "Press Power Button",
+        "Ask the operating system of the PC to shut down",
     ),
     entry(Command::Pause, Needs::Machine, "Pause", "Pause emulation"),
     entry(

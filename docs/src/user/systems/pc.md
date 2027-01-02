@@ -146,6 +146,7 @@ What the built-in BIOS and the chips offer:
 - With [another BIOS](#use-another-bios), the motherboard only decides the hardware
 - Systems from the late 1990s and later, such as Linux, need **420ZX (486)** or later. Their BIOS has the memory map, large disks, PCI interrupts and power management (APM), and from the Pentium a description of the machine (SMBIOS)
 - With power management, the system can turn the PC off when it shuts down. The picture goes black, and **Emulation → Reset** turns the PC on again. Linux needs `apm=power-off` as a boot option for that, except with **430TX (Pentium, ACPI)** and **440BX (Pentium II and III, AGP)**
+- **Emulation → Press Power Button** asks the system to shut down, as the button of a real PC does. Windows 2000 and XP and newer Linux systems do, on **430TX (Pentium, ACPI)** and **440BX (Pentium II and III, AGP)**. Other systems do not listen to it, and nothing happens: shut them down from their own menu
 - These two also describe their parts to the system, which finds the Sound Blaster 16 and the PS/2 mouse by itself. Choose the motherboard before you install: Windows 2000 and XP may not start with another one
 
 ### Use Another BIOS

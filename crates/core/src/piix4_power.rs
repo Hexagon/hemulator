@@ -26,6 +26,7 @@ const TIMER_MASK: u32 = 0xFF_FFFF;
 const STATUS_BITS: u16 = 0x0531;
 const ENABLE_BITS: u16 = 0x0521;
 const TIMER_PASSED: u16 = 0x0001;
+const POWER_BUTTON: u16 = 0x0100;
 const SCI_ENABLE: u16 = 0x0001;
 const SLEEP: u16 = 0x2000;
 /// Bits of the control register that go back to 0 by themselves
@@ -64,6 +65,16 @@ impl PowerManagement {
     /// The BIOS hands the registers over to the operating system, or takes them back.
     pub fn set_enabled(&mut self, enabled: bool) {
         self.control = self.control & !SCI_ENABLE | enabled as u16;
+    }
+
+    /// Whether an operating system wants to know of the power button. Nobody else answers it.
+    pub fn hears_power_button(&self) -> bool {
+        self.control & SCI_ENABLE != 0 && self.enable & POWER_BUTTON != 0
+    }
+
+    /// Somebody presses the power button for a moment.
+    pub fn press_power_button(&mut self) {
+        self.status |= POWER_BUTTON;
     }
 
     /// The system control interrupt
@@ -124,6 +135,22 @@ mod tests {
 
     fn word(power: &PowerManagement, offset: u16) -> u16 {
         u16::from_le_bytes([power.read(offset, 0), power.read(offset + 1, 0)])
+    }
+
+    #[test]
+    fn the_power_button_interrupts() {
+        let mut power = PowerManagement::default();
+        power.write(3, 0x01);
+        assert!(!power.hears_power_button());
+        power.set_enabled(true);
+        assert!(power.hears_power_button() && !power.irq());
+        power.press_power_button();
+        assert!(power.irq());
+        assert_eq!(word(&power, 0), 0x0100);
+        power.write(1, 0x01);
+        assert!(!power.irq());
+        power.write(3, 0);
+        assert!(!power.hears_power_button());
     }
 
     #[test]

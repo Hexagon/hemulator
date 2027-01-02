@@ -784,6 +784,30 @@ fn a_ps2_mouse_belongs_to_the_newer_machines() {
     assert!(sys.set_machine_option("mouse", "Ps2").is_err());
 }
 
+/// The button does nothing until an operating system has asked for it, or a PC with DOS would
+/// seem to be broken.
+#[test]
+fn the_power_button_is_for_systems_with_acpi() {
+    use crate::acpi::{ENABLE, POWER_PORT};
+    for (machine, has_acpi) in [
+        (MachineType::Pentium440Bx, true),
+        (MachineType::Unrestricted, false),
+    ] {
+        let mut sys = PcSystem::new();
+        sys.set_machine_option("machine_type", &machine.value())
+            .unwrap();
+        assert!(!sys.press_power_button());
+        let bus = sys.cpu.bus_mut();
+        bus.io_write(0xB2, ENABLE);
+        bus.acpi_command();
+        bus.io_write(POWER_PORT + 3, 1);
+        assert_eq!(sys.press_power_button(), has_acpi, "{machine:?}");
+        let status = sys.cpu.bus_mut().io_read(POWER_PORT + 1);
+        assert_eq!(status == 1, has_acpi, "{machine:?}");
+        assert!(!sys.is_off());
+    }
+}
+
 /// An operating system finds the tables through the ROM, turns ACPI on, and turns the
 /// machine off with the registers that the tables tell about.
 #[test]

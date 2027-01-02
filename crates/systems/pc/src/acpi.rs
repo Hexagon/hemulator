@@ -134,6 +134,15 @@ impl PcBus {
         Some(self.power.read(offset, self.board_inputs()))
     }
 
+    pub(crate) fn hears_power_button(&self) -> bool {
+        self.hardware().acpi && self.power.hears_power_button()
+    }
+
+    pub(crate) fn press_power_button(&mut self) {
+        self.power.press_power_button();
+        self.update_irq_lines();
+    }
+
     /// Returns false if the port is another device
     pub(crate) fn write_power(&mut self, port: u16, v: u8) -> bool {
         let Some(offset) = self.power_register(port) else {

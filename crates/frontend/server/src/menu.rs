@@ -19,6 +19,7 @@ enum Action {
     Insert(String, PathBuf),
     Eject(String),
     CtrlAltDelete,
+    PowerButton,
     Restart,
     /// How the picture is sent from now on, one of [`stream::ALL`]
     Stream(&'static str),
@@ -90,6 +91,12 @@ pub fn choose(session: &mut Session, folder: &Path, chosen: &str) -> Result<Stri
             }
             Ok(String::new())
         }
+        Action::PowerButton => {
+            if let EmulatorSystem::PC(pc) = &mut session.sys {
+                pc.press_power_button();
+            }
+            Ok(String::new())
+        }
         Action::Restart => {
             session.sys.reset();
             Ok(String::new())
@@ -145,6 +152,12 @@ fn items(session: &Session, folder: &Path) -> Vec<Item> {
     items.extend(drives(session, folder));
     if let EmulatorSystem::PC(_) | EmulatorSystem::PC64(_) = session.sys {
         items.push(act("Ctrl+Alt+Delete", "", Action::CtrlAltDelete));
+    }
+    if let EmulatorSystem::PC(pc) = &session.sys {
+        if pc.hears_power_button() {
+            let note = "Asks the system to shut down";
+            items.push(act("Power button", note, Action::PowerButton));
+        }
     }
     items.push(act("Restart", "What is not saved is lost", Action::Restart));
     items.push(streams(session));

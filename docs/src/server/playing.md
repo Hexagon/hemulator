@@ -84,6 +84,7 @@ The game goes on behind the menu. Use the pause of the game itself if it has one
 | Save state, Load state | Keep the exact moment, and go back to it. See [Save States](../user/save-states.md) |
 | The drives of a computer | Change to another disk in the same package |
 | Ctrl+Alt+Delete | For a PC |
+| Power button | For a PC whose system shuts down by it |
 | Restart | Start the machine again. What is not saved is lost |
 | Picture | How the picture is sent, see [below](#how-the-picture-is-sent) |
 | Show numbers | Pictures per second, and how the network and the sound are doing. See [Troubleshooting](troubleshooting.md#the-picture-is-slow-or-the-sound-has-gaps) |

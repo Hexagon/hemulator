@@ -368,6 +368,7 @@ The window has a menu bar at the top and a status bar at the bottom. [The Window
 **Emulation Menu:**
 - Reset (Ctrl+R) - Reset the emulated system
 - Send Ctrl+Alt+Delete (PC only) - Send the combination straight to the guest keyboard
+- Press Power Button (PC only) - Ask the operating system to shut down, if it uses ACPI
 - Pause / Resume (Ctrl+P)
 - Step - Run one frame while paused
 - Eject Cartridge - For systems with a single slot
