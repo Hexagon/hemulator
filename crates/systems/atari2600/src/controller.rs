@@ -4,6 +4,7 @@
 //! INPT5 and two analog lines to INPT0-1 or INPT2-3.
 
 use crate::tia::input::AnalogPin;
+use emu_core::atari_input::{keypad_columns, paddle_lines, paddle_pins};
 pub use emu_core::rolling_ball::BALL_WRAP;
 use emu_core::rolling_ball::{BallKind, RollingBall};
 use serde::{Deserialize, Serialize};
@@ -92,7 +93,7 @@ impl ControllerKind {
 }
 
 /// Keys of the keypad as bits of [`Controller::keys`]: 1-9, `*`, 0, `#`
-pub const KEY_LAYOUT: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+pub use emu_core::atari_input::KEY_LAYOUT;
 
 /// What the player does with a controller. Only the fields that the plugged
 /// in kind has matter.
@@ -210,9 +211,8 @@ impl Controller {
                 lines.analog = [AnalogPin::High, pressed(!self.extra[0])];
             }
             ControllerKind::Paddles => {
-                lines.data = 0x0F
-                    & !((self.paddle_buttons[0] as u8) << 3 | (self.paddle_buttons[1] as u8) << 2);
-                lines.analog = self.paddles.map(|p| AnalogPin::Pot(p.clamp(0.0, 1.0)));
+                lines.data = paddle_lines(self.paddle_buttons);
+                lines.analog = paddle_pins(self.paddles);
             }
             ControllerKind::Driving => {
                 lines.data = 0x0C | GRAY_CODE[self.dial.rem_euclid(4.0) as usize & 3];
@@ -221,11 +221,9 @@ impl Controller {
             ControllerKind::Keypad => {
                 // A key connects its column to its row, which the console
                 // pulls low to look at it.
-                let column = |n: usize| {
-                    (0..4).any(|row| driven >> row & 1 == 0 && self.keys >> (row * 3 + n) & 1 != 0)
-                };
-                lines.analog = [pressed(!column(0)), pressed(!column(1))];
-                lines.button = !column(2);
+                let [a, b, c] = keypad_columns(self.keys, driven);
+                lines.analog = [pressed(a), pressed(b)];
+                lines.button = c;
             }
             ControllerKind::LightGun => lines.data = 0x0F & !(self.fire as u8),
             // The levels of the analog lines tell games that it is there.

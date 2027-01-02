@@ -27,7 +27,7 @@ The NTSC BIOS has been tried; the PAL BIOS has not.
 | POKEY | `emu_core::apu::pokey` | On some cartridges |
 | Bus | `bus.rs` | Memory map, INPTCTRL, and the clock: a CPU access advances all chips |
 | Cartridges | `cartridge.rs` | `.a78` header and bank switching |
-| Controllers | `controller.rs` | Two-button joysticks, the light gun, Trak-Ball, mice, driving controller and switches |
+| Controllers | `controller.rs` | Two-button joysticks, the light gun, Trak-Ball, mice, driving controller, paddles, keypad and switches (both ports) |
 | Debugger | `debugger.rs` | Disassembly, memory regions, registers |
 
 ### Timing
@@ -72,7 +72,17 @@ whose MARIA is made from the chip's schematics, simulated with Verilator:
   5 homebrew games, 1 to 2 seconds each with the same random seed. 2,350 of 2,371
   pictures are equal, and in the others 1 to 3 lines differ, where the CPU changes
   a display list just as MARIA reads it.
-- **Not compared**: POKEY, which did not answer in the simulation.
+- **Not compared**: POKEY, which did not answer in the simulation. The
+  `pokey_cartridge_registers_and_tone` test now runs a 6502 program at each
+  of the four supported POKEY addresses, checks RANDOM changes and measures
+  the resulting tone (about 438 Hz).
+- **Register reads delayed by DMA** ([#1090](https://github.com/Hexagon/hemulator/issues/1090)):
+  `dma_delayed_register_read_probe` reproduces the disputed case. With the
+  previous data bus value $A5 and a RIOT timer at $C8, the read returns $C3
+  after five CPU-clock cycles; MSTAT returns $25 in the same setup instead of
+  $A5. These results describe Hemulator, not hardware. A console measurement
+  and a working MiSTer POKEY simulation are still needed before the issue
+  can be closed.
 
 ## Memory Map
 
@@ -116,18 +126,30 @@ be mounted. It checks the cartridge's signature and locks the console in 2600
 mode if it is not valid, which leaves the screen blank here. The 4 KB NTSC BIOS
 stops at its logo with a PAL game, so PAL games start as if there were no BIOS.
 
+## Controllers
+
+Both ports support the controller kinds named by the A78 header at offsets 55
+and 56, or a manual override. Paddles and keypads share the TIA input circuitry
+and direction line helpers with the Atari 2600, in `emu_core::atari_input`.
+The four paddle capacitors charge in TIA clocks, including while MARIA holds
+the CPU, and VBLANK discharges them. A keypad scans the rows through SWCHA and
+reads the two analog inputs and the digital input of its own port. The SaveKey
+shares the right port when it is a joystick, but not with the other devices.
+The two paddles on a port are separate players. The mouse turns the first
+paddle on the first port with a relative-motion controller.
+
 ## Known Limitations
 
 - No Atari 2600 mode
 - No expansion module
 - The High Score Cart is only tested with a program made for it, not with the original ROM
-- No paddles or keypad, and only a joystick in the right port
 - No YM2151, Banksets or HALT-banked RAM boards. Of the Souper board only the ROM banks and the fixed RAM; a game that uses its other registers stops with a message
 - The value of a RIOT register is read after DMA if DMA delays the read. The MiSTer core returns the last byte on the bus; which one is right is not known
 - The border at the sides of the picture, and its color (CTRL bit 3), are not shown
 
 ## References
 
+- [A78 Header Specification](https://7800.8bitdev.org/index.php/A78_Header_Specification) (controller type numbers and offsets)
 - [Atari 7800 Software Guide](https://archive.org/details/Atari_7800_Software_Guide)
 - [MAME: MARIA](https://github.com/mamedev/mame/blob/master/src/mame/atari/maria.cpp),
   [console](https://github.com/mamedev/mame/blob/master/src/mame/atari/a7800.cpp) and

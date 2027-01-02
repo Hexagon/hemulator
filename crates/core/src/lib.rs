@@ -5,6 +5,7 @@ pub mod apu;
 pub mod arm7_bios;
 pub mod ata;
 pub mod atari8;
+pub mod atari_input;
 pub mod breakpoint_check;
 pub mod breakpoints;
 pub mod cassette;

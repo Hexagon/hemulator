@@ -137,26 +137,57 @@ impl Atari7800System {
         self.hardware_mut().set_controller(port, controller);
     }
 
-    /// Aim the light gun, which is only there if the game wants it or the user chose
-    /// it: a position in the picture from 0.0 to 1.0, or `None` beside it.
+    pub fn controller(&self, port: usize) -> Controller {
+        self.cpu.memory.hardware().controller(port)
+    }
+
+    pub fn controller_kind(&self, port: usize) -> controller::ControllerKind {
+        self.cpu.memory.hardware().controller_kind(port)
+    }
+
+    /// Aim the first connected light gun.
     pub fn set_light_gun(&mut self, aim: Option<[f32; 2]>, trigger: bool) {
-        self.hardware_mut()
-            .set_light_gun(controller::LightGun { aim, trigger });
+        if let Some(port) =
+            (0..2).find(|&port| self.controller_kind(port) == controller::ControllerKind::LightGun)
+        {
+            self.hardware_mut()
+                .set_light_gun(port, controller::LightGun { aim, trigger });
+        }
     }
 
-    /// Whether the light gun is connected
     pub fn uses_light_gun(&self) -> bool {
-        self.cpu.memory.hardware().left_controller() == controller::ControllerKind::LightGun
+        (0..2).any(|port| self.controller_kind(port) == controller::ControllerKind::LightGun)
     }
 
-    /// Whether the left controller is one that the mouse turns or rolls
+    fn mouse_port(&self) -> Option<usize> {
+        (0..2).find(|&port| {
+            let kind = self.controller_kind(port);
+            kind.rolls() || kind == controller::ControllerKind::Paddles
+        })
+    }
+
     pub fn uses_mouse(&self) -> bool {
-        self.cpu.memory.hardware().left_controller().rolls()
+        self.mouse_port().is_some()
     }
 
-    /// Roll the ball or turn the dial by a number of steps to the right and down.
+    /// Turn the first paddle or move the first relative-motion controller.
+    /// Mouse motion is in the frontend's existing 7800 units.
     pub fn roll(&mut self, steps: [f32; 2], button: bool) {
-        self.hardware_mut().roll(steps, button);
+        if let Some(port) = self.mouse_port() {
+            if self.controller_kind(port) == controller::ControllerKind::Paddles {
+                let mut c = self.controller(port);
+                // The frontend scales 7800 motion by 0.4, unlike the 2600.
+                c.paddles[0] = (c.paddles[0] - steps[0] / 240.0).clamp(0.0, 1.0);
+                c.paddle_buttons[0] |= button;
+                self.set_controller(port, c);
+            } else {
+                self.hardware_mut().roll(port, steps, button);
+            }
+        }
+    }
+
+    pub fn roll_controller(&mut self, port: usize, steps: [f32; 2], button: bool) {
+        self.hardware_mut().roll(port, steps, button);
     }
 
     /// Set the switches on the console.
@@ -328,9 +359,16 @@ impl System for Atari7800System {
             MachineOption::new(
                 "controllers1",
                 "Left controller",
-                hardware.chosen_controller(),
+                hardware.chosen_controller(0),
             )
-            .automatic_is(hardware.detected_controller())
+            .automatic_is(hardware.detected_controller(0))
+            .per_game(),
+            MachineOption::new(
+                "controllers2",
+                "Right controller",
+                hardware.chosen_controller(1),
+            )
+            .automatic_is(hardware.detected_controller(1))
             .per_game(),
             MachineOption::new("difficulty_a1", "Left difficulty A (hard)", left),
             MachineOption::new("difficulty_a2", "Right difficulty A (hard)", right),
@@ -340,9 +378,10 @@ impl System for Atari7800System {
     fn set_machine_option(&mut self, id: &str, value: &str) -> Result<(), OptionError> {
         let mut switches = self.switches();
         match id {
-            "controllers1" => {
+            "controllers1" | "controllers2" => {
                 let kind = parse(id, value)?;
-                self.hardware_mut().set_left_controller(kind);
+                self.hardware_mut()
+                    .choose_controller(usize::from(id == "controllers2"), kind);
                 return Ok(());
             }
             "difficulty_a1" => switches.difficulty[0] = parse(id, value)?,

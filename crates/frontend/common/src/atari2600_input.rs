@@ -4,7 +4,7 @@
 //! which controller depends on what is plugged in.
 
 use crate::input::{PadState, VirtualButton as V};
-use emu_atari2600::controller::{Controller, ControllerKind, KEY_LAYOUT};
+use emu_atari2600::controller::{Controller, ControllerKind};
 use emu_atari2600::Atari2600System;
 
 /// Turn of a paddle per frame with the stick or key all the way, where 1.0 is
@@ -54,23 +54,6 @@ pub fn uses_pointer(sys: &Atari2600System) -> bool {
     (0..2).any(|port| sys.controller_kind(port) == ControllerKind::LightGun)
 }
 
-/// Keypad keys as bits of [`Controller::keys`]
-fn keys(pad: &PadState) -> u16 {
-    let pressed = pad.keypad_u16();
-    KEY_LAYOUT
-        .into_iter()
-        .enumerate()
-        .filter(|(_, key)| {
-            let bit = match key {
-                '*' => 10,
-                '#' => 11,
-                digit => *digit as u8 - b'0',
-            };
-            pressed >> bit & 1 != 0
-        })
-        .fold(0, |keys, (n, _)| keys | 1 << n)
-}
-
 /// Feed one player's controller and the console's switches for a frame.
 pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
     let mut switches = sys.switches();
@@ -96,7 +79,7 @@ pub fn apply(sys: &mut Atari2600System, player: usize, pad: &PadState) {
         extra: [pad.pressed(V::B), pad.pressed(V::X)],
         paddles: old.paddles,
         paddle_buttons: old.paddle_buttons,
-        keys: keys(pad),
+        keys: pad.atari_keypad(),
         dial: old.dial,
         ball: old.ball,
         aim: old.aim,

@@ -272,7 +272,10 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
             Num0, NumPound,
         ]),
         // Atari 7800: A/B = left/right button, Start = Reset, X = Pause
-        "atari7800" => v.extend([A, B, Select, Start, X]),
+        "atari7800" => v.extend([
+            A, B, Select, Start, X, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9, NumStar,
+            Num0, NumPound,
+        ]),
         // Atari computers: A = trigger, B = Option
         "atari800" => v.extend([A, B, Select, Start]),
         // Atari 5200: A/B = bottom/top fire, Select = Pause, Y = Reset
@@ -714,10 +717,13 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             }
         }
         // Atari 7800: the main fire button on the bottom button
-        "atari7800" => PlayerBindings::default()
-            .pad(A, vec![PadInput::button("a")])
-            .pad(B, vec![PadInput::button("b")])
-            .pad(X, vec![PadInput::button("y")]),
+        "atari7800" => {
+            let b = PlayerBindings::default()
+                .pad(A, vec![PadInput::button("a")])
+                .pad(B, vec![PadInput::button("b")])
+                .pad(X, vec![PadInput::button("y")]);
+            keypad_on_number_row(b)
+        }
         // PC: a joystick on the game port, the d-pad moves it all the way. The
         // keyboard belongs to the PC, so no keys unless the user binds some.
         // It has no port for a controller.
@@ -869,6 +875,23 @@ impl PadState {
             self.value(VirtualButton::RStickRight) - self.value(VirtualButton::RStickLeft),
             self.value(VirtualButton::RStickUp) - self.value(VirtualButton::RStickDown),
         )
+    }
+
+    /// The Atari keypad uses row-major order, rather than digit order.
+    pub fn atari_keypad(&self) -> u16 {
+        let pressed = self.keypad_u16();
+        emu_core::atari_input::KEY_LAYOUT
+            .into_iter()
+            .enumerate()
+            .filter(|(_, key)| {
+                let bit = match key {
+                    '*' => 10,
+                    '#' => 11,
+                    digit => *digit as u8 - b'0',
+                };
+                pressed >> bit & 1 != 0
+            })
+            .fold(0, |keys, (n, _)| keys | 1 << n)
     }
 
     /// Keypad buttons 0-9, *, # as bits 0-11

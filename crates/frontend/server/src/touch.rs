@@ -167,6 +167,7 @@ fn groups(system: &str) -> Vec<Group> {
             cross(),
             right(&[&[Some(A), Some(B)]]),
             middle(&[Select, Start, X]),
+            phone_keypad(),
         ],
         "atari800" => vec![cross(), right(&[&[Some(A)]]), middle(&[B, Select, Start])],
         "atari5200" => vec![

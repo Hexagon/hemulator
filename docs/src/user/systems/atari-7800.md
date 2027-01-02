@@ -16,7 +16,7 @@ The Atari 7800 ProSystem (1986) is a console with a video chip, MARIA, that draw
 
 ## Files
 
-Images with a header (.a78). The header names the cartridge type and the television standard. Raw images (.bin) are found by the signature at their end, which the console itself checks; without one, they work with the .a78 extension or `--system atari7800`. Their cartridge type is guessed from the size.
+Images with a header (.a78). The header names the cartridge type, both controllers and the television standard. Raw images (.bin) are found by the signature at their end, which the console itself checks; without one, they work with the .a78 extension or `--system atari7800`. Their cartridge type is guessed from the size.
 
 ## BIOS
 
@@ -28,9 +28,9 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 - **MARIA**: Display lists, 160A/B and 320A/B/C/D modes, indirect mode, holey DMA, kangaroo mode, display list interrupts, WSYNC, and the time that DMA takes from the CPU
 - **Sound**: TIA, and POKEY on cartridges
 - **Cartridges**: Up to 52 KB flat, SuperGame (with RAM or a ninth bank), Activision and Absolute boards
-- **Controllers**: Two joysticks with two buttons, a light gun (point and shoot with the mouse), a trackball, driving controller, Atari ST or Amiga mouse in the left port (click the picture and move the mouse), and the console's Reset, Select and Pause
+- **Controllers**: Joysticks with two buttons, paddles, keypad, light gun, trackball, driving controller, and Atari ST or Amiga mouse in either port. Choose the controllers under **View → Machine**, or let the cartridge header choose them. Reset, Select and Pause are on the console
 - **NTSC and PAL**, chosen by the cartridge
-- **High scores**: The SaveKey, which many homebrew games use, is always connected on the right. For the High Score Cart, mount its ROM (4 KB) under **Mount Points > High Score Cart ROM**; its scores are shared by all games
+- **High scores**: The SaveKey, which many homebrew games use, shares the right port with a joystick. For the High Score Cart, mount its ROM (4 KB) under **Mount Points > High Score Cart ROM**; its scores are shared by all games
 - Difficulty switches, in **View → Machine**
 - **Debugger** and **save states**
 - 320×240 picture (PAL: 320×288)
@@ -39,7 +39,6 @@ Not needed. An original BIOS (4 KB NTSC or 16 KB PAL) can be mounted or chosen w
 
 - Atari 2600 cartridges do not run in this system; open them as Atari 2600 games instead
 - The High Score Cart has not been tried with its original ROM
-- Paddles and keypad are not emulated
 - No YM2151 sound, and no Banksets or HALT-banked RAM cartridges (recent homebrew). Souper cartridges work if they only use its ROM banks and 16 KB of RAM
 
 ## Controls
