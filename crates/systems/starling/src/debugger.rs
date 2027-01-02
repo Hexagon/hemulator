@@ -33,8 +33,9 @@ impl Debugger for StarlingSystem {
             region("Priority", 0x80_0020, 0x80_002F, "HuC6202", true, true),
             region("Colors", 0x80_0040, 0x80_004F, "HuC6260", true, true),
             region("Sound", 0x80_0060, 0x80_007F, "PSG", false, true),
-            region("Pads", 0x80_0080, 0x80_0083, "Buttons", true, false),
+            region("Pads", 0x80_0080, 0x80_0087, "Buttons", true, false),
             region("EEPROM", 0x80_0090, 0x80_0091, "Lines", true, true),
+            region("GSU RAM", 0x61_0000, 0x61_FFFF, "Super FX", true, true),
             region("RAM", RAM_START, ram_end, "Work RAM", true, true),
         ]
     }

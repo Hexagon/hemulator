@@ -58,6 +58,7 @@ pub struct Movement {
 pub fn is_used(sys: &EmulatorSystem) -> bool {
     match sys {
         EmulatorSystem::PC(_) => true,
+        EmulatorSystem::Starling(s) => s.uses_mouse(),
         EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
         EmulatorSystem::C64(s) => c64::uses_mouse(s),
         EmulatorSystem::MSX(s) => s.uses_mouse(),
@@ -93,6 +94,10 @@ pub fn apply(
             sys.mouse_buttons(left, right, middle);
             sys.mouse_wheel(wheel);
         }
+        EmulatorSystem::Starling(sys) => {
+            let [x, y] = counts.take(motion);
+            sys.mouse(x, y, left, right);
+        }
         EmulatorSystem::MSX(sys) => {
             let [x, y] = counts.take(motion);
             sys.move_mouse(x, y);
@@ -127,6 +132,7 @@ pub fn apply(
 /// Let go of what [`apply`] held
 pub fn release(sys: &mut EmulatorSystem) {
     match sys {
+        EmulatorSystem::Starling(sys) => sys.mouse(0, 0, false, false),
         EmulatorSystem::PcEngine(sys) => sys.set_mouse_buttons(false, false),
         EmulatorSystem::SMS(sys) => sys.turn_paddle(0.0, false),
         EmulatorSystem::NES(sys) => sys.turn_paddle(0.0, false),

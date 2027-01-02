@@ -56,9 +56,20 @@ jobs:
           sudo apt-get install -y libasound2-dev libwayland-dev pkg-config mesa-vulkan-drivers
 
       # The tests of the PC's virtual CPU say "not tested" without it
+      - name: Install Starling 68000 C toolchain
+        if: runner.os == 'Linux' && (!steps.scope.outputs.packages || contains(steps.scope.outputs.packages, 'emu_starling'))
+        run: sudo apt-get install -y --no-install-recommends gcc-m68k-linux-gnu binutils-m68k-linux-gnu
+
       - name: Let the tests use virtual machines (Linux)
         if: runner.os == 'Linux'
-        run: sudo chmod 666 /dev/kvm
+        run: |
+          sudo chmod 666 /dev/kvm
+          # The kernel of the runner itself, which the tests of emu_hypervisor start
+          kernel=$(ls /boot/vmlinuz-* | tail -1)
+          if [ -n "$kernel" ]; then
+            sudo install -m 644 "$kernel" "$RUNNER_TEMP/vmlinuz"
+            echo "HEMU_TEST_KERNEL=$RUNNER_TEMP/vmlinuz" >> "$GITHUB_ENV"
+          fi
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -139,6 +150,12 @@ jobs:
         run: |
           cargo test ${{ steps.scope.outputs.packages }}
           cargo test -p emu_core --test smoke_tests
+
+      - name: Build and run the Starling C SDK ROMs
+        if: runner.os == 'Linux' && (!steps.scope.outputs.packages || contains(steps.scope.outputs.packages, 'emu_starling'))
+        env:
+          STARLING_CROSS: m68k-linux-gnu-
+        run: cargo test -p emu_starling --lib dream_c_kit -- --ignored
 
   security:
     name: Security audit

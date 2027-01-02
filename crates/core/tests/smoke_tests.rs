@@ -6,7 +6,11 @@ use std::path::Path;
 const SMOKE_TESTS: [&str; 3] = ["smoke_graphics", "smoke_sound", "smoke_controls"];
 
 /// Tests that a system does not have yet, and why. Remove the line with the reason.
-const MISSING: [(&str, &[&str], &str); 0] = [];
+const MISSING: [(&str, &[&str], &str); 1] = [(
+    "pc64",
+    &SMOKE_TESTS,
+    "no sound yet, and the rest needs a virtual machine: see its tests/uefi.rs",
+)];
 
 /// All Rust code below `folder`
 fn code(folder: &Path) -> String {

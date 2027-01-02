@@ -5,6 +5,7 @@
 //! itself has, so that any device with a browser can play.
 //!
 //! - [`http`]: the page, the list of apps and starting one
+//! - [`identity`]: how a client knows the server again at another address
 //! - [`neighbor`]: who comes straight in, from the local network
 //! - [`pairing`]: all others need the code of the server, once
 //! - [`session`]: a client that plays. It has one connection for the picture and the input, and
@@ -12,11 +13,13 @@
 //! - [`picture`]: packs the picture, and [`pace`] says how small it has to be
 
 mod http;
+mod identity;
 mod input;
 mod neighbor;
 mod pace;
 mod pairing;
 mod picture;
+mod rows;
 mod session;
 mod touch;
 mod web_socket;
@@ -133,6 +136,8 @@ impl Options {
 struct Shared {
     options: Options,
     host: Box<dyn Host>,
+    /// `None` if it could not be kept: one that changes would be of no use
+    id: Option<String>,
     pairings: Pairings,
     /// The client that was last let in
     session: Mutex<Option<Arc<Session>>>,
@@ -169,7 +174,11 @@ impl Server {
         std::fs::create_dir_all(&options.folder)?;
         let listener = TcpListener::bind((options.address, options.port))?;
         let address = listener.local_addr()?;
+        let id = identity::open(&options.folder)
+            .inspect_err(|error| log::warn!("Clients cannot find a new address: {error}"))
+            .ok();
         let shared = Arc::new(Shared {
+            id,
             pairings: Pairings::open(&options.folder)?,
             options,
             host: Box::new(host),

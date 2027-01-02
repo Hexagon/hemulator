@@ -41,7 +41,7 @@ use super::dpc::CommandInterface;
 use crate::memory::Rdram;
 pub(crate) use queue::Queue;
 pub(crate) use raster::noise;
-pub(crate) use raster::sharp::{NoPicture, Sharp};
+pub(crate) use raster::sharp::{NoPicture, PictureSource, Sharp};
 use texture::{LoadTileInfo, TileInfo, Tmem, UploadMode};
 
 /// Sign-extend the low `bits` bits of `v`.

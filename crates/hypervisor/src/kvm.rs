@@ -6,15 +6,12 @@
 //! Reference: "The Definitive KVM API Documentation", docs.kernel.org.
 
 use crate::memory::Memory;
-use crate::{cpuid, Devices, Message, Stop, MAX_PROCESSORS};
+use crate::{cpuid, Devices, Message, Stop, LINES, MAX_PROCESSORS};
 use kvm_bindings::*;
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-
-/// Interrupt lines that are left for an I/O APIC of our own
-const LINES: u64 = 24;
 
 fn failed(what: &str) -> impl Fn(kvm_ioctls::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
@@ -35,6 +32,16 @@ fn open() -> Result<Kvm, String> {
         };
         format!("KVM is unavailable ({error}). {advice}")
     })
+}
+
+/// The memory of this computer in bytes, if that is known
+pub fn installed_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let total = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kilobytes: u64 = total.split_whitespace().next()?.parse().ok()?;
+    Some(kilobytes * 1024)
 }
 
 /// Whether this computer can run machines, and what the user can do if not
@@ -63,6 +70,40 @@ fn signal() -> Result<i32, String> {
     signal.ok_or_else(|| "no signal is free".into())
 }
 
+/// What CPUID gives for processor `id` of `cores`
+fn answers(
+    host: &[kvm_cpuid_entry2],
+    id: u32,
+    cores: u32,
+    deadline: bool,
+) -> Vec<kvm_cpuid_entry2> {
+    const DEADLINE: u32 = 1 << 24;
+    let mut all: Vec<_> = (host.iter().copied())
+        .filter(|entry| !matches!(entry.function, 0xB | 0x1F))
+        .collect();
+    if host
+        .iter()
+        .any(|entry| entry.function == 0 && entry.eax >= 0xB)
+    {
+        all.extend((0..3).map(|index| kvm_cpuid_entry2 {
+            function: 0xB,
+            index,
+            flags: KVM_CPUID_FLAG_SIGNIFCANT_INDEX,
+            ..Default::default()
+        }));
+    }
+    for entry in &mut all {
+        let host = [entry.eax, entry.ebx, entry.ecx, entry.edx];
+        [entry.eax, entry.ebx, entry.ecx, entry.edx] =
+            cpuid::answer(entry.function, entry.index, host, id, cores);
+        // KVM does not say by itself that its local APIC has this.
+        if entry.function == 1 && deadline {
+            entry.ecx |= DEADLINE;
+        }
+    }
+    all
+}
+
 /// A machine: its memory, and the way for interrupts. The processors have a part in it each.
 #[derive(Clone)]
 pub struct Machine {
@@ -86,16 +127,16 @@ impl Machine {
                 .into(),
             _ => format!("new machine: {error}"),
         })?;
-        // Older processors from Intel need memory for real mode. This is right below the
-        // BIOS, where no PC has anything. Others do not have this.
-        let _ = machine.set_identity_map_address(0xFFFB_C000);
-        let _ = machine.set_tss_address(0xFFFB_D000);
+        // Older processors from Intel need memory for real mode. This is between
+        // the local APICs and the firmware, where no PC has anything. Others do not have this.
+        let _ = machine.set_identity_map_address(0xFEFF_C000);
+        let _ = machine.set_tss_address(0xFEFF_D000);
         // The local APICs are in the kernel, and the rest is ours.
         let mut split = kvm_enable_cap {
             cap: KVM_CAP_SPLIT_IRQCHIP,
             ..Default::default()
         };
-        split.args[0] = LINES;
+        split.args[0] = LINES as u64;
         machine.enable_cap(&split).map_err(failed("local APIC"))?;
 
         let memory = Arc::new(Memory::new(memory)?);
@@ -122,7 +163,7 @@ impl Machine {
         };
         let processors = (0..processors)
             .map(|id| {
-                let answers = cpuid::answers(host.as_slice(), id, processors, deadline);
+                let answers = answers(host.as_slice(), id, processors, deadline);
                 Processor::new(&all, id, &answers, signal)
             })
             .collect::<Result<_, _>>()?;
@@ -144,6 +185,32 @@ impl Machine {
         // The answer says how many took it. None does while their APICs are off.
         let sent = self.machine.signal_msi(message);
         sent.map(|_| ()).map_err(failed("interrupt"))
+    }
+
+    /// The messages that the lines of an I/O APIC send. The end of those that are level
+    /// triggered is reported with [`Devices::interrupt_done`].
+    pub fn set_lines(&self, messages: &[Option<Message>; LINES]) -> Result<(), String> {
+        let entries: Vec<_> = (0..)
+            .zip(messages)
+            .filter_map(|(line, message)| {
+                let message = (*message)?;
+                let mut entry = kvm_irq_routing_entry {
+                    gsi: line,
+                    type_: KVM_IRQ_ROUTING_MSI,
+                    ..Default::default()
+                };
+                entry.u.msi = kvm_irq_routing_msi {
+                    address_lo: message.address as u32,
+                    address_hi: (message.address >> 32) as u32,
+                    data: message.data,
+                    ..Default::default()
+                };
+                Some(entry)
+            })
+            .collect();
+        let routing = KvmIrqRouting::from_entries(&entries).map_err(|_| "too many lines")?;
+        let set = self.machine.set_gsi_routing(&routing);
+        set.map_err(failed("interrupt lines"))
     }
 }
 
@@ -285,7 +352,11 @@ impl Processor {
                 return Ok(None);
             }
             Ok(VcpuExit::Shutdown) => return Ok(Some(Stop::Reset)),
-            Ok(VcpuExit::Intr | VcpuExit::IoapicEoi(_)) => return Ok(None),
+            Ok(VcpuExit::IoapicEoi(vector)) => {
+                devices.interrupt_done(vector);
+                return Ok(None);
+            }
+            Ok(VcpuExit::Intr) => return Ok(None),
             Ok(other) => return Err(format!("the processor stopped with {other:?}")),
             // EAGAIN: another processor has started this one
             Err(error) if matches!(error.errno(), libc::EINTR | libc::EAGAIN) => {

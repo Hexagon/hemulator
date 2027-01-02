@@ -23,7 +23,7 @@
 //!
 //! An interrupt can also be a message, which is a write to an address that belongs to
 //! the interrupt controller. A device sends it through [`DeviceMemory`] like any other
-//! data, so nothing has to change here for a machine whose controller takes them.
+//! data ([`MsiX`](crate::msix::MsiX)), so the machine only has to look at the address.
 //!
 //! References: PCI Local Bus Specification, revision 2.1, chapters 2.2.6, 3 and 6.
 
@@ -78,7 +78,7 @@ pub trait PciDevice: Send {
 /// Where a base address register has put a part of a device
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Window<T> {
-    first: u32,
+    first: u64,
     size: u32,
     region: usize,
     device: T,
@@ -130,19 +130,19 @@ impl<T: Copy> Windows<T> {
     /// The device that has all `length` ports from `port`, with the number of the
     /// region and the offset in it
     pub fn at_port(&self, port: u16, length: usize) -> Option<(T, usize, u32)> {
-        Self::find(&self.ports, port as u32, length)
+        Self::find(&self.ports, port.into(), length)
     }
 
     /// The same for memory
-    pub fn at_memory(&self, address: u32, length: usize) -> Option<(T, usize, u32)> {
-        Self::find(&self.memory, address, length)
+    pub fn at_memory(&self, address: impl Into<u64>, length: usize) -> Option<(T, usize, u32)> {
+        Self::find(&self.memory, address.into(), length)
     }
 
-    fn find(list: &[Window<T>], address: u32, length: usize) -> Option<(T, usize, u32)> {
+    fn find(list: &[Window<T>], address: u64, length: usize) -> Option<(T, usize, u32)> {
         list.iter().find_map(|window| {
             let offset = address.checked_sub(window.first)?;
-            let fits = offset as u64 + length as u64 <= window.size as u64;
-            fits.then_some((window.device, window.region, offset))
+            let fits = offset.checked_add(length as u64)? <= window.size as u64;
+            fits.then_some((window.device, window.region, offset as u32))
         })
     }
 }
@@ -196,13 +196,16 @@ mod tests {
         assert_eq!(windows.at_port(0xD03C, 4), Some(('a', 0, 0x3C)));
         assert_eq!(windows.at_port(0xD03E, 4), None, "the end is not its own");
         assert_eq!(windows.at_port(0xD400, 1), Some(('b', 0, 0)));
-        assert_eq!(windows.at_memory(0xE00F_FFFF, 1), Some(('a', 1, 0xF_FFFF)));
-        assert_eq!(windows.at_memory(0xE010_0000, 4), Some(('b', 1, 0)));
-        assert_eq!(windows.at_memory(0xE020_0000, 1), None);
+        assert_eq!(
+            windows.at_memory(0xE00F_FFFFu32, 1),
+            Some(('a', 1, 0xF_FFFF))
+        );
+        assert_eq!(windows.at_memory(0xE010_0000u32, 4), Some(('b', 1, 0)));
+        assert_eq!(windows.at_memory(0xE020_0000u32, 1), None);
         // Only the ports of the first
         write(&mut bus, first, 0x04, 0x01);
         let windows = find(&bus);
-        assert_eq!(windows.at_memory(0xE000_0000, 1), None);
+        assert_eq!(windows.at_memory(0xE000_0000u32, 1), None);
         assert_eq!(windows.at_port(0xD000, 1), Some(('a', 0, 0)));
     }
 }

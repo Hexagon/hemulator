@@ -9,6 +9,11 @@
 //! [`Function::bar`] when it decodes an address. What is behind them is a
 //! [`PciDevice`](crate::pci_device::PciDevice).
 //!
+//! PCI Express is the same for software, with more room: a function can have 4096 bytes
+//! ([`Function::extended`]), which are also in the memory ([`PciBus::read_express`]), and
+//! says what it is in a capability ([`Function::with_express`]). Interrupts as messages are
+//! in [`msix`](crate::msix).
+//!
 //! Not implemented: bridges behind bridges, the address windows of a bridge (a
 //! device behind one answers wherever its own registers say), and what writes to
 //! registers of a single chipset do.
@@ -16,6 +21,8 @@
 //! References:
 //! - PCI Local Bus Specification, revision 2.1, chapter 6 and section 3.7.4.1
 //!   (mechanism 1)
+//! - PCI Express Base Specification, revision 3.0, sections 7.2.2 (configuration in the
+//!   memory) and 7.8 (the capability)
 //! - PCI-to-PCI Bridge Architecture Specification, revision 1.0, chapter 3
 
 use serde::{Deserialize, Serialize};
@@ -34,18 +41,25 @@ pub const COMMAND_MEMORY: u8 = 2;
 pub const COMMAND_MASTER: u8 = 4;
 
 const COMMAND: usize = 0x04;
+const STATUS: usize = 0x06;
 const HEADER_TYPE: usize = 0x0E;
 const BARS: usize = 0x10;
 /// Number of the bus behind a bridge
 const SECONDARY_BUS: usize = 0x19;
 /// Expansion ROM base address
 const ROM: usize = 0x30;
+/// Where the list of capabilities begins
+const CAPABILITIES: usize = 0x34;
+/// In the lowest bits of a base address register: it has 64 bits.
+const WIDE: u32 = 4;
 
 /// What a base address register asks for
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Region {
     /// Bytes of memory, a power of two; whether reading has no side effects
     Memory { size: u32, prefetchable: bool },
+    /// The same, anywhere in 64 bits. It takes the next base address register too.
+    Memory64 { size: u32, prefetchable: bool },
     /// I/O ports, a power of two
     Io { size: u32 },
 }
@@ -89,6 +103,44 @@ impl Function {
         self
     }
 
+    /// Room for the registers of PCI Express after the first 256
+    pub fn extended(mut self) -> Self {
+        self.registers.resize(4096, 0);
+        self.writable.resize(4096, 0);
+        self
+    }
+
+    /// Add a capability to the end of the list. `content` is what comes after its number
+    /// and the link to the next. `register` is a multiple of 4, from 40h.
+    pub fn with_capability(mut self, register: u8, id: u8, content: &[u8]) -> Self {
+        let mut link = CAPABILITIES;
+        while self.registers[link] != 0 {
+            link = self.registers[link] as usize + 1;
+        }
+        self.registers[link] = register;
+        self.registers[STATUS] |= 0x10;
+        let at = register as usize;
+        self.set(at, &[id, 0]);
+        self.set(at + 2, content);
+        self
+    }
+
+    /// Say that this is a device of PCI Express. It is a part of the board, and not behind
+    /// a link, which software would want to know the speed of.
+    pub fn with_express(self, register: u8) -> Self {
+        const ID: u8 = 0x10;
+        const PART_OF_THE_BOARD: u8 = 9 << 4;
+        const VERSION: u8 = 2;
+        let mut content = [0; 0x3A];
+        content[0] = PART_OF_THE_BOARD | VERSION;
+        // Device capabilities: errors are told as in revision 1.1 and later.
+        content[3] = 0x80;
+        let mut function = self.with_capability(register, ID, &content);
+        // Device control: which errors to tell, and the sizes of transfers
+        function.set_writable(register as usize + 8, &[0xFF, 0x7F]);
+        function
+    }
+
     /// A bridge to another bus. The function begins with the registers for that
     /// closed: no bus number, and windows that end before they begin.
     pub fn bridge(mut self) -> Self {
@@ -119,9 +171,16 @@ impl Function {
             Region::Memory { size, prefetchable } => {
                 (size, (prefetchable as u32) << 3, COMMAND_MEMORY)
             }
+            Region::Memory64 { size, prefetchable } => {
+                let flags = (prefetchable as u32) << 3 | WIDE;
+                (size, flags, COMMAND_MEMORY)
+            }
             Region::Io { size } => (size, 1, COMMAND_IO),
         };
         let at = BARS + index * 4;
+        if matches!(region, Region::Memory64 { .. }) {
+            self.set_writable(at + 4, &[0xFF; 4]);
+        }
         self.set(at, &flags.to_le_bytes());
         self.set_writable(at, &(!(size - 1)).to_le_bytes());
         self.writable[COMMAND] |= command;
@@ -148,13 +207,25 @@ impl Function {
 
     /// The base address registers where the function answers now: number, whether
     /// they are ports, first address and size. None is at address 0.
-    pub fn open_regions(&self) -> impl Iterator<Item = (usize, bool, u32, u32)> + '_ {
+    pub fn open_regions(&self) -> impl Iterator<Item = (usize, bool, u64, u32)> + '_ {
         let count = if self.is_bridge() { 2 } else { 6 };
-        (0..count).filter_map(|index| {
+        let is_wide = |index: usize| self.registers[BARS + index * 4] & 7 == WIDE as u8;
+        (0..count).filter_map(move |index| {
+            // The upper half of the one before
+            if index > 0 && is_wide(index - 1) {
+                return None;
+            }
             let at = BARS + index * 4;
             let bits: [u8; 4] = std::array::from_fn(|i| self.writable[at + i]);
             let bits = u32::from_le_bytes(bits);
-            let first = self.bar(index).filter(|first| *first != 0 && bits != 0)?;
+            let high = match is_wide(index) {
+                true => self.read_dword((at + 4) as u8),
+                false => 0,
+            };
+            let first = (high as u64) << 32 | self.bar(index)? as u64;
+            if first == 0 || bits == 0 {
+                return None;
+            }
             let is_ports = self.registers[at] & 1 != 0;
             Some((index, is_ports, first, bits.wrapping_neg()))
         })
@@ -186,8 +257,26 @@ impl Function {
         u32::from_le_bytes(std::array::from_fn(|i| self.registers[at + i]))
     }
 
+    /// Registers from any of the 4096 of PCI Express. There are ones where the function has
+    /// none.
+    pub fn read_express(&self, register: u16, data: &mut [u8]) {
+        for (at, byte) in (register as usize..).zip(data) {
+            *byte = self.registers.get(at).copied().unwrap_or(0xFF);
+        }
+    }
+
+    /// A write by software to them
+    pub fn write_express(&mut self, register: u16, data: &[u8]) {
+        for (at, v) in (register as usize..).zip(data) {
+            if let Some(register) = self.registers.get_mut(at) {
+                let bits = self.writable[at];
+                *register = *register & !bits | v & bits;
+            }
+        }
+    }
+
     /// The address in base address register `index`, if the function answers
-    /// there
+    /// there. Of one with 64 bits it is the lower half.
     pub fn bar(&self, index: usize) -> Option<u32> {
         let v = self.read_dword((BARS + index * 4) as u8);
         let (enable, flags) = if v & 1 != 0 {
@@ -309,6 +398,29 @@ impl PciBus {
         }
     }
 
+    /// Bus, function and register in the memory of PCI Express, which has 4096 bytes for
+    /// each function
+    pub fn express_address(offset: u32) -> (u8, u8, u16) {
+        let (bus, function) = ((offset >> 20) as u8, (offset >> 12) as u8);
+        (bus, function, offset as u16 & 0xFFF)
+    }
+
+    /// Read from that memory. The data is in one function.
+    pub fn read_express(&self, offset: u32, data: &mut [u8]) {
+        let (bus, function, register) = Self::express_address(offset);
+        match self.function_on(bus, function) {
+            Some(function) => function.read_express(register, data),
+            None => data.fill(0xFF),
+        }
+    }
+
+    pub fn write_express(&mut self, offset: u32, data: &[u8]) {
+        let (bus, function, register) = Self::express_address(offset);
+        if let Some(function) = self.function_on_mut(bus, function) {
+            function.write_express(register, data);
+        }
+    }
+
     /// The address register, which only 32-bit accesses reach
     pub fn address(&self) -> u32 {
         self.address
@@ -421,6 +533,67 @@ mod tests {
         // Closed windows
         assert_eq!(read(&mut bus, 0x8000_081C) as u16, 0x00F0);
         assert_eq!(read(&mut bus, 0x8000_0820), 0x0000_FFF0);
+    }
+
+    #[test]
+    fn express_has_more_registers() {
+        let mut bus = bus();
+        let mut function = bus.functions.remove(0).1.extended().with_express(0x40);
+        function = function.with_capability(0x80, 0x11, &[7, 0]);
+        function.set(0x100, &[1, 2, 3, 4]);
+        function.set_writable(0x101, &[0xF0]);
+        bus.add(function_number(3, 1), function);
+        let read = |bus: &PciBus, offset| {
+            let mut data = [0; 4];
+            bus.read_express(offset, &mut data);
+            u32::from_le_bytes(data)
+        };
+        assert_eq!(read(&bus, 0x1_9000), 0x00B8_1013);
+        assert_eq!(read(&bus, 0x1_9100), 0x0403_0201);
+        bus.write_express(0x1_9100, &[0xFF; 4]);
+        assert_eq!(read(&bus, 0x1_9100), 0x0403_F201);
+        assert_eq!(read(&bus, 0x1_8000), !0, "no such function");
+        assert_eq!(read(&bus, 0x11_9000), !0, "no such bus");
+        // The list: status, the first, the next and the end
+        assert_eq!(read(&bus, 0x1_9004) >> 16, 0x10);
+        assert_eq!(read(&bus, 0x1_9034), 0x40);
+        assert_eq!(read(&bus, 0x1_9040), 0x0092_8010);
+        assert_eq!(read(&bus, 0x1_9080), 0x0007_0011);
+        // A function without them
+        let old = Function::new(Identity {
+            vendor: 1,
+            device: 2,
+            class: 0,
+            revision: 0,
+        });
+        bus.add(0, old);
+        assert_eq!((read(&bus, 0), read(&bus, 0x100)), (0x0002_0001, !0));
+    }
+
+    #[test]
+    fn a_base_address_can_have_64_bits() {
+        let mut bus = bus();
+        let (size, number) = (0x4000, function_number(4, 0));
+        let wide = Region::Memory64 {
+            size,
+            prefetchable: false,
+        };
+        let function = bus.functions.remove(0).1;
+        let function = function
+            .with_bar(0, wide)
+            .with_bar(2, Region::Io { size: 16 });
+        bus.add(number, function);
+        for (address, size) in [(0x8000_2010, 0xFFFF_C004), (0x8000_2014, !0)] {
+            write(&mut bus, address, !0);
+            assert_eq!(read(&mut bus, address), size);
+        }
+        write(&mut bus, 0x8000_2010, 0xE000_0000);
+        write(&mut bus, 0x8000_2014, 0x12);
+        write(&mut bus, 0x8000_2018, 0xC000);
+        write(&mut bus, 0x8000_2004, 3);
+        let regions: Vec<_> = bus.function(number).unwrap().open_regions().collect();
+        let expected = [(0, false, 0x12_E000_0000, size), (2, true, 0xC000, 16)];
+        assert_eq!(regions, expected);
     }
 
     #[test]

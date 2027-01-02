@@ -16,6 +16,7 @@ The chips that surround the [CPU](8086.md) of a PC: interrupts, timer, DMA, seri
 | Chip | Type | Ports in the PC | Status |
 |------|------|-----------------|--------|
 | 8259A interrupt controller | [`Pic8259`, `DualPic8259`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/pic_8259.rs) | 20h-21h, A0h-A1h | ✅ Complete |
+| 82093AA I/O APIC | [`IoApic`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/io_apic.rs) | Not in the PC yet; for a PC of today | ✅ With the EOI register of later versions. The polarity of a line has no effect |
 | 8254 timer | [`Pit8254`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/pit_8254.rs) | 40h-43h | ✅ Complete |
 | 8237A DMA controller, two | [`Dma8237`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/dma_8237.rs) | 00h-0Fh, C0h-DFh | ✅ Transfers by devices, and by software: also from memory to memory. Cascaded controllers and rotating priority have no effect |
 | 8250, 16450, 16550A serial ports | [`Uart8250`](https://github.com/Hexagon/hemulator/blob/main/crates/core/src/uart_8250.rs) | 3F8h, 2F8h | ✅ But no parity or framing errors, since the line is perfect, and no DMA signals |
@@ -114,7 +115,7 @@ fn main() {
 ## References
 
 - [8259 PIC](https://wiki.osdev.org/8259_PIC), [I8042 PS/2 Controller](https://wiki.osdev.org/I8042_PS/2_Controller), [CMOS](https://wiki.osdev.org/CMOS), [ISA DMA](https://wiki.osdev.org/ISA_DMA) and [Floppy Disk Controller](https://wiki.osdev.org/Floppy_Disk_Controller) - OSDev Wiki
-- Intel data sheets: 8259A (231468), 8254 (231164), 8237A, 8255A and 82077AA
+- Intel data sheets: 8259A (231468), 8254 (231164), 8237A, 8255A, 82077AA and 82093AA (290566)
 - National Semiconductor PC16550D data sheet
 - T10/X3T10 2008D, ATA-3, and SFF-8020i, ATA Packet Interface for CD-ROMs
 - Intel Universal Host Controller Interface Design Guide 1.1, Universal Serial Bus Specification 1.1, and Device Class Definition for Human Interface Devices 1.11

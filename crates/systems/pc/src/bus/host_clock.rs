@@ -10,12 +10,19 @@
 //! So the devices take it in parts, each up to the next event of a device. An event waits
 //! until the program has answered the interrupt of the one before. The time that is left
 //! over goes by at the next chances, within the next milliseconds.
+//!
+//! A program can also have its interrupts off and read the count of the timer over and over.
+//! It waits for a count, not for an interrupt, so nothing waits for it then.
 
 use super::PcBus;
 
 /// Longer than this no event waits for the program: on a real PC the interrupts of a
 /// program that does not answer are lost too.
 const LONGEST_WAIT_US: u64 = 10_000;
+
+/// After so many reads of the timer without an answer to its interrupt, the program looks at
+/// the count alone. A program that only asks for the time reads it twice.
+const READS_OF_A_LOOP: u32 = 100;
 
 const NS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -30,6 +37,11 @@ impl PcBus {
         self.host_cycles = self.host_cycles.saturating_add(cycles);
     }
 
+    /// The program reads the count of the timer.
+    pub(super) fn timer_was_read(&mut self) {
+        self.timer_reads = self.timer_reads.saturating_add(1);
+    }
+
     /// Take the part of the host's time that goes by before the next event. 0 if the event
     /// waits for the program.
     pub(super) fn take_host_cycles(&mut self) -> u32 {
@@ -42,8 +54,13 @@ impl PcBus {
 
         if is_unmasked(0) {
             let is_open = self.pic.master.irr() & 1 != 0;
-            let cycles = self.pit.cycles_until_irq(hz, is_open);
-            part = part.min(cycles.unwrap_or(u32::MAX));
+            if !is_open {
+                self.timer_reads = 0;
+            }
+            if self.timer_reads < READS_OF_A_LOOP {
+                let cycles = self.pit.cycles_until_irq(hz, is_open);
+                part = part.min(cycles.unwrap_or(u32::MAX));
+            }
         }
         let mut wait_for = |ns: Option<u64>, is_open: bool| {
             let Some(ns) = ns else { return };
@@ -170,6 +187,40 @@ mod tests {
             });
         });
         assert_eq!(received, sent);
+    }
+
+    /// Windows 98 waits for the highest counts when it starts, with its interrupts off.
+    #[test]
+    fn a_loop_sees_every_count_of_the_timer() {
+        let mut bus = bus();
+        for (port, value) in [(0x43, 0x34), (0x40, 0), (0x40, 0)] {
+            bus.io_write(port, value);
+        }
+        let mut seen = [0; 256];
+        // 40 us for each turn: 27 rounds of the counter
+        for _ in 0..37_500 {
+            bus.add_host_cycles(MS / 25);
+            bus.io_write(0x43, 0);
+            bus.io_read(0x40);
+            seen[bus.io_read(0x40) as usize] += 1;
+        }
+        let (least, most) = (seen.iter().min().unwrap(), seen.iter().max().unwrap());
+        assert!(*least > 120 && *most < 180, "{least} {most}");
+    }
+
+    /// A program that asks for the time before it answers does not wait for a count.
+    #[test]
+    fn no_timer_interrupt_is_lost_while_the_time_is_read() {
+        let mut bus = bus();
+        start_timer(&mut bus);
+        let mut count = 0;
+        run(&mut bus, |bus| {
+            bus.io_write(0x43, 0);
+            bus.io_read(0x40);
+            bus.io_read(0x40);
+            count += answer(bus, 0, |_| ());
+        });
+        assert!((998..=1000).contains(&count), "{count}");
     }
 
     /// A program that does not answer cannot stop the time.

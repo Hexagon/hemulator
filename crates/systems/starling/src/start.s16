@@ -9,7 +9,7 @@ function init()
   end
   cls(1)
   center("STARLING-16", 64, 10, 2)
-  center("the console that never was", 88, 13)
+  center("the dream machine", 88, 13)
   center("Put in a cartridge", 128, 7)
   center("Games, and how to make them:", 176, 6)
   center("starling.56k.guru", 192, 12)

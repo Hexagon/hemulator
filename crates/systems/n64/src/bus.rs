@@ -354,9 +354,9 @@ impl N64Bus {
         }
         self.pi_target = PiTarget::None;
         self.rsp.reset();
-        let filters = self.vi.filters;
+        let (filters, noise) = (self.vi.filters, self.vi.noise);
         self.vi = VideoInterface::new();
-        self.vi.filters = filters;
+        (self.vi.filters, self.vi.noise) = (filters, noise);
         self.mi = MipsInterface::new();
         self.ai = AudioInterface::new();
         self.pi = PeripheralInterface::new();
@@ -565,9 +565,9 @@ impl N64Bus {
         }
         self.pi_target = state.pi_target;
         self.rsp.load_state(state.rsp);
-        let filters = self.vi.filters;
+        let (filters, noise) = (self.vi.filters, self.vi.noise);
         self.vi = state.vi;
-        self.vi.filters = filters;
+        (self.vi.filters, self.vi.noise) = (filters, noise);
         self.mi = state.mi;
         self.ai = state.ai;
         self.pi = state.pi;

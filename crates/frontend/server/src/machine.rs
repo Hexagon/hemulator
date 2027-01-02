@@ -64,6 +64,8 @@ impl Machine {
         for problem in opened.problems {
             log::warn!("{problem}");
         }
+        // It would make a new picture of each that the game shows twice
+        session.sys.set_picture_noise(false);
         session.speed = 0.0;
         session.label = session.title();
         let speaker: Arc<Mutex<Option<Speaker>>> = Arc::default();

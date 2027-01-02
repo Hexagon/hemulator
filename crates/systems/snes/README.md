@@ -490,7 +490,7 @@ SnesSystem
 - `src/cartridge.rs` - ROM loading, mapping, and enhancement chip integration
 - `src/coprocessors/mod.rs` - Enhancement chip framework and chip type detection
 - `src/coprocessors/dsp1.rs` - DSP-1 math coprocessor implementation
-- `src/coprocessors/superfx/` - Super FX (GSU): core, instructions, pixel caches, memory map
+- `src/coprocessors/superfx.rs` - SNES adapter for the shared Super FX (GSU) in `emu_core::superfx`
 - `src/coprocessors/sa1/` - SA-1: processor, memory maps and registers, DMA
 
 ## Testing

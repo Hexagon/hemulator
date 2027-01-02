@@ -243,6 +243,10 @@ pub trait Machine: AnySystem {
         false
     }
 
+    /// Whether the picture may have noise that is another one each time, although the program
+    /// shows the same. Somebody who sends the picture over a network wants none.
+    fn set_picture_noise(&mut self, _on: bool) {}
+
     /// Choose the processor that the debugger shows
     fn select_processor(&mut self, _processor: usize) {}
 

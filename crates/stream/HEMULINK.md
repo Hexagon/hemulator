@@ -46,7 +46,7 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /api/server` | | `{"name"}`. For everybody |
+| `GET /api/server` | | `{"name", "id"}`. For everybody |
 | `POST /api/pair` | `{"code"}` | `{"token"}`, or 403. For everybody |
 | `GET /api/apps` | | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": bool}`. `cover` is a text that changes with the picture of the app, and is missing without one |
 | `GET /api/cover/ID` | | The picture: PNG, JPEG or WebP, of any size. 404 if there is none |
@@ -57,6 +57,8 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 | `POST /api/quit` | | Ends the app that runs |
 
 401 says that a token is needed.
+
+`id` is newer than the rest, and missing in older servers. The server makes it once and keeps it, so that a client knows the server again at another address. It is no secret, and proves nothing: whoever has the same id gets the token that the client has kept. The apps look for the id at the addresses beside the last one (`web/finder.js`).
 
 `cover` and `/api/cover/ID` are newer than PR #1515. The image needs the token too, so a page has to fetch it rather than name it in `<img>`.
 
@@ -137,19 +139,68 @@ A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highes
 
 ### Rough tiles
 
-When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (40 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
+When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (20 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. While there are such tiles, the server tries every 15 pictures whether all fits exactly again, with a quarter to spare.
+
+From quality 55 to 75 on, the image has a color for each pixel (4:4:4), and below that one for four (4:2:0). Tiles that are not neighbours on the screen lie beside each other in the image, and a decoder mixes the colors of neighbours when it makes them larger. So with 4:2:0 thin lines of a wrong color show between tiles, which were seen on a TV.
+
+The server does not refer to rough tiles in later pictures with an offset.
+
+Several threads on the server make a part of the image each, and restart markers join them. One image is unpacked sooner than several on a TV. *Measured* on one Samsung TV from 2025, idle, 51 KB in 640 x 480, in ms as the mean, and the mean with three pictures at once:
+
+| Images | `createImageBitmap` | `ImageDecoder` |
+| --- | --- | --- |
+| 4 | 12.2, 10.4 | 10.7, 10.4 |
+| 1 | 14.9, 10.0 | 10.5, 6.0 |
+
+So the web page uses `ImageDecoder` where there is one. Browsers have it only on secure pages: the TV app and the installable web app, but not a page that the server itself sends over http. *Not proven*: how much more evenly a game runs on the TV with it.
+
+### Pictures that are larger than what was drawn
+
+Many consoles draw 240 rows, and what shows them doubles each. When every row has been there twice for 10 pictures, the server sends every other row only, with half the height and half the pixel aspect ratio. It sends all rows again with the first picture that needs them, and then waits twice as long before it tries again. Nothing is lost, but the client does the scaling, so the edges between rows are a little softer. The rows may also be doubled from the second one on, below one that has a single color, as many N64 games have them.
+
+The N64 puts a column halfway between each two that the game drew. The server leaves those out in the same way, and doubles the pixel aspect ratio. A client that makes the picture larger with smoothing shows the same. So an N64 picture of 640 x 480 is mostly sent as 320 x 240. *Measured* with an N64 game on the same computer, without JPEG in either: 11.8 Mbit/s with every other row, and 8.3 with every other column too, in the middle.
+
+*Measured* with three free N64 programs: two with 640 x 480 and one with 640 x 576 became half as high. A 3D game with interlaced 640 x 480 did not.
+
+### Noise
+
+The N64 adds noise to each picture when a game asks for it. Then every pixel is new in each picture, also when nothing moves or the game draws only 30 pictures a second. The server leaves the noise out. *Measured* with a free N64 program through a simulated network: 25.6 Mbit/s with every picture rough became less than 0.1 Mbit/s with every picture exact.
 
 ### Pacing
 
 The client answers each picture with its number when it is unpacked and can be shown, not when it is on the screen:
 
 ```json
-{"shown": 42}
+{"shown": 42, "unpacked": 3.2, "drawn": 1.4}
 ```
 
-The name is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
+`unpacked` is how many milliseconds its JPEG images took, and is left out if there were none. `drawn` is how many it took to draw the picture before. Older clients leave them out.
 
-The server measures the way there and back with a WebSocket ping every 250 ms. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+The time to unpack is not the network's fault, so the server takes it off before it estimates the speed. Until then a TV that took 5 to 14 ms to unpack looked like a slow network, and got JPEG with low quality through a network that answered in 2 ms. Only when a client needs more than 14 ms for a picture does it get fewer bytes, and never fewer than 40 KB for that reason.
+
+The name `shown` is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
+
+The server measures the way there and back with a WebSocket ping about every 250 ms, when no picture is on its way, or else every second. What an uneven network adds to each picture has nothing to do with its size, so the server adds up many pictures, and takes off what the pings took. From both it estimates how much can be on its way: about what the next two pictures take, at most six pictures more, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+
+A picture may take about half of the time until the next one, which is longer for a game that draws 30 a second than for one with 60, and at most as much as 75 Mbit/s. One that is overdue by more than 30 ms says that the network has become slower before the answer does.
+
+*Measured* with an N64 game through a simulated network of 100 Mbit/s, uneven by 4 ms, and a client that takes 3 to 14 ms more to unpack JPEG, as on a TV. In the middle of 20 s, before PR #1536, with it, and after this:
+
+| | Before | #1536 | After |
+| --- | --- | --- | --- |
+| Budget | 24 KB | 16 KB | 132 KB |
+| Rough pictures a second | 33 | 30 | 0 |
+| Mbit/s | 4.7 | 4.4 | 6.8 |
+
+Before this, an uneven network was taken for a slow one, and most pictures of a 3D game had the lowest quality. *Measured* with Chromium through a simulated network that adds 2 to 10 ms or more each way, an N64 game in 640 x 480. The budget is how many bytes a picture may have, in the middle:
+
+| Network | Budget that fits | Before | After |
+| --- | --- | --- | --- |
+| 30 Mbit/s | 34 KB | 24 KB, the least there was then | 36 KB |
+| 100 Mbit/s | 112 KB | 26 KB | 98 KB |
+| 300 Mbit/s | 337 KB | 24 KB | 82 KB |
+
+JPEG in the worst tenth of the pictures went from quality 40 to 68 at 30 Mbit/s, and to 80 at the other two. The number of pictures and the sound stayed the same. *Not proven*: how much of it is seen on a real phone over Wi-Fi.
 
 ### Showing it
 
@@ -171,7 +222,8 @@ From the client, as JSON text. Those with a `kind` are input (`src/input.rs`):
 | Message | Meaning |
 | --- | --- |
 | `{"token"}` | The first message |
-| `{"shown": number}` | A picture is ready |
+| `{"shown": number, "unpacked": milliseconds, "drawn": milliseconds}` | A picture is ready. The last two are optional |
+| `{"gaps": number, "wait": milliseconds}` | Each second: how often there was no sound in time, and how much of it should wait now. Only for the log of the server |
 | `{"problem": text}` | For the log of the server, at most 300 characters. A TV shows no errors |
 | `{"kind": "key", "code", "down"}` | `code` is a virtual key of Windows, by its place on a US keyboard |
 | `{"kind": "mouseMove", "x", "y"}` | How far, right and down are positive |
@@ -188,7 +240,7 @@ From the server:
 | Message | Meaning |
 | --- | --- |
 | `{"kind": "rumble", "pad", "slow", "fast"}` | The two motors, 0 to 65535 |
-| `{"kind": "facts", "skipped", "same", "rough", "trip"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms |
+| `{"kind": "facts", "skipped", "same", "rough", "trip", "pack", "send", "quality", "budget", "pause"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms. Then how many ms the server took to pack and to send a picture, the JPEG quality or 0 without JPEG, how many bytes a picture may have, and the longest time in ms between two parts of sound from the machine. Older servers have the first four only |
 | `{"kind": "end", "reason"}` | It ends, with text for the player |
 
 A client should ignore kinds that it does not know. The vocabulary follows what the web page needs, and has no version.
@@ -205,7 +257,8 @@ Wi-Fi delivers in bunches. TCP keeps the order, so what is lost or late also hol
 
 The client evens it out (`web/delivery.js`). It compares when a part arrived with when it was made, and remembers the last 8 seconds:
 
-- Pictures wait as long as is enough for 80 % of that time, 50 ms at most. On an even network that is a few milliseconds.
+- Pictures wait as long as is enough for 80 % of that time, 50 ms at most. On an even network that is a few milliseconds. The time is taken when a picture is unpacked, so that an uneven decoder is evened out too.
+- Pictures are drawn when the screen is. If two are due at once, both are drawn, as the second is made from the first. One that is due within 4 ms is drawn already.
 - Sound waits as long as is enough for all of it and 20 ms more, from 45 to 200 ms.
 
 This is not synchronization: picture and sound are not held together.
@@ -218,6 +271,18 @@ This is not synchronization: picture and sound are not held together.
 | Also stops of 30 to 120 ms, about once a second | 49 → 55 | 2 → 1 at most |
 | Stops of 40 to 220 ms, twice a second | 35 → 43 | 15 → 1 |
 | Even, but 66 ms there and back | 25 → 59 | 0 → 0 |
+
+*Measured* in the same way with a moving 3D scene in 640 x 480 and 59 pictures a second, before and after pictures were drawn with the screen, more could be on its way, and JPEG could go down to quality 20 instead of 40. The delay is from when a picture is made until the page has it when the screen is drawn, in the middle:
+
+| Network | Pictures/s that are seen | Delay | Stood still for over 50 ms |
+| --- | --- | --- | --- |
+| Cable | 59 → 59 | 12 → 13 ms | 0 → 0 |
+| Uneven by 2 ms, and 6 to 17 ms to unpack as on a TV | 54 → 59 | 25 → 30 ms | 0 → 0 |
+| Uneven, with stops of 30 to 80 ms | 53 → 56 | 61 → 56 ms | 15 → 7 in 15 s |
+| 10 Mbit/s | 44 → 59 | 53 → 34 ms | 2 → 0 |
+| 100 Mbit/s, and 10 for every other 3 s | 47 → 54 | 58 → 49 ms | 8 → 8 in 18 s |
+
+In the last one the slowest pictures take longer, 145 ms instead of 108 in the worst hundredth. Gaps in the sound were the same, 0 to 2. *Not proven*: how much is seen on a real TV or phone.
 
 *Measured* on an Android phone over Wi-Fi, a NES game for 146 seconds: 7,917 pictures, 4 skipped, 863 unchanged, no sound left out. The longest wait was 120 ms for a picture and 63 ms for an answer to a ping. The player found picture, sound and controls smooth. *Not proven*: how much of that is from a better network, as the phone had another address than in the first trial.
 
@@ -232,6 +297,8 @@ This is not synchronization: picture and sound are not held together.
 | Rough | At least one tile was not exact on the client after it |
 | Longest pause | Between two pictures that arrive, in the page |
 | Gaps | The sound ran out |
+| Server | How long it took to pack a picture, JPEG included, and to hand it to the network. Then the JPEG quality, or "exact", and how much a picture may have |
+| Longest pause of the server | Between two parts of the sound from the machine. Much more than 17 ms means that the computer is too slow for the game |
 
 ## Current transport choice
 

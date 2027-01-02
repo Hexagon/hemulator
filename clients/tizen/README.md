@@ -12,9 +12,10 @@ Start `hemu-server FOLDER` on a computer in the same network. Add its address in
 |---|---|---|
 | Arrows, OK | Choose, open | Arrow keys, Enter |
 | Back | Go back | Menu: go on, leave or end the game |
+| Play/Pause, channel up, channel down | | X, Z, Shift |
 | Red, green, yellow, blue | | X, Z, Shift, Enter |
 
-For a PC the arrows move the mouse, and green opens a keyboard. Gamepads and keyboards connected to the TV work too. Select and Start together for a second open the menu.
+For a PC the arrows move the mouse, Play/Pause is the right button, and channel up opens a keyboard. Gamepads and keyboards connected to the TV work too. Select and Start together for a second open the menu.
 
 ## Install it on a TV
 

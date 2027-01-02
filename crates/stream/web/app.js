@@ -39,18 +39,22 @@ const store = {
 };
 const address_of = ({ host, port }) => `${host}:${port}`;
 const servers = () => store.get('servers', []);
-const without = (server) => servers().filter((other) => address_of(other) !== address_of(server));
+// The one with the same id is the same server, before it got another address
+const is_same = (one, other) => address_of(one) === address_of(other) || Boolean(one.id && one.id === other.id);
+const without = (server) => servers().filter((other) => !is_same(other, server));
 const save_server = (server) => store.set('servers', [server, ...without(server)]);
 const forget_server = (server) => store.set('servers', without(server));
 
 // ---- The server ---------------------------------------------------------------------------
 
 class Refused extends Error {}
+// Milliseconds until a server that has answered this app before counts as gone
+const PATIENCE = 5000;
 
-async function request(server, path, body) {
+async function request(server, path, body, signal) {
   let answer;
   const headers = server.token ? { Authorization: `Bearer ${server.token}` } : {};
-  const options = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
+  const options = body ? { method: 'POST', headers, body: JSON.stringify(body), signal } : { headers, signal };
   try {
     answer = await fetch(`http://${address_of(server)}/api/${path}`, options);
   } catch {
@@ -61,6 +65,21 @@ async function request(server, path, body) {
   return answer;
 }
 const ask = async (...what) => (await request(...what)).json();
+
+// What the server says about itself. A browser can wait for minutes at an address where nobody
+// is. Only a known server has a limit, as the first time the player may have to allow it.
+// Without the token, since it can be another server by now.
+async function about({ host, port, id }) {
+  const server = { host, port };
+  if (!IS_APP || !id) return ask(server, 'server');
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), PATIENCE);
+  try {
+    return await ask(server, 'server', undefined, control.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // The pictures of the apps in the list, kept for as long as the page is open
 const covers = new Map();
@@ -201,7 +220,26 @@ async function open_server(server, note = '', error = false) {
   };
   let name;
   try {
-    ({ name } = await ask(server, 'server'));
+    let id;
+    try {
+      ({ name, id } = await about(server));
+    } catch (problem) {
+      if (!IS_APP || !server.id || !shown()) throw problem;
+      tell('The server does not answer. Looking for it at other addresses');
+      const ask_at = (host, signal) => ask({ host, port: server.port }, 'server', undefined, signal);
+      const host = await find_server(server, ask_at, shown);
+      if (!host || !shown()) throw problem;
+      server = { ...server, host };
+      save_server(server);
+      ({ name, id } = await about(server));
+    }
+    if (server.id !== id) {
+      // Another server than the one before at this address, which must not get its token. It can
+      // be one that is known from elsewhere, and after an update the same one with its first id.
+      const known = id && servers().find((other) => other.id === id);
+      const token = known ? known.token : server.id ? undefined : server.token;
+      server = { host: server.host, port: server.port, token, id };
+    }
     const { apps, running } = await ask(server, 'apps');
     if (!shown()) return;
     // One in the local network needs no code, but is worth keeping too
@@ -346,8 +384,8 @@ async function play(server, app, takes_over = false) {
       }
     }
     mine.bytes += data.byteLength;
-    picture.show(data, (shown) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown }));
+    picture.show(data, (shown, unpacked, drawn) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown, unpacked, drawn }));
     }, (problem) => {
       if (game !== mine) return;
       report(problem);
@@ -387,6 +425,7 @@ const let_go = () => {
 // The game goes on behind this menu. It only pauses when the client leaves.
 async function pause() {
   let_go();
+  say('');
   touch.type(false);
   keyboard.close();
   if (document.pointerLockElement) document.exitPointerLock();
@@ -412,7 +451,7 @@ async function pause() {
       ['End the game', () => leave('', true)],
     ],
     back: go_on,
-    help: IS_TV ? help('open', 'go on') : HAS_TOUCH ? '' : MENU_KEYS,
+    help: IS_TV ? `${help('open', 'go on')}${mine.steers ? `\n\nIn the game\n${steer_help()}` : ''}` : HAS_TOUCH ? '' : MENU_KEYS,
   });
   const shown = show();
   try {
@@ -424,14 +463,14 @@ async function pause() {
 
 // ---- A mouse and a keyboard for those who have none
 
-const color_keys = () => IS_TV && !controls.places.length;
 
 function steer_help() {
   const { aim, keyboard: types } = game.has;
   if (aim) return 'Arrows: aim    OK: press';
-  return color_keys()
-    ? `Arrows: move the mouse    OK: click    Red: right button    Yellow: hold${types ? '    Green: keyboard' : ''}`
-    : `Left stick: move the mouse    A: click    B: right button${types ? '    Y: keyboard' : ''}`;
+  const remote = `Arrows: move the mouse    OK: click, hold to drag    Play/Pause: right button${types ? '    Channel up: keyboard' : ''}`;
+  const pad = `Left stick: move the mouse    A: click    B: right button${types ? '    Y: keyboard' : ''}`;
+  if (!IS_TV) return pad;
+  return controls.places.length ? `${remote}\n${pad}` : remote;
 }
 
 function pointing_items({ server, app, has, steers }) {
@@ -456,11 +495,10 @@ function pointing_items({ server, app, has, steers }) {
 function open_keyboard() {
   let_go();
   if (document.pointerLockElement) document.exitPointerLock();
-  keyboard.open(color_keys()
-    ? 'OK: press    Red: delete    Green: space    Yellow: Shift    Blue: Enter    Back: close'
-    : controls.places.length
-      ? 'A: press    X: delete    Y: space    L1: Shift    Start: Enter    B: close'
-      : 'Arrows: choose    Enter: press    Esc: close');
+  const remote = 'OK: press    Play/Pause: delete    Channel up: space    Channel down: Shift    Back: close';
+  const pad = 'A: press    X: delete    Y: space    L1: Shift    Start: Enter    B: close';
+  const ways = [...(IS_TV ? [remote] : []), ...(controls.places.length ? [pad] : [])];
+  keyboard.open(ways.join('\n') || 'Arrows: choose    Enter: press    Esc: close');
   go_back = close_keyboard;
 }
 
@@ -474,7 +512,9 @@ const ARROWS = { [KEY.left]: [-1, 0], [KEY.up]: [0, -1], [KEY.right]: [1, 0], [K
 const TYPES = { 403: 8, 404: 32, 405: 0x10, 406: 13 };
 
 // A key that is for the keyboard on the screen, or for the mouse. Returns whether it was.
-function steer_key({ keyCode: code, repeat }, down) {
+function steer_key(event, down) {
+  const { repeat } = event;
+  const code = remote_code(event);
   const way = ARROWS[code];
   if (keyboard.is_open()) {
     if (!way && code !== KEY.enter && code !== KEY.escape && !TYPES[code]) return false;
@@ -487,7 +527,8 @@ function steer_key({ keyCode: code, repeat }, down) {
   if (!game.steers) return false;
   const { aim, keyboard: types } = game.has;
   if (way) pointer.arrow(code, way, down);
-  else if (code === KEY.enter) repeat || pointer.button(0, down);
+  else if (code === KEY.enter && aim) repeat || pointer.button(0, down);
+  else if (code === KEY.enter) repeat || pointer.press(down, () => say('The button is held. Move with the arrows, and press OK to let go.', 5000));
   else if (aim) return false;
   else if (code === 403) repeat || pointer.button(2, down);
   else if (code === 404 && types) down && !repeat && open_keyboard();
@@ -593,10 +634,13 @@ async function leave(problem = '', end = false) {
 // The server wants to hear something, or it thinks that the client is gone
 setInterval(() => {
   if (!game) return;
-  if (game.socket.readyState === WebSocket.OPEN) game.socket.send('{}');
+  if (game.socket.readyState === WebSocket.OPEN) {
+    game.socket.send(JSON.stringify({ gaps: sound.gaps, wait: Math.round(sound.wait * 1000) }));
+  }
   const { picture, bytes, facts } = game;
   const shown = Math.max(1, picture.shown);
   const ms = (time) => `${Math.round(time)} ms`;
+  const jpeg = picture.unpacked.splice(0);
   // A picture that is skipped was held up, and one that is the same is not sent
   const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same${facts.rough ? `, ${facts.rough} rough` : ''})` : '';
   $('facts').textContent = [
@@ -604,6 +648,8 @@ setInterval(() => {
     `${picture.shown} pictures/s${others}`,
     `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
     `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
+    ...(jpeg.length ? [`JPEG ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
+    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, quality ${facts.quality || 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}`] : []),
     `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,
@@ -805,7 +851,7 @@ for (const kind of ['gamepadconnected', 'gamepaddisconnected']) {
 }
 
 // The keys of a remote that an app has to ask for. Not all remotes have them.
-for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']) {
+for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'MediaPlayPause', 'ChannelUp', 'ChannelDown']) {
   try {
     window.tizen?.tvinputdevice.registerKey(key);
   } catch { /* The others still work */ }

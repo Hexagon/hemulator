@@ -37,6 +37,9 @@ fn main() {
         .filter(|&n| n > 0);
     // N64_PICTURES: print a hash of all pictures together.
     let mut pictures = std::env::var("N64_PICTURES").map(|_| DefaultHasher::new());
+    // N64_FRAME_HASHES: individual field hashes (including dimensions), for
+    // locating the first visual regression instead of comparing only a final hash.
+    let frame_hashes = std::env::var_os("N64_FRAME_HASHES").is_some();
     // N64_INPUT="<from>-<to>:<buttons>[;...]": hold controller 1 buttons for
     // a frame range. Buttons: A B Z S(tart) U D L R (d-pad) l r (triggers)
     // cu cd cl cr (C buttons) x+NN / x-NN / y+NN / y-NN (stick).
@@ -165,6 +168,11 @@ fn main() {
         }
         if let Ok(hasher) = &mut pictures {
             f.pixels.hash(hasher);
+        }
+        if frame_hashes {
+            let mut hash = DefaultHasher::new();
+            (f.width, f.height, &f.pixels).hash(&mut hash);
+            eprintln!("field {i}: {:016x}", hash.finish());
         }
         frame = Some(f);
         longest = longest.max(frame_start.elapsed());

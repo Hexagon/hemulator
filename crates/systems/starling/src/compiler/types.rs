@@ -144,7 +144,7 @@ impl<'a> Types<'a> {
         types.exprs = types.unknown(program.exprs);
         types.globals = types.unknown(program.globals.len());
         for (n, function) in program.functions.iter().enumerate() {
-            let is_start = ["init", "update", "draw"].contains(&&*function.name);
+            let is_start = ["init", "update", "draw", "irq2", "irq3"].contains(&&*function.name);
             if is_start && function.params > 0 {
                 let message = format!("`{}` takes nothing between its brackets", function.name);
                 return error(function.line, message);

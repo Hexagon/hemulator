@@ -112,12 +112,21 @@ Hemulator implements several CPU architectures as generic components:
 
 The PC can also run its programs on the processor of the host, in a virtual machine (`crates/systems/pc/src/vm/`, 64-bit Windows and Linux on x86-64). `processor_mode.rs` chooses between the two.
 
-`crates/hypervisor` (`emu_hypervisor`) is something else: whole virtual machines for the PC of today (#1277), where nothing is emulated but the devices. It knows nothing about PCs, and no system uses it yet.
+`crates/hypervisor` (`emu_hypervisor`) is something else: whole virtual machines for the PC of today (#1277), where nothing is emulated but the devices. It knows nothing about PCs. `crates/systems/pc64` (`emu_pc64`) makes a computer of it, see below.
 
 - `Machine` has the memory and takes interrupts as messages (MSI). The local APICs belong to the hypervisor, so the processors start and interrupt each other without a stop
 - Each `Processor` runs in a thread of its own, calls `Devices` for ports and the memory of devices, and is stopped with a `Stopper`
+
+`emu_pc64` is that computer, for 64-bit systems that start with UEFI (#1280). It is not in Hemulator's list of systems yet. It differs from all other systems, because the guest runs by itself, in real time, between the frames:
+
+- `Computer` has a thread for each processor and one that keeps the clocks going. Everything else asks it from outside: the picture, the keyboard, the discs and reset. It stands still when nobody has called `keep_running` for half a second, as when the frontend is paused. Each start makes a new `Machine`
+- `Board` has the chips, behind one lock. Almost all work is done without it: the processors, their timers and the memory belong to the hypervisor. The firmware and the system find the devices through PCI Express and ACPI (`tables.rs`), so the machine imitates no certain PC, but for two numbers of Intel's Q35 that the firmware looks for
+- The firmware is OVMF, built in (`assets/README.md`). The picture is one that the firmware puts in the memory (`etc/ramfb`)
+- `tests/uefi.rs` starts a program from a disk, and with `HEMU_TEST_ISO` a system from a disc
 - CPUID is that of the host, as one package with a core for each processor (`cpuid.rs`)
-- It has a module for each host, and today only for Linux (`kvm.rs`). The tests are small programs, left out where there is no KVM. GitHub's computers have it
+- It has a module for each host: KVM on Linux (`kvm.rs`) and the Windows Hypervisor Platform (`whp.rs`). There a second library of Windows executes the instructions that reach the memory of a device. Windows lets a program have one machine at a time
+- The tests are small programs, the same for both hosts, and left out where there are no virtual machines. GitHub's computers have them
+- `tests/linux.rs` starts a Linux kernel with two processors, as far as a first program that runs on each of them. It has the least of a PC that Linux wants: a serial port, the I/O APIC (`emu_core::io_apic`), timers and ACPI tables. The kernel is given with `HEMU_TEST_KERNEL`, and CI uses that of its Linux computer
 
 The reference pages say how complete each core is and how it was checked.
 
@@ -394,11 +403,12 @@ A device on a PCI bus never knows its system either:
 
 | Layer | Where | |
 | --- | --- | --- |
-| Bus | `emu_core::pci` | the configuration spaces, and the buses behind bridges |
+| Bus | `emu_core::pci` | the configuration spaces, and the buses behind bridges. For PCI Express they are larger, and also in the memory |
+| Messages | `emu_core::msix` | interrupts that a device writes to the interrupt controller, instead of holding up a pin |
 | Device | `emu_core::pci_device::PciDevice` | answers at the ports and the memory of its base address registers, tells which interrupt pins it holds up, and moves data to and from the memory of the machine |
 | System | the system crate | finds the device for an address (`Windows`), routes the pins to its interrupt controller, and implements `DeviceMemory` |
 
-A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`), the network cards RTL8029AS and RTL8139, the sound card `es1371::Es1371` and the USB controller (`usb::uhci`, which the PC puts on the bus in `usb.rs`) use this interface. A message signaled interrupt is a write to memory, so it needs nothing else from it.
+A device gets the memory for the time of a call, and only while software has made it a bus master. It keeps no reference to the machine and calls nothing back, so the processor may run on another thread or on the processor of the host. The system marks memory that a device writes as changed (`CodeWatch`), so that decoded and recompiled code of it is dropped. The IDE controller (`ata::bus_master::IdeController`), the network cards RTL8029AS and RTL8139, the sound card `es1371::Es1371`, the USB controller (`usb::uhci`, which the PC puts on the bus in `usb.rs`) and the disk controller `nvme::Nvme` use this interface, and so does what a machine puts around the USB controller `usb::xhci`. The last two are in `emu_pc64`, and Linux also tries them in `crates/hypervisor/tests/linux.rs`. That machine has three more parts of its own: the DVD drive on USB (`usb::cdrom`, with the commands of `ata::atapi`), the flash memory for the settings of its firmware (`flash_28f`), and the device that tells the firmware about the machine (`fw_cfg`). A message signaled interrupt is a write to memory, so it needs nothing else from it.
 
 ## System Implementations (`crates/systems/`)
 

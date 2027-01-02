@@ -1216,9 +1216,11 @@ dependencies = [
 name = "emu_hypervisor"
 version = "0.1.0"
 dependencies = [
+ "emu_core",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1304,6 +1306,15 @@ dependencies = [
  "symphonia-codec-vorbis",
  "symphonia-core",
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "emu_pc64"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "emu_hypervisor",
+ "flate2",
 ]
 
 [[package]]

@@ -26,7 +26,7 @@
 mod filter;
 
 use crate::memory::Rdram;
-use crate::rdp::NoPicture;
+use crate::rdp::{NoPicture, PictureSource};
 use filter::{Look, Noise, Pixels, MARGIN};
 use serde::{Deserialize, Serialize};
 
@@ -109,6 +109,10 @@ pub struct VideoInterface {
     /// user and not a part of the machine, so a saved state leaves it alone.
     #[serde(skip, default = "on")]
     pub filters: bool,
+    /// Whether the filters may add noise, which is another one in each field.
+    /// Also a choice of the user.
+    #[serde(skip, default = "on")]
+    pub noise: bool,
 }
 
 /// A line of the picture in RDRAM, or nothing if it is not needed or not in
@@ -264,6 +268,21 @@ impl Memory for SharpLines<'_> {
     }
 }
 
+/// All inputs to filtering a sharp field. Noise is different in every field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SharpKey {
+    source: PictureSource,
+    before: u32,
+    look: Look,
+    status: u32,
+    pal: bool,
+    h_start: u32,
+    v_start: u32,
+    x_scale: u32,
+    y_scale: u32,
+    noise_field: Option<u32>,
+}
+
 /// Space for filtering, and what it still holds from the line before.
 #[derive(Clone, Default)]
 pub(crate) struct Workspace {
@@ -337,6 +356,7 @@ impl VideoInterface {
             workspace: Workspace::default(),
             fields: 0,
             filters: on(),
+            noise: on(),
         }
     }
 
@@ -526,7 +546,7 @@ impl VideoInterface {
     /// (`decode_vi_registers` in parallel-rdp). This only notes it, see
     /// [`Self::read_lines`].
     fn line(&mut self, line: i32, rdram: &mut Rdram) -> Option<Line> {
-        let look = Look::new(self.status, self.filters)?;
+        let look = Look::new(self.status, self.filters, self.noise)?;
         let area = self.area();
         let high = |register: u32, mask: u32| (register >> 16 & mask) as i32;
         let low = |register: u32, mask: u32| (register & mask) as i32;
@@ -668,7 +688,7 @@ impl VideoInterface {
         sharp: &mut crate::rdp::Sharp,
         rdram: &Rdram,
     ) -> Result<emu_core::types::Frame, NoPicture> {
-        let look = Look::new(self.status, self.filters).ok_or(NoPicture::NotDrawn)?;
+        let look = Look::new(self.status, self.filters, self.noise).ok_or(NoPicture::NotDrawn)?;
         let bytes = look.bytes_per_pixel;
         let origin = self.origin & 0x7F_FFFF & !(bytes as u32 - 1);
         let area = self.area();
@@ -677,6 +697,7 @@ impl VideoInterface {
         let out_scale = sharp.scale() as usize;
         let mut workspaces = std::mem::take(&mut sharp.workspaces);
         workspaces.resize_with(THREADS, Workspace::default);
+        let last_key = sharp.last_key;
         let picture = match sharp.read(origin, self.width, bytes as u32, lines, rdram) {
             Ok(picture) => picture,
             Err(reason) => {
@@ -684,6 +705,22 @@ impl VideoInterface {
                 return Err(reason);
             }
         };
+        let key = SharpKey {
+            source: picture.source,
+            before: picture.before,
+            look,
+            status: self.status,
+            pal: self.is_pal(),
+            h_start: self.h_start,
+            v_start: self.v_start,
+            x_scale: self.x_scale,
+            y_scale: self.y_scale,
+            noise_field: look.gamma_noise.then_some(self.fields),
+        };
+        if last_key == Some(key) {
+            sharp.workspaces = workspaces;
+            return Err(NoPicture::Same);
+        }
         let begin = std::time::Instant::now();
         let (width, scale) = (self.width as usize, picture.scale as usize);
         let wide = width * scale;
@@ -730,6 +767,7 @@ impl VideoInterface {
         });
         sharp.times[2] += begin.elapsed();
         sharp.workspaces = workspaces;
+        sharp.last_key = Some(key);
         Ok(frame)
     }
 
@@ -1355,6 +1393,21 @@ mod tests {
                 assert!(narrow[end..].iter().all(|&p| p == 0xFF00_0000), "{width}");
             }
         }
+    }
+
+    /// Noise makes another picture of each field, unless it is left out.
+    #[test]
+    fn noise_can_be_left_out() {
+        let (mut ram, mut vi) = random_picture(4);
+        vi.write_register(VI_STATUS, 0x311E);
+        let mut is_still = |vi: &mut VideoInterface| {
+            let first = vi.finish_field(0, &mut ram);
+            vi.fields += 1;
+            vi.finish_field(0, &mut ram).pixels == first.pixels
+        };
+        assert!(!is_still(&mut vi));
+        vi.noise = false;
+        assert!(is_still(&mut vi));
     }
 
     /// Without the filters the picture shows the pixels of the memory.

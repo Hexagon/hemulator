@@ -14,6 +14,9 @@
     .long roots
     .long art_waves
     .long code_end
+    .weak irq2, irq3
+    .long irq2
+    .long irq3
 
     .text
 | Give the variables their first values.

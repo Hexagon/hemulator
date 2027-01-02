@@ -5,12 +5,19 @@
 //! asks again later, so nothing here makes the machine wait.
 //!
 //! [`Peripheral`] is a device that is emulated. It has the pipe that every device is set
-//! up through, and gives the rest to a [`Class`], such as the [`mouse`].
+//! up through, and gives the rest to a [`Class`]: the [`mouse`], the [`keyboard`] and the
+//! [`tablet`], which tells where the pointer is instead of how it moves, and the
+//! [`cdrom`].
 //!
 //! References: Universal Serial Bus Specification, revision 1.1, chapters 8 and 9.
 
+pub mod cdrom;
+mod hid;
+pub mod keyboard;
 pub mod mouse;
+pub mod tablet;
 pub mod uhci;
+pub mod xhci;
 
 use serde::{Deserialize, Serialize};
 
@@ -59,7 +66,7 @@ enum Control {
     /// The host reads what is left of this. An empty packet ends it if the data is
     /// shorter than what was asked for and fills the last packet.
     Reading { data: Vec<u8>, sent: usize },
-    /// The host has sent a request without data and asks if it is done.
+    /// The host has sent a request, maybe with data, and asks if it is done.
     Confirming,
     /// The request is not one that the device knows.
     Refused,
@@ -102,11 +109,20 @@ pub trait Class: Send {
     /// Data for a request that is not one of those that all devices have. `None` if
     /// the device does not know it. Empty for a request without data.
     fn request(&mut self, request: Request) -> Option<Vec<u8>>;
-    /// Data for the host at endpoint 1, `None` if there is nothing new
+    /// Data that the host sends with a request that [`request`](Self::request) took.
+    /// A packet can come twice, if the host did not hear that it was received.
+    fn received(&mut self, _data: &[u8]) {}
+    /// Data for the host at endpoint 1, `None` if there is nothing new. It fits in one
+    /// packet.
     fn interrupt(&mut self) -> Option<Vec<u8>>;
+    /// Whether there is an endpoint 2 for data from the host
+    const HAS_OUTPUT: bool = false;
+    /// A packet from the host at endpoint 2
+    fn output(&mut self, _data: &[u8]) {}
 }
 
-/// An emulated device with a control pipe and one endpoint for data to the host
+/// An emulated device with a control pipe, an endpoint for data to the host, and maybe one
+/// for data from it
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Peripheral<T> {
     pub class: T,
@@ -121,6 +137,9 @@ pub struct Peripheral<T> {
     halted: bool,
     /// Sent but maybe not received
     pending: Option<Vec<u8>>,
+    /// The kind of the next packet to endpoint 2
+    #[serde(default)]
+    output_data1: bool,
 }
 
 mod kind {
@@ -146,6 +165,8 @@ const ENDPOINT_HALT: u16 = 0;
 
 /// The endpoint for data to the host, as requests name it
 const DATA_ENDPOINT: u16 = 0x81;
+/// The one for data from the host. It never stops, as nothing sets that.
+const OUTPUT_ENDPOINT: u16 = 0x02;
 
 impl<T: Class> Peripheral<T> {
     pub fn new(class: T) -> Self
@@ -191,6 +212,7 @@ impl<T: Class> Peripheral<T> {
             (kind::ENDPOINT_IN, GET_STATUS) => match index {
                 0 | 0x80 => vec![0, 0],
                 DATA_ENDPOINT if self.configured => vec![self.halted as u8, 0],
+                OUTPUT_ENDPOINT if self.configured && T::HAS_OUTPUT => vec![0, 0],
                 _ => return None,
             },
             (kind::DEVICE_IN, GET_DESCRIPTOR) => match value >> 8 {
@@ -208,11 +230,21 @@ impl<T: Class> Peripheral<T> {
             (kind::DEVICE, SET_CONFIGURATION) if number < 2 => {
                 self.configured = number == 1;
                 self.restart_data();
+                self.output_data1 = false;
                 self.class.reset();
                 vec![]
             }
             (kind::INTERFACE, SET_INTERFACE) if self.configured && (value, index) == (0, 0) => {
                 self.restart_data();
+                self.output_data1 = false;
+                vec![]
+            }
+            (kind::ENDPOINT, CLEAR_FEATURE)
+                if (value, index) == (ENDPOINT_HALT, OUTPUT_ENDPOINT)
+                    && T::HAS_OUTPUT
+                    && self.configured =>
+            {
+                self.output_data1 = false;
                 vec![]
             }
             (kind::ENDPOINT, SET_FEATURE | CLEAR_FEATURE)
@@ -251,6 +283,7 @@ impl<T: Class> UsbDevice for Peripheral<T> {
         self.configured = false;
         self.control = Control::Idle;
         self.restart_data();
+        self.output_data1 = false;
         self.class.reset();
     }
 
@@ -317,15 +350,25 @@ impl<T: Class> UsbDevice for Peripheral<T> {
         }
     }
 
-    fn output(&mut self, endpoint: u8, data: &[u8], _is_data1: bool) -> Answer {
+    fn output(&mut self, endpoint: u8, data: &[u8], is_data1: bool) -> Answer {
+        if endpoint == 2 && T::HAS_OUTPUT && self.configured {
+            if is_data1 == self.output_data1 {
+                self.output_data1 = !is_data1;
+                self.class.output(data);
+            }
+            return Answer::Data(vec![]);
+        }
         match (&self.control, endpoint) {
             // An empty packet of the host ends a transfer to it.
             (Control::Reading { .. }, 0) => {
                 self.control = Control::Idle;
                 Answer::Data(vec![])
             }
-            // Data for a request. None of those that are known uses it.
-            (Control::Confirming, 0) if !data.is_empty() => Answer::Data(vec![]),
+            // Data for a request. Only the class has requests with data.
+            (Control::Confirming, 0) if !data.is_empty() => {
+                self.class.received(data);
+                Answer::Data(vec![])
+            }
             (Control::Idle, 0) => Answer::Data(vec![]),
             _ => Answer::Stall,
         }
@@ -364,6 +407,18 @@ pub(crate) mod tests {
         }
         assert_eq!(device.output(0, &[], true), Answer::Data(vec![]));
         Some(data)
+    }
+
+    /// What endpoint 1 has for the host, which gets it
+    pub fn next(device: &mut dyn UsbDevice) -> Option<Vec<u8>> {
+        match device.input(1, 8).0 {
+            Answer::Data(data) => {
+                device.input_done(1);
+                Some(data)
+            }
+            Answer::Nak => None,
+            Answer::Stall => panic!(),
+        }
     }
 
     #[test]
