@@ -27,7 +27,7 @@ To choose a PC to use today, see [Recommended PCs for Windows](../guides/recomme
 | Era | Works today | Goal | Exceptions |
 |---|---|---|---|
 | **DOS, 1981–1987** | IBM XT, 8088, 640 KB, CGA | The same | IBM AT with EGA, and MDA or Hercules, for programs that need them |
-| **DOS and Windows 3.1, 1988–1995** | 420ZX, 486DX2, 16 MB, VGA, Sound Blaster 16 | The same | A slower processor for games that run too fast. Gravis UltraSound for programs made for it |
+| **DOS and Windows 3.1, 1988–1995** | 420ZX, 486DX2, 16 MB, VGA, Sound Blaster 16 | The same | A slower processor for games that run too fast. Gravis UltraSound for programs made for it. Roland MPU-401 for games that need its intelligent mode |
 | **Windows 95, 1995–1997** | 430VX, Pentium MMX, 64 MB, Voodoo3, Sound Blaster 16 | The same | Voodoo or Voodoo2 for Glide games that need the older cards. 486 and SVGA without 3D |
 | **Windows 98, 1998–2000** | 440BX, Pentium II as Virtual CPU, 128 MB, Voodoo3, Sound Blaster 16. With the emulated processor: 430VX, Pentium MMX | The same | The PCI sound card for programs that need it, with the maker's driver |
 | **Windows XP, 2001–2003** | 440BX, Pentium III as Virtual CPU, 512 MB, GeForce 3, Sound Blaster 16. With the emulated processor: 430TX, Pentium MMX, 256 MB | The same | Voodoo3 for Glide |

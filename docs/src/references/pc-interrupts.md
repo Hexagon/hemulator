@@ -62,7 +62,7 @@ Intel reserved INT 00h-1Fh for the CPU, but the IBM PC already used 05h and 08h-
 
 A handler must send an end of interrupt, `OUT 20h, 20h`, and for IRQ 8-15 also `OUT A0h, 20h`.
 
-**Hemulator**: IRQs go through an emulated 8259 PIC pair, and the default handlers are x86 code in ROM, so programs can hook and chain them.
+**Hemulator**: IRQs go through an emulated 8259 PIC pair, and the default handlers are x86 code in ROM, so programs can hook and chain them. IRQ 9 goes on to INT 0Ah only in a PC with the [MIDI card](mpu-401.md), which uses it; in the others its handler just ends the interrupt.
 
 ## INT 10h - Video
 

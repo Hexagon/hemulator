@@ -44,6 +44,7 @@ use emu_core::logging::{log, LogCategory, LogLevel};
 use emu_core::mda::{self, Mda, Phosphor};
 use emu_core::media::MediaChanges;
 use emu_core::modem::{Modem, ModemModel};
+use emu_core::mpu401::MidiCard;
 use emu_core::ne2000::Ne2000;
 use emu_core::optical::Disc;
 use emu_core::parallel_port::ParallelPort;
@@ -655,6 +656,9 @@ pub struct PcBus {
     /// A second card, for programs that play samples from its memory
     #[serde(default)]
     ultrasound: Option<Box<Ultrasound>>,
+    /// The card for MIDI, see `midi_card`
+    #[serde(default)]
+    pub(crate) midi_card: Option<Box<MidiCard>>,
     /// The sound card, if it is one for PCI
     #[serde(default)]
     pub(crate) pci_sound: Option<Box<Es1371>>,
@@ -877,6 +881,7 @@ impl PcBus {
             ide: Default::default(),
             sound: None,
             ultrasound: None,
+            midi_card: None,
             pci_sound: None,
             usb: None,
             sound_accesses: 0,
@@ -1044,7 +1049,8 @@ impl PcBus {
         // With a GeForce or a Voodoo3, the BIOS takes the last interrupt that no other
         // card has.
         let irq = if self.has_display_irq() {
-            15 - self.pci_irqs().leading_zeros() as u8
+            let last = self.pci_irqs().checked_ilog2();
+            last.map_or(crate::pci::NETWORK_IRQ, |line| line as u8)
         } else {
             crate::pci::NETWORK_IRQ
         };
@@ -1404,7 +1410,8 @@ impl PcBus {
     fn sound_irqs(&self) -> u16 {
         let sound = self.sound.as_ref().and_then(|sound| sound.irq());
         let ultrasound = self.ultrasound.as_ref().map_or(0, |card| card.irqs());
-        sound.map_or(0, |line| 1 << line) | ultrasound
+        let midi = (self.midi_card_irq() as u16) << crate::midi_card::IRQ;
+        sound.map_or(0, |line| 1 << line) | ultrasound | midi
     }
 
     /// Set the lines of the devices on the ISA bus. `pci` are those that PCI devices
@@ -1421,7 +1428,8 @@ impl PcBus {
         self.pic.set_irq(7, self.parallel.interrupt() || sound(7));
         if !self.hardware.at_chips {
             // The other lines are not in the slots, and nothing else is there.
-            self.pic.set_irq(2, self.vga_active() && self.vga.irq());
+            let video = self.vga_active() && self.vga.irq();
+            self.pic.set_irq(2, video || self.midi_card_irq());
             return;
         }
         self.pic.set_irq(8, self.rtc.irq());
@@ -1593,6 +1601,9 @@ impl PcBus {
             card.advance(ns, self);
             self.ultrasound = Some(card);
         }
+        if let Some(card) = &mut self.midi_card {
+            card.advance(ns);
+        }
     }
 
     /// Read a port in the middle of a run of the processor, `cycles` clock
@@ -1741,6 +1752,10 @@ impl PcBus {
 
     /// Read a port of the sound card
     fn read_sound(&mut self, port: u16) -> Option<u8> {
+        if let Some(v) = self.read_midi_card(port) {
+            self.sound_accesses += 1;
+            return Some(v);
+        }
         if let Some(card) = &mut self.ultrasound {
             let v = match port & !0xF {
                 ULTRASOUND_PORT => Some(card.read(port as u8)),
@@ -1765,6 +1780,10 @@ impl PcBus {
 
     /// Write a port of the sound card; whether it is one
     fn write_sound(&mut self, port: u16, v: u8) -> bool {
+        if self.write_midi_card(port, v) {
+            self.sound_accesses += 1;
+            return true;
+        }
         if let Some(card) = &mut self.ultrasound {
             let register = port as u8;
             let known = match port & !0xF {
@@ -1921,6 +1940,7 @@ impl PcBus {
         self.set_accelerator(self.accelerator());
         self.set_sound_card(self.sound_card());
         self.set_ultrasound(self.has_ultrasound());
+        self.set_midi_card(self.midi_card());
         self.pit.reset();
         self.port61 = 0;
         self.keyboard_held_ns = Some(self.elapsed_ns);
@@ -2201,6 +2221,8 @@ impl PcBus {
             && self.ultrasound.iter().all(|card| card.is_valid())
             && self.port_sound() == running.port_sound()
             && self.port_sound.iter().all(|device| device.is_valid())
+            && self.midi_card.is_some() == running.midi_card.is_some()
+            && self.midi_card.iter().all(|card| card.is_valid())
             && self.pci_sound.is_some() == running.pci_sound.is_some()
             && self.pci_sound.iter().all(|card| card.is_valid())
             && self.usb.is_some() == running.usb.is_some()
@@ -2224,6 +2246,9 @@ impl PcBus {
         }
         if let Some(sound) = &mut self.sound {
             sound.restore_synth(sound_bank::synth().font().clone());
+        }
+        if let Some(card) = &mut self.midi_card {
+            card.restore_synth(sound_bank::synth().font().clone());
         }
         if let Some(line) = self.pci_irq_raised.take() {
             self.pci_irqs_raised |= 1 << line;
@@ -2580,12 +2605,14 @@ impl PcBus {
             };
             let ultrasound = self.ultrasound.as_mut();
             let ultrasound = ultrasound.map_or([0; 2], |card| card.output());
+            let midi = self.midi_card.as_mut().map_or([0; 2], |card| card.output());
             let modem = self.serial[1].modem_mut().map_or(0, Modem::audio_sample);
             let port = self.port_sound.as_mut();
             let port = port.map_or(0, PrinterPortSound::output);
             let speakers = speaker.saturating_add(modem).saturating_add(port);
-            for (v, other) in frame.into_iter().zip(ultrasound) {
-                samples.push(v.saturating_add(other).saturating_add(speakers));
+            for ((v, other), midi) in frame.into_iter().zip(ultrasound).zip(midi) {
+                let cards = v.saturating_add(other).saturating_add(midi);
+                samples.push(cards.saturating_add(speakers));
             }
         }
         if let Some(card) = &mut self.ultrasound {
@@ -2593,6 +2620,9 @@ impl PcBus {
         }
         if let Some(device) = &mut self.port_sound {
             device.limit_waiting(count * 2);
+        }
+        if let Some(card) = &mut self.midi_card {
+            card.limit_waiting(count * 2);
         }
         if let Some(sound) = &mut self.sound {
             sound.limit_waiting(count * 2);

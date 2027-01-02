@@ -42,7 +42,7 @@ const SYSTEM: &str = "pc";
 
 /// The settings that make the machine. A state is only for a machine with the
 /// same ones. The others can change while the machine runs.
-const MACHINE_SETTINGS: [&str; 12] = [
+const MACHINE_SETTINGS: [&str; 13] = [
     "machine_type",
     "cpu_model",
     "memory_kb",
@@ -51,6 +51,7 @@ const MACHINE_SETTINGS: [&str; 12] = [
     "sound_card",
     "ultrasound",
     "port_sound",
+    "midi_card",
     "modem",
     "network_card",
     "network_address",
@@ -206,6 +207,7 @@ impl PcSystem {
             let is_new = match option.id {
                 "ultrasound" => option.value == emu_core::options::OFF,
                 "port_sound" => self.port_sound() == crate::PortSoundType::None,
+                "midi_card" => self.midi_card() == crate::MidiCardType::None,
                 _ => false,
             };
             MACHINE_SETTINGS.contains(&option.id) && !is_new

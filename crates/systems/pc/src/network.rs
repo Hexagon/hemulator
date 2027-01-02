@@ -119,7 +119,9 @@ impl PcBus {
             _ => 0,
         };
         let ultrasound = (self.has_ultrasound() as u16) << crate::bus::ULTRASOUND_IRQ;
-        crate::pci::PCI_IRQS & !(network | ultrasound)
+        let has_midi = self.midi_card() != crate::MidiCardType::None;
+        let midi = (has_midi as u16) << crate::midi_card::IRQ;
+        crate::pci::PCI_IRQS & !(network | ultrasound | midi)
     }
 
     /// Put in another network card, or none, and plug its cable in. A machine

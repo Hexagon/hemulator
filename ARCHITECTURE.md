@@ -161,7 +161,7 @@ Reusable audio building blocks:
 
 - **AudioChip Trait**: Common interface for sound chips. Those that need finer control of the time have functions of their own
 
-Beside them in `crates/core/src/` are the sound cards of the PC (`sound_blaster`, `ultrasound`, `es1371` with the codec `ac97`) and `midi`, a synthesizer that plays SoundFont instruments.
+Beside them in `crates/core/src/` are the sound cards of the PC (`sound_blaster`, `ultrasound`, `es1371` with the codec `ac97`), the MIDI interface `mpu401`, and `midi`, a synthesizer that plays SoundFont instruments.
 
 ### Graphics Components
 
