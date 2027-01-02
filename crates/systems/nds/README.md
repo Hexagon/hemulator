@@ -109,7 +109,7 @@ saving, with its result left for normal display timing; on a successful
 load any old worker is joined before replacement. VRAM mappings and TCM
 regions are rebuilt from their registers. Debugger settings and the
 mounted save file's last-written contents stay with the running machine;
-restoring a different chip contents makes that file dirty.
+restoring different chip contents makes that file dirty.
 
 DMA copies run synchronously in this implementation: snapshots can be
 taken between HBlank transfers, with the repeating channel's advanced

@@ -230,7 +230,10 @@ impl Sound {
             && (0.0..1.0).contains(&self.host_position)
             && self.last.iter().flatten().all(|x| x.is_finite())
             && self.samples.len() <= MAX_BUFFERED
-            && self.channels.iter().all(|ch| ch.ticks < 0x10000)
+            // A channel that ends partway through a mixer tick can retain more
+            // than one timer period (for example just after a timer write).
+            // Restarting it resets that remainder.
+            && self.channels.iter().all(|ch| !ch.is_on || ch.ticks < 0x10000)
     }
 
     /// Channel `ch`'s start bit went from 0 to 1
@@ -394,6 +397,24 @@ mod tests {
             sound.channels[ch].value
         });
         (values.collect(), end)
+    }
+
+    #[test]
+    fn stopped_channel_with_large_timer_remainder_can_be_saved() {
+        let mut sound = Sound::default();
+        sound.start(0);
+        // The channel was waiting for a long-period timer; the guest has
+        // shortened the period and now the non-looping sample ends.
+        sound.channels[0].ticks = 0xFFFF;
+        let regs = registers(0, ONCE, 0xFFFF, 0, 0);
+        assert_eq!(sound.run(CYCLES_PER_SAMPLE, &regs, |_| 0), 1);
+        assert!(!sound.channels[0].is_on);
+        assert!(sound.channels[0].ticks > 0x10000);
+        assert!(sound.is_valid());
+        let state = serde_json::to_value(&sound).unwrap();
+        let restored: Sound = serde_json::from_value(state.clone()).unwrap();
+        assert!(restored.is_valid());
+        assert_eq!(serde_json::to_value(restored).unwrap(), state);
     }
 
     #[test]
