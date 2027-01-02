@@ -1,5 +1,6 @@
 //! The machine that runs, and the client that plays it
 
+use crate::awake::Awake;
 use crate::menu;
 use crate::player::Player;
 use crate::touch;
@@ -166,6 +167,7 @@ impl Shared {
             input,
             connection,
         } = stream;
+        let _awake = Awake::new();
         *lock(&self.speaker) = Some(speaker);
         let player = Mutex::new(Player::default());
         self.runner.lock().speed = 1.0;

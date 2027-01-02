@@ -2,6 +2,7 @@
 //! window and needs no screen.
 
 mod arguments;
+mod awake;
 mod catalog;
 mod machine;
 mod machines;
