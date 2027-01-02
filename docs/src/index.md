@@ -37,7 +37,7 @@ The [system list](user/systems.md) has the details: what works, which files you 
 
 ## Features
 
-- **Save states**: 5 slots per game on [every system except the Nintendo DS](user/save-states.md)
+- **Save states**: 5 slots per game on [every system](user/save-states.md)
 - **Game server**: run the games on one computer, and [play them on a phone, tablet or TV](server/index.md) at home (not in the releases yet)
 - **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, or 5 on the PC Engine, [remappable per system](user/controls.md)
 - **CRT filters**: scanlines, phosphor and full CRT

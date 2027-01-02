@@ -46,7 +46,7 @@ const FLASH_ID: [u8; 3] = [0x20, 0x40, 0x12];
 /// settings says so too.
 const STEPS: u16 = 16;
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Spi {
     /// The byte that the last transfer brought
     pub output: u8,
@@ -55,6 +55,7 @@ pub struct Spi {
     /// First byte of the transfer
     command: u8,
     flash_address: u32,
+    #[serde(with = "emu_core::serde_state::blob")]
     flash: Vec<u8>,
     /// The flash memory takes writes
     write_enable: bool,
@@ -83,6 +84,12 @@ impl Default for Spi {
 }
 
 impl Spi {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.flash.len() == FIRMWARE_SIZE as usize
+            && self.selected.is_none_or(|(device, _)| device <= 3)
+            && self.pen.is_none_or(|(_, y)| y < crate::gpu::HEIGHT as u8)
+    }
+
     /// A byte written to SPIDATA with SPICNT `control`. Returns whether it
     /// raises an interrupt.
     pub fn transfer(&mut self, byte: u8, control: u16) -> bool {

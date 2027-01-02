@@ -14,6 +14,7 @@
 
 use crate::gpu::{Region, Vram, HEIGHT, WIDTH};
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::thread::JoinHandle;
 
@@ -67,10 +68,13 @@ fn param_count(command: u8) -> Option<usize> {
 
 /// A vertex after the clip matrix, with its color (0-31 each) and texture
 /// coordinates (texels)
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Vertex {
+    #[serde(with = "emu_core::serde_state::f32_bits")]
     clip: [f32; 4],
+    #[serde(with = "emu_core::serde_state::f32_bits")]
     color: [f32; 3],
+    #[serde(with = "emu_core::serde_state::f32_bits")]
     tex: [f32; 2],
 }
 
@@ -86,19 +90,25 @@ impl Vertex {
 }
 
 /// A vertex on the screen
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct ScreenVertex {
+    #[serde(with = "emu_core::serde_state::f32_bit")]
     x: f32,
+    #[serde(with = "emu_core::serde_state::f32_bit")]
     y: f32,
     /// Z/W, for the Z-buffer
+    #[serde(with = "emu_core::serde_state::f32_bit")]
     z: f32,
     /// 1/W, for perspective-correct values and the W-buffer
+    #[serde(with = "emu_core::serde_state::f32_bit")]
     inv_w: f32,
+    #[serde(with = "emu_core::serde_state::f32_bits")]
     color: [f32; 3],
+    #[serde(with = "emu_core::serde_state::f32_bits")]
     tex: [f32; 2],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Polygon {
     vertices: Vec<ScreenVertex>,
     attr: u32,
@@ -152,7 +162,7 @@ impl Polygon {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Gpu3d {
     /// Commands of a packed GXFIFO word still to run, and their parameters
     queue: VecDeque<u8>,
@@ -189,6 +199,7 @@ pub struct Gpu3d {
     specular: [u8; 3],
     emission: [u8; 3],
     shininess_table: bool,
+    #[serde(with = "emu_core::serde_state::big_array")]
     shininess: [u8; 128],
     light_vector: [[i64; 3]; 4],
     light_half: [[i64; 3]; 4],
@@ -210,10 +221,35 @@ pub struct Gpu3d {
 
     /// The drawn picture: 15-bit color, alpha (0-31) from bit 16; alpha 0
     /// where nothing was drawn. Empty while the next one is drawn
+    #[serde(skip)]
     pub picture: Vec<u32>,
     /// The next picture, and the memory with its textures, which is kept to be used again
-    drawing: Option<JoinHandle<(Vec<u32>, Box<Vram>)>>,
+    #[serde(skip)]
+    drawing: RefCell<Option<Drawing>>,
+    #[serde(skip)]
     textures: Option<Box<Vram>>,
+}
+
+type Drawn = (Vec<u32>, Box<Vram>);
+
+/// Saving has only shared access to the machine. It can wait for the worker,
+/// but leaves its result here until the normal emulation consumes it.
+#[derive(Debug)]
+enum Drawing {
+    Running(JoinHandle<Drawn>),
+    Ready(Drawn),
+}
+
+impl Drawing {
+    fn finish(self) -> Drawn {
+        match self {
+            Self::Ready(result) => result,
+            Self::Running(worker) => match worker.join() {
+                Ok(result) => result,
+                Err(panic) => std::panic::resume_unwind(panic),
+            },
+        }
+    }
 }
 
 impl Default for Gpu3d {
@@ -264,7 +300,7 @@ impl Default for Gpu3d {
             position_result: [0; 4],
             vector_result: [0; 3],
             picture: vec![0; WIDTH * HEIGHT],
-            drawing: None,
+            drawing: RefCell::new(None),
             textures: None,
         }
     }
@@ -815,23 +851,63 @@ impl Gpu3d {
         let mut textures = self.textures.take().unwrap_or_default();
         textures.copy_textures(vram);
         let io = io[..IO_SIZE].to_vec();
-        self.drawing = Some(std::thread::spawn(move || {
+        *self.drawing.get_mut() = Some(Drawing::Running(std::thread::spawn(move || {
             draw_picture(&polygons, settings, &io, &textures, THREADS, &mut picture);
             (picture, textures)
-        }));
+        })));
     }
 
     /// Wait until [`Self::picture`] is the last one.
     pub fn finish(&mut self) {
-        if let Some(drawing) = self.drawing.take() {
-            match drawing.join() {
-                Ok((picture, textures)) => {
-                    self.picture = picture;
-                    self.textures = Some(textures);
-                }
-                Err(panic) => std::panic::resume_unwind(panic),
-            }
+        if let Some(drawing) = self.drawing.get_mut().take() {
+            let (picture, textures) = drawing.finish();
+            self.picture = picture;
+            self.textures = Some(textures);
         }
+    }
+
+    /// The complete next picture, without consuming it early in the normal
+    /// display pipeline. The texture allocation is only a reusable workspace.
+    pub(crate) fn with_saved_picture<R>(&self, f: impl FnOnce(&[u32]) -> R) -> R {
+        let mut drawing = self.drawing.borrow_mut();
+        if let Some(job) = drawing.take() {
+            *drawing = Some(Drawing::Ready(job.finish()));
+        }
+        match drawing.as_ref() {
+            Some(Drawing::Ready((picture, _))) => f(picture),
+            _ => f(&self.picture),
+        }
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        let polygons_valid = |polygons: &[Polygon]| {
+            polygons.len() <= 2048
+                && polygons
+                    .iter()
+                    .all(|p| (3..=16).contains(&p.vertices.len()))
+        };
+        self.mode <= 3
+            && self.projection_sp <= 1
+            && self.position_sp <= 63
+            && self.primitive <= 3
+            && self.vertices.len() <= 4
+            && self.queue.len() <= 4
+            && self.params.len() <= 32
+            && self.port_params.len() <= 32
+            && self
+                .queue
+                .front()
+                .is_none_or(|&cmd| self.params.len() < param_count(cmd).unwrap_or(0))
+            && self.port.is_none_or(|cmd| {
+                param_count(cmd).is_some_and(|count| self.port_params.len() < count)
+            })
+            && polygons_valid(&self.polygons)
+            && self.swapped.as_ref().is_none_or(|(p, _)| polygons_valid(p))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn drawing_pending(&self) -> bool {
+        self.drawing.borrow().is_some()
     }
 }
 

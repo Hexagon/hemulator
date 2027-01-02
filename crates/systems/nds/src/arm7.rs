@@ -15,16 +15,22 @@ const HALTCNT: u32 = 0x301;
 /// at $02000000, its work RAM at $03800000 (also at $03000000, where the
 /// shared work RAM is all the ARM9's at power on; both mirrored) and I/O at
 /// $04000000. Wifi is not there yet.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Arm7Bus {
     /// Main RAM and the IPC registers while the ARM7 runs, borrowed from
     /// the ARM9; empty otherwise
+    #[serde(skip)]
     pub(crate) shared: Shared,
     pub(crate) io: Io,
+    #[serde(skip)]
     bios: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     wram: Vec<u8>,
     pub(crate) halt_request: bool,
-    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`]
+    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`].
+    /// The CPU consumes this optimization flag on entry to every run_until;
+    /// it is not a hardware latch and may differ when single-stepping.
+    #[serde(skip)]
     changed: bool,
 }
 
@@ -38,6 +44,12 @@ impl Arm7Bus {
             halt_request: false,
             changed: false,
         }
+    }
+
+    /// Validate and restore the fixed, generated BIOS (never stored in a state).
+    pub(crate) fn prepare_state(&mut self) -> bool {
+        self.bios = io::bios_stub(false);
+        self.wram.len() == WRAM_SIZE && self.io.is_valid(ARM7, IO_SIZE)
     }
 
     /// Run the sound, which reads its samples from memory

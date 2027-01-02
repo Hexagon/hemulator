@@ -16,13 +16,16 @@ mod control {
     pub const BUSY: u32 = 1 << 31;
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Card {
+    #[serde(skip)]
     rom: Option<Arc<[u8]>>,
+    #[serde(skip)]
     chip_id: u32,
     /// ROMCTRL as written, without the status bits
     control: u32,
     /// The answer to the last command, and how much of it has been read
+    #[serde(with = "emu_core::serde_state::blob")]
     data: Vec<u8>,
     position: Cell<usize>,
     /// A transfer ended and its interrupt is waiting to go to the CPU
@@ -36,6 +39,17 @@ impl Card {
             chip_id,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn prepare_state(&mut self, rom: Option<Arc<[u8]>>) -> bool {
+        self.chip_id = rom
+            .as_ref()
+            .map_or(0, |rom| crate::cartridge_chip_id(rom.len()));
+        self.rom = rom;
+        self.data.len() <= 0x4000
+            && self.data.len().is_multiple_of(4)
+            && self.position.get().is_multiple_of(4)
+            && self.position.get() <= self.data.len()
     }
 
     fn busy(&self) -> bool {
