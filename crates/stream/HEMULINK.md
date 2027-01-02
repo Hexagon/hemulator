@@ -149,7 +149,17 @@ The client answers each picture with its number when it is unpacked and can be s
 
 The name is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
 
-The server measures the way there and back with a WebSocket ping every 250 ms. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+The server measures the way there and back with a WebSocket ping about every 250 ms, when no picture is on its way, or else every second. What an uneven network adds to each picture has nothing to do with its size, so the server adds up many pictures, and takes off what the pings took. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+
+Before this, an uneven network was taken for a slow one, and most pictures of a 3D game had the lowest quality. *Measured* with Chromium through a simulated network that adds 2 to 10 ms or more each way, an N64 game in 640 x 480. The budget is how many bytes a picture may have, in the middle:
+
+| Network | Budget that fits | Before | After |
+| --- | --- | --- | --- |
+| 30 Mbit/s | 34 KB | 24 KB, the least there is | 36 KB |
+| 100 Mbit/s | 112 KB | 26 KB | 98 KB |
+| 300 Mbit/s | 337 KB | 24 KB | 82 KB |
+
+JPEG in the worst tenth of the pictures went from quality 40 to 68 at 30 Mbit/s, and to 80 at the other two. The number of pictures and the sound stayed the same. *Not proven*: how much of it is seen on a real phone over Wi-Fi.
 
 ### Showing it
 
