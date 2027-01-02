@@ -50,6 +50,8 @@ pub struct App {
     pub title: String,
     /// Another text whenever the picture of the app is another one. `None` if it has none.
     pub cover: Option<String>,
+    /// Clients show a long list by groups, with this as the heading. `None` if it has none.
+    pub group: Option<String>,
 }
 
 /// Something in the menu of the app that runs

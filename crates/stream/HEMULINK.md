@@ -48,7 +48,7 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 | --- | --- | --- |
 | `GET /api/server` | | `{"name", "id"}`. For everybody |
 | `POST /api/pair` | `{"code"}` | `{"token"}`, or 403. For everybody |
-| `GET /api/apps` | | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": bool}`. `cover` is a text that changes with the picture of the app, and is missing without one |
+| `GET /api/apps` | | `{"apps": [{"id", "title", "cover", "group"}], "running": id or null, "playing": bool}`. `cover` is a text that changes with the picture of the app, and is missing without one. `group` is the heading that the app belongs under in a long list, such as the system of a game |
 | `GET /api/cover/ID` | | The picture: PNG, JPEG or WebP, of any size. 404 if there is none |
 | `POST /api/start` | `{"app": id}` | Starts an app and ends another that runs, or goes on with it |
 | `GET /api/controls` | | What to show on a touch screen and what the app takes (`src/touch.rs`), see [below](#what-an-app-takes) |
@@ -60,7 +60,7 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 
 `id` is newer than the rest, and missing in older servers. The server makes it once and keeps it, so that a client knows the server again at another address. It is no secret, and proves nothing: whoever has the same id gets the token that the client has kept. The apps look for the id at the addresses beside the last one (`web/finder.js`).
 
-`cover` and `/api/cover/ID` are newer than PR #1515. The image needs the token too, so a page has to fetch it rather than name it in `<img>`.
+`cover`, `group` and `/api/cover/ID` are newer than PR #1515. The image needs the token too, so a page has to fetch it rather than name it in `<img>`.
 
 ### What an app takes
 

@@ -68,7 +68,7 @@ The app remembers the server until next time.
 
 | Remote | In the menu | In a game |
 |---|---|---|
-| Arrows, OK | Choose, open | Arrow keys, Enter |
+| Arrows, OK | Choose, open. Left and right go to the next system in a long list | Arrow keys, Enter |
 | Back | Go back | Opens the menu: go on, leave or end the game |
 | Play/Pause, channel up, channel down | | X, Z, Shift |
 | Red, green, yellow, blue | | X, Z, Shift, Enter |

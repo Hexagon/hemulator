@@ -101,7 +101,7 @@ let menu_number = 0;
 // Loads what is seen or nearly so
 let seen = null;
 
-// `items` are [text, action, small text, cover], where a cover has a letter until `load` has the
+// `items` are headings as text, and [text, action, small text, cover], where a cover has a letter until `load` has the
 // address of an image. Returns whether this menu is still the one that is
 // shown, for answers that come later.
 function menu({ title, note = '', error = false, items = [], back, help = HELP }) {
@@ -116,7 +116,9 @@ function menu({ title, note = '', error = false, items = [], back, help = HELP }
       target.load();
     }
   }, { root: $('items'), rootMargin: '50%' });
-  fill('items', ...items.map(([text, action, small, cover]) => {
+  fill('items', ...items.map((item) => {
+    if (typeof item === 'string') return element('h2', { textContent: item });
+    const [text, action, small, cover] = item;
     const button = element('button', { textContent: text });
     if (small) button.append(element('small', { textContent: small }));
     button.addEventListener('click', action);
@@ -125,7 +127,16 @@ function menu({ title, note = '', error = false, items = [], back, help = HELP }
   }));
   $('help').textContent = help;
   go_back = back || (() => {});
-  if ($('items').firstElementChild) $('items').firstElementChild.focus();
+  const headings = [...$('items').querySelectorAll('h2')];
+  // For a finger or a mouse. A remote has the arrows to the side.
+  $('groups').hidden = IS_TV || !headings.length;
+  fill('groups', ...headings.map((heading) => {
+    const button = element('button', { textContent: heading.textContent, tabIndex: -1 });
+    button.addEventListener('click', () => go_to(heading));
+    return button;
+  }));
+  choices()[0]?.focus();
+  $('items').scrollTop = 0;
   return () => number === menu_number;
 }
 
@@ -249,14 +260,19 @@ async function open_server(server, note = '', error = false) {
       letter: app.title.split(' / ').pop().slice(0, 1).toUpperCase(),
       load: app.cover && (() => load_cover(server, app)),
     };
-    const row = (app, small) => [app.title, () => play(server, app), small, cover_of(app)];
+    const row = (app, small, title = app.title) => [title, () => play(server, app), small, cover_of(app)];
+    const others = apps.filter((app) => app.id !== running);
+    const groups = grouped(others);
     menu({
       title: name,
       note: note || (apps.length ? '' : 'There are no packages in the folder of the server.'),
       error,
       items: [
         ...apps.filter((app) => app.id === running).map((app) => row(app, 'Paused. Go on where you were.')),
-        ...apps.filter((app) => app.id !== running).map((app) => row(app)),
+        ...(groups ? groups.flatMap(([group, members]) => [
+          group, ...members.map((app) => row(app, undefined, short_title(app))),
+        ]) : others.map((app) => row(app))),
+        ...(groups && (CAN_INSTALL || !HOME) ? [IS_TV ? 'This server' : 'More'] : []),
         ...(CAN_INSTALL ? [['Install as an app', () => {
           location.href = `${INSTALL}?server=${address_of(HOME)}`;
         }, 'For this device']] : []),
@@ -266,7 +282,7 @@ async function open_server(server, note = '', error = false) {
         }]]),
       ],
       back: HOME ? undefined : () => server_menu(),
-      help: HAS_TOUCH ? '' : IS_TV ? undefined : MENU_KEYS,
+      help: HAS_TOUCH ? '' : `${IS_TV ? HELP : MENU_KEYS}${groups ? '    Left, right: next system' : ''}`,
     });
   } catch (problem) {
     if (problem instanceof Refused) {
@@ -657,8 +673,29 @@ setInterval(() => {
 
 // ---- Keys, mouse and gamepads -------------------------------------------------------------
 
+const choices = () => [...$('items').querySelectorAll(':scope > :not(h2)')];
+
+function go_to(heading) {
+  heading.nextElementSibling?.focus({ preventScroll: true });
+  // The heading itself can be held at the top, and then it is in view wherever its group is
+  const first = heading.nextElementSibling || heading;
+  $('items').scrollTop += first.getBoundingClientRect().top - $('items').getBoundingClientRect().top - heading.offsetHeight * 1.4;
+}
+
+// To the next group, or to the start of this one and then the one before it
+function move_group(step) {
+  const all = [...$('items').children];
+  const at = all.indexOf(document.activeElement);
+  const starts = all.flatMap((item, i) => (item.tagName === 'H2' ? [i] : []));
+  if (!starts.length || at < 0) return false;
+  const next = step > 0 ? starts.find((i) => i > at) : starts.filter((i) => i < at - 1).pop();
+  if (next !== undefined) go_to(all[next]);
+  else if (step < 0) move_focus(-all.length);
+  return true;
+}
+
 function move_focus(step) {
-  const items = [...$('items').children];
+  const items = choices();
   const next = items.indexOf(document.activeElement) + step;
   const item = items[Math.max(0, Math.min(items.length - 1, next))];
   if (!item) return;
@@ -707,6 +744,8 @@ window.addEventListener('keydown', (event) => {
   } else if (code === KEY.up || code === KEY.down) {
     event.preventDefault();
     move_focus(code === KEY.up ? -1 : 1);
+  } else if (code === KEY.left || code === KEY.right) {
+    if (move_group(code === KEY.left ? -1 : 1)) event.preventDefault();
   }
 });
 window.addEventListener('keyup', (event) => {
@@ -821,6 +860,8 @@ function pad_changes(stick) {
 function steer_menu({ pressed, again }) {
   if ((pressed | again) & PAD.up) move_focus(-1);
   if ((pressed | again) & PAD.down) move_focus(1);
+  if ((pressed | again) & PAD.left) move_group(-1);
+  if ((pressed | again) & PAD.right) move_group(1);
   if (pressed & PAD.a && document.activeElement) document.activeElement.click();
   if (pressed & PAD.b) go_back();
 }

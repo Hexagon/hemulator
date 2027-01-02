@@ -76,6 +76,11 @@ fn a_server_that_moved_is_found() {
     run("finder.js", &[]);
 }
 
+#[test]
+fn a_long_list_has_groups() {
+    run("library.js", &[]);
+}
+
 /// Run a file beside this one
 fn run(script: &str, input: &[u8]) {
     let node = Command::new("node")

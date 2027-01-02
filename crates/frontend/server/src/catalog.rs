@@ -6,11 +6,13 @@
 //! The cover of a package is an image with the same name beside it. Without one, it is what
 //! the machine showed when it was last played.
 
+use emu_frontend::rom_detect::SystemType;
 use emu_frontend::{package, storage};
 use emu_stream::App;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
@@ -24,7 +26,12 @@ pub struct Catalog {
     packages: PathBuf,
     machines: PathBuf,
     covers: PathBuf,
+    /// What is known of the packages by their names, since the list is asked for often
+    systems: Mutex<HashMap<String, (Stamp, Option<SystemType>)>>,
 }
+
+/// The size of a package and its time, to notice another one with the same name
+type Stamp = (u64, Option<SystemTime>);
 
 /// A package in the folder
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -50,6 +57,7 @@ impl Catalog {
             packages,
             machines: data.join("machines"),
             covers: data.join("covers"),
+            systems: Mutex::default(),
         }
     }
 
@@ -70,10 +78,27 @@ impl Catalog {
                 id,
                 title,
                 cover: None,
+                group: None,
             };
             entries.push(Entry { app, name });
         }
         entries
+    }
+
+    /// The system that a package is for
+    pub fn system(&self, entry: &Entry) -> Option<SystemType> {
+        let package = self.packages.join(&entry.name);
+        let file = fs::metadata(&package).ok()?;
+        let stamp = (file.len(), file.modified().ok());
+        let mut systems = self.systems.lock().unwrap_or_else(PoisonError::into_inner);
+        match systems.get(&entry.name) {
+            Some((known, system)) if *known == stamp => *system,
+            _ => {
+                let system = package::system(&package);
+                systems.insert(entry.name.clone(), (stamp, system));
+                system
+            }
+        }
     }
 
     /// The image that the owner of the server put beside a package
@@ -200,6 +225,21 @@ mod tests {
         // Clients keep the number, so it must never change
         assert_eq!(entries[0].app.id, id("b.hemupack"));
         assert_eq!(id("b.hemupack"), 1_703_444_274);
+    }
+
+    #[test]
+    fn a_package_tells_its_system() {
+        let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../gui/tests/packages");
+        let folder = tempfile::tempdir().unwrap();
+        let game = folder.path().join("game.hemupack");
+        let catalog = Catalog::new(folder.path().into(), folder.path());
+        for (sample, system) in [("nes", SystemType::NES), ("pc", SystemType::PC)] {
+            fs::copy(samples.join(format!("format-1-{sample}.hemupack")), &game).unwrap();
+            // The second one has the same name
+            assert_eq!(catalog.system(&catalog.entries()[0]), Some(system));
+        }
+        fs::write(&game, "no package").unwrap();
+        assert_eq!(catalog.system(&catalog.entries()[0]), None);
     }
 
     #[test]

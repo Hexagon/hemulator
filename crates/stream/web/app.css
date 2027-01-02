@@ -50,6 +50,12 @@ h1 { font-size: 1.56em; line-height: 1.2; color: #fff; }
 
 #items { flex: 1; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: .39em; padding: .17em; scrollbar-width: none; }
 #items::-webkit-scrollbar { display: none; }
+/* Stays at the top while its group is in view */
+#items h2 { flex: none; position: sticky; top: -.17em; z-index: 1; max-width: 33.33em; padding: .3em .1em; font-size: 1em; line-height: 1.3; color: #63AEFF; background: #15181C; }
+#items h2 ~ button { scroll-margin-top: 2.1em; }
+#groups { flex: none; display: flex; gap: .39em; overflow-x: auto; padding: .17em; scrollbar-width: none; }
+#groups[hidden] { display: none; }
+#groups button { width: auto; min-height: 0; padding: .3em .78em; font-size: .85em; white-space: nowrap; border-width: 2px; }
 button, input {
   flex: none; width: 100%; max-width: 33.33em; min-height: 2.44em; padding: .44em .89em;
   font: inherit; color: #E2E5EA; text-align: left;
@@ -81,6 +87,7 @@ html.touch { --px: 1px; font-size: calc(17 * var(--px)); overscroll-behavior: no
 .touch #menu button, .touch #menu input { max-width: 36em; min-height: calc(50 * var(--px)); border-width: calc(2 * var(--px)); }
 .touch #menu button small { font-size: .8em; }
 .touch #menu #install { min-height: 0; }
+.touch #menu #groups button { min-height: calc(40 * var(--px)); }
 .touch #facts { top: calc(50 * var(--px)); left: 50%; transform: translateX(-50%); width: max-content; max-width: 60vw; font-size: calc(12 * var(--px)); white-space: pre-wrap; }
 .touch body.playing #screen { bottom: auto; height: min(var(--height, 100vh), 100vw / var(--shape)); width: min(100vw, var(--height, 100vh) * var(--shape)); }
 .touch #menu { padding: 1em 1.4em; overflow-y: auto; }
