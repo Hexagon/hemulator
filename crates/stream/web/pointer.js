@@ -7,6 +7,8 @@
 const SLOW = 0.1;
 const FAST = 0.8;
 const SPEED_UP = 1.2;
+// For so many milliseconds OK is pressed before it goes on holding
+const HOLD_MS = 600;
 // How far a stick goes before it counts
 const DEAD = 0.18;
 
@@ -44,6 +46,8 @@ class Pointer {
   let_go() {
     this.arrows.clear();
     this.holds = new Set();
+    clearTimeout(this.pressing);
+    this.pressing = 0;
   }
 
   // An arrow key, as [x, y] with steps of -1, 0 or 1
@@ -90,6 +94,27 @@ class Pointer {
     if (number) return;
     this.show(true);
     this.controls.aim(this.at, down);
+  }
+
+  // The left button with OK. A remote has one key at a time, so after a long press the button
+  // stays down for the arrows, until the next press. `held` is called then.
+  press(down, held) {
+    const was_pressing = this.pressing;
+    clearTimeout(was_pressing);
+    this.pressing = 0;
+    if (!down) {
+      if (was_pressing) this.button(0, false);
+    } else if (this.holds.has(0)) {
+      this.button(0, false);
+    } else {
+      this.button(0, true);
+      this.pressing = setTimeout(() => {
+        // With a keyboard both can be held, and then it ends with the key
+        if (this.arrows.size) return;
+        this.pressing = 0;
+        held();
+      }, HOLD_MS);
+    }
   }
 
   // Hold the left button, or let go of it

@@ -7,10 +7,12 @@ const path = require('path');
 const vm = require('vm');
 
 let now = 1000;
+let timer = null;
 const read = (name) => fs.readFileSync(path.join(__dirname, '../web', name), 'utf8');
 const names = 'Controls, Pointer, KEYBOARD, next_key, stick_speed, place_in, PLACES';
 const all = vm.runInNewContext(`${read('controls.js')}\n${read('pointer.js')}\n${read('keyboard.js')}\n({ ${names} })`, {
   navigator: {}, performance: { now: () => now },
+  setTimeout: (call) => { timer = call; return 1; }, clearTimeout: () => { timer = null; },
 });
 const check = (is, wanted) => assert.deepStrictEqual(JSON.parse(JSON.stringify(is)), wanted);
 
@@ -46,6 +48,29 @@ check(all.stick_speed([0, -1]), [0, -1]);
 // The button that is held for dragging
 assert(pointer.toggle() && !pointer.toggle());
 check(sent.splice(0).map(({ kind, button, down }) => [kind, button, down]), [['mouseButton', 1, true], ['mouseButton', 1, false]]);
+
+// OK: a short press is a click. After a long one the button stays down until the next press.
+const buttons = () => sent.splice(0).filter(({ kind }) => kind === 'mouseButton').map(({ down }) => down);
+let said = 0;
+const press = (down) => pointer.press(down, () => { ++said; });
+press(true);
+press(false);
+assert.strictEqual(timer, null);
+check(buttons(), [true, false]);
+press(true);
+timer();
+press(false);
+check([buttons(), said], [[true], 1]);
+press(true);
+press(false);
+check(buttons(), [false]);
+// With an arrow at the same time it ends with the key, as on a keyboard
+press(true);
+pointer.arrow(39, [1, 0], true);
+timer();
+press(false);
+pointer.arrow(39, [1, 0], false);
+check([buttons(), said], [[true, false], 1]);
 
 // A light gun stays in the picture, and is sent when it is pressed
 pointer.set(true);

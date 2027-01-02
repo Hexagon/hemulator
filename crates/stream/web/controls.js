@@ -4,6 +4,10 @@
 const KEY = { enter: 13, escape: 27, left: 37, up: 38, right: 39, down: 40, back: 10009 };
 // The colored buttons of a remote are keys that most systems use: X, Z, Shift and Enter
 const REMOTE = { 403: 0x58, 404: 0x5a, 405: 0x10, 406: 0x0d };
+// Small remotes only have them in a panel on the screen of the TV. So play/pause and channel up
+// and down do the same as red, green and yellow.
+const SAME_AS = { 10252: 403, 427: 404, 428: 405 };
+const remote_code = ({ keyCode }) => SAME_AS[keyCode] || keyCode;
 // The keys by their place, with the numbers that they have on a US keyboard in Windows. A
 // computer that is played on has a layout of its own.
 const PLACES = {
@@ -34,7 +38,7 @@ const AS_REMOTE = {
 const AS_REMOTE_MS = 250;
 
 // A remote control has no places, only numbers
-const key_number = (event) => REMOTE[event.keyCode] || PLACES[event.code] || event.keyCode;
+const key_number = (event) => REMOTE[remote_code(event)] || PLACES[event.code] || event.keyCode;
 
 // What the server can read
 const limit = (value) => Math.max(-32768, Math.min(32767, value));

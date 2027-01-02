@@ -19,7 +19,7 @@ const SILENCE: Duration = Duration::from_secs(6);
 const STUCK: Duration = Duration::from_secs(10);
 /// In characters
 const LONGEST_PROBLEM: usize = 300;
-/// How often the way to the client and back is measured
+/// How often the way to the client and back is measured, if no picture is in front then
 const ASK: Duration = Duration::from_millis(250);
 /// How often the client gets the numbers that only the server knows
 const TELL: Duration = Duration::from_secs(1);
@@ -211,7 +211,8 @@ impl Screen {
 
     fn measure(&mut self) {
         let (session, now) = (&self.session, Instant::now());
-        if now - self.asked >= ASK {
+        let waits = now - self.asked;
+        if waits >= ASK * 4 || waits >= ASK && lock(&session.pace).is_idle() {
             self.asked = now;
             let time = (now - session.start).as_micros() as u64;
             // The one who reads notices if this fails
