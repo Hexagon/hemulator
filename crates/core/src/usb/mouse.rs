@@ -7,14 +7,11 @@
 //! References: Device Class Definition for Human Interface Devices, version 1.11,
 //! chapters 4 to 7 and appendix B.2 and E.10; HID Usage Tables 1.12, chapters 4 and 12.
 
+use super::hid::{self, Boot};
 use super::{Class, Peripheral, Request};
 use serde::{Deserialize, Serialize};
 
 pub type UsbMouse = Peripheral<Mouse>;
-
-const LOW_SPEED_PACKET: u8 = 8;
-/// Time between two questions of the host, in milliseconds
-const INTERVAL: u8 = 10;
 
 /// Buttons 1 to 3, movement in X and Y, and the wheel, each as one byte
 const REPORT: [u8; 52] = [
@@ -46,13 +43,8 @@ const REPORT: [u8; 52] = [
     0xC0, 0xC0, // End of the collections
 ];
 
-const HID: [u8; 9] = [9, 0x21, 0x10, 0x01, 0, 1, 0x22, REPORT.len() as u8, 0];
-
-const GET_REPORT: u8 = 1;
-const GET_IDLE: u8 = 2;
-const GET_PROTOCOL: u8 = 3;
-const SET_IDLE: u8 = 10;
-const SET_PROTOCOL: u8 = 11;
+/// Its number in the device descriptor
+const PRODUCT: u8 = 1;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Mouse {
@@ -117,42 +109,11 @@ impl Class for Mouse {
     const LOW_SPEED: bool = true;
 
     fn device(&self) -> [u8; 18] {
-        // The vendor is one that the USB-IF has set aside for prototypes, so no driver
-        // takes it for a real product.
-        [
-            18,
-            1,
-            0x10,
-            0x01,
-            0,
-            0,
-            0,
-            LOW_SPEED_PACKET,
-            0xFF,
-            0xFF,
-            0x01,
-            0x00,
-            0x00,
-            0x01,
-            1,
-            2,
-            0,
-            1,
-        ]
+        hid::device(PRODUCT)
     }
 
     fn configuration(&self) -> Vec<u8> {
-        let size = 9 + 9 + HID.len() as u8 + 7;
-        let mut all = vec![
-            // One interface, powered by the bus, 100 mA
-            9, 2, size, 0, 1, 1, 0, 0x80, 50, //
-            // One endpoint, HID with the protocol for a BIOS, a mouse
-            9, 4, 0, 0, 1, 3, 1, 2, 0,
-        ];
-        all.extend(HID);
-        // Endpoint 1 to the host, interrupt
-        all.extend([7, 5, 0x81, 3, LOW_SPEED_PACKET, 0, INTERVAL]);
-        all
+        hid::configuration(Some(Boot::Mouse), &REPORT)
     }
 
     fn texts(&self) -> &[&str] {
@@ -168,30 +129,16 @@ impl Class for Mouse {
     }
 
     fn request(&mut self, request: Request) -> Option<Vec<u8>> {
-        if request.index != 0 {
-            return None;
+        if hid::asks_for_report(request) {
+            return Some(self.report());
         }
-        Some(match (request.kind, request.request) {
-            // Get descriptor of the interface
-            (0x81, 6) => match request.value >> 8 {
-                0x21 => HID.to_vec(),
-                0x22 => REPORT.to_vec(),
-                _ => return None,
-            },
-            // Input report
-            (0xA1, GET_REPORT) if request.value == 0x100 => self.report(),
-            (0xA1, GET_IDLE) => vec![self.idle],
-            (0xA1, GET_PROTOCOL) => vec![!self.is_boot as u8],
-            (0x21, SET_IDLE) => {
-                self.idle = (request.value >> 8) as u8;
-                vec![]
-            }
-            (0x21, SET_PROTOCOL) => {
-                self.is_boot = request.value == 0;
-                vec![]
-            }
-            _ => return None,
-        })
+        hid::request(
+            request,
+            &self.configuration(),
+            &REPORT,
+            &mut self.idle,
+            Some(&mut self.is_boot),
+        )
     }
 
     fn interrupt(&mut self) -> Option<Vec<u8>> {
@@ -203,20 +150,9 @@ impl Class for Mouse {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::control;
-    use super::super::{Answer, UsbDevice};
+    use super::super::tests::{control, next};
+    use super::super::UsbDevice;
     use super::*;
-
-    fn next(mouse: &mut UsbMouse) -> Option<Vec<u8>> {
-        match mouse.input(1, 8).0 {
-            Answer::Data(data) => {
-                mouse.input_done(1);
-                Some(data)
-            }
-            Answer::Nak => None,
-            Answer::Stall => panic!(),
-        }
-    }
 
     #[test]
     fn it_tells_what_has_changed() {
