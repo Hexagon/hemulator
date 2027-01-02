@@ -384,8 +384,8 @@ async function play(server, app, takes_over = false) {
       }
     }
     mine.bytes += data.byteLength;
-    picture.show(data, (shown, unpacked) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown, unpacked }));
+    picture.show(data, (shown, unpacked, drawn) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown, unpacked, drawn }));
     }, (problem) => {
       if (game !== mine) return;
       report(problem);
@@ -634,7 +634,9 @@ async function leave(problem = '', end = false) {
 // The server wants to hear something, or it thinks that the client is gone
 setInterval(() => {
   if (!game) return;
-  if (game.socket.readyState === WebSocket.OPEN) game.socket.send('{}');
+  if (game.socket.readyState === WebSocket.OPEN) {
+    game.socket.send(JSON.stringify({ gaps: sound.gaps, wait: Math.round(sound.wait * 1000) }));
+  }
   const { picture, bytes, facts } = game;
   const shown = Math.max(1, picture.shown);
   const ms = (time) => `${Math.round(time)} ms`;
@@ -647,6 +649,7 @@ setInterval(() => {
     `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
     `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
     ...(jpeg.length ? [`JPEG ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
+    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, quality ${facts.quality || 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}`] : []),
     `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,

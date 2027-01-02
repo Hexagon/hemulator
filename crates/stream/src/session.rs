@@ -112,9 +112,17 @@ struct Counts {
     rough: AtomicU32,
     /// Parts of sound that had no room
     sound: AtomicU32,
+    /// How often the client had no sound in time, and the most milliseconds that waited there
+    gaps: AtomicU32,
+    most_wait: AtomicU32,
     /// How long the client took to unpack JPEG images: how many pictures, and the sum and the
     /// most of the milliseconds
     unpacked: Mutex<(u32, f64, f64)>,
+    /// The same for how long the server took to pack pictures
+    packed: Mutex<(u32, f64, f64)>,
+    /// When the last part of the sound was made, and the longest time in milliseconds between two
+    /// of them: since the client was told, and ever. That is when the machine itself stops.
+    sound_pause: Mutex<(Option<Instant>, u32, u32)>,
 }
 
 struct Sound {
@@ -139,25 +147,34 @@ impl Session {
             same,
             rough,
             sound,
+            gaps,
+            most_wait,
             unpacked,
+            packed,
+            sound_pause,
         } = &self.counts;
-        let [sent, skipped, same, rough, sound] =
-            [sent, skipped, same, rough, sound].map(|count| count.load(Ordering::Relaxed));
+        let [sent, skipped, same, rough, sound, gaps, most_wait] =
+            [sent, skipped, same, rough, sound, gaps, most_wait]
+                .map(|count| count.load(Ordering::Relaxed));
         let (trip, longest) = {
             let pace = lock(&self.pace);
             (pace.longest_trip(), pace.longest())
         };
-        let (count, sum, most) = *lock(unpacked);
-        let unpacked = if count > 0 {
+        let times = |who: &str, times: &Mutex<(u32, f64, f64)>| {
+            let (count, sum, most) = *lock(times);
+            if count == 0 {
+                return String::new();
+            }
             let usual = sum / f64::from(count);
-            format!(" The client took {usual:.1} ms to unpack JPEG, and at most {most:.0} ms.")
-        } else {
-            String::new()
+            format!(" {who} {usual:.1} ms, and at most {most:.0} ms.")
         };
+        let pause = lock(sound_pause).2;
+        let packed = times("Packing a picture took", packed);
+        let unpacked = times("Unpacking JPEG took the client", unpacked);
         format!(
             "In {} s: {sent} pictures ({rough} of them rough), {skipped} skipped, {same} unchanged, {sound} parts of \
-             sound left out. The longest wait was {} ms for a picture and {} ms for an answer \
-             from the network.{unpacked}",
+             sound left out. The sound had {gaps} gaps, and at most {most_wait} ms of it waited. \
+             The longest wait was {} ms for a picture and {} ms for an answer from the network. The machine stopped for at most {pause} ms.{packed}{unpacked}",
             self.start.elapsed().as_secs(),
             longest.as_millis(),
             trip.as_millis(),
@@ -184,6 +201,8 @@ pub struct Screen {
     told: Instant,
     /// Skipped, the same and rough, at that time
     before: [u32; 3],
+    /// Of the pictures since then: how many, and the milliseconds to pack and to send them
+    work: [f64; 3],
 }
 
 impl Screen {
@@ -196,6 +215,7 @@ impl Screen {
             asked: now,
             told: now,
             before: [0; 3],
+            work: [0.0; 3],
         }
     }
 
@@ -221,6 +241,7 @@ impl Screen {
     /// A new picture came before the last one could be sent
     pub fn skip(&mut self) {
         add(&self.session.counts.skipped);
+        lock(&self.session.pace).made(Instant::now());
     }
 
     fn measure(&mut self) {
@@ -239,10 +260,17 @@ impl Screen {
             let counts = counts.map(|count| count.load(Ordering::Relaxed));
             let [skipped, same, rough] = [0, 1, 2].map(|i| counts[i].wrapping_sub(self.before[i]));
             self.before = counts;
-            let trip = lock(&session.pace).trip().as_secs_f64() * 1000.0;
+            let (trip, budget) = {
+                let pace = lock(&session.pace);
+                (pace.trip().as_secs_f64() * 1000.0, pace.budget())
+            };
+            let [count, pack, send] = std::mem::take(&mut self.work);
+            let usual = |time: f64| (time / count.max(1.0) * 10.0).round() / 10.0;
             session.socket.tell(&serde_json::json!({
                 "kind": "facts", "skipped": skipped, "same": same, "rough": rough,
-                "trip": trip.round(),
+                "pause": std::mem::take(&mut lock(&session.counts.sound_pause).1),
+                "trip": trip.round(), "pack": usual(pack), "send": usual(send),
+                "quality": self.encoder.quality(), "budget": budget,
             }));
         }
     }
@@ -258,13 +286,24 @@ impl Screen {
     pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
         let budget = lock(&self.session.pace).budget();
         let time = self.session.start.elapsed().as_millis() as u32;
+        let start = Instant::now();
         let message = match self.rows.halve(pixels, size) {
-            Some(half) => {
-                let size = (size.0, size.1 / 2);
-                self.encoder.encode(half, size, pixel_aspect / 2.0, budget)
+            Some((half, (width, height))) => {
+                let larger = size.0 as f64 / width as f64 * height as f64 / size.1 as f64;
+                self.encoder
+                    .encode(half, (width, height), pixel_aspect * larger, budget)
             }
             None => self.encoder.encode(pixels, size, pixel_aspect, budget),
         };
+        let pack = start.elapsed().as_secs_f64() * 1000.0;
+        {
+            let (count, sum, most) = &mut *lock(&self.session.counts.packed);
+            *count += 1;
+            *sum += pack;
+            *most = most.max(pack);
+        }
+        self.work[0] += 1.0;
+        self.work[1] += pack;
         let Some((number, mut message)) = message else {
             return add(&self.session.counts.same);
         };
@@ -273,10 +312,16 @@ impl Screen {
         if self.encoder.is_rough() {
             add(&self.session.counts.rough);
         }
-        lock(&self.session.pace).sent(number, message.len(), Instant::now());
+        {
+            let (mut pace, now) = (lock(&self.session.pace), Instant::now());
+            pace.made(now);
+            pace.sent(number, message.len(), now);
+        }
+        let start = Instant::now();
         if !self.session.socket.write(&message, false) {
             self.session.close();
         }
+        self.work[2] += start.elapsed().as_secs_f64() * 1000.0;
     }
 }
 
@@ -287,6 +332,14 @@ impl Speaker {
     /// Play stereo samples with the rate from [`crate::Options`]. It never waits.
     pub fn play(&self, samples: &[i16]) {
         if let Some(sound) = &*lock(&self.0.sound) {
+            {
+                let now = Instant::now();
+                let (last, longest, longest_ever) = &mut *lock(&self.0.counts.sound_pause);
+                let pause = last.map_or(0, |last| now.duration_since(last).as_millis() as u32);
+                *last = Some(now);
+                *longest = pause.max(*longest);
+                *longest_ever = pause.max(*longest_ever);
+            }
             let data = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
             if sound.parts.try_send(data).is_err() {
                 add(&self.0.counts.sound);
@@ -341,6 +394,14 @@ enum Said {
         shown: u32,
         /// Milliseconds that the JPEG images took, if there were any
         unpacked: Option<f64>,
+        /// And to draw the picture before this one
+        #[serde(default)]
+        drawn: f64,
+    },
+    /// Each second: how often there was no sound in time, and how many milliseconds of it wait
+    Sound {
+        gaps: u32,
+        wait: u32,
     },
     /// An error in the page, which nobody sees on a TV
     Problem {
@@ -424,14 +485,22 @@ pub fn play(
             Err(error) => break error.to_string(),
         };
         match serde_json::from_str(&text) {
-            Ok(Said::Shown { shown, unpacked }) => {
-                lock(&session.pace).shown(shown, Instant::now());
+            Ok(Said::Shown {
+                shown,
+                unpacked,
+                drawn,
+            }) => {
+                lock(&session.pace).shown(shown, [unpacked.unwrap_or(0.0), drawn], Instant::now());
                 if let Some(time) = unpacked {
                     let (count, sum, most) = &mut *lock(&session.counts.unpacked);
                     *count += 1;
                     *sum += time;
                     *most = most.max(time);
                 }
+            }
+            Ok(Said::Sound { gaps, wait }) => {
+                session.counts.gaps.store(gaps, Ordering::Relaxed);
+                session.counts.most_wait.fetch_max(wait, Ordering::Relaxed);
             }
             Ok(Said::Problem { problem }) => {
                 let problem: String = problem.chars().take(LONGEST_PROBLEM).collect();

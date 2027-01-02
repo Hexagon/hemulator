@@ -53,6 +53,8 @@ class Picture {
     this.milliseconds = 0;
     // Milliseconds for the JPEG images of each picture, for the numbers
     this.unpacked = [];
+    // And to draw the last picture, for the server
+    this.drawn = 0;
     this.delivery = new Delivery();
     this.delay = 0;
     this.arrived = 0;
@@ -92,8 +94,8 @@ class Picture {
     });
   }
 
-  // `ready` gets the number of the picture when it can be shown, and how many milliseconds its
-  // JPEG images took. `failed` is called if it cannot.
+  // `ready` gets the number of the picture when it can be shown, how many milliseconds its JPEG
+  // images took, and how many it took to draw the one before. `failed` is called if it cannot.
   show(message, ready, failed) {
     const view = new DataView(message);
     const hasOffset = view.getUint8(1) === 1;
@@ -136,14 +138,15 @@ class Picture {
           }
           for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
           ++this.shown;
-          this.milliseconds += performance.now() - start;
+          this.drawn = performance.now() - start;
+          this.milliseconds += this.drawn;
         } catch (problem) {
           failed(problem);
         }
       };
       turn.due = made === null ? 0 : this.even_out(made);
-      if (images.length) ready(number, Math.round(took * 10) / 10);
-      else ready(number);
+      const tenths = (time) => Math.round(time * 10) / 10;
+      ready(number, images.length ? tenths(took) : undefined, tenths(this.drawn));
       while (this.waiting.length > MOST_PICTURES && this.waiting[0].paint) this.waiting.shift().paint();
       this.ask();
     }).catch(failed);

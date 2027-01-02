@@ -62,10 +62,13 @@ mod step {
 
 /// How long a rough tile has to stand still before it is sent exactly
 const STILL: u8 = 4;
-/// How many pictures have to be small enough before all is sent exactly again
-const CALM: u32 = 15;
-/// About what a pixel of a tile that is sent roughly needs exactly
-const ROUGH_BYTES: f64 = 1.4;
+/// After so many pictures with JPEG, it is tried whether all fits exactly again
+const AGAIN: u32 = 15;
+
+/// JPEG with less quality than this has one color for four pixels, and with more than the other
+/// one for each
+const WORSE_COLORS: u8 = 55;
+const ALL_COLORS: u8 = 75;
 
 /// Turns pictures into messages for one client
 #[derive(Default)]
@@ -81,11 +84,15 @@ pub struct Encoder {
     new: Vec<u32>,
     /// Tiles that need too much are sent as JPEG
     live: bool,
-    calm: u32,
+    /// How many pictures ago that began, or was last tried without
+    tried: u32,
     /// Tiles in the last picture that changed, and the bytes that they took
     changed: usize,
     bytes: usize,
     quality: u8,
+    /// JPEG has a color for each pixel, and not for each four. Those are also mixed with the ones
+    /// of the tile beside it in the image, which shows as thin lines between tiles.
+    has_all_colors: bool,
     number: u32,
 }
 
@@ -113,6 +120,7 @@ impl Encoder {
         Self {
             places: vec![u32::MAX; 1 << 16],
             quality: 80,
+            has_all_colors: true,
             ..Self::default()
         }
     }
@@ -120,6 +128,15 @@ impl Encoder {
     /// Whether there is something to send even if the picture stays the same
     pub fn is_rough(&self) -> bool {
         self.rough.iter().any(|&still| still > 0)
+    }
+
+    /// Of the JPEG images, 0 while there are none
+    pub fn quality(&self) -> u8 {
+        if self.live {
+            self.quality
+        } else {
+            0
+        }
     }
 
     /// The message for a picture with 0xRRGGBB pixels, and its number. `None` if the client
@@ -144,19 +161,31 @@ impl Encoder {
             u32::from_le_bytes([red, green, blue, 0])
         }));
 
-        let exact = if self.live {
-            None
-        } else {
+        self.tried += 1;
+        let exact = if !self.live {
             self.exact(&new, budget, None)
+        } else if self.tried > AGAIN {
+            self.tried = 0;
+            // With room to spare, so that it does not go back and forth
+            self.exact(&new, budget * 3 / 4, None)
+        } else {
+            None
         };
+        let is_exact = exact.is_some();
         let exact = exact.or_else(|| {
-            self.live = true;
             let most = (budget / self.changed.max(1)).clamp(200, 512);
             self.exact(&new, budget, Some(most))
         })?;
         let image = (!exact.left.is_empty()).then(|| self.rough_image(&new, &exact.left));
         let rough_bytes = image.as_ref().map_or(0, Vec::len);
-        self.adapt(&exact, rough_bytes, budget);
+        if self.live && is_exact {
+            self.live = false;
+        } else if !is_exact {
+            if !self.live {
+                (self.live, self.tried) = (true, 0);
+            }
+            self.adapt(rough_bytes, budget);
+        }
         self.changed = exact.changed;
         self.bytes = exact.data.len() - exact.better + rough_bytes;
 
@@ -187,24 +216,17 @@ impl Encoder {
         Some((self.number, message))
     }
 
-    /// Choose the quality for the next picture, and whether it can be exact again
-    fn adapt(&mut self, exact: &Exact, rough_bytes: usize, budget: usize) {
-        if !self.live {
-            return;
-        }
+    /// Choose the quality for the next picture
+    fn adapt(&mut self, rough_bytes: usize, budget: usize) {
         if rough_bytes > budget * 6 / 5 {
             self.quality = (self.quality - 10).max(20);
         } else if rough_bytes < budget * 3 / 5 {
             self.quality = (self.quality + 2).min(90);
         }
-        let all = (exact.left.len() * SIZE * SIZE) as f64 * ROUGH_BYTES;
-        if all + (exact.data.len() as f64) < budget as f64 {
-            self.calm += 1;
-            if self.calm >= CALM {
-                self.live = false;
-            }
-        } else {
-            self.calm = 0;
+        if self.quality < WORSE_COLORS {
+            self.has_all_colors = false;
+        } else if self.quality > ALL_COLORS {
+            self.has_all_colors = true;
         }
     }
 
@@ -475,8 +497,9 @@ impl Encoder {
             parts.extend(others.into_iter().filter_map(|part| part.join().ok()));
             parts
         });
-        // Four blocks of 8 x 8 pixels are packed together
-        let interval = columns * rows_each * (SIZE / 16) * (SIZE / 16);
+        // So many pixels are packed together
+        let group = if self.has_all_colors { 8 } else { 16 };
+        let interval = columns * rows_each * (SIZE / group) * (SIZE / group);
         join_images(parts, (rows * SIZE) as u16, interval as u16)
     }
 
@@ -498,7 +521,11 @@ impl Encoder {
         }
         let mut data = Vec::new();
         let mut encoder = jpeg_encoder::Encoder::new(&mut data, self.quality);
-        encoder.set_sampling_factor(SamplingFactor::F_2_2);
+        encoder.set_sampling_factor(if self.has_all_colors {
+            SamplingFactor::F_1_1
+        } else {
+            SamplingFactor::F_2_2
+        });
         let encoded = encoder.encode(&colors, width as u16, height as u16, ColorType::Rgb);
         if let Err(error) = encoded {
             log::error!("A part of the picture was not encoded: {error}");
@@ -932,6 +959,25 @@ mod tests {
                 "{height}"
             );
         }
+    }
+
+    #[test]
+    fn it_is_exact_again_as_soon_as_that_fits() {
+        let size = (320, 240);
+        let mut encoder = Encoder::new();
+        // Everything moves
+        let mut is_exact = |from: usize, budget: usize| -> Vec<bool> {
+            let show = |i| {
+                let scene = scene(size.0, size.1, i * 7, 40);
+                let _ = encoder.encode(&scene, size, 1.0, budget).unwrap();
+                encoder.quality() == 0
+            };
+            (from..from + 40).map(show).collect()
+        };
+        assert!(is_exact(0, 600_000).iter().all(|&is| is));
+        assert!(!is_exact(40, 2_000).iter().any(|&is| is));
+        let after = is_exact(80, 600_000);
+        assert!(!after[0] && after[20..].iter().all(|&is| is), "{after:?}");
     }
 
     #[test]
