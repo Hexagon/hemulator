@@ -1,7 +1,7 @@
 //! Making the PC of the New PC guide: a project file with a new hard disk.
 
 use crate::hemu_project::{relative_path, DisplaySettings, HemuProject};
-use crate::pc_presets::PcPreset;
+use crate::pc_presets::{PcKind, PcPreset};
 use crate::storage;
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
@@ -32,7 +32,7 @@ pub fn create(
     }
     let dir = path.parent().unwrap_or(Path::new("."));
 
-    let mut project = HemuProject::new("pc");
+    let mut project = HemuProject::new(request.preset.kind.system());
     project.display = Some(DisplaySettings {
         window_width: window.0,
         window_height: window.1,
@@ -47,8 +47,17 @@ pub fn create(
 
     let mut hard_disk = None;
     if let Some(size_mb) = request.hard_disk_mb {
-        let disk = emu_pc::new_hard_disk(size_mb, emu_pc::DiskFilesystem::Fat, volume_serial)
-            .map_err(|e| e.to_string())?;
+        let disk = match request.preset.kind {
+            PcKind::Classic => {
+                emu_pc::new_hard_disk(size_mb, emu_pc::DiskFilesystem::Fat, volume_serial)
+                    .map_err(|e| e.to_string())?
+            }
+            // The system that is installed makes its own partitions.
+            PcKind::Pc64 => emu_pc::NewHardDisk {
+                start: Vec::new(),
+                size: u64::from(size_mb) << 20,
+            },
+        };
         let file = write_new(path, &disk).map_err(|e| format!("Cannot save hard disk: {e}"))?;
         let name = relative_path(&file, dir);
         project.mounts.insert("HardDrive".into(), name);
@@ -91,7 +100,7 @@ fn write_new(project: &Path, disk: &emu_pc::NewHardDisk) -> io::Result<PathBuf> 
 mod tests {
     use super::*;
     use crate::display_filter::DisplayFilter;
-    use crate::pc_presets::{PcPreset, PC_PRESETS};
+    use crate::pc_presets::{self, PcPreset, PC_PRESETS};
     use crate::project::{self, Opened};
     use crate::settings::Settings;
     use crate::storage::test_dir;
@@ -113,7 +122,7 @@ mod tests {
     #[test]
     fn every_preset_becomes_the_machine_it_describes() {
         let dir = test_dir("new-pc-presets");
-        for preset in &PC_PRESETS {
+        for preset in pc_presets::all() {
             let path = dir.join(format!("{}.hemu", preset.name));
             create(&request(preset), &path, (800, 600), 1).unwrap();
             let opened = project::open(&path, &Settings::default()).unwrap();
@@ -123,6 +132,7 @@ mod tests {
             assert_eq!(problems.len(), is_not_here as usize, "{problems:?}");
             // The values are written as the PC itself writes them, which the
             // Machine section needs to recognize a preset.
+            assert_eq!(opened.sys.system_name(), preset.kind.system());
             let options = opened.sys.machine_options();
             for (id, value) in preset.options() {
                 if id == "processor_mode" && is_not_here {
@@ -154,7 +164,7 @@ mod tests {
         fs::write(shared.join("a.txt"), "a").unwrap();
         let floppy = dir.join("boot.img");
         fs::write(&floppy, vec![0; 1_474_560]).unwrap();
-        let mut request = request(&PC_PRESETS[3]);
+        let mut request = request(&PC_PRESETS[5]);
         request.media.insert("FloppyA", floppy);
         request.media.insert(emu_pc::FOLDER_MOUNT, shared.clone());
 

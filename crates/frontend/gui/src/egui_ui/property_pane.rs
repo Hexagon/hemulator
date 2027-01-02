@@ -9,6 +9,7 @@ use egui::{ScrollArea, Ui};
 use emu_core::options::{machine_model, MachineOption};
 use emu_frontend::machine::{permission_for, Permission};
 use emu_frontend::media;
+use emu_frontend::rom_detect::SystemType;
 use emu_pc::FloppyFormat;
 use std::collections::BTreeMap;
 
@@ -44,6 +45,10 @@ pub enum NewDiskKind {
     HardDisk {
         size_mb: u32,
     },
+    /// Blank disk for a PC (64-bit), whose system makes its own partitions
+    BlankDisk {
+        size_gb: u32,
+    },
     Floppy(FloppyFormat),
     /// Blank cassette tape, which has nothing to choose in the dialog
     Cassette,
@@ -57,7 +62,10 @@ pub enum NewDiskKind {
 
 impl NewDiskKind {
     fn has_choices(self) -> bool {
-        matches!(self, Self::HardDisk { .. } | Self::Floppy(_))
+        matches!(
+            self,
+            Self::HardDisk { .. } | Self::BlankDisk { .. } | Self::Floppy(_)
+        )
     }
 }
 
@@ -85,6 +93,9 @@ pub(super) const HARD_DISK_SIZES_MB: [u32; 11] = [
     32 * 1024,
 ];
 
+/// The same for a PC (64-bit), in GB
+pub(super) const BLANK_DISK_SIZES_GB: [u32; 5] = [32, 64, 128, 256, 512];
+
 /// Shown when a size above the limit of FAT16 is chosen
 pub(super) const FAT32_NOTE: &str =
     "FAT32: for Windows 95 OSR2 and later, and Linux. MS-DOS and older Windows cannot read it.";
@@ -103,8 +114,11 @@ struct NewDiskDialog {
 }
 
 /// Mount points that can take a newly created disk image or tape
-fn creatable_disk(mount_id: &str) -> Option<NewDiskKind> {
+fn creatable_disk(system: &str, mount_id: &str) -> Option<NewDiskKind> {
     match mount_id {
+        emu_pc64::DISK_MOUNT if system == SystemType::PC64.name() => {
+            Some(NewDiskKind::BlankDisk { size_gb: 64 })
+        }
         "HardDrive" | "HardDrive2" => Some(NewDiskKind::HardDisk { size_mb: 504 }),
         "FloppyA" | "FloppyB" => Some(NewDiskKind::Floppy(FloppyFormat::Floppy1_44M)),
         "Tape" => Some(NewDiskKind::Cassette),
@@ -212,12 +226,13 @@ fn mount_icon(mount_id: &str) -> &'static str {
 /// Buttons that put something in an empty drive, from right to left
 fn render_empty_mount(
     ui: &mut Ui,
+    system: &str,
     mount: &MountPoint,
     new_disk: &mut Option<NewDiskDialog>,
 ) -> Option<PropertyAction> {
     let name = &mount.name;
     let mut action = None;
-    if let Some(kind) = creatable_disk(&mount.id) {
+    if let Some(kind) = creatable_disk(system, &mount.id) {
         let hover = format!("Create a new, ready-to-use image in {name}");
         if ui.button("New...").on_hover_text(hover).clicked() {
             let request = NewDiskRequest {
@@ -738,7 +753,7 @@ impl PropertyPane {
                 for preset in self.presets {
                     let hover = format!(
                         "Motherboard: {}\n{}\nScreen filter: {}",
-                        preset.motherboard(),
+                        preset.motherboard().unwrap_or("None to choose"),
                         preset.hardware,
                         preset.filter.name()
                     );
@@ -975,7 +990,7 @@ impl PropertyPane {
                                 .clicked()
                                 .then(|| PropertyAction::EjectFile(mount.id.clone()))
                         } else {
-                            render_empty_mount(ui, mount, &mut self.new_disk)
+                            render_empty_mount(ui, &self.system_name, mount, &mut self.new_disk)
                         };
                         self.pending_action = action.or(self.pending_action.take());
 
@@ -1032,6 +1047,18 @@ impl PropertyPane {
                         if is_fat32 {
                             ui.label(egui::RichText::new(FAT32_NOTE).weak());
                         }
+                    }
+                    NewDiskKind::BlankDisk { size_gb } => {
+                        ui.label("Size:");
+                        egui::ComboBox::from_id_salt("new_disk_size")
+                            .selected_text(format!("{size_gb} GB"))
+                            .show_ui(ui, |ui| {
+                                for gb in BLANK_DISK_SIZES_GB {
+                                    ui.selectable_value(size_gb, gb, format!("{gb} GB"));
+                                }
+                            });
+                        let note = "The file grows as the disk is filled.";
+                        ui.label(egui::RichText::new(note).weak());
                     }
                     NewDiskKind::Floppy(format) => {
                         ui.label("Format:");
@@ -1337,7 +1364,7 @@ mod tests {
         pane.reset_choices();
         assert!(pane.chosen_preset().is_none() && pane.preset_filter.is_none());
 
-        let preset = &PC_PRESETS[4];
+        let preset = &PC_PRESETS[6];
         for (id, value) in preset.options() {
             pc.set_machine_option(id, value).unwrap();
         }

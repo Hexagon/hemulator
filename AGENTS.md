@@ -349,6 +349,7 @@ For system-specific implementation details, see each system's README:
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards, CD-ROM² units
 - **[PC](crates/systems/pc/README.md)** - 8086 to Pentium III and AMD K6-2, virtual CPU, motherboards, BIOS, video and 3D cards, sound, network, disks
+- **[PC (64-bit)](crates/systems/pc64/README.md)** - Virtual machine with UEFI for systems of today, with virtual processors, NVMe and USB
 
 **Core Components** (`crates/core/`):
 - CPUs: listed with the systems that use them in [ARCHITECTURE.md](ARCHITECTURE.md#cpu-implementations)

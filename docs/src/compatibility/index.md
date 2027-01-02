@@ -53,6 +53,7 @@ The performance is that of the player's computer. How well each system works in 
 | **[Commodore 64](c64.md)** | 5 | [About the emulation](../user/systems/c64.md) |
 | **[MSX / MSX2](msx.md)** | 6 | [About the emulation](../user/systems/msx.md) |
 | **[PC (DOS and Windows)](pc.md)** | 5 | [About the emulation](../user/systems/pc.md) |
+| PC (64-bit) | No reports yet | [About the emulation](../user/systems/pc-64-bit.md) |
 | **[CHIP-8](chip-8.md)** | 5 | [About the emulation](../user/systems/chip-8.md) |
 
 <!-- end of game reports -->

@@ -11,6 +11,7 @@ use crate::snapshot::Snapshot;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use egui::{ScrollArea, Ui};
 use emu_core::debug::MemoryRegion;
+use emu_frontend::mouse;
 use std::rc::Rc;
 
 /// Application version constant
@@ -539,7 +540,7 @@ pub struct TabManager {
     pub emulator_clicked: bool,
     /// The pointer on the emulated picture in this frame, for light guns and
     /// pens: its position from 0.0 to 1.0, and whether the first button is down
-    pub emulator_pointer: Option<([f32; 2], bool)>,
+    pub emulator_pointer: Option<mouse::Pointer>,
     requested_tab: Option<Tab>,
     /// The one that gets the input
     pub active_machine: MachineId,
@@ -601,6 +602,27 @@ fn paint_picture(
 fn position_in(rect: egui::Rect, point: egui::Pos2) -> Option<[f32; 2]> {
     let position = (point - rect.min) / rect.size();
     rect.contains(point).then_some([position.x, position.y])
+}
+
+/// What the mouse does in the picture
+fn pointer(
+    input: &egui::InputState,
+    position: [f32; 2],
+    response: &egui::Response,
+) -> mouse::Pointer {
+    let steps = input.events.iter().filter_map(|event| match event {
+        egui::Event::MouseWheel { delta, .. } => Some(-delta.y.round() as i32),
+        _ => None,
+    });
+    mouse::Pointer {
+        position: Some(position),
+        buttons: [
+            response.is_pointer_button_down_on() && input.pointer.primary_down(),
+            input.pointer.secondary_down(),
+            input.pointer.middle_down(),
+        ],
+        wheel: steps.sum(),
+    }
 }
 
 fn gb_color(color: Option<&u32>) -> egui::Color32 {
@@ -796,7 +818,7 @@ impl TabManager {
             self.emulator_pointer = response
                 .hover_pos()
                 .and_then(|pos| position_in(picture, pos))
-                .map(|pos| (pos, response.is_pointer_button_down_on()));
+                .map(|position| ui.input(|input| pointer(input, position, &response)));
         });
     }
 

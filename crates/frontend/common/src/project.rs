@@ -189,10 +189,10 @@ pub fn game_mount(id: &str) -> Option<usize> {
 }
 
 /// ROMs of the machine first, then the game, then what the game saves to:
-/// a new cartridge comes with its own RAM.
+/// a new cartridge comes with its own RAM, and a new disk with its own UEFI settings.
 fn mount_order(id: &str) -> usize {
     match id {
-        "SaveRam" | "HighScoreRam" | emu_nes::SECOND_COMPUTER => 2,
+        "SaveRam" | "HighScoreRam" | emu_nes::SECOND_COMPUTER | emu_pc64::UEFI_MOUNT => 2,
         _ if emu_n64::CONTROLLER_PAK_MOUNTS.contains(&id) => 2,
         _ if game_mount(id).is_some() => 1,
         _ => 0,

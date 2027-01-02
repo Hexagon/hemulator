@@ -245,6 +245,10 @@ fn release_input(sys: &mut EmulatorSystem) {
         }
         EmulatorSystem::PcEngine(sys) => sys.set_mouse_buttons(false, false),
         EmulatorSystem::NDS(sys) => sys.set_pen(None),
+        EmulatorSystem::PC64(sys) => {
+            sys.release_all_keys();
+            sys.mouse([false; 3], 0);
+        }
         _ => {}
     }
 }

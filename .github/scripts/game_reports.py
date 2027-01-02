@@ -62,6 +62,7 @@ SYSTEMS = {
     "Commodore 64": "c64",
     "MSX / MSX2": "msx",
     "PC (DOS and Windows)": "pc",
+    "PC (64-bit)": "pc-64-bit",
     "CHIP-8": "chip-8",
 }
 WORKS = "Works, no problems noticed"

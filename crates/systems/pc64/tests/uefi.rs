@@ -5,7 +5,8 @@
 
 use emu_core::fat::{format_fat, Bpb};
 use emu_core::optical::Disc;
-use emu_pc64::{Computer, Options, Parts, State};
+use emu_core::System;
+use emu_pc64::{Computer, Options, Parts, Pc64System, State, DISK_MOUNT, UEFI_MOUNT};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -212,6 +213,34 @@ fn a_program_starts_from_the_disk() {
         std::thread::sleep(Duration::from_millis(20));
     }
     assert_eq!(guest.computer.state(), State::Off);
+}
+
+#[test]
+fn hemulator_runs_it_as_a_system() {
+    let Some(_one) = virtual_machine() else {
+        return;
+    };
+    let mut pc = Pc64System::new();
+    pc.set_machine_option("cores", "2").unwrap();
+    pc.set_machine_option("memory_gb", "2").unwrap();
+    pc.mount(DISK_MOUNT, &disk()).unwrap();
+    let start = Instant::now();
+    while !pc.is_off() {
+        assert!(start.elapsed() < Duration::from_secs(90));
+        let frame = pc.step_frame().unwrap();
+        assert_eq!(frame.pixels.len(), (frame.width * frame.height) as usize);
+        std::thread::sleep(Duration::from_millis(16));
+    }
+    // The firmware wrote to its settings, and nothing to the disk.
+    let settings = pc.modified_media(UEFI_MOUNT).unwrap().into_owned();
+    assert!(pc.modified_media(DISK_MOUNT).is_none());
+    pc.mark_media_saved(UEFI_MOUNT);
+    assert!(pc.modified_media(UEFI_MOUNT).is_none());
+    pc.mount(UEFI_MOUNT, &settings).unwrap();
+    // The reset button turns it on again.
+    pc.reset();
+    pc.step_frame().unwrap();
+    assert!(!pc.is_off());
 }
 
 #[test]

@@ -74,6 +74,8 @@ default pc processor_mode Emulated
 default pc sound_card None
 default pc ultrasound off
 default pc video_mode CGA
+default pc64 cores 4
+default pc64 memory_gb 8
 default pcengine backup on
 default pcengine cd_memory ArcadeCard
 default pcengine colors Rgb
@@ -189,6 +191,9 @@ mount pc FloppyA
 mount pc FloppyB
 mount pc HardDrive
 mount pc HardDrive2
+mount pc64 CDROM
+mount pc64 HardDrive
+mount pc64 UEFI
 mount pcengine Cartridge
 mount pcengine SaveRam
 mount pcengine bios
@@ -641,6 +646,19 @@ option pc video_mode MDA
 option pc video_mode SVGA
 option pc video_mode VGA
 option pc video_mode Voodoo3
+option pc64 cores 1
+option pc64 cores 12
+option pc64 cores 16
+option pc64 cores 2
+option pc64 cores 4
+option pc64 cores 6
+option pc64 cores 8
+option pc64 memory_gb 16
+option pc64 memory_gb 2
+option pc64 memory_gb 32
+option pc64 memory_gb 4
+option pc64 memory_gb 64
+option pc64 memory_gb 8
 option pcengine backup off
 option pcengine backup on
 option pcengine cd_memory ArcadeCard
@@ -703,6 +721,7 @@ system n64 n64
 system nds nds
 system nes nes
 system pc pc
+system pc64 pc64
 system pcengine pcengine
 system ps1 ps1
 system saturn saturn

@@ -6,6 +6,7 @@
 //! that offers it says the same.
 
 use crate::display_filter::DisplayFilter;
+use crate::pc_presets::PcKind;
 use crate::settings::{Panels, ScalingMode, SidePanel};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +18,8 @@ pub enum Command {
     /// Choose a system, and see what it needs
     NewMachine,
     NewPc,
+    /// The guide for a PC, at the first preset of this kind
+    SetUpPc(PcKind),
     /// The tab with the user's games
     Library,
     /// Choose a folder to look for games in
@@ -156,7 +159,7 @@ pub static COMMANDS: [Entry; 41] = [
         Command::NewPc,
         Needs::Nothing,
         "New PC...",
-        "Set up a PC for DOS or Windows, with a hard disk",
+        "Set up a PC for DOS, Windows or Linux, with a hard disk",
     ),
     entry(
         Command::ClearRecentFiles,

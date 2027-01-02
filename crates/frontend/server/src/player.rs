@@ -97,7 +97,12 @@ impl Player {
         mouse::apply(&mut session.sys, self.mouse, &mut self.counts, c64_input);
         (self.mouse.motion, self.mouse.wheel) = ([0.0; 2], 0);
         let (at, down) = self.aim;
-        mouse::aim(&mut session.sys, at, down);
+        let pointer = mouse::Pointer {
+            position: at,
+            buttons: [down, false, false],
+            wheel: 0,
+        };
+        mouse::aim(&mut session.sys, pointer);
         changed
     }
 
@@ -154,6 +159,7 @@ impl Player {
 fn type_key(sys: &mut EmulatorSystem, usage: u32, down: bool) {
     match sys {
         EmulatorSystem::PC(sys) => sys.key_event_sdl2(usage, down),
+        EmulatorSystem::PC64(sys) => sys.key_event(usage, down),
         EmulatorSystem::C64(sys) => sys.key_event(usage, down),
         EmulatorSystem::MSX(sys) => sys.key_event(usage, down),
         EmulatorSystem::Atari800(sys) => sys.key_event(usage, down),
