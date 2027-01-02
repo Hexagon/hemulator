@@ -70,11 +70,12 @@ The app remembers the server until next time.
 |---|---|---|
 | Arrows, OK | Choose, open | Arrow keys, Enter |
 | Back | Go back | Opens the menu: go on, leave or end the game |
+| Play/Pause, channel up, channel down | | X, Z, Shift |
 | Red, green, yellow, blue | | X, Z, Shift, Enter |
 
 On most consoles that is the direction pad, two buttons, Select and Start, unless you have changed [the keys](../user/controls.md).
 
-For a PC the arrows move the mouse instead, and green opens a keyboard. See [Without a Mouse or a Keyboard](playing.md#without-a-mouse-or-a-keyboard).
+For a PC the arrows move the mouse instead, Play/Pause is the right button, and channel up opens a keyboard. See [Without a Mouse or a Keyboard](playing.md#without-a-mouse-or-a-keyboard).
 
 The remote is fine for simple games. For the others, connect a gamepad or a keyboard to the TV. With a gamepad, **Select and Start together** for a second open the menu (View and Menu on an Xbox controller).
 

@@ -51,12 +51,12 @@ A remote or a gamepad is enough to start Windows, use it and shut it down. On a 
 |---|---|---|
 | Move the mouse | Arrows. Hold for more speed | Left stick |
 | Click | OK | A |
-| Right button | Red | B |
-| Drag | Yellow holds the button, and releases it | Hold A |
+| Right button | Play/Pause, or red | B |
+| Drag | Hold OK until the TV says that the button is held, move, and press OK to let go. Yellow or channel down does the same | Hold A |
 | Wheel | | Right stick |
-| Keyboard on the screen | Green | Y |
+| Keyboard on the screen | Channel up, or green | Y |
 | Arrow keys, Enter, Esc | On the keyboard | Cross, X, L1 |
-| Menu | Back | Select and Start for a second |
+| Menu | Back, which also shows these keys | Select and Start for a second |
 
 A game that wants the arrow keys or the gamepad itself gets them back with **Stop steering the mouse** in the menu.
 

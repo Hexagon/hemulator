@@ -387,6 +387,7 @@ const let_go = () => {
 // The game goes on behind this menu. It only pauses when the client leaves.
 async function pause() {
   let_go();
+  say('');
   touch.type(false);
   keyboard.close();
   if (document.pointerLockElement) document.exitPointerLock();
@@ -412,7 +413,7 @@ async function pause() {
       ['End the game', () => leave('', true)],
     ],
     back: go_on,
-    help: IS_TV ? help('open', 'go on') : HAS_TOUCH ? '' : MENU_KEYS,
+    help: IS_TV ? `${help('open', 'go on')}${mine.steers ? `\n\nIn the game\n${steer_help()}` : ''}` : HAS_TOUCH ? '' : MENU_KEYS,
   });
   const shown = show();
   try {
@@ -424,14 +425,14 @@ async function pause() {
 
 // ---- A mouse and a keyboard for those who have none
 
-const color_keys = () => IS_TV && !controls.places.length;
 
 function steer_help() {
   const { aim, keyboard: types } = game.has;
   if (aim) return 'Arrows: aim    OK: press';
-  return color_keys()
-    ? `Arrows: move the mouse    OK: click    Red: right button    Yellow: hold${types ? '    Green: keyboard' : ''}`
-    : `Left stick: move the mouse    A: click    B: right button${types ? '    Y: keyboard' : ''}`;
+  const remote = `Arrows: move the mouse    OK: click, hold to drag    Play/Pause: right button${types ? '    Channel up: keyboard' : ''}`;
+  const pad = `Left stick: move the mouse    A: click    B: right button${types ? '    Y: keyboard' : ''}`;
+  if (!IS_TV) return pad;
+  return controls.places.length ? `${remote}\n${pad}` : remote;
 }
 
 function pointing_items({ server, app, has, steers }) {
@@ -456,11 +457,10 @@ function pointing_items({ server, app, has, steers }) {
 function open_keyboard() {
   let_go();
   if (document.pointerLockElement) document.exitPointerLock();
-  keyboard.open(color_keys()
-    ? 'OK: press    Red: delete    Green: space    Yellow: Shift    Blue: Enter    Back: close'
-    : controls.places.length
-      ? 'A: press    X: delete    Y: space    L1: Shift    Start: Enter    B: close'
-      : 'Arrows: choose    Enter: press    Esc: close');
+  const remote = 'OK: press    Play/Pause: delete    Channel up: space    Channel down: Shift    Back: close';
+  const pad = 'A: press    X: delete    Y: space    L1: Shift    Start: Enter    B: close';
+  const ways = [...(IS_TV ? [remote] : []), ...(controls.places.length ? [pad] : [])];
+  keyboard.open(ways.join('\n') || 'Arrows: choose    Enter: press    Esc: close');
   go_back = close_keyboard;
 }
 
@@ -474,7 +474,9 @@ const ARROWS = { [KEY.left]: [-1, 0], [KEY.up]: [0, -1], [KEY.right]: [1, 0], [K
 const TYPES = { 403: 8, 404: 32, 405: 0x10, 406: 13 };
 
 // A key that is for the keyboard on the screen, or for the mouse. Returns whether it was.
-function steer_key({ keyCode: code, repeat }, down) {
+function steer_key(event, down) {
+  const { repeat } = event;
+  const code = remote_code(event);
   const way = ARROWS[code];
   if (keyboard.is_open()) {
     if (!way && code !== KEY.enter && code !== KEY.escape && !TYPES[code]) return false;
@@ -487,7 +489,8 @@ function steer_key({ keyCode: code, repeat }, down) {
   if (!game.steers) return false;
   const { aim, keyboard: types } = game.has;
   if (way) pointer.arrow(code, way, down);
-  else if (code === KEY.enter) repeat || pointer.button(0, down);
+  else if (code === KEY.enter && aim) repeat || pointer.button(0, down);
+  else if (code === KEY.enter) repeat || pointer.press(down, () => say('The button is held. Move with the arrows, and press OK to let go.', 5000));
   else if (aim) return false;
   else if (code === 403) repeat || pointer.button(2, down);
   else if (code === 404 && types) down && !repeat && open_keyboard();
@@ -805,7 +808,7 @@ for (const kind of ['gamepadconnected', 'gamepaddisconnected']) {
 }
 
 // The keys of a remote that an app has to ask for. Not all remotes have them.
-for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue']) {
+for (const key of ['ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue', 'MediaPlayPause', 'ChannelUp', 'ChannelDown']) {
   try {
     window.tizen?.tvinputdevice.registerKey(key);
   } catch { /* The others still work */ }
