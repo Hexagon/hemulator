@@ -397,7 +397,8 @@ impl VideoInterface {
             // Acknowledges the interrupt, in the bus. The line stays the same.
             VI_CURRENT => {}
             VI_BURST => self.burst = value,
-            VI_V_SYNC => self.v_sync = value & 0x3FF,            VI_H_SYNC => self.h_sync = value & 0xFFF,
+            VI_V_SYNC => self.v_sync = value & 0x3FF,
+            VI_H_SYNC => self.h_sync = value & 0xFFF,
             VI_LEAP => self.leap = value,
             VI_H_START => self.h_start = value,
             VI_V_START => self.v_start = value,
@@ -796,7 +797,8 @@ impl VideoInterface {
             sources: std::array::from_fn(|i| source(first, (y >> 10) + i as i32 - 1, len)),
             len,
             part,
-            is_repeated: false,            noise: Noise {
+            is_repeated: false,
+            noise: Noise {
                 line: n as u32,
                 field: self.fields,
                 skip: 0,
@@ -1196,3 +1198,175 @@ mod tests {
         // With and without interlacing
         for (v_sync, height) in [(525, 480), (624, 576), (625, 576), (524, 480)] {
             assert_eq!(size(&mut vi, v_sync), height, "{v_sync}");
+        }
+    }
+
+    /// Lines already scanned out keep their picture when software draws into
+    /// the same buffer during vertical blank; the next field shows it.
+    #[test]
+    fn drawing_in_vertical_blank() {
+        let mut rdram = Rdram::alone(0x10_0000);
+        let mut vi = VideoInterface::new();
+        vi.write_register(VI_STATUS, 0x302);
+        vi.write_register(VI_WIDTH, 320);
+        vi.write_register(VI_H_START, 108 << 16 | 748);
+        vi.write_register(VI_V_START, 34 << 16 | 514);
+        vi.write_register(VI_X_SCALE, 0x200);
+        vi.write_register(VI_Y_SCALE, 0x400);
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            for line in 0..263 {
+                vi.update_scanline(line);
+                vi.scan_out(line, &mut rdram);
+                if line == 257 {
+                    rdram.write_u16(2 * (100 * 320 + 100), 0xF801);
+                }
+            }
+            shown.push(vi.finish_field(263, &mut rdram).pixels[200 * SCREEN_W + 200]);
+        }
+        assert_eq!(shown, [0xFF00_0000, 0xFFF8_0000]);
+    }
+
+    /// Random memory and registers, with everything `VI_STATUS` can ask for.
+    /// Returns the registers in the order of their addresses.
+    fn random_case(rng: &mut Rng, ram: &mut Rdram) -> ([u32; 14], Vec<u8>) {
+        // Few colours that lie close, and mostly covered pixels, make the
+        // filters do more than noise does.
+        let wide = rng.chance(50);
+        for bytes in ram.all_mut().as_chunks_mut::<4>().0 {
+            let word = rng.word();
+            *bytes = match wide {
+                true => word,
+                false => word & 0x1943_1943 | 0x4210_4210 | (0xE0 * (word >> 31)),
+            }
+            .to_be_bytes();
+        }
+        let hidden: Vec<u8> = (0..ram.len() / 2)
+            .map(|_| (rng.word() & 3) as u8 | (3 * u8::from(rng.chance(60))))
+            .collect();
+        let pal = rng.chance(30);
+        let area = if pal { PAL_AREA } else { NTSC_AREA };
+        let mut near = |middle: i32| match rng.below(4) {
+            0 => middle,
+            1 => middle + rng.below(90) as i32 - 45,
+            _ => middle + rng.below(7) as i32 - 3,
+        } as u32;
+        let (h0, h1) = (near(area.left), near(area.left + 640));
+        let (v0, v1) = (near(area.top), near(area.top + area.lines as i32));
+        let scale = |rng: &mut Rng, usual: [u32; 3]| {
+            let step = match rng.below(4) {
+                0 => rng.below(0x1000),
+                _ => rng.pick(&usual),
+            };
+            let any = rng.word() & 0xFFF;
+            rng.pick(&[0, 0x100, 0x200, any]) << 16 | step
+        };
+        let mut status = rng.word() & 0x1_031C | rng.pick(&[2, 3]);
+        status |= if rng.chance(25) { 0x40 } else { 0 };
+        let width = rng.pick(&[320, 640, 100, 321]);
+        let (scale_x, mut scale_y) = (
+            scale(rng, [0x200, 0x400, 0x1F3]),
+            scale(rng, [0x400, 0x800, 0x380]),
+        );
+        // What is after the end of RDRAM is not the same there.
+        while 320 * (scale_y & 0xFFF) / 1024 * width * 4 > 0xA_0000 {
+            scale_y -= 0x80;
+        }
+        let registers = [
+            status,
+            0x4_0000 + 2 * rng.below(0x800),
+            width,
+            0,
+            rng.below(2),
+            0,
+            if pal { 625 } else { 525 },
+            0,
+            0,
+            h0 << 16 | h1,
+            v0 << 16 | v1,
+            0,
+            scale_x,
+            scale_y,
+        ];
+        (registers, hidden)
+    }
+
+    /// The pictures of random memory and registers are those of parallel-rdp:
+    /// the hashes are of pictures that were compared with its own.
+    #[test]
+    fn same_as_parallel_rdp() {
+        let mut rng = Rng(1);
+        let hashes: [u64; 12] = std::array::from_fn(|field| {
+            let mut ram = Rdram::alone(1 << 20);
+            let (registers, hidden) = random_case(&mut rng, &mut ram);
+            ram.set_hidden(HiddenRam::from_bytes(hidden.into()));
+            let mut vi = VideoInterface::new();
+            for (n, value) in (0..).zip(registers) {
+                vi.write_register(4 * n, value);
+            }
+            vi.field = registers[4];
+            vi.fields = field as u32;
+            let frame = vi.finish_field(0, &mut ram);
+            let pixels = frame.pixels.iter();
+            pixels.fold(0, |hash, &pixel| mix(hash ^ u64::from(pixel)))
+        });
+        let theirs = [
+            0x041A_97A6_CDA0_E08C,
+            0xA068_7205_785B_75C7,
+            0xB314_ABC8_B27C_96DF,
+            0x57E0_8F60_0196_00F6,
+            0x1C85_AA3B_CE16_DD22,
+            0xEE84_296B_A0EF_3207,
+            0x06C5_9F87_37AD_4623,
+            0xE3F6_8741_6FC1_9D11,
+            0x25BD_AEA6_5F03_FE2C,
+            0xD41D_3E72_8815_8386,
+            0xA655_D529_7210_83EE,
+            0xED60_A754_39CA_F900,
+        ];
+        assert_eq!(hashes, theirs);
+    }
+
+    /// Memory with random pixels, and a VI that shows it with all filters.
+    fn random_picture(seed: u64) -> (Rdram, VideoInterface) {
+        let mut ram = Rdram::alone(1 << 20);
+        let (_, hidden) = random_case(&mut Rng(seed), &mut ram);
+        ram.set_hidden(HiddenRam::from_bytes(hidden.into()));
+        let mut vi = VideoInterface::new();
+        vi.write_register(VI_STATUS, 0x1_0012);
+        vi.write_register(VI_ORIGIN, 0x1000);
+        (ram, vi)
+    }
+
+    /// Pictures of a few pixels are done as wide ones.
+    #[test]
+    fn narrow_pictures() {
+        let (mut ram, mut vi) = random_picture(2);
+        vi.write_register(VI_X_SCALE, 0x400);
+        vi.write_register(VI_H_START, 208 << 16 | 748);
+        let wide = vi.finish_field(0, &mut ram);
+        for width in 16..60 {
+            vi.write_register(VI_H_START, 208 << 16 | (208 + width));
+            let narrow = vi.finish_field(0, &mut ram);
+            let rows = narrow.pixels.chunks(SCREEN_W);
+            for (narrow, wide) in rows.zip(wide.pixels.chunks(SCREEN_W)) {
+                let end = 100 + width as usize - 7;
+                assert_eq!(narrow[..end], wide[..end], "{width}");
+                assert!(narrow[end..].iter().all(|&p| p == 0xFF00_0000), "{width}");
+            }
+        }
+    }
+
+    /// Without the filters the picture shows the pixels of the memory.
+    #[test]
+    fn filters_can_be_off() {
+        let (mut ram, mut vi) = random_picture(3);
+        vi.filters = false;
+        let frame = vi.finish_field(0, &mut ram);
+        let p = u32::from(ram.read_u16(0x1000 + 2 * (100 * 320 + 50)));
+        let want = 0xFF00_0000 | (p >> 11) << 19 | (p >> 6 & 31) << 11 | (p >> 1 & 31) << 3;
+        assert_eq!(frame.pixels[200 * SCREEN_W + 100], want);
+        vi.filters = true;
+        assert_ne!(vi.finish_field(0, &mut ram).pixels, frame.pixels);
+    }
+}
