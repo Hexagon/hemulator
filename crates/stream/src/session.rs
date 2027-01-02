@@ -111,6 +111,9 @@ struct Counts {
     rough: AtomicU32,
     /// Parts of sound that had no room
     sound: AtomicU32,
+    /// How long the client took to unpack JPEG images: how many pictures, and the sum and the
+    /// most of the milliseconds
+    unpacked: Mutex<(u32, f64, f64)>,
 }
 
 struct Sound {
@@ -135,6 +138,7 @@ impl Session {
             same,
             rough,
             sound,
+            unpacked,
         } = &self.counts;
         let [sent, skipped, same, rough, sound] =
             [sent, skipped, same, rough, sound].map(|count| count.load(Ordering::Relaxed));
@@ -142,10 +146,17 @@ impl Session {
             let pace = lock(&self.pace);
             (pace.longest_trip(), pace.longest())
         };
+        let (count, sum, most) = *lock(unpacked);
+        let unpacked = if count > 0 {
+            let usual = sum / f64::from(count);
+            format!(" The client took {usual:.1} ms to unpack JPEG, and at most {most:.0} ms.")
+        } else {
+            String::new()
+        };
         format!(
             "In {} s: {sent} pictures ({rough} of them rough), {skipped} skipped, {same} unchanged, {sound} parts of \
              sound left out. The longest wait was {} ms for a picture and {} ms for an answer \
-             from the network.",
+             from the network.{unpacked}",
             self.start.elapsed().as_secs(),
             longest.as_millis(),
             trip.as_millis(),
@@ -319,6 +330,8 @@ impl Drop for Connection {
 enum Said {
     Shown {
         shown: u32,
+        /// Milliseconds that the JPEG images took, if there were any
+        unpacked: Option<f64>,
     },
     /// An error in the page, which nobody sees on a TV
     Problem {
@@ -402,7 +415,15 @@ pub fn play(
             Err(error) => break error.to_string(),
         };
         match serde_json::from_str(&text) {
-            Ok(Said::Shown { shown }) => lock(&session.pace).shown(shown, Instant::now()),
+            Ok(Said::Shown { shown, unpacked }) => {
+                lock(&session.pace).shown(shown, Instant::now());
+                if let Some(time) = unpacked {
+                    let (count, sum, most) = &mut *lock(&session.counts.unpacked);
+                    *count += 1;
+                    *sum += time;
+                    *most = most.max(time);
+                }
+            }
             Ok(Said::Problem { problem }) => {
                 let problem: String = problem.chars().take(LONGEST_PROBLEM).collect();
                 log::warn!("The page of {client}: {problem:?}");

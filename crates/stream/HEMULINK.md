@@ -144,10 +144,12 @@ When the exact tiles are more than the connection carries in time, the heaviest 
 The client answers each picture with its number when it is unpacked and can be shown, not when it is on the screen:
 
 ```json
-{"shown": 42}
+{"shown": 42, "unpacked": 3.2}
 ```
 
-The name is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
+`unpacked` is how many milliseconds its JPEG images took, and is left out if there were none. Older clients leave it out always. The server only writes the average and the most in its log.
+
+The name `shown` is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
 
 The server measures the way there and back with a WebSocket ping about every 250 ms, when no picture is on its way, or else every second. What an uneven network adds to each picture has nothing to do with its size, so the server adds up many pictures, and takes off what the pings took. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
 
@@ -181,7 +183,7 @@ From the client, as JSON text. Those with a `kind` are input (`src/input.rs`):
 | Message | Meaning |
 | --- | --- |
 | `{"token"}` | The first message |
-| `{"shown": number}` | A picture is ready |
+| `{"shown": number, "unpacked": milliseconds}` | A picture is ready. The second is optional |
 | `{"problem": text}` | For the log of the server, at most 300 characters. A TV shows no errors |
 | `{"kind": "key", "code", "down"}` | `code` is a virtual key of Windows, by its place on a US keyboard |
 | `{"kind": "mouseMove", "x", "y"}` | How far, right and down are positive |
