@@ -11,11 +11,13 @@ local INIT, UPDATE, DRAW = GAME + 4, GAME + 8, GAME + 12
 local PICTURES, COLORS, FIRST_MAP = GAME + 16, GAME + 20, GAME + 24
 local LINES, MAIN, HEAP = GAME + 28, GAME + 32, GAME + 36
 local ROOTS, OWN_WAVES, CODE_END = GAME + 40, GAME + 44, GAME + 48
+local IRQ2, IRQ3 = GAME + 52, GAME + 56
 
 local frames = 0
 local running = 0
 local last_field = 0
 local stopped = 0
+local last_irq2, last_irq3 = 0, 0
 
 function __vdc(chip, register, value)
   poke16(chip, register)
@@ -95,9 +97,20 @@ function __run()
   __end_frame()
   -- A button that is still held from the game before is not a new one.
   held1, held2 = peek16(PADS), peek16(PADS + 2)
+  held3, held4 = peek16(PADS + 4), peek16(PADS + 6)
   while true do
     __read_pads()
     frames += 1
+    -- User callbacks may allocate or draw because they run in the game thread.
+    local count2, count3 = irq_count(2), irq_count(3)
+    if count2 ~= last_irq2 then
+      last_irq2 = count2
+      if peek32(IRQ2) ~= 0 then call(peek32(IRQ2)) end
+    end
+    if count3 ~= last_irq3 then
+      last_irq3 = count3
+      if peek32(IRQ3) ~= 0 then call(peek32(IRQ3)) end
+    end
     if peek32(UPDATE) ~= 0 then call(peek32(UPDATE)) end
     if peek32(DRAW) ~= 0 then call(peek32(DRAW)) end
     __end_frame()
@@ -129,10 +142,13 @@ end
 -- Pads -------------------------------------------------------------------
 
 local held1, held2, old1, old2 = 0, 0, 0, 0
+local held3, held4, old3, old4 = 0, 0, 0, 0
 
 function __read_pads()
   old1, old2 = held1, held2
+  old3, old4 = held3, held4
   held1, held2 = peek16(PADS), peek16(PADS + 2)
+  held3, held4 = peek16(PADS + 4), peek16(PADS + 6)
   __stir(held1 * 7 + held2)
   -- Start and Select go back to the first game of the cartridge, such as a menu.
   if band(held1, 0x3000) == 0x3000 and band(old1, 0x3000) ~= 0x3000 then
@@ -142,13 +158,23 @@ end
 
 function btn(button, player)
   local held = held1
+  if player == 0 then held = bor(bor(held1, held2), bor(held3, held4)) end
   if player == 2 then held = held2 end
+  if player == 3 then held = held3 end
+  if player == 4 then held = held4 end
   return band(shr(held, button), 1)
 end
 
 function btnp(button, player)
   local new = band(held1, bxor(old1, 0xFFFF))
+  if player == 0 then
+    new = bor(new, band(held2, bxor(old2, 0xFFFF)))
+    new = bor(new, band(held3, bxor(old3, 0xFFFF)))
+    new = bor(new, band(held4, bxor(old4, 0xFFFF)))
+  end
   if player == 2 then new = band(held2, bxor(old2, 0xFFFF)) end
+  if player == 3 then new = band(held3, bxor(old3, 0xFFFF)) end
+  if player == 4 then new = band(held4, bxor(old4, 0xFFFF)) end
   return band(shr(new, button), 1)
 end
 
@@ -361,4 +387,63 @@ function __stop(text, line)
   while band(peek16(PADS), 0x1000) == 0 do end
   poke16(PAGE, peek16(PAGE))
   __restart()
+end
+
+-- Dream Machine registers. These are native machine calls, not emulator traps.
+function chip(mask)
+  return peek16(0x600400) == 0xD001 and band(peek16(0x600402), mask) == mask
+end
+
+function mouse_enable(yes)
+  poke8(0x60040B, yes)
+end
+
+function mouse(axis)
+  if axis < 0 or axis > 2 then return 0 end
+  local value = peek16(0x600406 + axis * 2)
+  if axis == 2 then return band(value, 3) end
+  if value >= 32768 then value -= 65536 end
+  return value
+end
+
+function gsu_read(reg)
+  if reg < 0 or reg >= 1024 then return 255 end
+  return peek8(0x600000 + reg)
+end
+
+function gsu_write(reg, value)
+  if reg >= 0 and reg < 1024 then poke8(0x600000 + reg, value) end
+end
+
+function gsu_ram_read(offset)
+  if offset < 0 or offset >= 65536 then return 255 end
+  return peek8(0x610000 + offset)
+end
+
+function gsu_ram_write(offset, value)
+  if offset >= 0 and offset < 65536 then poke8(0x610000 + offset, value) end
+end
+
+function apu_read(port)
+  if port < 0 or port > 3 then return 255 end
+  return peek8(0x600411 + port * 2)
+end
+
+function apu_write(port, value)
+  if port >= 0 and port <= 3 then poke8(0x600411 + port * 2, value) end
+end
+
+
+-- The counts wrap at 65536. Reading does not clear an interrupt or race the ISR.
+function irq_count(level)
+  if level < 2 or level > 3 then return 0 end
+  return peek16(IRQ_COUNTS + (level - 2) * 2)
+end
+
+-- Advanced native callback, called with all CPU registers preserved by the trampoline.
+-- Zero removes the callback. Lua games normally use the named irq2/irq3 functions.
+function irq_native(level, address)
+  if level < 2 or level > 3 or address < 0 or address >= 0x1000000 or band(address, 1) ~= 0 then return false end
+  poke32(IRQ_NATIVE + (level - 2) * 4, address)
+  return true
 end

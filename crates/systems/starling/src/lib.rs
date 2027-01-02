@@ -1,12 +1,13 @@
 //! Starling-16: a 16-bit console that never existed, made of parts that did
 //!
-//! - **Processor**: 68000 at 10.74 MHz ([`emu_core::cpu_68000`]) with 256 KB of RAM
+//! - **Processor**: 68000 at 14.32 MHz ([`emu_core::cpu_68000`]) with 512 KB of RAM
 //! - **Video**: two HuC6270 ([`emu_core::huc6270`]) with 64 KB each, a HuC6202
 //!   ([`emu_core::huc6202`]) that mixes them, and a HuC6260 ([`emu_core::huc6260`]) with
 //!   512 colors
-//! - **Sound**: the sound generator of the HuC6280 ([`emu_core::apu::huc6280_psg`])
+//! - **Graphics accelerator**: Super FX (GSU-1) with 64 KB private RAM.
+//! - **Sound**: HuC6280 PSG and SPC700/S-DSP with 64 KB audio RAM
 //! - **Saves**: an EEPROM of 8 KB ([`emu_core::eeprom_24c`])
-//! - Two pads with twelve buttons
+//! - Four pads with twelve buttons, and an opt-in mouse
 //!
 //! [`bus`] has the memory map. A game is a ROM of up to 4 MB, or a text file (`.s16`) in a
 //! small language in the style of Lua, which [`compiler`] makes a ROM of. Without a game

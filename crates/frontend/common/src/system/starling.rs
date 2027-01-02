@@ -17,7 +17,7 @@ impl Machine for StarlingSystem {
     }
 
     fn controller_ports(&self) -> usize {
-        2
+        4
     }
 
     fn set_pad(&mut self, port: usize, pad: &PadState, _connected: bool) {

@@ -51,3 +51,21 @@ function atan2(y, x)
   if y > 0 then return 102944 - angle end
   return -102944 - angle
 end
+
+
+-- Rotate a point around the origin; angles are radians and coordinates are 16.16.
+-- Keeping the two components separate also works in Lua, which has one return value.
+function rotate(x, y, angle, component)
+  if component == 0 then return rotate_x(x, y, angle) end
+  return rotate_y(x, y, angle)
+end
+
+function rotate_x(x, y, angle)
+  if angle % TURN == 0 then return x end
+  return __mulf_c(x, cos(angle)) - __mulf_c(y, sin(angle))
+end
+
+function rotate_y(x, y, angle)
+  if angle % TURN == 0 then return y end
+  return __mulf_c(x, sin(angle)) + __mulf_c(y, cos(angle))
+end

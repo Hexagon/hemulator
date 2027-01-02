@@ -148,6 +148,29 @@ impl Start<'_> {
         self.write_strip();
         self.asm.rts();
 
+        // Notify the game of cartridge/GSU interrupts without changing its registers.
+        // Lua handlers run later in the normal game loop; a native C callback (RTS)
+        // may acknowledge an expansion device immediately. Video keeps its own vectors.
+        for (level, name) in [(2, "__expansion_irq"), (3, "__gsu_irq")] {
+            self.function(name);
+            let done = self.asm.label();
+            let a = &mut self.asm;
+            a.push_all(0x7fff);
+            if level == 3 {
+                a.mov(B, Abs(0x600031), D(0)); // acknowledge STOP
+            }
+            let slot = level - 2;
+            a.op(Op::Add, W, Imm(1), Abs(IRQ_COUNTS + slot * 2));
+            a.mov(L, Abs(IRQ_NATIVE + slot * 4), A(0));
+            a.mov(L, A(0), D(0));
+            a.tst(L, D(0));
+            a.branch(Cond::Eq, done);
+            a.jsr(At(0));
+            a.bind(done);
+            a.pop_all(0x7fff);
+            a.rte();
+        }
+
         self.function("__video2");
         let done = self.asm.label();
         let a = &mut *self.asm;
