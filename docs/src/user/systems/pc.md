@@ -39,11 +39,11 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 | **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, Voodoo3, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 | **Windows 98** | 440BX (Pentium II and III, AGP) | Pentium II as [Virtual CPU](#virtual-cpu), 128 MB, Voodoo3, Sound Blaster 16, network card | 4 GB | VGA Monitor |
 | **Windows XP** | 440BX (Pentium II and III, AGP) | Pentium III as [Virtual CPU](#virtual-cpu), 512 MB, GeForce 3, Sound Blaster 16, network card | 16 GB | VGA Monitor |
-| **Modern Linux** | None to choose | A [PC (64-bit)](pc-64-bit.md): the processor of your own computer, 4 cores, 8 GB | 64 GB | None |
+| **Windows 10**, **Modern Linux** | None to choose | A [PC (64-bit)](pc-64-bit.md): the processor of your own computer, 4 cores, 8 GB | 64 GB | None |
 
 On a computer without the Virtual CPU, the PCs for Windows 98 and XP get an emulated processor, and **New PC...** says what is missing. [Recommended PCs for Windows](../../guides/recommended-windows-pcs.md) has the steps after that, such as the driver for the Voodoo3.
 
-All but the last are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
+All but the last two are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
 
 An existing hard disk image is never replaced: the new one gets a number in its name.
 
