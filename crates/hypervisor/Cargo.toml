@@ -5,6 +5,9 @@ edition = "2021"
 license = "MIT"
 publish = false
 
+[dev-dependencies]
+emu_core = { path = "../core" }
+
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 kvm-ioctls = "0.25"
 kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }

@@ -6,15 +6,12 @@
 //! Reference: "The Definitive KVM API Documentation", docs.kernel.org.
 
 use crate::memory::Memory;
-use crate::{cpuid, Devices, Message, Stop, MAX_PROCESSORS};
+use crate::{cpuid, Devices, Message, Stop, LINES, MAX_PROCESSORS};
 use kvm_bindings::*;
 use kvm_ioctls::{Cap, Kvm, VcpuExit, VcpuFd, VmFd};
 use std::io::ErrorKind;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-
-/// Interrupt lines that are left for an I/O APIC of our own
-const LINES: u64 = 24;
 
 fn failed(what: &str) -> impl Fn(kvm_ioctls::Error) -> String + '_ {
     move |error| format!("{what}: {error}")
@@ -129,7 +126,7 @@ impl Machine {
             cap: KVM_CAP_SPLIT_IRQCHIP,
             ..Default::default()
         };
-        split.args[0] = LINES;
+        split.args[0] = LINES as u64;
         machine.enable_cap(&split).map_err(failed("local APIC"))?;
 
         let memory = Arc::new(Memory::new(memory)?);
@@ -178,6 +175,32 @@ impl Machine {
         // The answer says how many took it. None does while their APICs are off.
         let sent = self.machine.signal_msi(message);
         sent.map(|_| ()).map_err(failed("interrupt"))
+    }
+
+    /// The messages that the lines of an I/O APIC send. The end of those that are level
+    /// triggered is reported with [`Devices::interrupt_done`].
+    pub fn set_lines(&self, messages: &[Option<Message>; LINES]) -> Result<(), String> {
+        let entries: Vec<_> = (0..)
+            .zip(messages)
+            .filter_map(|(line, message)| {
+                let message = (*message)?;
+                let mut entry = kvm_irq_routing_entry {
+                    gsi: line,
+                    type_: KVM_IRQ_ROUTING_MSI,
+                    ..Default::default()
+                };
+                entry.u.msi = kvm_irq_routing_msi {
+                    address_lo: message.address as u32,
+                    address_hi: (message.address >> 32) as u32,
+                    data: message.data,
+                    ..Default::default()
+                };
+                Some(entry)
+            })
+            .collect();
+        let routing = KvmIrqRouting::from_entries(&entries).map_err(|_| "too many lines")?;
+        let set = self.machine.set_gsi_routing(&routing);
+        set.map_err(failed("interrupt lines"))
     }
 }
 
@@ -319,7 +342,11 @@ impl Processor {
                 return Ok(None);
             }
             Ok(VcpuExit::Shutdown) => return Ok(Some(Stop::Reset)),
-            Ok(VcpuExit::Intr | VcpuExit::IoapicEoi(_)) => return Ok(None),
+            Ok(VcpuExit::IoapicEoi(vector)) => {
+                devices.interrupt_done(vector);
+                return Ok(None);
+            }
+            Ok(VcpuExit::Intr) => return Ok(None),
             Ok(other) => return Err(format!("the processor stopped with {other:?}")),
             // EAGAIN: another processor has started this one
             Err(error) if matches!(error.errno(), libc::EINTR | libc::EAGAIN) => {
