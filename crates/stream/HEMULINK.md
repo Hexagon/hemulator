@@ -46,7 +46,7 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `GET /api/server` | | `{"name"}`. For everybody |
+| `GET /api/server` | | `{"name", "id"}`. For everybody |
 | `POST /api/pair` | `{"code"}` | `{"token"}`, or 403. For everybody |
 | `GET /api/apps` | | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": bool}`. `cover` is a text that changes with the picture of the app, and is missing without one |
 | `GET /api/cover/ID` | | The picture: PNG, JPEG or WebP, of any size. 404 if there is none |
@@ -57,6 +57,8 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 | `POST /api/quit` | | Ends the app that runs |
 
 401 says that a token is needed.
+
+`id` is newer than the rest, and missing in older servers. The server makes it once and keeps it, so that a client knows the server again at another address. It is no secret, and proves nothing: whoever has the same id gets the token that the client has kept. The apps look for the id at the addresses beside the last one (`web/finder.js`).
 
 `cover` and `/api/cover/ID` are newer than PR #1515. The image needs the token too, so a page has to fetch it rather than name it in `<img>`.
 

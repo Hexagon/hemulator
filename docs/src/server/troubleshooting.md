@@ -12,7 +12,7 @@ The window where the server runs shows when a device comes and goes, and why. Lo
 
 ## The Device Cannot Connect
 
-- Is the server still running, and is the address the one that it shows? It can change when the computer starts again.
+- Is the server still running, and is the address the one that it shows? It can change when the computer starts again. An app that has been connected before looks for the server at other addresses by itself. If it does not find it, or if you play in an ordinary browser, type the new address. Most routers can give a computer a fixed one, often under DHCP or address reservation.
 - Are both in the same network? A phone must use Wi-Fi, not mobile data, and a guest network often keeps devices apart.
 - **Windows**: allow `hemu-server` for private networks under **Windows Security > Firewall & network protection > Allow an app through firewall**. Your network also has to be set as private in the network settings of Windows.
 - **Linux with a firewall**: open TCP port 8640, such as with `sudo ufw allow 8640/tcp`.

@@ -3,7 +3,7 @@
 //! | Request | Answer |
 //! |---|---|
 //! | `GET /` and its files | The client |
-//! | `GET /api/server` | `{"name"}` |
+//! | `GET /api/server` | `{"name", "id"}`, where the id stays the same, see [`crate::identity`] |
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
 //! | `GET /api/apps` | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": whether a client plays}` |
 //! | `GET /api/cover/ID` | The picture of an app that has a `cover`, which changes with it |
@@ -31,12 +31,13 @@ const LONGEST_HEAD: u64 = 16 * 1024;
 const LONGEST_BODY: usize = 4096;
 
 /// The client, which is part of the program
-const FILES: [(&str, &str, &[u8]); 11] = [
+const FILES: [(&str, &str, &[u8]); 12] = [
     ("/", "text/html", include_bytes!("../web/index.html")),
     ("/app.css", "text/css", include_bytes!("../web/app.css")),
     ("/app.js", SCRIPT, include_bytes!("../web/app.js")),
     ("/controls.js", SCRIPT, include_bytes!("../web/controls.js")),
     ("/delivery.js", SCRIPT, include_bytes!("../web/delivery.js")),
+    ("/finder.js", SCRIPT, include_bytes!("../web/finder.js")),
     ("/keyboard.js", SCRIPT, include_bytes!("../web/keyboard.js")),
     ("/picture.js", SCRIPT, include_bytes!("../web/picture.js")),
     ("/pointer.js", SCRIPT, include_bytes!("../web/pointer.js")),
@@ -131,7 +132,13 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
     match route {
         // A page from somewhere else, such as the app of a TV, asks whether it may ask
         ("OPTIONS", _) => return Answer::error("204 No Content", ""),
-        ("GET", "/api/server") => return Answer::json(&json!({ "name": shared.options.name })),
+        ("GET", "/api/server") => {
+            let mut about = json!({ "name": shared.options.name });
+            if let Some(id) = &shared.id {
+                about["id"] = json!(id);
+            }
+            return Answer::json(&about);
+        }
         ("POST", "/api/pair") => return pair(request, client, shared),
         _ => {}
     }

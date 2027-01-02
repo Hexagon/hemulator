@@ -39,18 +39,22 @@ const store = {
 };
 const address_of = ({ host, port }) => `${host}:${port}`;
 const servers = () => store.get('servers', []);
-const without = (server) => servers().filter((other) => address_of(other) !== address_of(server));
+// The one with the same id is the same server, before it got another address
+const is_same = (one, other) => address_of(one) === address_of(other) || Boolean(one.id && one.id === other.id);
+const without = (server) => servers().filter((other) => !is_same(other, server));
 const save_server = (server) => store.set('servers', [server, ...without(server)]);
 const forget_server = (server) => store.set('servers', without(server));
 
 // ---- The server ---------------------------------------------------------------------------
 
 class Refused extends Error {}
+// Milliseconds until a server that has answered this app before counts as gone
+const PATIENCE = 5000;
 
-async function request(server, path, body) {
+async function request(server, path, body, signal) {
   let answer;
   const headers = server.token ? { Authorization: `Bearer ${server.token}` } : {};
-  const options = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
+  const options = body ? { method: 'POST', headers, body: JSON.stringify(body), signal } : { headers, signal };
   try {
     answer = await fetch(`http://${address_of(server)}/api/${path}`, options);
   } catch {
@@ -61,6 +65,21 @@ async function request(server, path, body) {
   return answer;
 }
 const ask = async (...what) => (await request(...what)).json();
+
+// What the server says about itself. A browser can wait for minutes at an address where nobody
+// is. Only a known server has a limit, as the first time the player may have to allow it.
+// Without the token, since it can be another server by now.
+async function about({ host, port, id }) {
+  const server = { host, port };
+  if (!IS_APP || !id) return ask(server, 'server');
+  const control = new AbortController();
+  const timer = setTimeout(() => control.abort(), PATIENCE);
+  try {
+    return await ask(server, 'server', undefined, control.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // The pictures of the apps in the list, kept for as long as the page is open
 const covers = new Map();
@@ -201,7 +220,26 @@ async function open_server(server, note = '', error = false) {
   };
   let name;
   try {
-    ({ name } = await ask(server, 'server'));
+    let id;
+    try {
+      ({ name, id } = await about(server));
+    } catch (problem) {
+      if (!IS_APP || !server.id || !shown()) throw problem;
+      tell('The server does not answer. Looking for it at other addresses');
+      const ask_at = (host, signal) => ask({ host, port: server.port }, 'server', undefined, signal);
+      const host = await find_server(server, ask_at, shown);
+      if (!host || !shown()) throw problem;
+      server = { ...server, host };
+      save_server(server);
+      ({ name, id } = await about(server));
+    }
+    if (server.id !== id) {
+      // Another server than the one before at this address, which must not get its token. It can
+      // be one that is known from elsewhere, and after an update the same one with its first id.
+      const known = id && servers().find((other) => other.id === id);
+      const token = known ? known.token : server.id ? undefined : server.token;
+      server = { host: server.host, port: server.port, token, id };
+    }
     const { apps, running } = await ask(server, 'apps');
     if (!shown()) return;
     // One in the local network needs no code, but is worth keeping too
