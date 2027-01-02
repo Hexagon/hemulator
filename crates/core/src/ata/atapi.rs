@@ -1,5 +1,6 @@
 //! The CD-ROM drive behind an ATAPI interface: packet commands, sense data
-//! and playing of audio tracks
+//! and playing of audio tracks. It is also the one on USB ([`crate::usb::cdrom`]), which
+//! takes the same commands.
 //!
 //! References: SFF-8020i revision 2.6 (command set, mode pages); SCSI MMC
 //! (READ CD).
@@ -33,7 +34,7 @@ const NO_AUDIO: u8 = 0x15;
 
 /// What the interface does after a packet
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) enum Execution {
+pub(crate) enum Execution {
     Done,
     /// With this sense key
     Failed(u8),
@@ -162,7 +163,7 @@ impl Cdrom {
         disc
     }
 
-    pub(super) fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.stop_audio(NO_AUDIO);
         self.volume = [0xFF; 2];
         self.sense = (0, 0);
@@ -220,7 +221,7 @@ impl Cdrom {
     }
 
     /// Close the tray, and let the disc turn while audio plays
-    pub(super) fn advance(&mut self, ns: u64) {
+    pub(crate) fn advance(&mut self, ns: u64) {
         if self.tray_ns > 0 {
             self.tray_ns = self.tray_ns.saturating_sub(ns);
             if self.tray_ns == 0 {
@@ -275,7 +276,7 @@ impl Cdrom {
 
     /// The next part of the answer, at most `limit` bytes; empty at the end.
     /// An error is a sense key.
-    pub(super) fn take_data(&mut self, limit: usize) -> Result<Vec<u8>, u8> {
+    pub(crate) fn take_data(&mut self, limit: usize) -> Result<Vec<u8>, u8> {
         while self.data.len() < limit && self.left > 0 {
             // Whole sectors, as long as they fit
             if !self.data.is_empty() && self.data.len() + self.part.size() > limit {
@@ -344,7 +345,7 @@ impl Cdrom {
     // Commands
     // ------------------------------------------------------------------
 
-    pub(super) fn execute(&mut self, packet: &[u8]) -> Execution {
+    pub(crate) fn execute(&mut self, packet: &[u8]) -> Execution {
         let mut p = [0; PACKET_SIZE];
         p.copy_from_slice(&packet[..PACKET_SIZE]);
         // INQUIRY and REQUEST SENSE work in every state
@@ -703,7 +704,7 @@ impl Cdrom {
     }
 
     /// The data of MODE SELECT: only the volume is of interest
-    pub(super) fn receive(&mut self, data: &[u8]) -> Execution {
+    pub(crate) fn receive(&mut self, data: &[u8]) -> Execution {
         let mut rest = data.get(self.mode_header..).unwrap_or(&[]);
         while let [code, size, ..] = *rest {
             let end = 2 + size as usize;
