@@ -5,6 +5,8 @@
 // Milliseconds
 const PART = 250;
 const PARTS = 32;
+// For `late`
+const RECENT = 4;
 
 class Delivery {
   constructor() {
@@ -26,6 +28,12 @@ class Delivery {
     part.most = Math.max(part.most, way);
     this.least = Math.min(...this.parts.map(({ least }) => least));
     return way - this.least;
+  }
+
+  // How much later it is than the best in the last second. A network that was held up is as fast as
+  // before soon after, but a machine that stood still or runs a little slow stays behind.
+  late(way) {
+    return way - Math.min(...this.parts.slice(-RECENT).map(({ least }) => least));
   }
 
   // What is enough in that share of the time

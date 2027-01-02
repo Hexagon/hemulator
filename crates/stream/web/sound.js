@@ -36,7 +36,9 @@ class Sound {
     const samples = new Int16Array(message);
     const frames = samples.length >> 1;
     if (!frames || !this.rate) return;
-    const late = this.delivery.arrive(this.frames / this.rate * 1000, performance.now()) / 1000;
+    const [made, came] = [this.frames / this.rate * 1000, performance.now()];
+    this.delivery.arrive(made, came);
+    const late = this.delivery.late(came - made) / 1000;
     this.frames += frames;
     if (!context || context.state !== 'running') return;
     this.wait = Math.max(LEAST_WAIT, Math.min(MOST_WAIT, this.delivery.enough(1) / 1000 + SPARE_WAIT));
