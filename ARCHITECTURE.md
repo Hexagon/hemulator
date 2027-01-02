@@ -396,7 +396,8 @@ A device on a PCI bus never knows its system either:
 
 | Layer | Where | |
 | --- | --- | --- |
-| Bus | `emu_core::pci` | the configuration spaces, and the buses behind bridges |
+| Bus | `emu_core::pci` | the configuration spaces, and the buses behind bridges. For PCI Express they are larger, and also in the memory |
+| Messages | `emu_core::msix` | interrupts that a device writes to the interrupt controller, instead of holding up a pin |
 | Device | `emu_core::pci_device::PciDevice` | answers at the ports and the memory of its base address registers, tells which interrupt pins it holds up, and moves data to and from the memory of the machine |
 | System | the system crate | finds the device for an address (`Windows`), routes the pins to its interrupt controller, and implements `DeviceMemory` |
 

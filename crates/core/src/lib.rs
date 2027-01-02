@@ -76,6 +76,7 @@ pub mod mos_6522;
 pub mod mos_6526;
 pub mod mos_6532;
 pub mod mos_8726;
+pub mod msix;
 pub mod ne2000;
 pub mod net;
 pub mod optical;
