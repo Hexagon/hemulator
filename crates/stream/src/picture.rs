@@ -193,7 +193,7 @@ impl Encoder {
             return;
         }
         if rough_bytes > budget * 6 / 5 {
-            self.quality = (self.quality - 10).max(40);
+            self.quality = (self.quality - 10).max(20);
         } else if rough_bytes < budget * 3 / 5 {
             self.quality = (self.quality + 2).min(90);
         }
