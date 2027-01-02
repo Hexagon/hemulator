@@ -69,6 +69,8 @@ struct Copy {
     /// The lines of `pixels`, or those that are on their way
     there: u32,
     reading: Option<emu_gpu::Reading>,
+    /// Changes only when the reconciled native and high-resolution pixels change.
+    revision: u64,
 }
 
 /// The images that a draw changes
@@ -129,6 +131,8 @@ pub(crate) struct Sharp {
     is_late: bool,
     /// The last picture on the television, if the card drew it
     last: Option<Frame>,
+    /// The exact source and VI settings used for that picture.
+    pub(crate) last_key: Option<crate::vi::SharpKey>,
     /// So many fields have been without one.
     fields_without: u32,
     pixels: wgpu::Buffer,
@@ -241,6 +245,7 @@ impl Sharp {
             deadline: None,
             is_late: false,
             last: None,
+            last_key: None,
             fields_without: 0,
             pixels: gpu.buffer("pixels", MOST_JOBS as u64 * 256 * 8, Usage::STORAGE),
             programs,
@@ -307,6 +312,9 @@ impl Sharp {
             }
             (frame, last) => *last = frame.cloned(),
         }
+        if frame.is_none() {
+            self.last_key = None;
+        }
         self.fields_without = match frame {
             Some(_) => 0,
             None => self.fields_without.saturating_add(1),
@@ -360,7 +368,9 @@ impl Sharp {
             (&self.image, u64::from(start) * 4..u64::from(end) * 4)
         });
         copy.reading = self.gpu.start_read(&ranges);
-        (copy.is_old, copy.there) = (false, copy.lines);
+        if copy.reading.is_some() {
+            (copy.is_old, copy.there) = (false, copy.lines);
+        }
     }
 
     /// Start again with empty images.
@@ -372,6 +382,7 @@ impl Sharp {
         self.images.clear();
         self.copies.clear();
         (self.last, self.is_late) = (None, false);
+        self.last_key = None;
         (self.used, self.cleared) = (0, 0);
     }
 
@@ -873,6 +884,7 @@ impl Sharp {
                 pixels: Vec::new(),
                 there: 0,
                 reading: None,
+                revision: 0,
             }),
         }
         // Those of a square stay in their order.
@@ -1042,19 +1054,27 @@ impl Sharp {
                     pixels: Vec::new(),
                     there: lines,
                     reading: None,
+                    revision: 0,
                 });
                 self.copies.len() - 1
             }
             None => return Err(NoPicture::NotDrawn),
         };
-        if !image.is_drawn {
-            let copy = &mut self.copies[number];
-            copy.there = lines;
-            copy.pixels.resize((width * lines * 8) as usize, 0);
-        } else if self.copies[number].is_old || self.copies[number].there < lines {
+        if image.is_drawn && (self.copies[number].is_old || self.copies[number].there < lines) {
             self.start_read(number, lines);
+            if self.copies[number].reading.is_none() {
+                return Err(NoPicture::NotDrawn);
+            }
         }
         let copy = &mut self.copies[number];
+        let mut previous = None;
+        let mut resized = false;
+        if !image.is_drawn {
+            copy.there = lines;
+            let len = (width * lines * 8) as usize;
+            resized = len != copy.pixels.len();
+            copy.pixels.resize(len, 0);
+        }
         if let Some(reading) = copy.reading.take() {
             // The game can go on while the card draws, if the picture before is shown for
             // another field. With more of them, it would be too slow to play anyway.
@@ -1070,20 +1090,57 @@ impl Sharp {
                     return Err(NoPicture::Late);
                 }
             }
-            let pixels = self.gpu.finish_read(reading);
-            copy.pixels = pixels.ok_or(NoPicture::NotDrawn)?;
+            let Some(pixels) = self.gpu.finish_read(reading) else {
+                copy.is_old = true;
+                return Err(NoPicture::NotDrawn);
+            };
+            previous = Some(std::mem::replace(&mut copy.pixels, pixels));
         }
         self.is_late = false;
         self.times[1] += begin.elapsed();
         let begin = std::time::Instant::now();
-        let (start, size) = (image.address as usize, pixel_bytes as usize);
+        let picture = copy.reconcile(before, rdram, previous, resized);
+        self.times[2] += begin.elapsed();
+        Ok(picture)
+    }
+
+    /// The pixels in the resolution of the console as the card has drawn them
+    #[cfg(test)]
+    pub fn drawn(&mut self, address: u32) -> Option<Vec<u32>> {
+        self.send();
+        let drawn = self.images.iter().filter(|image| image.is_drawn);
+        let image = drawn.clone().find(|image| image.address == address)?;
+        let end = image.at + image.width * image.height;
+        let range = u64::from(image.at) * 4..u64::from(end) * 4;
+        let bytes = self.gpu.read(&[(&self.image, range)])?;
+        let words = bytes.as_chunks().0.iter();
+        Some(words.map(|word| u32::from_le_bytes(*word)).collect())
+    }
+}
+
+impl Copy {
+    /// Apply CPU-side changes to the card's readback. A newly read image must be
+    /// compared with the previous *reconciled* image, not with RDRAM alone:
+    /// the native pixels can match while subpixels have changed.
+    fn reconcile(
+        &mut self,
+        before: u32,
+        rdram: &Rdram,
+        previous: Option<Vec<u8>>,
+        resized: bool,
+    ) -> Picture<'_> {
+        let image = self.image;
+        let width = image.width;
+        let (start, size) = (image.address as usize, image.pixel_bytes as usize);
         let wide = width as usize * image.scale as usize;
         let (natives, sharp) =
-            (copy.pixels.as_chunks_mut::<4>().0).split_at_mut((width * copy.there) as usize);
+            (self.pixels.as_chunks_mut::<4>().0).split_at_mut((width * self.there) as usize);
         let count = (natives.len() * size).min(rdram.len().saturating_sub(start));
         let (memory, hidden) = rdram.with_hidden(start, count);
+        let mut changed = false;
         let mut show = |at: usize, native: &mut [u8; 4], now: [u8; 4]| {
             if *native != now {
+                changed = true;
                 *native = now;
                 let scale = image.scale as usize;
                 let first = at / width as usize * scale * wide + at % width as usize * scale;
@@ -1103,26 +1160,30 @@ impl Sharp {
                 show(at, native, [word[3], word[2], word[1], word[0]]);
             }
         }
-        self.times[2] += begin.elapsed();
-        Ok(Picture {
+        let changed = match previous {
+            Some(previous) => previous != self.pixels,
+            None => changed || resized,
+        };
+        if changed {
+            self.revision = self.revision.wrapping_add(1);
+        }
+        Picture {
             before,
             scale: image.scale,
-            pixels: sharp,
-        })
+            pixels: &self.pixels.as_chunks::<4>().0[(width * self.there) as usize..],
+            source: PictureSource {
+                image,
+                revision: self.revision,
+            },
+        }
     }
+}
 
-    /// The pixels in the resolution of the console as the card has drawn them
-    #[cfg(test)]
-    pub fn drawn(&mut self, address: u32) -> Option<Vec<u32>> {
-        self.send();
-        let drawn = self.images.iter().filter(|image| image.is_drawn);
-        let image = drawn.clone().find(|image| image.address == address)?;
-        let end = image.at + image.width * image.height;
-        let range = u64::from(image.at) * 4..u64::from(end) * 4;
-        let bytes = self.gpu.read(&[(&self.image, range)])?;
-        let words = bytes.as_chunks().0.iter();
-        Some(words.map(|word| u32::from_le_bytes(*word)).collect())
-    }
+/// Identifies the contents of a copy, including all its native and sharp pixels.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PictureSource {
+    image: Image,
+    revision: u64,
 }
 
 /// Why there is no picture from the card
@@ -1130,6 +1191,8 @@ impl Sharp {
 pub(crate) enum NoPicture {
     /// The card needs more time.
     Late,
+    /// The picture is identical to the one already shown.
+    Same,
     /// The RDP has not drawn what the television shows, or the card cannot.
     NotDrawn,
 }
@@ -1141,4 +1204,132 @@ pub(crate) struct Picture<'a> {
     pub scale: u32,
     /// In the higher resolution, as 32-bit words, lowest byte first
     pub pixels: &'a [[u8; 4]],
+    pub source: PictureSource,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vi::VideoInterface;
+
+    /// The revision tracks the corrected source, not a readback or a CPU correction itself.
+    #[test]
+    fn picture_source_changes_only_with_pixels() {
+        let image = Image {
+            address: 0,
+            width: 2,
+            pixel_bytes: 4,
+            height: 1,
+            scale: 2,
+            is_drawn: true,
+            at: 0,
+        };
+        let mut copy = Copy {
+            image,
+            is_old: false,
+            lines: 1,
+            pixels: bytes(&[0; 10]),
+            there: 1,
+            reading: None,
+            revision: 0,
+        };
+        let mut ram = Rdram::alone(1 << 12);
+        let first = copy.reconcile(0, &ram, None, false).source;
+        let drawn = bytes(&[0, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        let previous = std::mem::replace(&mut copy.pixels, drawn.clone());
+        let next = copy.reconcile(0, &ram, Some(previous), false).source;
+        assert!(
+            first != next,
+            "matching native pixels do not imply matching subpixels"
+        );
+
+        let previous = std::mem::replace(&mut copy.pixels, drawn.clone());
+        let same = copy.reconcile(0, &ram, Some(previous), false).source;
+        assert!(
+            next == same,
+            "an identical readback may reuse the filtered picture"
+        );
+
+        ram.write_u32(0, 0x1234_5678);
+        let changed = copy.reconcile(0, &ram, None, false).source;
+        assert!(same != changed, "CPU writes change the source too");
+        let previous = std::mem::replace(&mut copy.pixels, drawn);
+        let same = copy.reconcile(0, &ram, Some(previous), false).source;
+        assert!(
+            changed == same,
+            "the same CPU corrections applied to a new readback still match"
+        );
+    }
+
+    /// A draw can change subpixels without changing any pixel in RDRAM.
+    /// The new readback, not the last filtered field, must reach the VI.
+    #[test]
+    fn new_sharp_picture_with_unchanged_native_pixels() {
+        let Some(gpu) = emu_gpu::for_tests() else {
+            return;
+        };
+        for scale in [2, 4] {
+            let mut sharp = Sharp::new(gpu.clone(), scale);
+            let image = sharp.image(0, 320, 4, false);
+            let mut vi = VideoInterface::new();
+            vi.write_register(0, 0x303); // RGBA8888, nearest-neighbour
+            let rdram = Rdram::alone(1 << 20);
+            let count = image.width * image.height;
+            sharp.copies.push(Copy {
+                image,
+                is_old: true,
+                lines: image.height,
+                pixels: Vec::new(),
+                there: 0,
+                reading: None,
+                revision: 0,
+            });
+            let middle = |frame: &Frame| {
+                frame.pixels[(frame.height / 2 * frame.width + frame.width / 2) as usize]
+                    & 0xFF_FFFF
+            };
+            for (native, color, expected) in
+                [(1, 0xFF00_00FF, 0x00FF_0000), (0, 0x0000_FFFF, 0x0000_00FF)]
+            {
+                // In the first picture just the first native pixel differs from RDRAM.
+                // In the second one every native pixel matches, but the high-resolution
+                // picture is completely different.
+                gpu.queue()
+                    .write_buffer(&sharp.image, u64::from(image.at) * 4, &bytes(&[native]));
+                let high = bytes(&vec![color; (count * scale * scale) as usize]);
+                gpu.queue()
+                    .write_buffer(&sharp.image, u64::from(image.at + count) * 4, &high);
+                sharp.copies[0].is_old = true;
+                let frame = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+                assert_eq!(
+                    middle(&frame),
+                    expected,
+                    "{scale}x: new readback was not shown"
+                );
+            }
+
+            // A stable source and the same VI settings can repeat. But unchanged
+            // memory must not hide a change to the VI display window.
+            let previous = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+            let before = sharp.last_key;
+            let repeated = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+            assert_eq!(repeated.pixels, previous.pixels);
+            assert!(sharp.last_key == before);
+            vi.write_register(0x24, 0x01A0_02EC); // move the left edge right
+            let moved = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+            assert_ne!(moved.pixels, previous.pixels);
+            assert!(sharp.last_key != before);
+
+            // The very same sharp pixels may produce different fields when
+            // the VI's gamma dither is enabled.
+            vi.write_register(0, 0x307);
+            let dithered = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+            let before = sharp.last_key;
+            vi.update_scanline(262);
+            vi.update_scanline(0);
+            let next = vi.sharp_field(&mut sharp, &rdram, Frame::new(640, 480));
+            assert_ne!(dithered.pixels, next.pixels);
+            assert!(sharp.last_key != before);
+        }
+    }
 }
