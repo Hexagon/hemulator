@@ -2,21 +2,28 @@
 //!
 //! A package is never changed. The first time that somebody starts one, it is unpacked to a
 //! machine in the data folder, and from then on that machine is used, with all it has saved.
+//!
+//! The cover of a package is an image with the same name beside it. Without one, it is what
+//! the machine showed when it was last played.
 
 use emu_frontend::{package, storage};
 use emu_stream::App;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{fs, io};
 
 /// Folders in folders, so that a link to a parent does not go on forever
 const DEEPEST: usize = 8;
+const IMAGES: [&str; 4] = ["png", "jpg", "jpeg", "webp"];
+/// In bytes. A cover is shown small, and a phone loads all that are seen.
+const LARGEST_IMAGE: u64 = 4 << 20;
 
 pub struct Catalog {
     packages: PathBuf,
     machines: PathBuf,
+    covers: PathBuf,
 }
 
 /// A package in the folder
@@ -42,6 +49,7 @@ impl Catalog {
         Self {
             packages,
             machines: data.join("machines"),
+            covers: data.join("covers"),
         }
     }
 
@@ -58,10 +66,28 @@ impl Catalog {
             }
             let title = name.rsplit_once('.').map_or(&*name, |(title, _)| title);
             let title = title.replace('/', " / ");
-            let app = App { id, title };
+            let app = App {
+                id,
+                title,
+                cover: None,
+            };
             entries.push(Entry { app, name });
         }
         entries
+    }
+
+    /// The image that the owner of the server put beside a package
+    pub fn own_cover(&self, entry: &Entry) -> Option<PathBuf> {
+        let package = self.packages.join(&entry.name);
+        let files = IMAGES.iter().map(|kind| package.with_extension(kind));
+        let mut files = files.filter_map(|file| Some((fs::metadata(&file).ok()?, file)));
+        let (_, file) = files.find(|(about, _)| about.is_file() && about.len() <= LARGEST_IMAGE)?;
+        Some(file)
+    }
+
+    /// Where the last picture of a package is
+    pub fn last_picture(&self, entry: &Entry) -> PathBuf {
+        self.covers.join(format!("{}.png", entry.app.id))
     }
 
     /// The project to open for a package
@@ -103,6 +129,17 @@ impl Catalog {
         storage::write_atomic(&list, &known).map_err(text)?;
         Ok(project)
     }
+}
+
+/// A text that is another one when the file is, or `None` without a file
+pub fn version(file: &Path) -> Option<String> {
+    let changed = fs::metadata(file).ok()?.modified().ok()?;
+    Some(time_version(changed))
+}
+
+pub fn time_version(time: SystemTime) -> String {
+    let time = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}", time.as_millis())
 }
 
 fn list_name(machines: &Path) -> String {
@@ -163,6 +200,24 @@ mod tests {
         // Clients keep the number, so it must never change
         assert_eq!(entries[0].app.id, id("b.hemupack"));
         assert_eq!(id("b.hemupack"), 1_703_444_274);
+    }
+
+    #[test]
+    fn an_image_beside_a_package_is_its_cover() {
+        let folder = tempfile::tempdir().unwrap();
+        for file in ["v1.0 a.hemupack", "v1.0 a.jpg", "b.hemupack", "v1.png"] {
+            fs::write(folder.path().join(file), "").unwrap();
+        }
+        let catalog = Catalog::new(folder.path().into(), folder.path());
+        let entries = catalog.entries();
+        assert_eq!(catalog.own_cover(&entries[0]), None);
+        let cover = folder.path().join("v1.0 a.jpg");
+        assert_eq!(catalog.own_cover(&entries[1]), Some(cover.clone()));
+        assert!(version(&cover).is_some() && version(&folder.path().join("no")).is_none());
+        assert_ne!(
+            catalog.last_picture(&entries[0]),
+            catalog.last_picture(&entries[1])
+        );
     }
 
     #[test]

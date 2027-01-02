@@ -20,8 +20,13 @@ impl Host for Arcade {
         let app = |id, title: &str| App {
             id,
             title: title.into(),
+            cover: (id == 1).then(|| "7".into()),
         };
         vec![app(1, "Good"), app(2, "Broken")]
+    }
+
+    fn cover(&self, app: u32) -> Option<Vec<u8>> {
+        (app < 3).then(|| [&b"\x89PNG"[..], b"<html>"][app as usize - 1].to_vec())
     }
 
     fn running(&self) -> Option<u32> {
@@ -65,8 +70,9 @@ fn ask(server: SocketAddr, method: &str, path: &str, token: &str, body: &str) ->
          Content-Length: {length}\r\n\r\n{body}"
     )
     .unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    let answer = String::from_utf8_lossy(&answer);
     let (head, body) = answer.split_once("\r\n\r\n").unwrap();
     let status = head.split(' ').nth(1).unwrap().parse().unwrap();
     (status, body.to_string())
@@ -159,6 +165,13 @@ fn a_client_comes_plays_and_leaves() {
 
     let (status, apps) = ask(address, "GET", "apps", token, "");
     assert!(status == 200 && apps.contains("Broken") && apps.contains(r#""running":null"#));
+    assert!(apps.contains(r#"{"cover":"7","id":1,"title":"Good"}"#));
+    // Only an image is given out, and only to those who may play
+    assert!(ask(address, "GET", "cover/1", token, "").1.contains("PNG"));
+    for (app, token) in [("1", ""), ("2", token), ("3", token), ("../1", token)] {
+        let (status, _) = ask(address, "GET", &format!("cover/{app}"), token, "");
+        assert_eq!(status, if token.is_empty() { 401 } else { 404 });
+    }
     let broken = ask(address, "POST", "start", token, r#"{"app":2}"#);
     assert_eq!(broken, (500, "It is broken".into()));
     assert_eq!(ask(address, "POST", "start", token, r#"{"app":1}"#).0, 200);
@@ -181,6 +194,14 @@ fn a_client_comes_plays_and_leaves() {
     };
     assert_eq!(stream.input.recv_timeout(wait), Ok(key));
     let strength = [1, 2];
+    client.say(r#"{"kind":"aim","at":[0.5,0.25],"down":true}"#);
+    let at = Some([0.5, 0.25]);
+    let aim = Input::Aim { at, down: true };
+    assert_eq!(stream.input.recv_timeout(wait), Ok(aim));
+    client.say(r#"{"kind":"aim","at":null,"down":false}"#);
+    let (at, down) = (None, false);
+    let aim = Input::Aim { at, down };
+    assert_eq!(stream.input.recv_timeout(wait), Ok(aim));
     stream.connection.rumble(Rumble { pad: 3, strength });
     let rumble = r#"{"fast":2,"kind":"rumble","pad":3,"slow":1}"#;
     assert_eq!(client.hear_text(), rumble);

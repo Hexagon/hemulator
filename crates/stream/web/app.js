@@ -47,18 +47,31 @@ const forget_server = (server) => store.set('servers', without(server));
 
 class Refused extends Error {}
 
-async function ask(server, path, body) {
+async function request(server, path, body) {
   let answer;
   const headers = server.token ? { Authorization: `Bearer ${server.token}` } : {};
-  const request = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
+  const options = body ? { method: 'POST', headers, body: JSON.stringify(body) } : { headers };
   try {
-    answer = await fetch(`http://${address_of(server)}/api/${path}`, request);
+    answer = await fetch(`http://${address_of(server)}/api/${path}`, options);
   } catch {
     throw new Error(IS_APP && !IS_TV ? 'The server does not answer. Is it on, and may this app reach devices in your local network?' : 'The server does not answer');
   }
   if (answer.status === 401) throw new Refused(await answer.text());
   if (!answer.ok) throw new Error(await answer.text());
-  return answer.json();
+  return answer;
+}
+const ask = async (...what) => (await request(...what)).json();
+
+// The pictures of the apps in the list, kept for as long as the page is open
+const covers = new Map();
+async function load_cover(server, { id, cover }) {
+  const name = `${address_of(server)}/${id}`;
+  const known = covers.get(name);
+  if (known && known.cover === cover) return known.url;
+  const url = URL.createObjectURL(await (await request(server, `cover/${id}`)).blob());
+  if (known) URL.revokeObjectURL(known.url);
+  covers.set(name, { cover, url });
+  return url;
 }
 
 // ---- The menu -----------------------------------------------------------------------------
@@ -66,22 +79,54 @@ async function ask(server, path, body) {
 let go_back = () => {};
 let menu_number = 0;
 
-// `items` are [text, action, small text]. Returns whether this menu is still the one that is
+// Loads what is seen or nearly so
+let seen = null;
+
+// `items` are [text, action, small text, cover], where a cover has a letter until `load` has the
+// address of an image. Returns whether this menu is still the one that is
 // shown, for answers that come later.
 function menu({ title, note = '', error = false, items = [], back, help = HELP }) {
   const number = ++menu_number;
   $('title').textContent = title;
   tell(note, error);
-  fill('items', ...items.map(([text, action, small]) => {
+  if (seen) seen.disconnect();
+  seen = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      seen.unobserve(target);
+      target.load();
+    }
+  }, { root: $('items'), rootMargin: '50%' });
+  fill('items', ...items.map(([text, action, small, cover]) => {
     const button = element('button', { textContent: text });
     if (small) button.append(element('small', { textContent: small }));
     button.addEventListener('click', action);
+    if (cover) add_cover(button, cover);
     return button;
   }));
   $('help').textContent = help;
   go_back = back || (() => {});
   if ($('items').firstElementChild) $('items').firstElementChild.focus();
   return () => number === menu_number;
+}
+
+function add_cover(button, { letter, load }) {
+  const words = element('span');
+  words.append(...button.childNodes);
+  const box = element('span', { className: 'cover', textContent: letter });
+  box.setAttribute('aria-hidden', 'true');
+  button.className = 'covered';
+  button.append(box, words);
+  if (!load) return;
+  box.load = async () => {
+    try {
+      const image = element('img', { alt: '', src: await load() });
+      await image.decode();
+      box.textContent = '';
+      box.append(image);
+    } catch { /* The letter stays */ }
+  };
+  seen.observe(box);
 }
 
 function tell(text, error = false) {
@@ -161,7 +206,12 @@ async function open_server(server, note = '', error = false) {
     if (!shown()) return;
     // One in the local network needs no code, but is worth keeping too
     if (IS_APP) save_server({ ...server, name });
-    const row = (app, small) => [app.title, () => play(server, app), small];
+    const has_covers = apps.some(({ cover }) => cover);
+    const cover_of = (app) => has_covers && {
+      letter: app.title.split(' / ').pop().slice(0, 1).toUpperCase(),
+      load: app.cover && (() => load_cover(server, app)),
+    };
+    const row = (app, small) => [app.title, () => play(server, app), small, cover_of(app)];
     menu({
       title: name,
       note: note || (apps.length ? '' : 'There are no packages in the folder of the server.'),
@@ -196,6 +246,8 @@ const sound = new Sound();
 const controls = new Controls((input) => {
   if (game && game.socket.readyState === WebSocket.OPEN) game.socket.send(JSON.stringify(input));
 });
+const pointer = new Pointer(controls, () => $('screen'), $('cross'));
+const keyboard = new Keyboard($('keyboard'), controls);
 const in_game = () => document.body.classList.contains('playing');
 const touch = new Touch($('touch'), controls, () => pause());
 const uses_touch = () => document.documentElement.classList.contains('touch');
@@ -248,8 +300,11 @@ async function play(server, app, takes_over = false) {
   $('screen').replaceWith(canvas);
   const picture = new Picture(canvas, IS_TV);
   const socket = connect('play');
-  const mine = { server, app, socket, picture, bytes: 0, size: 0 };
+  // `has` is what the app takes besides buttons, and `steers` whether arrows are for its mouse
+  const mine = { server, app, socket, picture, bytes: 0, size: 0, has: {}, steers: false };
   game = mine;
+  pointer.set(false);
+  document.documentElement.classList.remove('aims');
   let listener;
   socket.addEventListener('message', ({ data }) => {
     if (typeof data === 'string') {
@@ -272,7 +327,15 @@ async function play(server, app, takes_over = false) {
       canvas.focus();
       go_back = pause;
       ask(server, 'controls').then((has) => {
-        if (game === mine) touch.show(has);
+        if (game !== mine) return;
+        mine.has = has;
+        touch.show(has);
+        pointer.set(has.aim);
+        document.documentElement.classList.toggle('aims', Boolean(has.aim));
+        // A computer is nothing without a mouse, and a TV has none
+        const wants = IS_TV && has.pointer && !has.groups.length;
+        mine.steers = store.get('steers', {})[`${address_of(server)}/${app.id}`] ?? wants;
+        if (mine.steers) say(steer_help(), 8000);
       }).catch(() => {});
       // Only a page with https has this
       navigator.wakeLock?.request('screen').catch(() => {});
@@ -316,6 +379,8 @@ const go_on = () => {
 
 const let_go = () => {
   touch.let_go();
+  keyboard.let_go();
+  pointer.let_go();
   controls.let_go();
 };
 
@@ -323,6 +388,7 @@ const let_go = () => {
 async function pause() {
   let_go();
   touch.type(false);
+  keyboard.close();
   if (document.pointerLockElement) document.exitPointerLock();
   document.body.className = 'paused';
   const mine = game;
@@ -331,6 +397,7 @@ async function pause() {
     title: mine.app.title,
     items: [
       ['Go on', go_on],
+      ...(uses_touch() ? [] : pointing_items(mine)),
       ...choices.map((choice) => pause_item(choice, show)),
       ...(!IS_TV && document.fullscreenEnabled ? [[document.fullscreenElement ? 'Leave full screen' : 'Full screen', () => {
         wants_full = !document.fullscreenElement;
@@ -355,6 +422,129 @@ async function pause() {
   } catch { /* The rest of the menu still works */ }
 }
 
+// ---- A mouse and a keyboard for those who have none
+
+const color_keys = () => IS_TV && !controls.places.length;
+
+function steer_help() {
+  const { aim, keyboard: types } = game.has;
+  if (aim) return 'Arrows: aim    OK: press';
+  return color_keys()
+    ? `Arrows: move the mouse    OK: click    Red: right button    Yellow: hold${types ? '    Green: keyboard' : ''}`
+    : `Left stick: move the mouse    A: click    B: right button${types ? '    Y: keyboard' : ''}`;
+}
+
+function pointing_items({ server, app, has, steers }) {
+  const what = has.aim ? ['Aim with the arrows', 'Stop aiming with the arrows'] : ['Steer the mouse without a mouse', 'Stop steering the mouse'];
+  const turn = () => {
+    game.steers = !steers;
+    store.set('steers', { ...store.get('steers', {}), [`${address_of(server)}/${app.id}`]: !steers });
+    go_on();
+    if (!steers) say(steer_help(), 8000);
+  };
+  const how = has.aim ? 'They are for the game again' : 'The arrows and the gamepad are for the game again';
+  const ways = has.aim ? 'For a remote control. A gamepad has the right stick and the right trigger.' : 'With the arrows of a remote control, or a gamepad';
+  return [
+    ...(has.keyboard ? [['Keyboard', () => {
+      go_on();
+      open_keyboard();
+    }, 'For a remote control or a gamepad']] : []),
+    ...(has.pointer || has.aim ? [[what[Number(steers)], turn, steers ? how : ways]] : []),
+  ];
+}
+
+function open_keyboard() {
+  let_go();
+  if (document.pointerLockElement) document.exitPointerLock();
+  keyboard.open(color_keys()
+    ? 'OK: press    Red: delete    Green: space    Yellow: Shift    Blue: Enter    Back: close'
+    : controls.places.length
+      ? 'A: press    X: delete    Y: space    L1: Shift    Start: Enter    B: close'
+      : 'Arrows: choose    Enter: press    Esc: close');
+  go_back = close_keyboard;
+}
+
+function close_keyboard() {
+  keyboard.close();
+  go_back = pause;
+}
+
+const ARROWS = { [KEY.left]: [-1, 0], [KEY.up]: [0, -1], [KEY.right]: [1, 0], [KEY.down]: [0, 1] };
+// The colored buttons of a remote while the keyboard is there: delete, space, Shift and Enter
+const TYPES = { 403: 8, 404: 32, 405: 0x10, 406: 13 };
+
+// A key that is for the keyboard on the screen, or for the mouse. Returns whether it was.
+function steer_key({ keyCode: code, repeat }, down) {
+  const way = ARROWS[code];
+  if (keyboard.is_open()) {
+    if (!way && code !== KEY.enter && code !== KEY.escape && !TYPES[code]) return false;
+    if (!down) return true;
+    if (way) keyboard.walk(way);
+    else if (code === KEY.escape) close_keyboard();
+    else keyboard.press(TYPES[code]);
+    return true;
+  }
+  if (!game.steers) return false;
+  const { aim, keyboard: types } = game.has;
+  if (way) pointer.arrow(code, way, down);
+  else if (code === KEY.enter) repeat || pointer.button(0, down);
+  else if (aim) return false;
+  else if (code === 403) repeat || pointer.button(2, down);
+  else if (code === 404 && types) down && !repeat && open_keyboard();
+  else if (code === 405) down && !repeat && say(pointer.toggle() ? 'The button is held' : 'The button is released');
+  else return false;
+  return true;
+}
+
+// The same for gamepads. `pressed`, `released` and `again` are bits of their buttons.
+function type_with_pad({ held, pressed, again }) {
+  const both = pressed | again;
+  for (const [bit, way] of [[PAD.up, [0, -1]], [PAD.down, [0, 1]], [PAD.left, [-1, 0]], [PAD.right, [1, 0]]]) {
+    if (both & bit) keyboard.walk(way);
+  }
+  if (pressed & PAD.a) keyboard.press();
+  if (both & PAD.x) keyboard.press(8);
+  if (pressed & PAD.y) keyboard.press(32);
+  if (pressed & PAD.l1) keyboard.press(0x10);
+  if (pressed & PAD.start && !(held & PAD.back)) keyboard.press(13);
+  if (pressed & PAD.b) close_keyboard();
+}
+
+const PAD_KEYS = [[PAD.up, KEY.up], [PAD.down, KEY.down], [PAD.left, KEY.left], [PAD.right, KEY.right], [PAD.x, KEY.enter], [PAD.l1, KEY.escape]];
+
+function steer_with_pad({ pressed, released }) {
+  for (const [bit, code] of PAD_KEYS) {
+    if (pressed & bit) controls.press(code, true);
+    if (released & bit) controls.press(code, false);
+  }
+  for (const [bit, button] of [[PAD.a, 0], [PAD.b, 2]]) {
+    if ((pressed | released) & bit) pointer.button(button, Boolean(pressed & bit));
+  }
+  if (pressed & PAD.y && game.has.keyboard) open_keyboard();
+}
+
+let pulled = false;
+let looked = 0;
+function steer(changes) {
+  const seconds = Math.min(0.05, (performance.now() - looked) / 1000);
+  looked = performance.now();
+  const pads = controls.pads().filter(Boolean);
+  const sticks = (first) => pads.map(({ axes }) => [axes[first] || 0, axes[first + 1] || 0]);
+  if (keyboard.is_open()) type_with_pad(changes);
+  else if (game.has.aim) {
+    pointer.look(seconds, sticks(2));
+    const pulls = pads.some(({ buttons }) => buttons[7] && buttons[7].pressed);
+    if (pulls !== pulled) pointer.button(0, pulls);
+    pulled = pulls;
+  } else if (game.steers) {
+    pointer.look(seconds, sticks(0));
+    pointer.wheel(sticks(2).reduce((sum, [, y]) => sum + y, 0), seconds);
+    steer_with_pad(changes);
+  }
+  // The game gets none of it
+  controls.look(keyboard.is_open() || (game.steers && !game.has.aim));
+}
+
 // Something that the server can do with the game
 function pause_item({ id, title, note, choices }, back) {
   const mine = game;
@@ -376,11 +566,13 @@ function pause_item({ id, title, note, choices }, back) {
 
 // For a moment, over the game
 let says = 0;
-function say(text) {
+function say(text, time = 3000) {
   clearTimeout(says);
   $('said').textContent = text;
   $('said').hidden = !text;
-  says = setTimeout(() => { $('said').hidden = true; }, 3000);
+  // Not over the bar at the bottom of a desktop
+  $('said').classList.toggle('long', time > 3000);
+  says = setTimeout(() => { $('said').hidden = true; }, time);
 }
 
 async function leave(problem = '', end = false) {
@@ -388,6 +580,7 @@ async function leave(problem = '', end = false) {
   const { server, socket, listener } = game;
   let_go();
   touch.type(false);
+  keyboard.close();
   game = null;
   socket.close();
   if (listener) listener.close();
@@ -467,14 +660,14 @@ window.addEventListener('keydown', (event) => {
     event.preventDefault();
     if (!wants_menu || game) go_back();
   } else if (in_game()) {
-    if (controls.key(event, true)) event.preventDefault();
+    if (steer_key(event, true) || controls.key(event, true)) event.preventDefault();
   } else if (code === KEY.up || code === KEY.down) {
     event.preventDefault();
     move_focus(code === KEY.up ? -1 : 1);
   }
 });
 window.addEventListener('keyup', (event) => {
-  if (controls.key(event, false)) event.preventDefault();
+  if ((in_game() && steer_key(event, false)) || controls.key(event, false)) event.preventDefault();
 });
 window.addEventListener('blur', let_go);
 
@@ -515,17 +708,32 @@ window.addEventListener('mousedown', (event) => {
   if (!in_game() || uses_touch()) return;
   event.preventDefault();
   controls.release_lost(event);
-  // The first click only gives the mouse to the game
-  if (!IS_TV && !document.pointerLockElement) {
+  if (game.has.aim) {
+    if (event.button === 0) aim_at(event, true);
+  // The first click only gives the mouse to the game. Before the server has said what the game
+  // has, it may have one.
+  } else if (!IS_TV && !document.pointerLockElement) {
+    if (game.has.pointer === false) return;
     const asked = document.documentElement.requestPointerLock?.();
     if (asked) asked.catch(() => {});
   } else {
     controls.mouse_button(event.button, true);
   }
 });
-window.addEventListener('mouseup', (event) => controls.mouse_button(event.button, false));
+window.addEventListener('mouseup', (event) => {
+  if (controls.aims.down && event.button === 0 && !uses_touch()) aim_at(event, false);
+  controls.mouse_button(event.button, false);
+});
+// The pointer itself shows where it is
+function aim_at({ clientX, clientY }, down) {
+  const at = place_in($('screen').getBoundingClientRect(), clientX, clientY);
+  pointer.show(false);
+  if (at) pointer.at = at;
+  controls.aim(at, down);
+}
 window.addEventListener('mousemove', (event) => {
-  if (in_game() && (document.pointerLockElement || IS_TV)) controls.mouse_move(event);
+  if (in_game() && game.has.aim && !uses_touch()) aim_at(event);
+  else if (in_game() && (document.pointerLockElement || IS_TV)) controls.mouse_move(event);
 });
 window.addEventListener('wheel', (event) => {
   if (in_game()) controls.wheel(event);
@@ -538,28 +746,47 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) leave();
 });
 
-let menu_buttons = 0;
+let pad_held = 0;
+let pad_since = 0;
 let menu_since = 0;
 
-function steer_menu() {
-  let buttons = 0;
+// What changed on all gamepads since the last time. `again` has what is held for so long that
+// it repeats. The left stick counts as the cross, unless it is for something else.
+function pad_changes(stick) {
+  let held = 0;
   for (const pad of controls.pads()) {
     if (!pad) continue;
-    buttons |= pad_buttons(pad);
-    if (pad.axes[1] < -0.6) buttons |= PAD.up;
-    if (pad.axes[1] > 0.6) buttons |= PAD.down;
+    held |= pad_buttons(pad);
+    if (!stick) continue;
+    for (const [axis, less, more] of [[0, PAD.left, PAD.right], [1, PAD.up, PAD.down]]) {
+      if (pad.axes[axis] < -0.6) held |= less;
+      if (pad.axes[axis] > 0.6) held |= more;
+    }
   }
-  const pressed = buttons & ~menu_buttons;
-  menu_buttons = buttons;
-  if (pressed & PAD.up) move_focus(-1);
-  if (pressed & PAD.down) move_focus(1);
+  const [pressed, released] = [held & ~pad_held, pad_held & ~held];
+  const now = performance.now();
+  let again = 0;
+  if (held !== pad_held) pad_since = now + 400;
+  else if (now > pad_since) {
+    again = held;
+    pad_since = now + 90;
+  }
+  pad_held = held;
+  return { held, pressed, released, again };
+}
+
+function steer_menu({ pressed, again }) {
+  if ((pressed | again) & PAD.up) move_focus(-1);
+  if ((pressed | again) & PAD.down) move_focus(1);
   if (pressed & PAD.a && document.activeElement) document.activeElement.click();
   if (pressed & PAD.b) go_back();
 }
 
 setInterval(() => {
-  if (!in_game()) return steer_menu();
-  controls.look();
+  const is_game = in_game();
+  const changes = pad_changes(!is_game || keyboard.is_open());
+  if (!is_game) return steer_menu(changes);
+  steer(changes);
   // With a gamepad the buttons are only in the way
   if (uses_touch() && controls.pads().some((pad) => pad && pad_buttons(pad))) use_touch(false);
   // Select and Start for a second open the menu
@@ -568,8 +795,6 @@ setInterval(() => {
   else if (!menu_since) menu_since = Date.now();
   else if (Date.now() - menu_since > 1000) {
     menu_since = 0;
-    // What is held now is not for the menu
-    menu_buttons = ~0;
     pause();
   }
 }, 4);

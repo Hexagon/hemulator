@@ -18,9 +18,8 @@ use egui_ui::input_panel::InputView;
 use egui_ui::{EguiApp, MachineId, MachineView, Tab};
 use emu_core::{types::Frame, System};
 use emu_frontend::{
-    archive, atari2600_input, c64, claims, controls, display_filter, frame_pacing, hemu_project,
-    input, library, loader, machine, media, mouse, new_pc, package, pc_presets, project,
-    rom_detect,
+    archive, c64, claims, controls, display_filter, frame_pacing, hemu_project, input, library,
+    loader, machine, media, mouse, new_pc, package, pc_presets, project, rom_detect,
     screenshot::save_screenshot,
     session::{Mounted, Stop},
     settings,
@@ -3400,20 +3399,7 @@ fn main() {
         // Mouse capture for the emulated mouse of the PC, C64, MSX and PC Engine and for paddles
         // and balls:
         // click the display to capture, Ctrl+F10 to release
-        let has_mouse = match &session.sys {
-            EmulatorSystem::PC(_) => true,
-            EmulatorSystem::Atari2600(s) => atari2600_input::uses_mouse(s),
-            EmulatorSystem::C64(s) => c64::uses_mouse(s),
-            EmulatorSystem::MSX(s) => s.uses_mouse(),
-            EmulatorSystem::Atari800(s) => s.uses_mouse(),
-            EmulatorSystem::Atari5200(s) => s.uses_mouse(),
-            EmulatorSystem::Atari7800(s) => s.uses_mouse(),
-            EmulatorSystem::ColecoVision(s) => s.uses_mouse(),
-            EmulatorSystem::SMS(s) => s.uses_mouse(),
-            EmulatorSystem::NES(s) => s.uses_mouse(),
-            EmulatorSystem::PcEngine(s) => s.uses_mouse(),
-            _ => false,
-        };
+        let has_mouse = mouse::is_used(&session.sys);
         let mouse_allowed = egui_app.property_pane.mouse_enabled
             && has_mouse
             && session.loaded
@@ -3447,63 +3433,16 @@ fn main() {
                 let scale = egui_app.property_pane.mouse_sensitivity
                     * mouse::speed(session.sys.system_type());
                 let motion = egui_backend.take_mouse_motion().map(|d| d as f32 * scale);
-                let [left, right, middle] = egui_backend.mouse_buttons();
-                match &mut session.sys {
-                    EmulatorSystem::PC(pc_sys) => {
-                        let [x, y] = mouse_counts.take(motion);
-                        if x != 0 || y != 0 {
-                            pc_sys.mouse_motion(x, y);
-                        }
-                        pc_sys.mouse_buttons(left, right, middle);
-                        pc_sys.mouse_wheel(egui_backend.take_mouse_wheel());
-                    }
-                    EmulatorSystem::MSX(msx_sys) => {
-                        let [x, y] = mouse_counts.take(motion);
-                        msx_sys.move_mouse(x, y);
-                        msx_sys.set_mouse_buttons(left, right);
-                    }
-                    EmulatorSystem::PcEngine(pce_sys) => {
-                        let [x, y] = mouse_counts.take(motion);
-                        pce_sys.move_mouse(x, y);
-                        pce_sys.set_mouse_buttons(left, right);
-                    }
-                    EmulatorSystem::Atari5200(atari_sys) => {
-                        atari_sys.roll_trackball(motion, [left, right]);
-                    }
-                    EmulatorSystem::Atari7800(atari_sys) => atari_sys.roll(motion, left),
-                    EmulatorSystem::ColecoVision(coleco_sys) => {
-                        coleco_sys.turn(motion, [left, right]);
-                    }
-                    EmulatorSystem::SMS(sms_sys) => sms_sys.turn_paddle(motion[0], left),
-                    EmulatorSystem::NES(nes_sys) => nes_sys.turn_paddle(motion[0], left),
-                    EmulatorSystem::Atari800(atari_sys) => {
-                        // Both paddles of a pair: one for each axis
-                        let steps = mouse_counts.take(motion);
-                        for (paddle, pressed) in [left, right].into_iter().enumerate() {
-                            atari_sys.turn_paddle(paddle, steps[paddle]);
-                            if pressed {
-                                atari_sys.press_paddle_button(paddle);
-                            }
-                        }
-                    }
-                    EmulatorSystem::Atari2600(atari_sys) => {
-                        atari2600_input::apply_mouse(atari_sys, motion, left);
-                    }
-                    EmulatorSystem::C64(c64_sys) => {
-                        let config = session.runtime.c64_input;
-                        c64::apply_mouse(c64_sys, motion, [left, right], config);
-                    }
-                    _ => {}
-                }
+                let movement = mouse::Movement {
+                    motion,
+                    buttons: egui_backend.mouse_buttons(),
+                    wheel: egui_backend.take_mouse_wheel(),
+                };
+                let c64_input = session.runtime.c64_input;
+                mouse::apply(&mut session.sys, movement, &mut mouse_counts, c64_input);
             }
-        } else if let EmulatorSystem::PcEngine(pce_sys) = &mut session.sys {
-            pce_sys.set_mouse_buttons(false, false);
-        } else if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
-            sms_sys.turn_paddle(0.0, false);
-        } else if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
-            nes_sys.turn_paddle(0.0, false);
-        } else if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
-            atari_sys.roll([0.0; 2], false);
+        } else {
+            mouse::release(&mut session.sys);
         }
 
         // Light guns and pens are where the pointer is, so the mouse stays free
@@ -3511,45 +3450,9 @@ fn main() {
             .tab_manager
             .emulator_pointer
             .filter(|_| egui_app.property_pane.mouse_enabled);
-        if let EmulatorSystem::NDS(nds_sys) = &mut session.sys {
-            nds_sys.set_pen(pointer.and_then(|(position, pressed)| pressed.then_some(position)));
-        }
-        if let EmulatorSystem::SMS(sms_sys) = &mut session.sys {
-            sms_sys.set_light_phaser(
-                pointer.map(|(position, _)| position),
-                pointer.is_some_and(|(_, button)| button),
-            );
-        }
-        if let EmulatorSystem::NES(nes_sys) = &mut session.sys {
-            nes_sys.set_light_gun(
-                pointer.map(|(position, _)| position),
-                pointer.is_some_and(|(_, button)| button),
-            );
-        }
-        if let EmulatorSystem::SG1000(sg_sys) = &mut session.sys {
-            // The surface of the graphic board stands for the picture
-            let pen = pointer.and_then(|(position, pressed)| pressed.then_some(position));
-            sg_sys.set_pen(pen.map(|[x, y]| ((x * 255.0) as u8, (y * 191.0) as u8)));
-        }
-        if let EmulatorSystem::PS1(ps1_sys) = &mut session.sys {
-            ps1_sys.set_light_gun(
-                pointer.map(|(position, _)| position),
-                pointer.is_some_and(|(_, button)| button),
-            );
-        }
-        if let EmulatorSystem::Atari7800(atari_sys) = &mut session.sys {
-            atari_sys.set_light_gun(
-                pointer.map(|(position, _)| position),
-                pointer.is_some_and(|(_, button)| button),
-            );
-        }
-        if let EmulatorSystem::Atari2600(atari_sys) = &mut session.sys {
-            atari2600_input::apply_pointer(
-                atari_sys,
-                pointer.map(|(position, _)| position),
-                pointer.is_some_and(|(_, button)| button),
-            );
-        }
+        let position = pointer.map(|(position, _)| position);
+        let pressed = pointer.is_some_and(|(_, button)| button);
+        mouse::aim(&mut session.sys, position, pressed);
 
         // End egui frame and render
         drop(borrowed);

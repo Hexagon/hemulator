@@ -41,9 +41,8 @@ What is sent is not encrypted. Do not open the port to the internet in your rout
 
 - One device plays at a time
 - A machine that the computer cannot run at full speed has gaps in the sound
-- The mouse, and the pad on a touch screen, only work for the PC. Light guns and the touch screen of the Nintendo DS do not work
-- On the keyboard of a phone, signs are typed as on a US keyboard, and å, ä and ö as on a Swedish one
+- On the keyboard of a phone, signs are typed as on a US keyboard, and å, ä and ö as on a Swedish one. The keyboard for remotes and gamepads is a US one
 - Firefox has no gamepads on a page like this one, and Safari cannot use the app. Both have the page of the server
 - There is no app for Android TV yet ([#1485](https://github.com/Hexagon/hemulator/issues/1485))
 
-*The pictures in this guide show free games with open source code: [Rooftop Run](https://github.com/k0b3n4irb/opensnes) (MIT) and [Thwaite](https://github.com/pinobatch/thwaite-nes) (GPL).*
+*The pictures in this guide show free games with open source code: [Rooftop Run](https://github.com/k0b3n4irb/opensnes) (MIT), [Thwaite](https://github.com/pinobatch/thwaite-nes) (GPL), [Attack on Voxelburg](https://github.com/MutantStargoat/voxelburg) (GPL) and [Lunar Assault 64](https://github.com/danbolt/LunarAssault64) (MPL). The systems are [FreeDOS](https://www.freedos.org) and [Tiny Core Linux](http://tinycorelinux.net).*

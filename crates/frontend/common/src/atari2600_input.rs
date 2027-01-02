@@ -49,6 +49,11 @@ fn mouse_port(sys: &Atari2600System) -> Option<usize> {
     })
 }
 
+/// Whether a light gun is connected, for [`apply_pointer`]
+pub fn uses_pointer(sys: &Atari2600System) -> bool {
+    (0..2).any(|port| sys.controller_kind(port) == ControllerKind::LightGun)
+}
+
 /// Keypad keys as bits of [`Controller::keys`]
 fn keys(pad: &PadState) -> u16 {
     let pressed = pad.keypad_u16();

@@ -193,6 +193,11 @@ impl SmsSystem {
         }
     }
 
+    /// Whether the Light Phaser is connected
+    pub fn uses_light_phaser(&self) -> bool {
+        self.cpu.memory.light_phaser.is_some()
+    }
+
     /// A paddle is connected, which the frontend turns with the mouse.
     pub fn uses_mouse(&self) -> bool {
         self.cpu.memory.paddle.is_some()

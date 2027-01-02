@@ -45,6 +45,8 @@ const MOST_CONNECTIONS: usize = 64;
 pub struct App {
     pub id: u32,
     pub title: String,
+    /// Another text whenever the picture of the app is another one. `None` if it has none.
+    pub cover: Option<String>,
 }
 
 /// Something in the menu of the app that runs
@@ -65,6 +67,11 @@ pub trait Host: Send + Sync + 'static {
 
     /// The app that runs now. It goes on without a client until [`Host::quit`].
     fn running(&self) -> Option<u32>;
+
+    /// The picture of an app in the list, as a file: PNG, JPEG or WebP
+    fn cover(&self, _app: u32) -> Option<Vec<u8>> {
+        None
+    }
 
     /// Start an app, and end the one that runs. The error is shown to the player.
     fn launch(&self, app: u32) -> Result<(), String>;

@@ -48,14 +48,29 @@ Requests and answers are JSON. An error has a status of 400 or more, and its bod
 | --- | --- | --- |
 | `GET /api/server` | | `{"name"}`. For everybody |
 | `POST /api/pair` | `{"code"}` | `{"token"}`, or 403. For everybody |
-| `GET /api/apps` | | `{"apps": [{"id", "title"}], "running": id or null, "playing": bool}` |
+| `GET /api/apps` | | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": bool}`. `cover` is a text that changes with the picture of the app, and is missing without one |
+| `GET /api/cover/ID` | | The picture: PNG, JPEG or WebP, of any size. 404 if there is none |
 | `POST /api/start` | `{"app": id}` | Starts an app and ends another that runs, or goes on with it |
-| `GET /api/controls` | | What to show on a touch screen (`src/touch.rs`) |
+| `GET /api/controls` | | What to show on a touch screen and what the app takes (`src/touch.rs`), see [below](#what-an-app-takes) |
 | `GET /api/menu` | | `{"choices": [{"id", "title", "note", "choices"}]}` of the app that runs |
 | `POST /api/choose` | `{"id"}` | `{"text"}` for the player, or 409 |
 | `POST /api/quit` | | Ends the app that runs |
 
 401 says that a token is needed.
+
+`cover` and `/api/cover/ID` are newer than PR #1515. The image needs the token too, so a page has to fetch it rather than name it in `<img>`.
+
+### What an app takes
+
+`/api/controls` has the `groups` of buttons for a touch screen, and:
+
+| Field | Meaning |
+| --- | --- |
+| `pointer` | The app has a mouse, or a paddle or ball that a mouse moves: send `mouseMove`, `mouseButton` and `wheel`. Older servers only say so for a PC |
+| `aim` | The app has a light gun or a pen: send `aim`. Missing on older servers |
+| `keyboard` | The app is for a keyboard |
+
+How a client without a mouse or a keyboard makes these messages is its own business. The web page moves the mouse with the arrows of a remote or a stick, and has a keyboard on the screen (`web/pointer.js`, `web/keyboard.js`).
 
 ## A session
 
@@ -162,6 +177,7 @@ From the client, as JSON text. Those with a `kind` are input (`src/input.rs`):
 | `{"kind": "mouseMove", "x", "y"}` | How far, right and down are positive |
 | `{"kind": "mouseButton", "button", "down"}` | 1 left, 2 middle, 3 right |
 | `{"kind": "wheel", "steps"}` | Up is positive |
+| `{"kind": "aim", "at", "down"}` | Where the light gun or the pen is: `[x, y]` from 0 to 1 in the picture, from the left and the top, or `null` beside it. `down` is the trigger, or the pen on the screen. Keep `at` for a moment after a shot, as games look for the light then. Older servers ignore it |
 | `{"kind": "pad", "index", "connected", "buttons", "triggers", "sticks"}` | All of a gamepad. `connected` has a bit for each gamepad, `triggers` are 0 to 255, and `sticks` are -32768 to 32767 with right and up positive |
 | `{"kind": "hold", "values": {id: 0 to 1}}` | All that is held on the touch screen, by the `id` from `/api/controls`. What is not there is released |
 

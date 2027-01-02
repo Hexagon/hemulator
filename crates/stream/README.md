@@ -42,7 +42,7 @@ A device in the local network comes straight in, if the page that asks is the on
 
 ## Testing
 
-`cargo test -p emu_stream` plays over a real connection, and runs parts of the page in Node.js: what unpacks the picture, the keys, the touch screen and the sound.
+`cargo test -p emu_stream` plays over a real connection, and runs parts of the page in Node.js: what unpacks the picture, the keys, the touch screen, the sound, and the mouse and keyboard for a remote control (`web/pointer.js`, `web/keyboard.js`).
 
 ## References
 

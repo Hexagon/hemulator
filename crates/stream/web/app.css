@@ -14,6 +14,23 @@ body { color: #E2E5EA; font: 1rem/1.4 "SamsungOneUI", "Segoe UI", system-ui, san
 }
 body.playing #screen, body.paused #screen { visibility: visible; }
 body.playing #screen { cursor: none; }
+/* A light gun or a pen is where the mouse is */
+.aims body.playing #screen { cursor: crosshair; }
+#cross { position: fixed; width: 1.8em; height: 1.8em; margin: -.9em 0 0 -.9em; border: 3px solid #fff; border-radius: 50%; box-shadow: 0 0 0 2px #000, inset 0 0 0 2px #000; pointer-events: none; }
+#cross::after { content: ""; position: absolute; top: 50%; left: 50%; width: 6px; height: 6px; margin: -3px; border-radius: 50%; background: #fff; box-shadow: 0 0 0 2px #000; }
+#cross[hidden], body:not(.playing) #cross { display: none; }
+
+/* A keyboard below the picture, which gets smaller so that nothing is hidden */
+#keyboard { display: none; }
+.keyboard { --keys: 13.5em; }
+.keyboard body.playing #screen { bottom: var(--keys); width: min(100vw, (100vh - var(--keys)) * var(--shape)); height: min(100vh - var(--keys), 100vw / var(--shape)); }
+.keyboard body.playing #keyboard { position: fixed; left: 50%; bottom: 0; width: min(100vw, 44em); height: var(--keys); padding: .5em; transform: translateX(-50%); display: flex; flex-direction: column; gap: .25em; background: #15181C; user-select: none; -webkit-user-select: none; }
+#keyboard div { flex: 1; display: flex; gap: .25em; }
+#keyboard span { flex: 1 1 0; font-size: .9em; display: flex; align-items: center; justify-content: center; min-width: 0; background: #262A31; border: 2px solid #4A515C; border-radius: .3em; cursor: default; }
+#keyboard span.held { background: #2F6FC4; border-color: #fff; }
+#keyboard span.here { color: #fff; border-color: #63AEFF; box-shadow: 0 0 0 3px #63AEFF; }
+#keyboard span.here:not(.held) { background: #22395F; }
+#keyboard p { font-size: .78em; color: #A7AEB9; text-align: center; white-space: pre; overflow: hidden; }
 
 #menu {
   position: fixed; top: 0; left: 0; right: 0; bottom: 0; padding: 2em 3.33em;
@@ -38,6 +55,9 @@ button, input {
   font: inherit; color: #E2E5EA; text-align: left;
   background: #262A31; border: 3px solid #7C8490; border-radius: .33em;
 }
+button.covered { display: flex; align-items: center; gap: .89em; padding: .3em .89em .3em .3em; }
+.cover { flex: none; display: flex; align-items: center; justify-content: center; width: 4.8em; height: 3.6em; overflow: hidden; font-size: .9em; color: #A7AEB9; background: #0B0D10; border-radius: .2em; }
+.cover img { width: 100%; height: 100%; object-fit: contain; }
 button small { display: block; font-size: .72em; color: #A7AEB9; }
 button:focus, input:focus { outline: none; color: #fff; background: #22395F; border-color: #63AEFF; box-shadow: 0 0 0 4px #63AEFF; }
 button:focus small { color: #E2E5EA; }
@@ -48,7 +68,8 @@ button:focus small { color: #E2E5EA; }
 footer { white-space: pre; font-size: .78em; color: #A7AEB9; }
 
 #facts { position: fixed; top: 0; left: 0; padding: .2em .5em; font: 16px/1.4 monospace; color: #fff; background: rgba(0, 0, 0, .7); white-space: pre; pointer-events: none; }
-#said { position: fixed; left: 50%; bottom: 2em; transform: translateX(-50%); padding: .33em .89em; color: #fff; background: rgba(21, 24, 28, .88); border-radius: .33em; pointer-events: none; }
+#said { position: fixed; left: 50%; bottom: 2em; transform: translateX(-50%); padding: .33em .89em; color: #fff; background: rgba(21, 24, 28, .88); border-radius: .33em; pointer-events: none; width: max-content; max-width: 94vw; white-space: pre-wrap; }
+.keyboard #said, #said.long { bottom: auto; top: 1em; }
 #facts[hidden], #said[hidden] { display: none; }
 
 /* ---- A touch screen ---- */

@@ -26,6 +26,12 @@ pub enum Input {
     Wheel {
         steps: i8,
     },
+    /// The light gun or the pen, for an app with [`crate::Controls::aim`]. `at` is the
+    /// place in the picture, from 0 to 1 from the left and the top, or `None` beside it.
+    Aim {
+        at: Option<[f32; 2]>,
+        down: bool,
+    },
     Pad(Pad),
     /// All that is held on the touch screen, by the `id` of [`crate::Button`], from 0 to 1.
     /// What is not there is released.

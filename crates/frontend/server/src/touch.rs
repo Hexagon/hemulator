@@ -1,7 +1,7 @@
 //! Controls on a touch screen, laid out for each system much like its own controller
 
 use emu_frontend::input::{button_label, VirtualButton};
-use emu_frontend::{EmulatorSystem, Session};
+use emu_frontend::{mouse, Session};
 use emu_stream::{Button, Controls, Group, Kind, Place};
 use VirtualButton::*;
 
@@ -16,10 +16,10 @@ const PHONE_KEYPAD: [[Option<VirtualButton>; 3]; 4] = [
 ];
 
 pub fn controls(session: &Session) -> Controls {
-    let is_pc = matches!(session.sys, EmulatorSystem::PC(_));
     Controls {
         groups: groups(session.sys.system_name()),
-        pointer: is_pc,
+        pointer: mouse::is_used(&session.sys),
+        aim: mouse::aims(&session.sys),
         keyboard: session.sys.has_keyboard(),
     }
 }

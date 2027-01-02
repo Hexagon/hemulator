@@ -7,6 +7,9 @@ pub struct Controls {
     pub groups: Vec<Group>,
     /// The rest of the screen moves the mouse
     pub pointer: bool,
+    /// The app has a light gun or a pen, which is where the player points, see
+    /// [`crate::Input::Aim`]
+    pub aim: bool,
     /// The app is also for a keyboard
     pub keyboard: bool,
 }
