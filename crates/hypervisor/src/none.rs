@@ -1,0 +1,46 @@
+//! Hosts without a module of their own: nothing can be made.
+
+use crate::{Devices, Message, Stop};
+use std::convert::Infallible;
+
+pub fn available() -> Result<(), String> {
+    Err(
+        "This machine needs Linux on a 64-bit PC (x86-64). Other computers cannot run it yet."
+            .into(),
+    )
+}
+
+pub struct Machine(Infallible);
+pub struct Processor(Infallible);
+#[derive(Clone)]
+pub struct Stopper(Infallible);
+
+impl Machine {
+    pub fn new(_processors: u32, _memory: &[(u64, u64)]) -> Result<(Self, Vec<Processor>), String> {
+        Err(available().err().unwrap_or_default())
+    }
+
+    pub fn interrupt(&self, _message: Message) -> Result<(), String> {
+        match self.0 {}
+    }
+}
+
+impl Processor {
+    pub fn stopper(&self) -> Stopper {
+        match self.0 {}
+    }
+
+    pub fn start_at(&mut self, _page: u8) -> Result<(), String> {
+        match self.0 {}
+    }
+
+    pub fn run(&mut self, _devices: &dyn Devices) -> Result<Stop, String> {
+        match self.0 {}
+    }
+}
+
+impl Stopper {
+    pub fn stop(&self) {
+        match self.0 {}
+    }
+}

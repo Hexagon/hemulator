@@ -34,6 +34,7 @@ FOLDERS = {
     "core": "crates/core",
     "dialup": "crates/dialup",
     "gpu": "crates/gpu",
+    "hypervisor": "crates/hypervisor",
     "stream": "crates/stream",
     "nat": "crates/nat",
     "bridge": "crates/bridge",

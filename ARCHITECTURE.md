@@ -112,6 +112,13 @@ Hemulator implements several CPU architectures as generic components:
 
 The PC can also run its programs on the processor of the host, in a virtual machine (`crates/systems/pc/src/vm/`, 64-bit Windows and Linux on x86-64). `processor_mode.rs` chooses between the two.
 
+`crates/hypervisor` (`emu_hypervisor`) is something else: whole virtual machines for the PC of today (#1277), where nothing is emulated but the devices. It knows nothing about PCs, and no system uses it yet.
+
+- `Machine` has the memory and takes interrupts as messages (MSI). The local APICs belong to the hypervisor, so the processors start and interrupt each other without a stop
+- Each `Processor` runs in a thread of its own, calls `Devices` for ports and the memory of devices, and is stopped with a `Stopper`
+- CPUID is that of the host, as one package with a core for each processor (`cpuid.rs`)
+- It has a module for each host, and today only for Linux (`kvm.rs`). The tests are small programs, left out where there is no KVM. GitHub's computers have it
+
 The reference pages say how complete each core is and how it was checked.
 
 Each CPU implementation follows the same pattern:

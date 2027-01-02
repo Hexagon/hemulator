@@ -81,6 +81,7 @@ The profile `release-quick` builds fast after a change. Use `cargo build --relea
 | [`crates/frontend/server`](crates/frontend/server/) | `hemu-server`: plays packaged machines on thin clients in the network |
 | [`crates/stream`](crates/stream/) | `emu_stream`: sends picture and sound to a client and takes its input, for any program |
 | [`crates/nat`](crates/nat/), [`crates/bridge`](crates/bridge/), [`crates/dialup`](crates/dialup/) | Router, bridge to the local network and internet provider for the emulated computers |
+| [`crates/hypervisor`](crates/hypervisor/) | Virtual machines with several processors, the base for a PC of today (not in use yet) |
 | [`docs`](docs/) | Source of the documentation site |
 | [`test_roms`](test_roms/) | Free test programs, most with source |
 | [`packaging`](packaging/) | Windows installer, the built-in sounds for MIDI, and the licenses of what is built in |

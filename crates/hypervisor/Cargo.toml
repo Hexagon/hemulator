@@ -1,0 +1,14 @@
+[package]
+name = "emu_hypervisor"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
+kvm-ioctls = "0.25"
+kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }
+libc = "0.2"
+
+[lints]
+workspace = true
