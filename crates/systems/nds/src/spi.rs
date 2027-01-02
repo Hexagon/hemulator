@@ -29,6 +29,9 @@ mod device {
     pub const TOUCH: u8 = 2;
 }
 
+/// Bit of the power chip's register 0 that turns the console off
+const SHUT_DOWN: u8 = 1 << 6;
+
 /// Size of the firmware's flash memory
 const FIRMWARE_SIZE: u32 = 256 * 1024;
 /// Where the two copies of the user settings are in it
@@ -88,6 +91,11 @@ impl Spi {
         self.flash.len() == FIRMWARE_SIZE as usize
             && self.selected.is_none_or(|(device, _)| device <= 3)
             && self.pen.is_none_or(|(_, y)| y < crate::gpu::HEIGHT as u8)
+    }
+
+    /// Whether a program turned the console off. Only a power on ends it.
+    pub fn is_off(&self) -> bool {
+        self.power[0] & SHUT_DOWN != 0
     }
 
     /// A byte written to SPIDATA with SPICNT `control`. Returns whether it
@@ -354,6 +362,18 @@ mod tests {
         send(&mut spi, device::POWER, &[1, 0xFF]);
         assert_eq!(send(&mut spi, device::POWER, &[0x80, 0]), [0, 0x05]);
         assert_eq!(send(&mut spi, device::POWER, &[0x81, 0]), [0, 0]);
+    }
+
+    #[test]
+    fn power_chip_turns_the_console_off() {
+        let mut spi = Spi::default();
+        // The same bit of other registers, and reading register 0
+        for bytes in [[2, 0x40], [4, 0x40], [0x80, 0x40], [0, 0x0F]] {
+            send(&mut spi, device::POWER, &bytes);
+            assert!(!spi.is_off(), "{bytes:?}");
+        }
+        send(&mut spi, device::POWER, &[0, 0x4D]);
+        assert!(spi.is_off());
     }
 
     #[test]

@@ -245,9 +245,10 @@ impl Shared {
 
     /// Log what happened, and keep the picture. True if there is a new one.
     fn look(&self) -> bool {
-        let (news, is_off) = {
+        let (news, off) = {
             let session = self.runner.lock();
-            (self.runner.news(), session.sys.is_off())
+            let sys = &session.sys;
+            (self.runner.news(), sys.is_off().then(|| sys.display_name()))
         };
         for line in news.log {
             log::info!("{line}");
@@ -258,8 +259,9 @@ impl Shared {
         let stop = match news.stop {
             Some(Stop::Error(error)) => Some(error),
             Some(Stop::Breakpoint(at)) => Some(format!("Stopped at {at}")),
-            None if news.frames > 0 && is_off => Some("The PC was turned off".to_string()),
-            None => None,
+            None => off
+                .filter(|_| news.frames > 0)
+                .map(|name| format!("The {name} was turned off")),
         };
         if let Some(reason) = news.crash.or(stop) {
             log::warn!("{reason}");

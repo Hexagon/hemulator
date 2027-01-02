@@ -321,6 +321,12 @@ impl Sound {
         })
     }
 
+    /// Forget what the host has not taken, and be silent after it
+    pub fn silence(&mut self) {
+        self.samples.clear();
+        self.taken = [0; 2];
+    }
+
     /// Take `count` stereo samples at 44.1 kHz, left and right after each
     /// other. The last one is repeated if there are too few.
     pub fn take_samples(&mut self, count: usize) -> Vec<i16> {

@@ -31,6 +31,10 @@ impl Machine for NdsSystem {
         }
     }
 
+    fn is_off(&self) -> bool {
+        self.is_off()
+    }
+
     fn select_processor(&mut self, processor: usize) {
         self.select_processor(processor);
     }
