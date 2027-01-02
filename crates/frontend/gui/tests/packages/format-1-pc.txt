@@ -17,6 +17,7 @@ option cpu_model Intel80486
 option cpu_speed Automatic
 option machine_type Unrestricted
 option memory_kb 8192
+option midi_card None
 option modem None
 option network_card None
 option mouse Serial

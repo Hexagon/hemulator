@@ -922,6 +922,9 @@ impl PcCpu {
                 self.set_interrupt_vector(v, BIOS_SEG, SLAVE_EOI_HANDLER);
             }
             self.set_interrupt_vector(0x75, BIOS_SEG, IRQ13_HANDLER);
+            if self.cpu.memory.midi_card.is_some() {
+                self.set_interrupt_vector(0x71, BIOS_SEG, crate::bios::IRQ9_HANDLER);
+            }
             if self.cpu.memory.hardware().modern_bios {
                 self.set_interrupt_vector(0x74, BIOS_SEG, crate::bios_mouse::IRQ12_HANDLER);
             }
@@ -945,7 +948,12 @@ impl PcCpu {
         // Interrupt controllers: vectors 08h/70h; IRQ 0, 1, 2 (cascade) and
         // 6 enabled on the master, IRQ 8, 13 and 14 on the slave
         if at_chips {
-            self.cpu.memory.pic.init_pc_at(0xB8, 0x9E);
+            // And IRQ 9 for a card that programs look for at IRQ 2
+            let second = match self.cpu.memory.midi_card {
+                Some(_) => 0x9C,
+                None => 0x9E,
+            };
+            self.cpu.memory.pic.init_pc_at(0xB8, second);
         } else {
             self.cpu.memory.pic.init_pc_xt(0xBC);
             // The keyboard runs, and DMA channel 0 refreshes the memory: read,

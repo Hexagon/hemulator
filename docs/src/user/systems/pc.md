@@ -274,6 +274,8 @@ SET ULTRASND=240,3,3,11,11
 
 Choose the same values if a setup program asks for them. The card starts as `ULTRINIT` from its driver disk would set it up, so that program is not needed. Programs that bring their own samples, as most demos do, need nothing more. Programs that play music with the instruments of the card also need the files of the driver disk, which are not included, and `SET ULTRADIR=` with their folder.
 
+**MIDI card: Roland MPU-401** under **View → Machine** is for DOS games from the late 1980s and early 1990s that do not find the MPU-401 of a Sound Blaster, because they need the intelligent mode of Roland's own card. It is at port 330h with IRQ 2, which is IRQ 9 from the 80286 on, and plays with the built-in General MIDI instruments. It works alone, also in an XT, or beside the other sound cards. A Sound Blaster 16 then leaves port 330h to it, and keeps the rest. The card does not fit the two motherboards with ACPI, which need its interrupt themselves, and on those with PCI not together with both the NE2000 and the Gravis UltraSound.
+
 ### Modem and Internet
 
 Choose a U.S. Robotics Sportster under **View → Machine → Modem**: 28,800 bit/s, or 56K. It is on COM2 (2F8h, IRQ 3) and follows the usual AT commands. Dialing and the handshake are heard, until the connection is made, as with `ATM1`.
@@ -469,6 +471,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `sound_card` | `None` | `None`, `SoundBlaster16`, `AudioPci` (motherboards with PCI) |
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
 | `port_sound` | `None` | `None`, `Covox`, `DisneySoundSource` |
+| `midi_card` | `None` | `None`, `Mpu401`. Not with `AcpiPentium` and `Pentium440Bx` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
 | `network` | `Nat` | `None`, `Nat`, `Bridge`. The bridge is only used after you have allowed it for the project, see [Bridge](#bridge). An unknown value, such as one of a later version, is `None`: the cable is not plugged in |
@@ -486,7 +489,7 @@ Files of version 1 have the settings beside `mounts`, which also works. Other sy
 
 ## Known Limitations
 
-- **Sound**: recording is silent, on both sound cards. Music for the Roland MT-32 plays with the wrong instruments. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
+- **Sound**: recording is silent, on both sound cards. Music for the Roland MT-32 plays with the wrong instruments, also with the MIDI card. That card has no MIDI input, and has not been tried with commercial games yet. The Gravis UltraSound cannot imitate a Sound Blaster with the drivers SBOS and MegaEm; choose the Sound Blaster 16 for that
 - **3D card**: only full screen, as on the real cards. The picture has visible dithering, because the filter in the output of the card is missing. 3D programs need a fast computer with the Pentium models, because they use all the time the processor has
 - **Network**: only Linux has the [bridge](#bridge) to your own network. Without it nothing can connect to the PC, and only IP passes (see [Network Card](#network-card)). The fastest card has 100 Mbit/s; there is none with 1 Gbit/s. The provider of the modem has no SLIP, answers ping only at its own address, and does not support active FTP. The modem does not answer calls or send faxes
 - **Disks**: hard disks can have up to 127 GB

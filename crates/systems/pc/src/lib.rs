@@ -34,6 +34,9 @@ mod machine; // Types of machines: what is on the motherboard and in the BIOS
 mod machine_tests;
 mod mda_bios; // Video mode of the MDA and the Hercules
 mod memory_modules; // The SDRAM modules of the 440BX and their descriptions
+mod midi_card; // Roland MPU-401
+#[cfg(test)]
+mod midi_card_tests;
 mod mouse; // Microsoft Mouse Driver (INT 33h)
 mod network; // The network card and its router
 mod pci;
@@ -95,6 +98,7 @@ pub use emu_core::floppy::{
 pub use emu_core::mda::Phosphor; // Color of a monochrome monitor
 pub use keyboard::*;
 pub use machine::{ClockSpeed, MachineType};
+pub use midi_card::MidiCardType;
 pub use network::{NetworkCardType, NetworkType};
 pub use processor_mode::ProcessorMode;
 
@@ -259,6 +263,9 @@ impl PcSystem {
     ) -> Vec<u8> {
         let mut bios = generate_minimal_bios(hardware);
         bios_tables::write(&mut bios, hardware, cpu, memory_kb, pci_irqs, has_usb);
+        if pci_irqs & 1 << midi_card::IRQ == 0 {
+            bios::write_irq9_handler(&mut bios);
+        }
         if hardware.modern_bios {
             bios_mouse::write(&mut bios);
         }
@@ -513,6 +520,7 @@ impl PcSystem {
         let mut next = PcSystem::with_machine(machine, cpu_model, memory_kb, video);
         next.set_sound_card(self.sound_card());
         next.set_ultrasound(self.has_ultrasound());
+        next.set_midi_card(self.midi_card());
         next.set_accelerator(self.accelerator());
         next.set_internet(self.internet());
         next.set_port_sound(self.port_sound());
@@ -735,6 +743,16 @@ impl PcSystem {
     /// Put in a Gravis UltraSound beside the other sound card, or take it out
     pub fn set_ultrasound(&mut self, fitted: bool) {
         self.cpu.bus_mut().set_ultrasound(fitted);
+        self.load_bios_for_cards();
+    }
+
+    pub fn midi_card(&self) -> MidiCardType {
+        self.cpu.bus().midi_card()
+    }
+
+    /// Put in another card for MIDI, or none
+    pub fn set_midi_card(&mut self, card: MidiCardType) {
+        self.cpu.bus_mut().set_midi_card(card);
         self.load_bios_for_cards();
     }
 
@@ -1299,6 +1317,10 @@ impl System for PcSystem {
         if self.has_ultrasound() {
             components.push(C::lle("Sound card", "Gravis UltraSound (GF1), 1 MB"));
         }
+        if self.midi_card() != MidiCardType::None {
+            let name = "Roland MPU-401, General MIDI synthesizer";
+            components.push(C::lle("MIDI card", name));
+        }
         if self.modem() != ModemType::None {
             components.push(
                 C::hle("Modem", self.modem().label())
@@ -1638,6 +1660,10 @@ impl System for PcSystem {
             MachineOption::new("port_sound", "Sound on the printer port", self.port_sound())
                 .restarts()
                 .per_game(),
+            MachineOption::new("midi_card", "MIDI card", self.midi_card())
+                .limited(MachineType::fits_midi_card)
+                .restarts()
+                .per_game(),
             MachineOption::new("mouse", "Mouse", self.mouse_type())
                 .limited(MachineType::fits_mouse)
                 .restarts()
@@ -1754,6 +1780,7 @@ impl System for PcSystem {
         let mut sound = self.sound_card();
         let mut ultrasound = self.has_ultrasound();
         let mut port_sound = self.port_sound();
+        let mut midi = self.midi_card();
         let mut modem = self.modem();
         let mut network = self.cpu.bus().network().clone();
         let mut mouse = self.mouse_type();
@@ -1776,6 +1803,7 @@ impl System for PcSystem {
                 accelerator = parse(id, fitting("accelerator"))?;
                 sound = parse(id, fitting("sound_card"))?;
                 ultrasound = parse(id, fitting("ultrasound"))?;
+                midi = parse(id, fitting("midi_card"))?;
                 network.card = parse(id, fitting("network_card"))?;
                 mouse = parse(id, fitting("mouse"))?;
                 clock = parse(id, fitting("cpu_speed"))?;
@@ -1806,6 +1834,7 @@ impl System for PcSystem {
             "sound_card" => sound = parse(id, value)?,
             "ultrasound" => ultrasound = parse(id, value)?,
             "port_sound" => port_sound = parse(id, value)?,
+            "midi_card" => midi = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
             "network_card" => network.card = parse(id, value)?,
             "network" => {
@@ -1850,12 +1879,25 @@ impl System for PcSystem {
         if video == VideoAdapterType::Voodoo3 {
             accelerator = AcceleratorType::None;
         }
-        if !(machine.keeps_cpu(cpu_model)
+        // One interrupt has to be left for the slots of PCI.
+        let mut has_interrupts = true;
+        if machine.hardware(cpu_model).pci
+            && midi_card::takes_last_interrupt(midi, network.card, ultrasound)
+        {
+            match id {
+                "midi_card" | "network_card" | "ultrasound" => has_interrupts = false,
+                // Another motherboard or processor
+                _ => midi = MidiCardType::None,
+            }
+        }
+        if !(has_interrupts
+            && machine.keeps_cpu(cpu_model)
             && machine.fits_memory(memory.0)
             && machine.fits_video(video)
             && machine.keeps_accelerator(accelerator)
             && machine.fits_sound_card(sound)
             && machine.fits_ultrasound(ultrasound)
+            && machine.fits_midi_card(midi)
             && machine.fits_network_card(network.card)
             && machine.fits_mouse(mouse)
             && machine.fits_clock(clock))
@@ -1878,6 +1920,7 @@ impl System for PcSystem {
             || sound != self.sound_card()
             || ultrasound != self.has_ultrasound()
             || port_sound != self.port_sound()
+            || midi != self.midi_card()
             || modem != self.modem()
             || network.card != self.network_card()
             || network.address != self.network_address()
@@ -1893,6 +1936,7 @@ impl System for PcSystem {
             self.set_sound_card(sound);
             self.set_ultrasound(ultrasound);
             self.set_port_sound(port_sound);
+            self.set_midi_card(midi);
             self.set_modem(modem);
             self.set_mouse_type(mouse);
             self.cpu.bus_mut().network = network;
@@ -4576,6 +4620,7 @@ mod freedos_regression {
                 "SoundBlaster16",
                 "on",
                 "Covox",
+                "None",
                 "Serial",
                 "HardDriveFirst",
                 "Sportster56K",
