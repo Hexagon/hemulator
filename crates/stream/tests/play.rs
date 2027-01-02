@@ -21,6 +21,7 @@ impl Host for Arcade {
             id,
             title: title.into(),
             cover: (id == 1).then(|| "7".into()),
+            group: (id == 1).then(|| "Pinball".into()),
         };
         vec![app(1, "Good"), app(2, "Broken")]
     }
@@ -168,7 +169,7 @@ fn a_client_comes_plays_and_leaves() {
 
     let (status, apps) = ask(address, "GET", "apps", token, "");
     assert!(status == 200 && apps.contains("Broken") && apps.contains(r#""running":null"#));
-    assert!(apps.contains(r#"{"cover":"7","id":1,"title":"Good"}"#));
+    assert!(apps.contains(r#"{"cover":"7","group":"Pinball","id":1,"title":"Good"}"#));
     // Only an image is given out, and only to those who may play
     assert!(ask(address, "GET", "cover/1", token, "").1.contains("PNG"));
     for (app, token) in [("1", ""), ("2", token), ("3", token), ("../1", token)] {

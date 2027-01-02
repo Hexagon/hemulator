@@ -3,7 +3,7 @@ title: "CHIP-8"
 seo_title: "CHIP-8 Game Compatibility | Hemulator"
 description: "CHIP-8 games and programs that players have reported as working in Hemulator, with performance and tested version."
 parent: "Game Compatibility"
-nav_order: 24
+nav_order: 25
 edit_url: ""
 ---
 

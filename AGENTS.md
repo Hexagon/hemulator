@@ -349,6 +349,7 @@ For system-specific implementation details, see each system's README:
 - **[PS1](crates/systems/ps1/README.md)** - MIPS R3000A CPU, GPU, SPU
 - **[PC Engine](crates/systems/pcengine/README.md)** - HuC6280 CPU and sound, HuC6270 and HuC6260 video, HuCards, CD-ROM² units
 - **[PC](crates/systems/pc/README.md)** - 8086 to Pentium III and AMD K6-2, virtual CPU, motherboards, BIOS, video and 3D cards, sound, network, disks
+- **[PC (64-bit)](crates/systems/pc64/README.md)** - Virtual machine with UEFI for systems of today, with virtual processors, NVMe and USB
 
 **Core Components** (`crates/core/`):
 - CPUs: listed with the systems that use them in [ARCHITECTURE.md](ARCHITECTURE.md#cpu-implementations)
@@ -427,11 +428,11 @@ When building release artifacts:
 Releases are fully automated by `.github/workflows/release.yml`:
 1. Start it from **Actions -> Release -> Run workflow** with a version such as `0.0.40` (or `0.0.40-1` for a pre-release; the suffix is a number up to 98), or push a tag `v0.0.40`.
 2. The workflow creates the tag (manual runs), a draft release with auto-generated notes, builds and attaches all packages, then publishes the release.
-3. The release notes are prepended to `CHANGELOG.md` on `main` automatically. Do not edit released sections by hand.
+3. The release notes are prepended to `CHANGELOG.md` on `main` automatically, for regular releases only. A pre-release gets no section: its changes belong in the notes of the regular release that follows. Do not edit released sections by hand.
 4. The version shown by `hemu --version` is taken from the tag at build time.
 5. After a regular release (not a pre-release), when all files are attached: replace the old version with the new one in `docs/src/download.md`, where the links to the zip, `.deb` and `.tar.gz` files contain it. The `.msi` links always give the latest release and need no change.
 
-**Release notes are for users.** For a regular release, write them in `.github/release-notes/v0.0.40.md` before you start it. Begin with the generated list, then:
+**Release notes are for users.** For a regular release, write them in `.github/release-notes/v0.0.40.md` before you start it. Begin with the generated list of everything since the regular release before it, with the changes of the pre-releases in between, then:
 - Merge the pull requests about the same thing into one line, with the names of all authors and links to all of them
 - Leave out what only concerns the repository: tests, dependencies, README and agent instructions, download links, and updates of report lists. Keep guides for users
 - Leave out faults that no release had

@@ -11,7 +11,7 @@ name: Release
 #   - builds Windows (.msi and .zip), Linux (x86_64, i686, aarch64) and .deb packages
 #     and attaches them,
 #   - publishes the release once every build has succeeded,
-#   - prepends the release notes to CHANGELOG.md on main.
+#   - prepends the release notes to CHANGELOG.md on main (not for pre-releases).
 #
 # Versions containing "-" (e.g. 0.0.40-1) are published as pre-releases. The part after
 # "-" is a number up to 98, because the Windows installer needs to compare versions
@@ -117,6 +117,19 @@ jobs:
               --draft --verify-tag --notes-file "$NOTES" --title "$TAG" $FLAGS
             exit 0
           fi
+          # A regular release lists everything since the regular release before
+          # it, so that the changes of the pre-releases in between are included.
+          case "$TAG" in
+            *-*) ;;
+            *)
+              PREVIOUS=$({ gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+                  --jq '.[] | select(.draft | not) | .tag_name'; echo "$TAG"; } \
+                | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -Vu | grep -B1 -Fx "$TAG" | head -n 1)
+              if [ "$PREVIOUS" != "$TAG" ]; then
+                FLAGS="--notes-start-tag $PREVIOUS"
+              fi
+              ;;
+          esac
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
             --draft --verify-tag --generate-notes --title "$TAG" $FLAGS
           # Remove the words that choose the CI from the PR titles, see ci.yml

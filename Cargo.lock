@@ -1113,6 +1113,7 @@ dependencies = [
  "emu_nds",
  "emu_nes",
  "emu_pc",
+ "emu_pc64",
  "emu_pcengine",
  "emu_ps1",
  "emu_saturn",
@@ -1194,6 +1195,7 @@ dependencies = [
  "emu_nds",
  "emu_nes",
  "emu_pc",
+ "emu_pc64",
  "emu_pcengine",
  "emu_ps1",
  "emu_saturn",
@@ -1316,6 +1318,8 @@ dependencies = [
  "emu_core",
  "emu_hypervisor",
  "flate2",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

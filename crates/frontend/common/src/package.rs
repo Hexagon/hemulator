@@ -542,6 +542,17 @@ pub fn unpack(package: &Path, parent: &Path) -> Result<PathBuf, String> {
     unpacked
 }
 
+/// The system of a package, without unpacking it. `None` if it cannot be opened or is for a
+/// system that this version does not have.
+pub fn system(package: &Path) -> Option<SystemType> {
+    let mut file = PackageFile::open(package).ok()?;
+    let manifest = file.find(MANIFEST)?;
+    let manifest: Manifest = serde_json::from_slice(&file.read_text(manifest).ok()?).ok()?;
+    let project = file.find(&manifest.project)?;
+    let project: HemuProject = serde_json::from_slice(&file.read_text(project).ok()?).ok()?;
+    SystemType::from_name(&project.system)
+}
+
 /// A package that is being read
 struct PackageFile {
     zip: ZipArchive<BufReader<File>>,

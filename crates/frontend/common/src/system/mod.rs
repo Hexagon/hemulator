@@ -63,6 +63,7 @@ mod n64;
 mod nds;
 mod nes;
 mod pc;
+mod pc64;
 mod pcengine;
 mod ps1;
 mod saturn;
@@ -361,6 +362,7 @@ systems! {
     GBA(hemu_gba::GbaSystem),
     Atari2600(emu_atari2600::Atari2600System),
     PC(emu_pc::PcSystem),
+    PC64(emu_pc64::Pc64System),
     SNES(emu_snes::SnesSystem),
     N64(emu_n64::N64System),
     SMS(emu_sms::SmsSystem),
@@ -393,6 +395,7 @@ pub fn create_system(system: SystemType, settings: &Settings) -> EmulatorSystem 
             EmulatorSystem::Atari2600(Box::new(emu_atari2600::Atari2600System::new()))
         }
         SystemType::PC => EmulatorSystem::PC(Box::new(emu_pc::PcSystem::new())),
+        SystemType::PC64 => EmulatorSystem::PC64(Box::new(emu_pc64::Pc64System::new())),
         SystemType::SNES => EmulatorSystem::SNES(Box::new(emu_snes::SnesSystem::new())),
         SystemType::N64 => EmulatorSystem::N64(Box::new(n64::create(settings))),
         SystemType::SMS => EmulatorSystem::SMS(Box::new(emu_sms::SmsSystem::new())),
@@ -502,7 +505,9 @@ mod tests {
             for port in 0..sys.controller_ports() {
                 sys.set_pad(port, &PadState::default(), true);
             }
-            if sys.has_required_mounts() {
+            // This one is a virtual machine, which not every computer has.
+            let runs = system != SystemType::PC64;
+            if runs && sys.has_required_mounts() {
                 let frame = sys.step_frame().unwrap();
                 assert!(!frame.pixels.is_empty(), "{}", system.name());
                 sys.audio_samples(100);

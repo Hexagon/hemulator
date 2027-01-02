@@ -2,11 +2,14 @@
 
 use super::theme::icons;
 use crate::commands::Command;
+use crate::pc_presets::PcKind;
 use egui::{Align2, Button, Context, RichText, ScrollArea, Ui, Window};
 use emu_core::{MountKind, MountPointInfo};
 use emu_frontend::create_system;
 use emu_frontend::rom_detect::{Kind, SystemType};
 use emu_frontend::settings::Settings;
+
+const SET_UP: &str = "Set Up PC...";
 
 #[derive(Default)]
 pub struct NewMachineDialog {
@@ -78,6 +81,10 @@ impl NewMachineDialog {
             ui.label("Everything is built in. A guide helps you to choose the hardware, a hard disk and what to install from.");
             return;
         }
+        if *system == SystemType::PC64 {
+            ui.label("For modern Linux, on the processor of your computer. A guide helps you to choose a hard disk and what to install from.");
+            return;
+        }
         for mount in mounts {
             let endings: Vec<_> = mount.extensions.iter().map(|e| format!(".{e}")).collect();
             let endings = endings.join(" ");
@@ -93,7 +100,8 @@ impl NewMachineDialog {
     fn buttons(&self, ui: &mut Ui) -> Option<Command> {
         let system = self.chosen.as_ref().map(|(system, _)| *system);
         let (text, command) = match system {
-            Some(SystemType::PC) => ("Set Up PC...", Some(Command::NewPc)),
+            Some(SystemType::PC) => (SET_UP, Some(Command::SetUpPc(PcKind::Classic))),
+            Some(SystemType::PC64) => (SET_UP, Some(Command::SetUpPc(PcKind::Pc64))),
             system => (
                 "Start",
                 system.map(|system| Command::NewSystem(system.name().to_string())),

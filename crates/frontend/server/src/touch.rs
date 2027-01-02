@@ -105,7 +105,7 @@ fn groups(system: &str) -> Vec<Group> {
     let slanted = || right(&[&[None, Some(A)], &[Some(B), None]]);
 
     match system {
-        "pc" => Vec::new(),
+        "pc" | "pc64" => Vec::new(),
         "nes" | "gameboy" => vec![cross(), slanted(), middle(&[Select, Start])],
         "gba" => {
             let mut groups = vec![cross(), slanted(), middle(&[Select, Start])];

@@ -38,7 +38,7 @@ The server plays packages (`.hemupack`): one file with a game or a whole PC, and
 
 1. Open the game or the PC in [Hemulator](../download.md), and set it up as you want it.
 2. Choose **File > Export as Package...**
-3. Save it in a folder for the server, such as `C:\Games` or `~/games`. The name of the file is the name in the list. You can sort the packages in folders.
+3. Save it in a folder for the server, such as `C:\Games` or `~/games`. The name of the file is the name in the list. You can sort the packages in folders. With more than ten packages, the list has a heading for each system.
 
 ## 3. Start It
 

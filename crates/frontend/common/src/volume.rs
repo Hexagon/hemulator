@@ -26,6 +26,7 @@ pub fn system_gain(system: SystemType) -> f32 {
         SystemType::GameBoy => 0.7,
         // The software decides how much of the full range it uses
         SystemType::PC
+        | SystemType::PC64
         | SystemType::SNES
         | SystemType::N64
         | SystemType::PS1

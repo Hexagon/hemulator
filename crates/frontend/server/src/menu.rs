@@ -82,6 +82,9 @@ pub fn choose(session: &mut Session, folder: &Path, chosen: &str) -> Result<Stri
             if let EmulatorSystem::PC(pc) = &mut session.sys {
                 pc.send_ctrl_alt_delete();
             }
+            if let EmulatorSystem::PC64(pc) = &mut session.sys {
+                pc.send_ctrl_alt_delete();
+            }
             Ok(String::new())
         }
         Action::Restart => {
@@ -101,7 +104,7 @@ fn id(action: &Action) -> String {
 fn items(session: &Session, folder: &Path) -> Vec<Item> {
     let mut items = states(session);
     items.extend(drives(session, folder));
-    if let EmulatorSystem::PC(_) = session.sys {
+    if let EmulatorSystem::PC(_) | EmulatorSystem::PC64(_) = session.sys {
         items.push(act("Ctrl+Alt+Delete", "", Action::CtrlAltDelete));
     }
     items.push(act("Restart", "What is not saved is lost", Action::Restart));

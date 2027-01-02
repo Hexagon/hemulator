@@ -3,7 +3,7 @@ title: "Operating Systems"
 seo_title: "Operating Systems That Run on the PC | Hemulator"
 description: "Which versions of DOS, Windows, Linux and other operating systems run in Hemulator's PC emulator, for each motherboard from the XT to Pentium."
 parent: "Game Compatibility"
-nav_order: 25
+nav_order: 26
 edit_url: ""
 ---
 

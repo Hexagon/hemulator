@@ -25,7 +25,7 @@ Hemulator is a free, open source emulator for Windows and Linux. One program cov
 |--------|---------|
 | ✅ Fully working | NES, Game Boy, Atari 2600, Atari 5200, Master System, Game Gear, SG-1000 / SC-3000, CHIP-8 |
 | ✅ Functional, with known gaps | SNES, Game Boy Color, Game Boy Advance, ColecoVision, C64, MSX and MSX2, Mega Drive, N64, PlayStation, Saturn, Game & Watch, PC (DOS, Windows 3.1, Windows 95) |
-| 🚧 In development | Atari 400/800, XL and XE, Atari 7800, Nintendo DS, PC Engine / TurboGrafx-16, Starling-16 (preview) |
+| 🚧 In development | Atari 400/800, XL and XE, Atari 7800, Nintendo DS, PC Engine / TurboGrafx-16, PC (64-bit), Starling-16 (preview) |
 
 The [system list](user/systems.md) has the details: what works, which files you can open and what is missing. The [compatibility list](compatibility/index.md) has the games that players have tried. **[Tell us how your game runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml)**, also when it runs well.
 
@@ -37,7 +37,7 @@ The [system list](user/systems.md) has the details: what works, which files you 
 
 ## Features
 
-- **Save states**: 5 slots per game on [every system](user/save-states.md)
+- **Save states**: 5 slots per game on [every system except the PC (64-bit)](user/save-states.md)
 - **Game server**: run the games on one computer, and [play them on a phone, tablet or TV](server/index.md) at home (not in the releases yet)
 - **Gamepads**: Xbox, PlayStation, Switch and other pads for up to 4 players, or 5 on the PC Engine, [remappable per system](user/controls.md)
 - **CRT filters**: scanlines, phosphor and full CRT

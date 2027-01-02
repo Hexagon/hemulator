@@ -26,7 +26,7 @@
 mod filter;
 
 use crate::memory::Rdram;
-use crate::rdp::NoPicture;
+use crate::rdp::{NoPicture, PictureSource};
 use filter::{Look, Noise, Pixels, MARGIN};
 use serde::{Deserialize, Serialize};
 
@@ -266,6 +266,21 @@ impl Memory for SharpLines<'_> {
         let line = self.lines.iter().find(is_it);
         line.map_or((&[], &[]), |line| (&line.bytes, &line.hidden))
     }
+}
+
+/// All inputs to filtering a sharp field. Noise is different in every field.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SharpKey {
+    source: PictureSource,
+    before: u32,
+    look: Look,
+    status: u32,
+    pal: bool,
+    h_start: u32,
+    v_start: u32,
+    x_scale: u32,
+    y_scale: u32,
+    noise_field: Option<u32>,
 }
 
 /// Space for filtering, and what it still holds from the line before.
@@ -661,7 +676,7 @@ impl VideoInterface {
     ) -> emu_core::types::Frame {
         let frame = match self.sharp_picture(sharp, rdram) {
             Ok(frame) => Some(frame),
-            Err(NoPicture::Late) => return sharp.repeat(original),
+            Err(NoPicture::Late | NoPicture::Same) => return sharp.repeat(original),
             Err(NoPicture::NotDrawn) => None,
         };
         sharp.note(frame.as_ref());
@@ -682,6 +697,7 @@ impl VideoInterface {
         let out_scale = sharp.scale() as usize;
         let mut workspaces = std::mem::take(&mut sharp.workspaces);
         workspaces.resize_with(THREADS, Workspace::default);
+        let last_key = sharp.last_key;
         let picture = match sharp.read(origin, self.width, bytes as u32, lines, rdram) {
             Ok(picture) => picture,
             Err(reason) => {
@@ -689,6 +705,22 @@ impl VideoInterface {
                 return Err(reason);
             }
         };
+        let key = SharpKey {
+            source: picture.source,
+            before: picture.before,
+            look,
+            status: self.status,
+            pal: self.is_pal(),
+            h_start: self.h_start,
+            v_start: self.v_start,
+            x_scale: self.x_scale,
+            y_scale: self.y_scale,
+            noise_field: look.gamma_noise.then_some(self.fields),
+        };
+        if last_key == Some(key) {
+            sharp.workspaces = workspaces;
+            return Err(NoPicture::Same);
+        }
         let begin = std::time::Instant::now();
         let (width, scale) = (self.width as usize, picture.scale as usize);
         let wide = width * scale;
@@ -735,6 +767,7 @@ impl VideoInterface {
         });
         sharp.times[2] += begin.elapsed();
         sharp.workspaces = workspaces;
+        sharp.last_key = Some(key);
         Ok(frame)
     }
 
