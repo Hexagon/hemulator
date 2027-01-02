@@ -9,6 +9,7 @@ use super::*;
 use emu_core::types::Frame;
 use emu_gpu::{wgpu, Gpu};
 use programs::{Blend, Kind, Program, Programs, GENERIC};
+use std::time::{Duration, Instant};
 
 mod programs;
 
@@ -125,10 +126,10 @@ pub(crate) struct Sharp {
     programs: Programs,
     /// Use the same program for all kinds.
     pub is_generic: bool,
-    start: std::time::Instant,
+    start: Instant,
     /// The card has until then, unless it was late for the field before.
-    pub deadline: Option<std::time::Instant>,
-    is_late: bool,
+    pub deadline: Option<Instant>,
+    patience: Patience,
     /// The last picture on the television, if the card drew it
     last: Option<Frame>,
     /// The exact source and VI settings used for that picture.
@@ -143,7 +144,7 @@ pub(crate) struct Sharp {
     settings: wgpu::Buffer,
 
     /// Time for collecting the draws, for the card and for the picture (prototype)
-    pub times: [std::time::Duration; 3],
+    pub times: [Duration; 3],
     /// For the filters of the television
     pub workspaces: Vec<crate::vi::Workspace>,
     images: Vec<Image>,
@@ -194,6 +195,47 @@ fn whole(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     }
 }
 
+/// How long the game waits for the card. A picture may be one field late, while the one before is
+/// shown again. With more of them all the time, the game would be too slow to play anyway, so it
+/// waits then. But Windows stops the whole card for about 0.4 s when it turns a monitor on or
+/// off. The game and its sound go on then.
+#[derive(Default)]
+struct Patience {
+    late_since: Option<Instant>,
+    /// More than one field was late at once, the last time
+    stood_still: Option<Instant>,
+}
+
+impl Patience {
+    /// The longest that the card may stand still
+    const STOP: Duration = Duration::from_secs(1);
+    /// A card that stands still more often is too slow
+    const BETWEEN: Duration = Duration::from_secs(5);
+    /// Soon enough for the next field
+    const LOOK: Duration = Duration::from_millis(3);
+
+    /// How long to wait for a picture that should be there at `deadline`. Without a limit if it
+    /// is nothing.
+    fn longest_wait(&self, deadline: Instant, now: Instant) -> Option<Duration> {
+        let left = deadline.saturating_duration_since(now);
+        let Some(since) = self.late_since else {
+            return Some(left);
+        };
+        // The last stop can be this one.
+        let is_rare = (self.stood_still)
+            .is_none_or(|last| last >= since || since.duration_since(last) > Self::BETWEEN);
+        (is_rare && now.duration_since(since) < Self::STOP).then_some(left.min(Self::LOOK))
+    }
+
+    /// The card did not have it in time.
+    fn is_late(&mut self, now: Instant) {
+        match self.late_since {
+            Some(_) => self.stood_still = Some(now),
+            None => self.late_since = Some(now),
+        }
+    }
+}
+
 impl Sharp {
     pub fn new(gpu: Arc<Gpu>, scale: u32) -> Self {
         use wgpu::BufferUsages as Usage;
@@ -241,9 +283,9 @@ impl Sharp {
         Self {
             scale,
             is_generic: false,
-            start: std::time::Instant::now(),
+            start: Instant::now(),
             deadline: None,
-            is_late: false,
+            patience: Patience::default(),
             last: None,
             last_key: None,
             fields_without: 0,
@@ -277,7 +319,7 @@ impl Sharp {
     #[cfg(test)]
     pub fn wait(&mut self) {
         while !self.programs.is_ready() || self.programs.get(Program::Shade(GENERIC)).is_none() {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 
@@ -294,7 +336,7 @@ impl Sharp {
         self.programs.is_ready()
     }
 
-    pub fn age(&self) -> std::time::Duration {
+    pub fn age(&self) -> Duration {
         self.start.elapsed()
     }
 
@@ -338,7 +380,7 @@ impl Sharp {
 
     /// The game has given all commands of a picture or a part of it: the card can begin.
     fn finish_list(&mut self) {
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let image = self.target.map(|target| target.color);
         self.send();
         let has_image = |copy: &Copy| Some(copy.image) == image && copy.is_old;
@@ -381,7 +423,7 @@ impl Sharp {
         (self.state, self.tmem, self.tile_infos) = (None, None, None);
         self.images.clear();
         self.copies.clear();
-        (self.last, self.is_late) = (None, false);
+        (self.last, self.patience.late_since) = (None, None);
         self.last_key = None;
         (self.used, self.cleared) = (0, 0);
     }
@@ -431,7 +473,7 @@ impl Sharp {
         if !self.programs.is_ready() {
             return;
         }
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         self.collect(front, cmd_id, w, rdram);
         self.times[0] += start.elapsed();
     }
@@ -1042,7 +1084,7 @@ impl Sharp {
         let image = *image.ok_or(NoPicture::NotDrawn)?;
         let before = (address - image.address) / pixel_bytes;
         let lines = (lines + before.div_ceil(width)).min(image.height);
-        let begin = std::time::Instant::now();
+        let begin = Instant::now();
         self.send();
         let number = match self.copies.iter().position(|copy| copy.image == image) {
             Some(number) => number,
@@ -1076,16 +1118,14 @@ impl Sharp {
             copy.pixels.resize(len, 0);
         }
         if let Some(reading) = copy.reading.take() {
-            // The game can go on while the card draws, if the picture before is shown for
-            // another field. With more of them, it would be too slow to play anyway.
-            if let Some(deadline) = self
-                .deadline
-                .filter(|_| !self.is_late && self.last.is_some())
-            {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if !self.gpu.wait_for(&reading, left) {
+            // The game can go on while the card draws, if the picture before is shown again.
+            let now = Instant::now();
+            let longest = (self.deadline.filter(|_| self.last.is_some()))
+                .and_then(|deadline| self.patience.longest_wait(deadline, now));
+            if let Some(longest) = longest {
+                if !self.gpu.wait_for(&reading, longest) {
                     copy.reading = Some(reading);
-                    self.is_late = true;
+                    self.patience.is_late(now);
                     self.times[1] += begin.elapsed();
                     return Err(NoPicture::Late);
                 }
@@ -1096,9 +1136,9 @@ impl Sharp {
             };
             previous = Some(std::mem::replace(&mut copy.pixels, pixels));
         }
-        self.is_late = false;
+        self.patience.late_since = None;
         self.times[1] += begin.elapsed();
-        let begin = std::time::Instant::now();
+        let begin = Instant::now();
         let picture = copy.reconcile(before, rdram, previous, resized);
         self.times[2] += begin.elapsed();
         Ok(picture)
@@ -1213,6 +1253,35 @@ mod tests {
     use crate::vi::VideoInterface;
 
     /// The revision tracks the corrected source, not a readback or a CPU correction itself.
+    #[test]
+    fn the_game_goes_on_when_the_card_stands_still_but_waits_for_a_slow_one() {
+        let start = Instant::now();
+        let field = Duration::from_millis(16);
+        // Whether it waits without a limit, in each of the fields from `from` on
+        let late = |patience: &mut Patience, from: u32, count: u32| -> Vec<bool> {
+            let fields = (from..from + count).map(|number| {
+                let now = start + field * number;
+                let longest = patience.longest_wait(now + field / 2, now);
+                if longest.is_some() {
+                    patience.is_late(now);
+                } else {
+                    patience.late_since = None;
+                }
+                longest.is_none()
+            });
+            fields.collect()
+        };
+        let mut patience = Patience::default();
+        assert_eq!(patience.longest_wait(start + field, start), Some(field));
+        // 0.4 s is nothing, but not for ever
+        assert!(late(&mut patience, 0, 25).iter().all(|&waits| !waits));
+        patience.late_since = None;
+        // Soon after that it is a slow card, which gets every second field
+        assert_eq!(late(&mut patience, 30, 4), [false, true, false, true]);
+        let long = late(&mut patience, 500, 100);
+        assert_eq!(long.iter().position(|&waits| waits), Some(63));
+    }
+
     #[test]
     fn picture_source_changes_only_with_pixels() {
         let image = Image {
