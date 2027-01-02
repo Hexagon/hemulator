@@ -26,6 +26,8 @@
 use jpeg_encoder::{ColorType, SamplingFactor};
 
 pub const PICTURE: u8 = 1;
+/// A message on `/play` with a picture as video. It begins like the other one.
+pub const VIDEO: u8 = 2;
 /// Of a tile, in pixels
 const SIZE: usize = 32;
 
@@ -93,6 +95,8 @@ pub struct Encoder {
     /// JPEG has a color for each pixel, and not for each four. Those are also mixed with the ones
     /// of the tile beside it in the image, which shows as thin lines between tiles.
     has_all_colors: bool,
+    /// The client is too slow for a color for each pixel
+    has_few_colors: bool,
     number: u32,
 }
 
@@ -123,6 +127,36 @@ impl Encoder {
             has_all_colors: true,
             ..Self::default()
         }
+    }
+
+    /// The client has nothing any more, and the next picture is made from a black one
+    pub fn start_again(&mut self) {
+        (self.width, self.height) = (0, 0);
+        (self.live, self.bytes) = (false, 0);
+    }
+
+    /// For a picture that is not made here
+    pub fn next_number(&mut self) -> u32 {
+        self.number = self.number.wrapping_add(1);
+        self.number
+    }
+
+    /// Like [`Encoder::encode`], but `None` if it does not fit exactly
+    pub fn encode_exactly(
+        &mut self,
+        pixels: &[u32],
+        size: (usize, usize),
+        pixel_aspect: f64,
+        budget: usize,
+    ) -> Option<(u32, Vec<u8>)> {
+        let number = self.number;
+        let sent = self.encode(pixels, size, pixel_aspect, budget);
+        if !self.live {
+            return sent;
+        }
+        self.start_again();
+        self.number = number;
+        None
     }
 
     /// Whether there is something to send even if the picture stays the same
@@ -197,13 +231,13 @@ impl Encoder {
             return None;
         }
 
-        self.number = self.number.wrapping_add(1);
+        let number = self.next_number();
         let mut message = Vec::with_capacity(exact.data.len() + rough_bytes + 1000);
         message.extend([PICTURE, exact.has_offset.into()]);
         message.extend((width as u16).to_le_bytes());
         message.extend((height as u16).to_le_bytes());
         message.extend((pixel_aspect as f32).to_le_bytes());
-        message.extend(self.number.to_le_bytes());
+        message.extend(number.to_le_bytes());
         message.extend((exact.data.len() as u32).to_le_bytes());
         message.extend(exact.data);
         message.push(image.is_some().into());
@@ -213,7 +247,13 @@ impl Encoder {
             message.extend((data.len() as u32).to_le_bytes());
             message.extend(data);
         }
-        Some((self.number, message))
+        Some((number, message))
+    }
+
+    /// JPEG has one color for four pixels from now on, which is half as much to unpack
+    pub fn use_few_colors(&mut self) {
+        self.has_few_colors = true;
+        self.has_all_colors = false;
     }
 
     /// Choose the quality for the next picture
@@ -225,7 +265,7 @@ impl Encoder {
         }
         if self.quality < WORSE_COLORS {
             self.has_all_colors = false;
-        } else if self.quality > ALL_COLORS {
+        } else if self.quality > ALL_COLORS && !self.has_few_colors {
             self.has_all_colors = true;
         }
     }

@@ -8,6 +8,7 @@ members = [
   "crates/gpu",
   "crates/hypervisor",
   "crates/stream",
+  "crates/video",
   "crates/systems/nes",
   "crates/systems/gb",
   "crates/systems/gba",

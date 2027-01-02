@@ -18,7 +18,7 @@ HemuLink targets interactive play on a trusted local network:
 - preserve exact pixels when the connection can carry them;
 - work in browsers and in apps that have the same page (Samsung TV, and the Android app in PR #1506);
 - keep the server independent of the emulated system;
-- avoid requiring a video codec for the baseline implementation.
+- never require a video codec, but use the one of the graphics chip where both sides have it.
 
 The server uses one TCP port, normally 8640. HTTP serves the client and JSON API.
 Two WebSocket connections carry the live session:
@@ -141,7 +141,7 @@ A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highes
 
 When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (20 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. While there are such tiles, the server tries every 15 pictures whether all fits exactly again, with a quarter to spare.
 
-From quality 55 to 75 on, the image has a color for each pixel (4:4:4), and below that one for four (4:2:0). Tiles that are not neighbours on the screen lie beside each other in the image, and a decoder mixes the colors of neighbours when it makes them larger. So with 4:2:0 thin lines of a wrong color show between tiles, which were seen on a TV.
+From quality 55 to 75 on, the image has a color for each pixel (4:4:4), and below that one for four (4:2:0). Tiles that are not neighbours on the screen lie beside each other in the image, and a decoder mixes the colors of neighbours when it makes them larger. So with 4:2:0 thin lines of a wrong color show between tiles, which were seen on a TV. But 4:4:4 is twice as much to unpack: the same TV needed 14 to 20 ms in a game, and 6 before with 4:2:0 and lower quality. *Not proven*: how much of that is the colors. So a client that needs more than 11 ms to unpack and draw gets 4:2:0 for the rest of the session.
 
 The server does not refer to rough tiles in later pictures with an offset.
 
@@ -207,6 +207,52 @@ JPEG in the worst tenth of the pictures went from quality 40 to 68 at 30 Mbit/s,
 - Show a picture only when it is complete. The web page drew its canvas with `desynchronized: true`, and a phone then showed half-drawn pictures: torn sideways, or with the colors of two pictures. It is off since PR #1511, except on TVs, where it was not tried without. *Measured*: 3,105 pictures that were sent exactly were the same on the canvas as on the server, to the pixel. A screen recording shows single half-drawn pictures before the change, and the player saw none after it.
 - Let pictures wait a little, see [uneven networks](#uneven-networks).
 
+## Video
+
+A picture can also go as H.264. It is a message of its own, in place of a picture:
+
+| Bytes | Field |
+| --- | --- |
+| 1 | Message kind, `VIDEO = 2` |
+| 1 | 1 if it can be shown without the ones before it |
+| 2, 2 | Width and height |
+| 4 | Pixel aspect ratio (`f32`) |
+| 4 | Picture number, in one row with the exact pictures |
+| 4, n | Length, and the picture as H.264 in Annex B, with SPS and PPS when it is a whole one |
+| 4 | When the picture was made, in milliseconds |
+
+The colors are BT.709 with limited range. Each picture needs the one before it only, and none wait for a later one. A client answers them like the others, with the time to unpack in `unpacked`.
+
+The client forgets its exact picture when it gets video, and the next exact one has all tiles. After exact pictures, video goes on from the last one that was video, so the client keeps its decoder. Another size begins with a whole picture.
+
+The server sends video only to a client that says `"video": true` in its first message. One whose decoder fails later sends `{"video": false}`, and gets exact pictures from then on. The same happens if the encoder of the server fails, so the game goes on in both cases.
+
+There is no encoder in Hemulator, and none comes with it. The server uses the one of the graphics chip through its driver (`crates/video`): on Windows through Media Foundation, and elsewhere not yet. The page uses the decoder of the device through WebCodecs, which browsers have only on secure pages: the TV app and the installable web app, but not a page that the server itself sends over http.
+
+### When it is used
+
+`Screen::set_way` chooses, in Hemulator by the menu of each machine:
+
+| Way | |
+| --- | --- |
+| Automatic | Exact pictures, until most are larger than 16 KB at 60 a second (8 Mbit/s), or need JPEG. Then video |
+| Video | Video for all that moves |
+| Exact | Never video |
+
+Video is never exact. When the same picture has come 12 times, it is sent exactly and stays so until something moves. H.264 has one color for four pixels, so a picture that is at most 400 wide is doubled first. 640 x 480 gets 10 Mbit/s, and less when the network takes less.
+
+Another program on the server can need the graphics chip. When a picture takes more than 14 ms to encode for a while, Automatic does without video for 30 seconds.
+
+*Measured*, in the middle:
+
+| | 640 x 480 | 1024 x 768 | 1280 x 960 |
+| --- | --- | --- | --- |
+| Encode, GeForce GTX 1660, with the copy and the colors | 3.6 ms | 5.6 ms | 7.1 ms |
+| Decode, Samsung TV from 2025, its chip | 6 to 7 ms | | |
+| Decode, the same TV, in software | 3 ms | | |
+
+*Not proven*: how a game looks and feels this way on a real TV. The whole way was tried with Chromium and another encoder in place of a chip's, also with a decoder that broke in the middle of a game.
+
 ## Sound stream
 
 The server first sends a JSON message such as `{"rate": 48000}`. Binary messages follow, each with about as much sound as one picture takes: interleaved stereo, signed 16-bit PCM, lowest byte first. If the client does not take them, up to 30 wait, and more are left out.
@@ -221,7 +267,8 @@ From the client, as JSON text. Those with a `kind` are input (`src/input.rs`):
 
 | Message | Meaning |
 | --- | --- |
-| `{"token"}` | The first message |
+| `{"token", "video"}` | The first message. `video` is true if the client shows H.264. Older clients leave it out |
+| `{"video": false}` | It cannot show video after all |
 | `{"shown": number, "unpacked": milliseconds, "drawn": milliseconds}` | A picture is ready. The last two are optional |
 | `{"gaps": number, "wait": milliseconds}` | Each second: how often there was no sound in time, and how much of it should wait now. Only for the log of the server |
 | `{"problem": text}` | For the log of the server, at most 300 characters. A TV shows no errors |
@@ -240,7 +287,7 @@ From the server:
 | Message | Meaning |
 | --- | --- |
 | `{"kind": "rumble", "pad", "slow", "fast"}` | The two motors, 0 to 65535 |
-| `{"kind": "facts", "skipped", "same", "rough", "trip", "pack", "send", "quality", "budget", "pause"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms. Then how many ms the server took to pack and to send a picture, the JPEG quality or 0 without JPEG, how many bytes a picture may have, and the longest time in ms between two parts of sound from the machine. Older servers have the first four only |
+| `{"kind": "facts", "skipped", "same", "rough", "trip", "pack", "send", "quality", "budget", "pause", "video", "speed"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms. Then how many ms the server took to pack and to send a picture, the JPEG quality or 0 without JPEG, how many bytes a picture may have, and the longest time in ms between two parts of sound from the machine, how many pictures went as video, and how fast the machine ran, in percent. Older servers have the first ones only |
 | `{"kind": "end", "reason"}` | It ends, with text for the player |
 
 A client should ignore kinds that it does not know. The vocabulary follows what the web page needs, and has no version.
@@ -297,8 +344,9 @@ In the last one the slowest pictures take longer, 145 ms instead of 108 in the w
 | Rough | At least one tile was not exact on the client after it |
 | Longest pause | Between two pictures that arrive, in the page |
 | Gaps | The sound ran out |
-| Server | How long it took to pack a picture, JPEG included, and to hand it to the network. Then the JPEG quality, or "exact", and how much a picture may have |
+| Server | How long it took to pack a picture, JPEG included, and to hand it to the network. Then the JPEG quality, "H.264" or "exact", and how much a picture may have |
 | Longest pause of the server | Between two parts of the sound from the machine. Much more than 17 ms means that the computer is too slow for the game |
+| Game at | How fast the machine runs. Less than about 97 % means that the computer is too slow for the game, or does something else, and then the sound has gaps too |
 
 ## Current transport choice
 

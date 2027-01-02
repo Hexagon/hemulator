@@ -8,6 +8,7 @@ mod machines;
 mod menu;
 mod player;
 mod touch;
+mod video;
 
 use arguments::{Command, Serve};
 use catalog::Catalog;

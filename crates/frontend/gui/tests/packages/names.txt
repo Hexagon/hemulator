@@ -703,6 +703,9 @@ option sms controller1 LightPhaser
 option sms controller1 Paddle
 option sms fm_sound off
 option sms fm_sound on
+stream automatic
+stream exact
+stream h264
 system atari2600 atari2600
 system atari5200 atari5200
 system atari7800 atari7800

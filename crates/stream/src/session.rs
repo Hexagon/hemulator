@@ -2,13 +2,14 @@
 
 use crate::input::Input;
 use crate::pace::Pace;
-use crate::picture::Encoder;
+use crate::picture::{Encoder, VIDEO};
 use crate::rows::Rows;
+use crate::video::{OpenVideo, Step, Video, Way};
 use crate::{lock, web_socket, Shared};
 use serde::Deserialize;
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -24,6 +25,8 @@ const LONGEST_PROBLEM: usize = 300;
 const ASK: Duration = Duration::from_millis(250);
 /// How often the client gets the numbers that only the server knows
 const TELL: Duration = Duration::from_secs(1);
+/// A picture that stands still may have so many times the bytes of others to be exact
+const SETTLE: usize = 6;
 /// Parts of sound that wait for the network, each as long as a picture. More are left out.
 const MOST_SOUND: usize = 30;
 
@@ -96,6 +99,10 @@ pub struct Session {
     input: Mutex<Option<Sender<Input>>>,
     closed: AtomicBool,
     counts: Counts,
+    /// The client can show video
+    has_video: AtomicBool,
+    /// Of the sound, a second
+    rate: u32,
     /// For the times in what is sent
     start: Instant,
 }
@@ -110,6 +117,10 @@ struct Counts {
     same: AtomicU32,
     /// Sent, but not exactly, as there was too little room
     rough: AtomicU32,
+    /// Sent as video
+    video: AtomicU32,
+    /// Samples that the machine made, for how fast it runs
+    samples: AtomicU64,
     /// Parts of sound that had no room
     sound: AtomicU32,
     /// How often the client had no sound in time, and the most milliseconds that waited there
@@ -146,15 +157,18 @@ impl Session {
             skipped,
             same,
             rough,
+            video,
             sound,
             gaps,
             most_wait,
             unpacked,
             packed,
             sound_pause,
+            samples,
         } = &self.counts;
-        let [sent, skipped, same, rough, sound, gaps, most_wait] =
-            [sent, skipped, same, rough, sound, gaps, most_wait]
+        let speed = self.speed(samples.load(Ordering::Relaxed), self.start.elapsed());
+        let [sent, skipped, same, rough, video, sound, gaps, most_wait] =
+            [sent, skipped, same, rough, video, sound, gaps, most_wait]
                 .map(|count| count.load(Ordering::Relaxed));
         let (trip, longest) = {
             let pace = lock(&self.pace);
@@ -172,13 +186,19 @@ impl Session {
         let packed = times("Packing a picture took", packed);
         let unpacked = times("Unpacking JPEG took the client", unpacked);
         format!(
-            "In {} s: {sent} pictures ({rough} of them rough), {skipped} skipped, {same} unchanged, {sound} parts of \
+            "In {} s: {sent} pictures ({video} of them video and {rough} rough), {skipped} skipped, {same} unchanged, {sound} parts of \
              sound left out. The sound had {gaps} gaps, and at most {most_wait} ms of it waited. \
-             The longest wait was {} ms for a picture and {} ms for an answer from the network. The machine stopped for at most {pause} ms.{packed}{unpacked}",
+             The longest wait was {} ms for a picture and {} ms for an answer from the network. The machine ran at {speed} % of its speed, and stopped for at most {pause} ms.{packed}{unpacked}",
             self.start.elapsed().as_secs(),
             longest.as_millis(),
             trip.as_millis(),
         )
+    }
+
+    /// How fast the machine ran to make so many samples, in percent
+    fn speed(&self, samples: u64, time: Duration) -> u32 {
+        let wanted = f64::from(self.rate) * time.as_secs_f64();
+        (samples as f64 / wanted.max(1.0) * 100.0).round() as u32
     }
 
     pub fn close(&self) {
@@ -196,11 +216,15 @@ impl Session {
 pub struct Screen {
     session: Arc<Session>,
     encoder: Encoder,
+    video: Video,
     rows: Rows,
     asked: Instant,
     told: Instant,
-    /// Skipped, the same and rough, at that time
-    before: [u32; 3],
+    /// The client has got video already
+    has_begun: bool,
+    /// Skipped, the same, rough and video, at that time
+    before: [u32; 4],
+    samples_before: u64,
     /// Of the pictures since then: how many, and the milliseconds to pack and to send them
     work: [f64; 3],
 }
@@ -211,10 +235,13 @@ impl Screen {
         Self {
             session,
             encoder: Encoder::new(),
+            video: Video::default(),
             rows: Rows::default(),
             asked: now,
             told: now,
-            before: [0; 3],
+            has_begun: false,
+            before: [0; 4],
+            samples_before: 0,
             work: [0.0; 3],
         }
     }
@@ -253,12 +280,17 @@ impl Screen {
             // The one who reads notices if this fails
             let _ = web_socket::ping(&mut *lock(&session.socket.stream), &time.to_le_bytes());
         }
-        if now - self.told >= TELL {
+        let time = now - self.told;
+        if time >= TELL {
             self.told = now;
+            let samples = session.counts.samples.load(Ordering::Relaxed);
+            let speed = session.speed(samples - self.samples_before, time);
+            self.samples_before = samples;
             let counts = &session.counts;
-            let counts = [&counts.skipped, &counts.same, &counts.rough];
+            let counts = [&counts.skipped, &counts.same, &counts.rough, &counts.video];
             let counts = counts.map(|count| count.load(Ordering::Relaxed));
-            let [skipped, same, rough] = [0, 1, 2].map(|i| counts[i].wrapping_sub(self.before[i]));
+            let [skipped, same, rough, video] =
+                [0, 1, 2, 3].map(|i| counts[i].wrapping_sub(self.before[i]));
             self.before = counts;
             let (trip, budget) = {
                 let pace = lock(&session.pace);
@@ -268,6 +300,7 @@ impl Screen {
             let usual = |time: f64| (time / count.max(1.0) * 10.0).round() / 10.0;
             session.socket.tell(&serde_json::json!({
                 "kind": "facts", "skipped": skipped, "same": same, "rough": rough,
+                "video": video, "speed": speed,
                 "pause": std::mem::take(&mut lock(&session.counts.sound_pause).1),
                 "trip": trip.round(), "pack": usual(pack), "send": usual(send),
                 "quality": self.encoder.quality(), "budget": budget,
@@ -278,23 +311,68 @@ impl Screen {
     /// Whether the last picture is worth showing again, since the client does not have it
     /// exactly yet
     pub fn wants_more(&self) -> bool {
-        self.encoder.is_rough()
+        self.encoder.is_rough() || self.video.wants_more()
+    }
+
+    /// How the pictures go from now on. `open` is for video, if there is any.
+    pub fn set_way(&mut self, way: Way, open: Option<OpenVideo>) {
+        self.video.set(way, open);
     }
 
     /// Show a picture with 0xRRGGBB pixels. `pixel_aspect` is the width of a pixel divided by
     /// its height.
     pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
-        let budget = lock(&self.session.pace).budget();
+        let (budget, every) = {
+            let pace = lock(&self.session.pace);
+            if pace.is_client_slow() && self.encoder.quality() > 0 {
+                self.encoder.use_few_colors();
+            }
+            (pace.budget(), pace.every())
+        };
         let time = self.session.start.elapsed().as_millis() as u32;
         let start = Instant::now();
-        let message = match self.rows.halve(pixels, size) {
-            Some((half, (width, height))) => {
-                let larger = size.0 as f64 / width as f64 * height as f64 / size.1 as f64;
-                self.encoder
-                    .encode(half, (width, height), pixel_aspect * larger, budget)
+        let was_on = self.video.is_on;
+        let can_show = self.session.has_video.load(Ordering::Relaxed);
+        let mut step = self.video.next(pixels, size, can_show);
+        let mut message = None;
+        if step == Step::Video {
+            if !self.has_begun {
+                self.video.start_again();
             }
-            None => self.encoder.encode(pixels, size, pixel_aspect, budget),
-        };
+            match self.video.encode(budget, every) {
+                Ok((data, is_whole)) => {
+                    self.has_begun = true;
+                    self.video
+                        .took(start.elapsed().as_secs_f64() * 1000.0, start);
+                    message = Some(self.video_message(&data, is_whole, pixel_aspect));
+                }
+                Err(error) => {
+                    self.video.fail(&error);
+                    step = self.video.next(pixels, size, can_show);
+                }
+            }
+        }
+        if was_on && matches!(step, Step::Exact | Step::Settle) || step == Step::Settle {
+            // The client forgets its exact picture when it gets video
+            self.encoder.start_again();
+        }
+        match step {
+            Step::Exact => {
+                message = self.exact(pixels, size, pixel_aspect, budget, false);
+                let bytes = message.as_ref().map_or(0, |(_, message)| message.len());
+                if bytes > 0 {
+                    self.video
+                        .sent_exactly(bytes, self.encoder.quality() > 0, every);
+                }
+            }
+            Step::Settle => {
+                message = self.exact(pixels, size, pixel_aspect, budget * SETTLE, true);
+                if message.is_some() {
+                    self.video.settled();
+                }
+            }
+            Step::Video | Step::Nothing => {}
+        }
         let pack = start.elapsed().as_secs_f64() * 1000.0;
         {
             let (count, sum, most) = &mut *lock(&self.session.counts.packed);
@@ -309,7 +387,9 @@ impl Screen {
         };
         message.extend(time.to_le_bytes());
         add(&self.session.counts.sent);
-        if self.encoder.is_rough() {
+        if self.video.is_on {
+            add(&self.session.counts.video);
+        } else if self.encoder.is_rough() {
             add(&self.session.counts.rough);
         }
         {
@@ -323,6 +403,44 @@ impl Screen {
         }
         self.work[2] += start.elapsed().as_secs_f64() * 1000.0;
     }
+
+    /// The message with the tiles of a picture. With `only`, nothing if it does not fit exactly.
+    fn exact(
+        &mut self,
+        pixels: &[u32],
+        size: (usize, usize),
+        pixel_aspect: f64,
+        budget: usize,
+        only: bool,
+    ) -> Option<(u32, Vec<u8>)> {
+        let (pixels, size, pixel_aspect) = match self.rows.halve(pixels, size) {
+            Some((half, (width, height))) => {
+                let larger = size.0 as f64 / width as f64 * height as f64 / size.1 as f64;
+                (half, (width, height), pixel_aspect * larger)
+            }
+            None => (pixels, size, pixel_aspect),
+        };
+        if only {
+            self.encoder
+                .encode_exactly(pixels, size, pixel_aspect, budget)
+        } else {
+            self.encoder.encode(pixels, size, pixel_aspect, budget)
+        }
+    }
+
+    fn video_message(&mut self, data: &[u8], is_whole: bool, pixel_aspect: f64) -> (u32, Vec<u8>) {
+        let number = self.encoder.next_number();
+        let (width, height) = self.video.size();
+        let mut message = Vec::with_capacity(data.len() + 32);
+        message.extend([VIDEO, is_whole.into()]);
+        message.extend((width as u16).to_le_bytes());
+        message.extend((height as u16).to_le_bytes());
+        message.extend((pixel_aspect as f32).to_le_bytes());
+        message.extend(number.to_le_bytes());
+        message.extend((data.len() as u32).to_le_bytes());
+        message.extend(data);
+        (number, message)
+    }
 }
 
 /// Sends the sound to a client
@@ -331,6 +449,10 @@ pub struct Speaker(Arc<Session>);
 impl Speaker {
     /// Play stereo samples with the rate from [`crate::Options`]. It never waits.
     pub fn play(&self, samples: &[i16]) {
+        let counts = &self.0.counts;
+        counts
+            .samples
+            .fetch_add(samples.len() as u64 / 2, Ordering::Relaxed);
         if let Some(sound) = &*lock(&self.0.sound) {
             {
                 let now = Instant::now();
@@ -398,6 +520,10 @@ enum Said {
         #[serde(default)]
         drawn: f64,
     },
+    /// Whether it can show video after all
+    Video {
+        video: bool,
+    },
     /// Each second: how often there was no sound in time, and how many milliseconds of it wait
     Sound {
         gaps: u32,
@@ -417,6 +543,9 @@ enum Said {
 struct Hello {
     #[serde(default)]
     token: String,
+    /// It can show H.264
+    #[serde(default)]
+    video: bool,
 }
 
 /// Read the first message, and check that the client may come in, if `comes_in` does not say so
@@ -425,7 +554,7 @@ fn let_in(
     socket: &Socket,
     comes_in: bool,
     shared: &Shared,
-) -> Option<BufReader<TcpStream>> {
+) -> Option<(BufReader<TcpStream>, Hello)> {
     let mut reader = BufReader::new(stream.try_clone().ok()?);
     let pong = |between: Between| match between {
         Between::Answer(data) => socket.write_raw(data),
@@ -433,7 +562,7 @@ fn let_in(
     };
     let hello = web_socket::read(&mut reader, pong).ok()??;
     let hello: Hello = serde_json::from_str(&hello).ok()?;
-    (comes_in || shared.pairings.is_known(&hello.token)).then_some(reader)
+    (comes_in || shared.pairings.is_known(&hello.token)).then_some((reader, hello))
 }
 
 /// A client wants the picture of the app that runs. Returns when it is gone.
@@ -444,7 +573,7 @@ pub fn play(
     shared: &Shared,
 ) -> std::io::Result<()> {
     let socket = Socket::new(stream)?;
-    let Some(mut reader) = let_in(stream, &socket, comes_in, shared) else {
+    let Some((mut reader, hello)) = let_in(stream, &socket, comes_in, shared) else {
         log::warn!("The client {client} may not play, as the server does not know it");
         socket.tell_end("The server does not know this client");
         return Ok(());
@@ -458,6 +587,8 @@ pub fn play(
         input: Mutex::new(Some(sender)),
         closed: AtomicBool::new(false),
         counts: Counts::default(),
+        has_video: AtomicBool::new(hello.video),
+        rate: shared.options.sound_rate,
         start: Instant::now(),
     });
     shared.set_session(Some(session.clone()));
@@ -498,6 +629,7 @@ pub fn play(
                     *most = most.max(time);
                 }
             }
+            Ok(Said::Video { video }) => session.has_video.store(video, Ordering::Relaxed),
             Ok(Said::Sound { gaps, wait }) => {
                 session.counts.gaps.store(gaps, Ordering::Relaxed);
                 session.counts.most_wait.fetch_max(wait, Ordering::Relaxed);
@@ -530,7 +662,7 @@ pub fn listen(
     shared: &Shared,
 ) -> std::io::Result<()> {
     let socket = Socket::new(stream)?;
-    let Some(mut reader) = let_in(stream, &socket, comes_in, shared) else {
+    let Some((mut reader, _)) = let_in(stream, &socket, comes_in, shared) else {
         return Ok(());
     };
     let Some(session) = shared.session().filter(|session| session.client == client) else {

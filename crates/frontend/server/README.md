@@ -53,6 +53,7 @@ The cover of a package is an image with the same name beside it (`.png`, `.jpg`,
 | `machine.rs` | The machine that runs, and its picture and sound for a client |
 | `menu.rs` | States, disks and what else the menu has for the machine |
 | `player.rs` | Keys, mouse, light gun and pen, gamepads and touch |
+| `video.rs` | Gives `emu_stream` the H.264 encoder of the graphics chip ([`emu_video`](../../video/src/lib.rs)) |
 | `touch.rs` | The buttons on a touch screen for each system |
 
 ## What is missing

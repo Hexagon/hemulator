@@ -26,6 +26,8 @@ pub struct RuntimeState {
     pub c64_input: c64::InputConfig,
     /// Filter of the open project, instead of the one in config.json
     pub display_filter: Option<display_filter::DisplayFilter>,
+    /// How the server sends the picture, see [`crate::hemu_project::HemuProject::stream`]
+    pub stream: Option<String>,
     /// Files of the open project that could not be mounted. They are kept when
     /// it is saved.
     pub missing_mounts: BTreeMap<String, String>,
@@ -48,6 +50,7 @@ impl RuntimeState {
             input_override: None,
             c64_input: c64::InputConfig::default(),
             display_filter: None,
+            stream: None,
             missing_mounts: BTreeMap::new(),
             failed_saves: HashSet::new(),
             claims: HashMap::new(),
@@ -115,6 +118,7 @@ impl RuntimeState {
         self.not_here.clear();
         self.input_override = None;
         self.display_filter = None;
+        self.stream = None;
         self.missing_mounts.clear();
     }
 

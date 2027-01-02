@@ -6,6 +6,7 @@
 //! "Project and Package Format" in `AGENTS.md`.
 
 use crate::display_filter::DisplayFilter;
+use crate::hemu_project;
 use crate::rom_detect::SystemType;
 use crate::save_state::GameSaves;
 use crate::settings::Settings;
@@ -79,6 +80,9 @@ fn names_in_projects_are_kept() {
                 now.insert(format!("option {id} {} {}", option.id, choice.value));
             }
         }
+    }
+    for name in hemu_project::stream::ALL {
+        now.insert(format!("stream {name}"));
     }
     // An old name is not offered any more, but it still has to work.
     for line in lines(&file) {

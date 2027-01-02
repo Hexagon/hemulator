@@ -89,6 +89,11 @@ impl Pace {
         self.budget_at(Instant::now())
     }
 
+    /// How many 60ths of a second lie between two pictures
+    pub fn every(&self) -> f64 {
+        self.every / PICTURE
+    }
+
     fn budget_at(&self, now: Instant) -> usize {
         let mut speed = self.speed;
         // One that is long overdue says so before it is there
@@ -218,6 +223,11 @@ impl Pace {
         self.last_came = Some(came);
     }
 
+    /// The client needs almost all the time that it has to unpack and draw
+    pub fn is_client_slow(&self) -> bool {
+        self.work > WORK * 0.8
+    }
+
     /// A picture of `size` bytes took the client `time` milliseconds
     fn worked(&mut self, size: usize, time: f64) {
         // A short stop of the screen has nothing to do with the bytes
@@ -331,6 +341,7 @@ mod tests {
                 now + Duration::from_secs_f64(time / 1000.0),
             );
         }
+        assert_eq!(pace.is_client_slow(), fixed + 90_000.0 / bytes > 9.0);
         pace.budget()
     }
 

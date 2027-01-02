@@ -11,6 +11,7 @@
 //! - [`session`]: a client that plays. It has one connection for the picture and the input, and
 //!   one for the sound
 //! - [`picture`]: packs the picture, and [`pace`] says how small it has to be
+//! - [`video`]: when the picture goes as video instead, if the host can encode that
 
 mod http;
 mod identity;
@@ -22,12 +23,14 @@ mod picture;
 mod rows;
 mod session;
 mod touch;
+mod video;
 mod web_socket;
 
 pub use input::{buttons, Input, Pad};
 pub use picture::Encoder;
 pub use session::{Connection, Rumble, Screen, Speaker, Stream};
 pub use touch::{Button, Controls, Group, Kind, Place};
+pub use video::{OpenVideo, VideoEncoder, VideoFormat, Way};
 
 use pairing::Pairings;
 use serde::Serialize;

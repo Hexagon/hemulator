@@ -34,6 +34,14 @@ pub struct DisplaySettings {
     pub display_filter: DisplayFilter,
 }
 
+/// What [`HemuProject::stream`] can be
+pub mod stream {
+    pub const AUTOMATIC: &str = "automatic";
+    pub const H264: &str = "h264";
+    pub const EXACT: &str = "exact";
+    pub const ALL: [&str; 3] = [AUTOMATIC, H264, EXACT];
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HemuProject {
     /// See [`VERSION`]
@@ -50,6 +58,10 @@ pub struct HemuProject {
     /// Input settings used instead of those in `config.json`
     #[serde(skip_serializing_if = "Option::is_none")]
     pub input: Option<InputConfig>,
+    /// How Hemulator Server sends the picture, one of [`stream`]. Anything else, also from a
+    /// newer version, is kept and means the same as nothing: automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream: Option<String>,
     /// Settings of the machine by the ids of [`emu_core::options`]. Version 1 had
     /// other structures here, see `machine.rs`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -74,6 +86,7 @@ impl HemuProject {
             mounts: BTreeMap::new(),
             display: None,
             input: None,
+            stream: None,
             boot_priority: None,
             cpu_model: None,
             memory_kb: None,
