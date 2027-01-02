@@ -204,6 +204,36 @@ const BLOCK_CYCLES: u32 = 1000;
 /// Instructions in real mode before the code of the program is decoded in blocks
 const REAL_MODE_START: u32 = 2000;
 
+/// So many reads of a port of the sound card with the same answer, and the program waits for
+/// it to change.
+const READS_BEFORE_WAITING: u32 = 16;
+/// What one access to the ISA bus takes, in microseconds
+const ISA_ACCESS_US: f64 = 1.0;
+
+/// A program that reads a port of the sound card again and again. Some drivers wait for a
+/// certain number of reads, such as that of Windows XP for the MIDI port: 65,536 times.
+#[derive(Default)]
+struct Waiting {
+    port: u16,
+    answer: u32,
+    reads: u32,
+}
+
+impl Waiting {
+    /// The sound card gave this answer. Whether the program waits
+    fn read(&mut self, port: u16, answer: u32) -> bool {
+        if (self.port, self.answer) != (port, answer) {
+            *self = Self {
+                port,
+                answer,
+                reads: 0,
+            };
+        }
+        self.reads += 1;
+        self.reads >= READS_BEFORE_WAITING
+    }
+}
+
 pub struct Vm {
     processor: Processor,
     /// The memory that the processor has
@@ -222,6 +252,7 @@ pub struct Vm {
     /// The program uses the memory of devices so much that the emulator goes on with it in
     /// the next run: the clock cycles since the last time
     unused_cycles: Option<u32>,
+    waiting: Waiting,
 }
 
 impl Vm {
@@ -239,6 +270,7 @@ impl Vm {
             has_written: true,
             in_real_mode: 0,
             unused_cycles: None,
+            waiting: Waiting::default(),
         })
     }
 
@@ -356,6 +388,13 @@ impl Vm {
             cpu.cpu.set_state(&state);
             let stop = stop?;
             cpu.after_ports();
+            if matches!(stop, Stop::Port(_)) && self.waiting.reads >= READS_BEFORE_WAITING {
+                // The emulator does such a loop too, and it gets the code in blocks at once.
+                self.waiting.reads = 0;
+                self.leave(cpu);
+                self.emulate_accesses(cpu, budget, clock, Some(0));
+                return Ok(());
+            }
             match stop {
                 Stop::Timer | Stop::CanInterrupt | Stop::Port(_) => return Ok(()),
                 Stop::Halt => {
@@ -384,8 +423,9 @@ impl Vm {
         }
     }
 
-    /// Emulate the program for as long as it uses the memory of devices often. Drivers
-    /// do so in loops, and each stop of the processor of the host takes much longer.
+    /// Emulate the program for as long as it uses the memory of devices often, or the ports
+    /// of the sound card. Drivers do so in loops, and each stop of the processor of the host
+    /// takes much longer.
     ///
     /// Such a loop lasts longer than a run does, which ends with the next interrupt. The
     /// next one goes on with the loop, and with the code that has been decoded. It gets the
@@ -402,7 +442,9 @@ impl Vm {
         let mut last = first;
         let mut in_blocks = unused_cycles.is_some();
         let mut unused = unused_cycles.unwrap_or(0);
+        let mut isa_free = 0;
         loop {
+            let start = now();
             let mut cycles = 0;
             if in_blocks {
                 cycles = cpu.run(BLOCK_CYCLES);
@@ -410,6 +452,15 @@ impl Vm {
             if cycles == 0 {
                 cpu.step();
                 cycles = 1;
+            }
+            // Drivers use the time of the bus for short waits.
+            let sound = cpu.bus_mut().take_sound_accesses();
+            if sound != 0 {
+                let time = (host_mhz() * ISA_ACCESS_US) as u64 * sound as u64;
+                isa_free = start.max(isa_free) + time;
+                while now() < isa_free {
+                    std::hint::spin_loop();
+                }
             }
             clock.tell(cpu, LONGEST_STEP_US);
             advance_devices(cpu);
@@ -468,6 +519,7 @@ impl Vm {
             };
             let bus = cpu.bus_mut();
             let Port { number, eax, .. } = port;
+            let accesses = bus.device_accesses();
             let value = match (port.is_write, port.size) {
                 (false, 1) => Some(eax & !0xFF | bus.io_read(number) as u32),
                 (false, 2) => Some(eax & !0xFFFF | bus.io_read_word(number) as u32),
@@ -483,6 +535,18 @@ impl Vm {
             };
             let next = port.ip.wrapping_add(port.length as u32);
             self.processor.after_port(next, value)?;
+            if bus.device_accesses() != accesses {
+                match value.filter(|_| port.size == 1) {
+                    Some(value) if self.waiting.read(number, value & 0xFF) => {
+                        if self.processor.finish_access()? {
+                            return Ok(stop);
+                        }
+                        continue;
+                    }
+                    Some(_) => {}
+                    None => self.waiting.reads = 0,
+                }
+            }
             if clock.told >= budget || port.changes_machine() {
                 if self.processor.finish_access()? {
                     return Ok(stop);

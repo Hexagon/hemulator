@@ -452,6 +452,51 @@ fn timers_in_the_memory_of_a_card_go_on() {
     }
 }
 
+/// Windows XP reads the status of the MIDI port 65,536 times when it waits for an answer.
+/// Each read took the virtual CPU 12 to 25 us, and that was 10 s of its start. The bus needs
+/// 1 us, and drivers count on that.
+#[test]
+fn many_reads_of_a_sound_port_take_the_time_of_the_bus() {
+    const READS: u32 = 30_000;
+    let mut program = vec![0x66, 0xBA, 0x31, 3, 0xB9]; // mov dx,331h; mov ecx,READS
+    program.extend(READS.to_le_bytes());
+    program.extend([0xEC, 0xE2, 0xFD, 0xA2, 4, 6, 0, 0]); // l: in al,dx; loop l; mov [604h],al
+    program.extend(END);
+    for mode in [ProcessorMode::Emulated, ProcessorMode::Virtual] {
+        let Some(mut pc) = boot(&program, mode) else {
+            return;
+        };
+        pc.set_machine_option("sound_card", "SoundBlaster16")
+            .unwrap();
+        pc.boot_delay_frames = 0;
+        let start = std::time::Instant::now();
+        run(&mut pc);
+        let time = start.elapsed();
+        println!("{mode:?}: {time:?} with the start of the PC");
+        assert_eq!(pc.processor_mode(), mode);
+        // Nothing to read, and ready for a command
+        assert_eq!(word(&pc, 0x604), 0xBF);
+        if mode == ProcessorMode::Virtual {
+            assert!(time.as_micros() >= READS as u128, "{time:?}");
+        }
+    }
+}
+
+#[test]
+fn only_the_same_answer_again_and_again_is_a_wait() {
+    let mut waiting = super::Waiting::default();
+    for _ in 0..3 {
+        for _ in 1..super::READS_BEFORE_WAITING {
+            assert!(!waiting.read(0x331, 0x80));
+        }
+        assert!(!waiting.read(0x331, 0x00));
+    }
+    for _ in 1..super::READS_BEFORE_WAITING {
+        assert!(!waiting.read(0x22C, 0x00));
+    }
+    assert!(waiting.read(0x22C, 0x00));
+}
+
 #[test]
 fn a_second_pc_says_that_the_virtual_cpu_is_taken() {
     // jmp $
