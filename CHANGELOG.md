@@ -2,6 +2,8 @@
 
 All notable changes to Hemulator are documented here. This file is updated automatically by the release workflow.
 
+Only regular releases are listed. The changes of a pre-release are listed under the regular release that follows it.
+
 ## [v0.0.53](https://github.com/Hexagon/hemulator/releases/tag/v0.0.53) - 2027-01-01
 
 ### What's Changed
@@ -118,47 +120,6 @@ All notable changes to Hemulator are documented here. This file is updated autom
 
 **Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.50...v0.0.51
 
-## [v0.0.51-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-2) - 2026-12-29
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.51-2 -->
-
-### What's Changed
-#### New features
-* Game Boy: cartridges of Rocket Games and Sachen by @Oliodh in https://github.com/Hexagon/hemulator/pull/1329
-* Mega Drive: Virtua Racing, with the SVP in its cartridge by @Oliodh in https://github.com/Hexagon/hemulator/pull/1331
-* GUI: the library is the start view, and each icon has a panel of its own by @Oliodh in https://github.com/Hexagon/hemulator/pull/1335
-#### Bug fixes
-* Disc games in CHD files can be opened (Saturn, PlayStation, PC Engine, PC) by @Oliodh in https://github.com/Hexagon/hemulator/pull/1336
-* More games are recognized: Atari 7800, ColecoVision and Cross Blaim by @Oliodh in https://github.com/Hexagon/hemulator/pull/1328
-* N64: the races of Excitebike 64 start by @Oliodh in https://github.com/Hexagon/hemulator/pull/1332
-* SNES: EarthBound, Battle Cars, Speed Racer and James Bond Jr get their graphics by @Oliodh in https://github.com/Hexagon/hemulator/pull/1333
-* SNES: VRAM writes in horizontal blanking are ignored by @Oliodh in https://github.com/Hexagon/hemulator/pull/1334
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.51-1...v0.0.51-2
-
-## [v0.0.51-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.51-1) - 2026-12-29
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.51-1 -->
-
-### What's Changed
-#### New features
-* PC: Gravis UltraSound sound card by @Oliodh in https://github.com/Hexagon/hemulator/pull/1301
-* PC: Pause and SysReq keys, and the alarm of the BIOS by @Oliodh in https://github.com/Hexagon/hemulator/pull/1321
-* PC: Pentium II processor by @Oliodh in https://github.com/Hexagon/hemulator/pull/1318
-* NES: "Hide picture edges" setting, against blinking lines at the bottom as in Micro Machines by @Hexagon in https://github.com/Hexagon/hemulator/pull/1324
-#### Bug fixes
-* NES: run the PPU 3.2 dots per CPU cycle on PAL, fixes European Battletoads by @Hexagon in https://github.com/Hexagon/hemulator/pull/1323
-* PC: dial-up works in Windows XP by @Oliodh in https://github.com/Hexagon/hemulator/pull/1317
-* x86: system instructions only in ring 0, and INT3 in virtual-8086 mode by @Oliodh in https://github.com/Hexagon/hemulator/pull/1319
-* Fullscreen can be left with either Ctrl key, or with Esc by @Oliodh in https://github.com/Hexagon/hemulator/pull/1316
-* PC: programs that decrypt themselves with single steps start, such as Second Reality by @Oliodh in https://github.com/Hexagon/hemulator/pull/1320
-* PC: the BIOS formats and verifies floppies by @Oliodh in https://github.com/Hexagon/hemulator/pull/1322
-* PC: the BIOS keeps the last disk status after the check for extensions by @Hexagon in https://github.com/Hexagon/hemulator/pull/1327
-#### Documentation
-* Site: download links for v0.0.50 by @Hexagon in https://github.com/Hexagon/hemulator/pull/1299
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.50...v0.0.51-1
-
 ## [v0.0.50](https://github.com/Hexagon/hemulator/releases/tag/v0.0.50) - 2026-12-28
 
 <!-- Release notes generated using configuration in .github/release.yml at v0.0.50 -->
@@ -234,32 +195,6 @@ All notable changes to Hemulator are documented here. This file is updated autom
 * chore(deps): update rust crate flate2 to v1.2.0 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1232
 
 **Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.47...v0.0.48
-
-## [v0.0.48-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.48-1) - 2026-12-27
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.48-1 -->
-
-### What's Changed
-#### New features
-* PC: faster REP MOVS to display memory and x87 at full precision by @Hexagon in https://github.com/Hexagon/hemulator/pull/1210
-* PC: recompiler for hot loops on registers on the 386 and later by @Hexagon in https://github.com/Hexagon/hemulator/pull/1221
-* New logo with clean edges and clearer colors by @Hexagon in https://github.com/Hexagon/hemulator/pull/1224
-* PC: the recompiler handles memory operands, the stack and 16-bit code faster by @Hexagon in https://github.com/Hexagon/hemulator/pull/1225
-* New window with side panel, tabs, command palette and settings by @Hexagon in https://github.com/Hexagon/hemulator/pull/1227
-* PC: the recompiler follows jumps and calls between blocks in native code by @Hexagon in https://github.com/Hexagon/hemulator/pull/1229
-* PC: native code finds the block after a RET by itself by @Hexagon in https://github.com/Hexagon/hemulator/pull/1233
-* PC: support for other BIOSes, such as SeaBIOS by @Hexagon in https://github.com/Hexagon/hemulator/pull/1235
-* Light guns, trackballs, rumble, cartridge clocks, more saves and 80 more handhelds: something new for almost every system by @Oliodh in https://github.com/Hexagon/hemulator/pull/1236
-* Several machines at once, each in a tab of its own by @Hexagon in https://github.com/Hexagon/hemulator/pull/1234
-* PC: real motherboards, with only the parts that were made for them by @Hexagon in https://github.com/Hexagon/hemulator/pull/1240
-#### Documentation
-* Docs: review of the documentation, site and agent instructions by @Hexagon in https://github.com/Hexagon/hemulator/pull/1213
-* Site: list the operating systems that run on each PC type by @Hexagon in https://github.com/Hexagon/hemulator/pull/1211
-#### Dependency updates
-* chore(deps): update rust crate lz4_flex to v1.0.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1223
-* chore(deps): update rust crate flate2 to v1.2.0 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/1232
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.47...v0.0.48-1
 
 ## [v0.0.47](https://github.com/Hexagon/hemulator/releases/tag/v0.0.47) - 2026-12-27
 
@@ -562,535 +497,76 @@ All notable changes to Hemulator are documented here. This file is updated autom
 
 **Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39...v0.0.40
 
-## [v0.0.40-5](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-5) - 2026-12-24
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-5 -->
-
-### What's Changed
-#### New features
-* Atari 2600: ARM code in DPC+ and CDF cartridges takes time by @Hexagon in https://github.com/Hexagon/hemulator/pull/839
-* Installed copies save games, settings and screenshots in the user's folder by @Hexagon in https://github.com/Hexagon/hemulator/pull/894
-* PC: CGA and EGA adapters with their registers, memory and graphics modes by @Hexagon in https://github.com/Hexagon/hemulator/pull/897
-* VGA: smooth scrolling, right split line and changes in the middle of the picture by @Hexagon in https://github.com/Hexagon/hemulator/pull/898
-* CHIP-8: keys can be chosen, and gamepads work by @Hexagon in https://github.com/Hexagon/hemulator/pull/903
-* NES: 38 more cartridge boards, and three that did not work by @Hexagon in https://github.com/Hexagon/hemulator/pull/904
-* Add the Nintendo DS: both CPUs, 2D graphics, cartridge and saves by @Oliodh in https://github.com/Hexagon/hemulator/pull/906
-* NES: MMC5 with interrupts, tile attributes, split screen and sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/907
-* Window: fullscreen without menus, rests when idle, files can be dropped by @Hexagon in https://github.com/Hexagon/hemulator/pull/908
-* Volume, mute and fast forward by @Hexagon in https://github.com/Hexagon/hemulator/pull/910
-* Machine settings: one list for all systems, with video adapter and boot order for the PC by @Hexagon in https://github.com/Hexagon/hemulator/pull/915
-* Save states: the menu shows times and empty slots, and each slot has its own file by @Hexagon in https://github.com/Hexagon/hemulator/pull/917
-#### Bug fixes
-* NES: European games keep their save files and save states by @Hexagon in https://github.com/Hexagon/hemulator/pull/840
-* CHIP-8: programs that run past the end of memory no longer stop the emulator by @Hexagon in https://github.com/Hexagon/hemulator/pull/841
-* SMS and Game Gear: right background color, sprites cut off at the edges by @Hexagon in https://github.com/Hexagon/hemulator/pull/884
-* Master System: American games run at the right speed by @Hexagon in https://github.com/Hexagon/hemulator/pull/885
-* Master System: working second controller and PAUSE button by @Hexagon in https://github.com/Hexagon/hemulator/pull/886
-* Master System: games find an export console by @Hexagon in https://github.com/Hexagon/hemulator/pull/887
-* Master System: Codemasters cartridges are recognised by @Hexagon in https://github.com/Hexagon/hemulator/pull/888
-* GBA: BIOS calls give the right results and cannot crash by @Hexagon in https://github.com/Hexagon/hemulator/pull/889
-* ARM7 processor: all instructions behave as on the hardware by @Hexagon in https://github.com/Hexagon/hemulator/pull/890
-* GBA: working Reset, and save memory for more cartridges by @Hexagon in https://github.com/Hexagon/hemulator/pull/892
-* SNES, N64, Master System: Reset starts the machine again by @Hexagon in https://github.com/Hexagon/hemulator/pull/893
-* Saving with --no-gui, and errors and crashes the user can see by @Hexagon in https://github.com/Hexagon/hemulator/pull/896
-* PC speaker: steady tones, short sounds and digitized sound by @Hexagon in https://github.com/Hexagon/hemulator/pull/900
-* PC: old floppy formats, boot disks without DOS, and nothing above the installed memory by @Hexagon in https://github.com/Hexagon/hemulator/pull/901
-* CHIP-8: each program runs with the interpreter it was written for by @Hexagon in https://github.com/Hexagon/hemulator/pull/902
-* NES: MMC1 with large programs and RAM, MMC2/MMC4 latches, MMC3 with pattern RAM by @Hexagon in https://github.com/Hexagon/hemulator/pull/905
-* Every system runs at its own speed by @Hexagon in https://github.com/Hexagon/hemulator/pull/909
-* Game Gear: stereo sound, link port registers and region by @Hexagon in https://github.com/Hexagon/hemulator/pull/911
-* SNES: the picture is drawn line by line by @Hexagon in https://github.com/Hexagon/hemulator/pull/912
-* SNES: PAL cartridges run at 50 Hz, and pictures of 239 lines by @Hexagon in https://github.com/Hexagon/hemulator/pull/913
-* GBA: memory takes the time it takes on the hardware by @Hexagon in https://github.com/Hexagon/hemulator/pull/914
-* PC: the start screen stays until there is a disk to start from by @Hexagon in https://github.com/Hexagon/hemulator/pull/916
-* Scaling and open panels are remembered, and mistakes on the command line are reported by @Hexagon in https://github.com/Hexagon/hemulator/pull/918
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-4...v0.0.40-5
-
-## [v0.0.40-4](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-4) - 2026-12-23
-
-<!-- Release notes generated using configuration in .github/release.yml at main -->
-
-### What's Changed
-#### New features
-* Display filters on the GPU, at the resolution of the window by @Hexagon in https://github.com/Hexagon/hemulator/pull/832
-* Show pictures with the proportions of the original screens by @Hexagon in https://github.com/Hexagon/hemulator/pull/833
-* Atari 7800: new system, no BIOS needed by @Oliodh in https://github.com/Hexagon/hemulator/pull/834
-#### Dependency updates
-* Update Rust crate zune-jpeg to v0.5.19 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/829
-#### Other changes
-* fix(n64): show YUV video, pass nemu64-test, scan out line by line by @Hexagon in https://github.com/Hexagon/hemulator/pull/835
-* N64: South Park at full speed, every frame shown when behind; NES: European games at PAL speed by @Oliodh in https://github.com/Hexagon/hemulator/pull/837
-* Atari 7800: European games at PAL timing, RAM for Epyx games by @Oliodh in https://github.com/Hexagon/hemulator/pull/838
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-3...v0.0.40-4
-
-## [v0.0.40-3](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-3) - 2026-12-23
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-3 -->
-
-### What's Changed
-#### New features
-* N64: working save states, and games keep their saves by @Hexagon in https://github.com/Hexagon/hemulator/pull/814
-* N64: Donkey Kong 64 continues past its opening story by @Hexagon in https://github.com/Hexagon/hemulator/pull/816
-* N64: faster in heavy 3D scenes by @Hexagon in https://github.com/Hexagon/hemulator/pull/820
-* N64: now Functional; more ROM headers recognised by @Hexagon in https://github.com/Hexagon/hemulator/pull/822
-* Atari 2600: DPC+ and CDF homebrew cartridges, light gun, trackball and mouse by @Hexagon in https://github.com/Hexagon/hemulator/pull/826
-* Open .hemu projects for every system, with all of their settings by @Hexagon in https://github.com/Hexagon/hemulator/pull/827
-* Connect the keyboard shortcuts, remember the window size, add a start page by @Hexagon in https://github.com/Hexagon/hemulator/pull/828
-#### Bug fixes
-* Complete save states for NES, SNES, GBA, SMS, Game Gear and CHIP-8. Older save states for NES, SNES, CHIP-8 and Game Boy (Color) can no longer be loaded by @Hexagon in https://github.com/Hexagon/hemulator/pull/821
-* Battery saves for NES, SNES, GBA and SMS/Game Gear, and no more lost save states or disk writes by @Hexagon in https://github.com/Hexagon/hemulator/pull/825
-* Open games the same way from the command line, file dialog and recent files by @Hexagon in https://github.com/Hexagon/hemulator/pull/830
-#### Documentation
-* C64: more options in the development tool, and first commercial game tested by @Hexagon in https://github.com/Hexagon/hemulator/pull/815
-* Documentation site: build with ombryt 0.2.2 by @Hexagon in https://github.com/Hexagon/hemulator/pull/817
-* Documentation: correct N64, save state and file type information by @Hexagon in https://github.com/Hexagon/hemulator/pull/819
-* Documentation: clearer status for each system, site built with ombryt 0.3.0 by @Hexagon in https://github.com/Hexagon/hemulator/pull/823
-#### Other changes
-* Docs: Tomb Raider on Game Boy Color matches Gambatte by @Hexagon in https://github.com/Hexagon/hemulator/pull/818
-* SNES: Doom runs (Super FX bus wait, SPC700 and PPU/DMA accuracy fixes) by @Hexagon in https://github.com/Hexagon/hemulator/pull/824
-* docs(n64): test results after the memory and RDP timing change by @Hexagon in https://github.com/Hexagon/hemulator/pull/831
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-2...v0.0.40-3
-
-## [v0.0.40-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-2) - 2026-12-23
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-2 -->
-
-### What's Changed
-#### New features
-* Game & Watch: rewrite the emulator and make it playable by @Hexagon in https://github.com/Hexagon/hemulator/pull/806
-* C64: cycle-accurate rewrite with 1541 drive, tapes, cartridges and memory expansions by @Hexagon in https://github.com/Hexagon/hemulator/pull/809
-* Mega Drive: rewrite with all chips on one clock, Z80, save RAM and six-button pads by @Hexagon in https://github.com/Hexagon/hemulator/pull/811
-* Game Boy and Game Boy Color: cycle-accurate rewrite with double speed, more cartridges and saves on disk by @Hexagon in https://github.com/Hexagon/hemulator/pull/812
-* PS1: now functional, with correct frame rate, complete GTE, line-by-line picture and sound fixes by @Hexagon in https://github.com/Hexagon/hemulator/pull/813
-#### Documentation
-* Documentation site: build with ombryt 0.1.5 by @Hexagon in https://github.com/Hexagon/hemulator/pull/807
-* Documentation site: fix the build and check it on pull requests by @Hexagon in https://github.com/Hexagon/hemulator/pull/810
-#### Dependency updates
-* fix(deps): update cranelift crates to 0.139 together by @Hexagon in https://github.com/Hexagon/hemulator/pull/808
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.40-1...v0.0.40-2
-
-## [v0.0.40-1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.40-1) - 2026-12-23
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.40-1 -->
-
-### What's Changed
-#### New features
-* Atari 2600: complete, clock by clock emulation by @Hexagon in https://github.com/Hexagon/hemulator/pull/805
-#### Documentation
-* docs: plan for reusable crates and rule to keep chips generic by @Hexagon in https://github.com/Hexagon/hemulator/pull/804
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39...v0.0.40-1
-
 ## [v0.0.39](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39) - 2026-12-23
 
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39 -->
-
 ### What's Changed
 #### New features
-* Show how each system is emulated (LLE/HLE, interpreter/JIT) in the GUI by @Hexagon in https://github.com/Hexagon/hemulator/pull/786
-* Atari 5200: cycle-accurate emulation, no BIOS needed by @Hexagon in https://github.com/Hexagon/hemulator/pull/796
-* Atari 5200: more games start, .bin files are recognized by @Hexagon in https://github.com/Hexagon/hemulator/pull/797
-* SG-1000: complete emulation, and the SC-3000 with keyboard and tape by @Hexagon in https://github.com/Hexagon/hemulator/pull/800
+* New systems: Mega Drive, PlayStation, Game Boy Advance and Game & Watch by @Oliodh in [36bd37bb](https://github.com/Hexagon/hemulator/commit/36bd37bbe4b71291b767a5d1167e09f9e8d2b4a4), [1732258b](https://github.com/Hexagon/hemulator/commit/1732258b318bd8ee0208737dc6b30ca061e9e813), [f6be0595](https://github.com/Hexagon/hemulator/commit/f6be059549a9bf30cdc193b3c907b3741b144c69), [830e960c](https://github.com/Hexagon/hemulator/commit/830e960c796ae901e329df47c00e8c08d2ecd9f7)
+* Commodore 64: new system, with an inspector and a debugger by @Hexagon and @Copilot in [#682](https://github.com/Hexagon/hemulator/pull/682), [#686](https://github.com/Hexagon/hemulator/pull/686), [#690](https://github.com/Hexagon/hemulator/pull/690)
+* PlayStation: discs in CUE, BIN and ISO files, controllers and memory cards by @Hexagon in [#771](https://github.com/Hexagon/hemulator/pull/771), [#772](https://github.com/Hexagon/hemulator/pull/772)
+* PlayStation: 3D calculations (GTE), sound, CD audio and video sequences by @Hexagon and @Copilot in [#601](https://github.com/Hexagon/hemulator/pull/601), [#640](https://github.com/Hexagon/hemulator/pull/640), [#646](https://github.com/Hexagon/hemulator/pull/646), [#773](https://github.com/Hexagon/hemulator/pull/773), [#774](https://github.com/Hexagon/hemulator/pull/774)
+* PlayStation: the graphics chip draws exactly, and the processor, graphics, memory transfers and video take the time they take on the hardware by @Hexagon and @Copilot in [#649](https://github.com/Hexagon/hemulator/pull/649), [#770](https://github.com/Hexagon/hemulator/pull/770), [#775](https://github.com/Hexagon/hemulator/pull/775), [#777](https://github.com/Hexagon/hemulator/pull/777), [#778](https://github.com/Hexagon/hemulator/pull/778), [#783](https://github.com/Hexagon/hemulator/pull/783), [#784](https://github.com/Hexagon/hemulator/pull/784)
+* PlayStation: save states by @Hexagon in [#776](https://github.com/Hexagon/hemulator/pull/776)
+* PlayStation: PS-X EXE programs can be started without a disc by @Hexagon in [#769](https://github.com/Hexagon/hemulator/pull/769)
+* N64: low-level emulation of the processors, graphics, video and sound by @Hexagon in [#741](https://github.com/Hexagon/hemulator/pull/741), [#743](https://github.com/Hexagon/hemulator/pull/743), [#746](https://github.com/Hexagon/hemulator/pull/746), [#747](https://github.com/Hexagon/hemulator/pull/747)
+* N64: recompilers for the CPU and the RSP, graphics on several threads, and idle loops are skipped by @Hexagon in [#748](https://github.com/Hexagon/hemulator/pull/748), [#759](https://github.com/Hexagon/hemulator/pull/759), [#779](https://github.com/Hexagon/hemulator/pull/779), [#780](https://github.com/Hexagon/hemulator/pull/780), [#781](https://github.com/Hexagon/hemulator/pull/781), [#785](https://github.com/Hexagon/hemulator/pull/785)
+* N64: lighting, textures, depth, blending and sound for commercial games by @Hexagon and @Copilot in [#549](https://github.com/Hexagon/hemulator/pull/549), [#552](https://github.com/Hexagon/hemulator/pull/552), [#679](https://github.com/Hexagon/hemulator/pull/679), [#681](https://github.com/Hexagon/hemulator/pull/681), [#683](https://github.com/Hexagon/hemulator/pull/683), [#694](https://github.com/Hexagon/hemulator/pull/694), [#695](https://github.com/Hexagon/hemulator/pull/695), [#697](https://github.com/Hexagon/hemulator/pull/697)
+* N64: games keep their saves in the cartridge (EEPROM, SRAM, FlashRAM) and on the Controller Pak by @Hexagon and @Copilot in [#556](https://github.com/Hexagon/hemulator/pull/556), [#602](https://github.com/Hexagon/hemulator/pull/602), [#641](https://github.com/Hexagon/hemulator/pull/641), [#768](https://github.com/Hexagon/hemulator/pull/768)
+* Atari 5200: cycle-accurate emulation, no BIOS needed, and .bin files are recognized by @Hexagon in [#796](https://github.com/Hexagon/hemulator/pull/796), [#797](https://github.com/Hexagon/hemulator/pull/797)
+* SG-1000: complete emulation, and the SC-3000 with keyboard and tape by @Hexagon in [#800](https://github.com/Hexagon/hemulator/pull/800)
+* PC: MS-DOS 6.22, Windows 3.1, Windows 95 and Small Linux start by @Hexagon in [#739](https://github.com/Hexagon/hemulator/pull/739), [#742](https://github.com/Hexagon/hemulator/pull/742), [#745](https://github.com/Hexagon/hemulator/pull/745), [#756](https://github.com/Hexagon/hemulator/pull/756), [#761](https://github.com/Hexagon/hemulator/pull/761)
+* PC: 286 and 386 processors with protected mode, paging and virtual-8086 mode by @Hexagon in [#729](https://github.com/Hexagon/hemulator/pull/729), [#740](https://github.com/Hexagon/hemulator/pull/740), [#744](https://github.com/Hexagon/hemulator/pull/744), [#755](https://github.com/Hexagon/hemulator/pull/755)
+* PC: VGA with its 16-color and 256-color modes by @Hexagon in [#733](https://github.com/Hexagon/hemulator/pull/733)
+* PC: serial ports with a mouse, and the window captures the mouse by @Hexagon in [#734](https://github.com/Hexagon/hemulator/pull/734), [#735](https://github.com/Hexagon/hemulator/pull/735)
+* PC: all keys, and keyboard layouts with KEYB by @Hexagon in [#758](https://github.com/Hexagon/hemulator/pull/758)
+* PC: ready-to-use disk images, changes are saved in the image files, and processor and memory can be chosen in the window by @Hexagon in [#753](https://github.com/Hexagon/hemulator/pull/753), [#757](https://github.com/Hexagon/hemulator/pull/757)
+* PC: sound from the PC speaker by @Hexagon and @Copilot in [#538](https://github.com/Hexagon/hemulator/pull/538)
+* SNES: complete Super FX chip by @Hexagon in [#764](https://github.com/Hexagon/hemulator/pull/764)
+* SNES: more commands of the DSP-1 chip by @Hexagon and @Copilot in [#542](https://github.com/Hexagon/hemulator/pull/542)
+* SNES: mosaic, timer interrupts, and counters for the position in the picture by @Copilot and @Hexagon in [#523](https://github.com/Hexagon/hemulator/pull/523), [#535](https://github.com/Hexagon/hemulator/pull/535), [#538](https://github.com/Hexagon/hemulator/pull/538)
+* SNES: faster emulation by @Hexagon and @Copilot in [#505](https://github.com/Hexagon/hemulator/pull/505)
+* Master System: pictures with 224 and 240 lines, sprite priority, and the older TMS9918A modes by @Hexagon and @Copilot in [#530](https://github.com/Hexagon/hemulator/pull/530), [#531](https://github.com/Hexagon/hemulator/pull/531)
+* Master System: use your own BIOS by @Copilot in [#515](https://github.com/Hexagon/hemulator/pull/515)
+* ColecoVision: controls for two players by @Copilot in [#513](https://github.com/Hexagon/hemulator/pull/513), [#514](https://github.com/Hexagon/hemulator/pull/514)
+* SG-1000 and ColecoVision: sound by @Hexagon and @Copilot in [#537](https://github.com/Hexagon/hemulator/pull/537)
+* GBA: save states, processor exceptions and Huffman decompression by @Hexagon and @Copilot in [#573](https://github.com/Hexagon/hemulator/pull/573)
+* CHIP-8: sound by @Hexagon and @Copilot in [#572](https://github.com/Hexagon/hemulator/pull/572)
+* NES: MMC3A cartridges by @Hexagon and @Copilot in [#564](https://github.com/Hexagon/hemulator/pull/564)
+* Gamepads (Xbox, PlayStation, Switch), with buttons you choose for each system by @Hexagon in [#765](https://github.com/Hexagon/hemulator/pull/765)
+* Show how each system is emulated (low or high level, interpreter or recompiler) by @Hexagon in [#786](https://github.com/Hexagon/hemulator/pull/786)
+* `--no-gui` runs a game in a simple window by @Hexagon and @Copilot in [#597](https://github.com/Hexagon/hemulator/pull/597)
+* `--bios` chooses the BIOS for every system that has one by @Hexagon and @Copilot in [#529](https://github.com/Hexagon/hemulator/pull/529)
+* Inspector and debugger for more systems, with faster viewers, and breakpoints in the window and on the command line by @Hexagon and @Copilot in [#540](https://github.com/Hexagon/hemulator/pull/540), [#566](https://github.com/Hexagon/hemulator/pull/566), [#574](https://github.com/Hexagon/hemulator/pull/574), [#644](https://github.com/Hexagon/hemulator/pull/644), [#685](https://github.com/Hexagon/hemulator/pull/685), [#689](https://github.com/Hexagon/hemulator/pull/689), [#691](https://github.com/Hexagon/hemulator/pull/691), [#692](https://github.com/Hexagon/hemulator/pull/692), [#728](https://github.com/Hexagon/hemulator/pull/728)
 #### Bug fixes
-* Smooth audio when emulation runs slower than real time by @Hexagon in https://github.com/Hexagon/hemulator/pull/787
-* PS1: Symphony of the Night and Tetris Plus no longer hang, PAL frames show all lines by @Oliodh in https://github.com/Hexagon/hemulator/pull/801
+* NES: cycle-accurate timing of processor, picture and sound, which fixes Bee 52 and Battletoads by @Hexagon and @Copilot in [#675](https://github.com/Hexagon/hemulator/pull/675), [#723](https://github.com/Hexagon/hemulator/pull/723), [#726](https://github.com/Hexagon/hemulator/pull/726)
+* NES: MMC2 and MMC4 switch graphics on the right line by @Hexagon and @Copilot in [#583](https://github.com/Hexagon/hemulator/pull/583)
+* NES: cartridges are recognized without the iNES header, and Bee 52 gets the right mirroring by @Hexagon in [#766](https://github.com/Hexagon/hemulator/pull/766)
+* NES: sound channels are mixed as on the hardware by @Hexagon and @Copilot in [#560](https://github.com/Hexagon/hemulator/pull/560)
+* SNES: clock-accurate sound in stereo, at the right speed by @Hexagon and @Copilot in [#546](https://github.com/Hexagon/hemulator/pull/546), [#548](https://github.com/Hexagon/hemulator/pull/548), [#553](https://github.com/Hexagon/hemulator/pull/553), [#567](https://github.com/Hexagon/hemulator/pull/567), [#569](https://github.com/Hexagon/hemulator/pull/569), [#630](https://github.com/Hexagon/hemulator/pull/630), [#730](https://github.com/Hexagon/hemulator/pull/730)
+* SNES: 16x16 tiles and Mode 7 outside the map by @Copilot and @Hexagon in [#520](https://github.com/Hexagon/hemulator/pull/520), [#694](https://github.com/Hexagon/hemulator/pull/694)
+* SNES: instructions of the 65C816 processor, and memory transfers that stop it by @Copilot and @Hexagon in [#520](https://github.com/Hexagon/hemulator/pull/520), [#546](https://github.com/Hexagon/hemulator/pull/546), [#598](https://github.com/Hexagon/hemulator/pull/598), [#631](https://github.com/Hexagon/hemulator/pull/631)
+* N64: jumps of the processor, and the mixing of colors by @Hexagon and @Copilot in [#550](https://github.com/Hexagon/hemulator/pull/550), [#698](https://github.com/Hexagon/hemulator/pull/698)
+* N64: controller input works by @Hexagon in [#746](https://github.com/Hexagon/hemulator/pull/746), [#765](https://github.com/Hexagon/hemulator/pull/765)
+* GBA: sprites, mosaic, affine backgrounds, keypad interrupt and sound by @Hexagon, @Copilot and @Oliodh in [#571](https://github.com/Hexagon/hemulator/pull/571), [#592](https://github.com/Hexagon/hemulator/pull/592), [#782](https://github.com/Hexagon/hemulator/pull/782)
+* GBA and Master System: sound with all its low tones by @Hexagon and @Copilot in [#627](https://github.com/Hexagon/hemulator/pull/627)
+* Game Boy: picture interrupts and boot ROM by @Copilot in [#525](https://github.com/Hexagon/hemulator/pull/525)
+* Master System: picture, interrupts, memory banks and processor by @Hexagon and @Copilot in [#554](https://github.com/Hexagon/hemulator/pull/554), [#593](https://github.com/Hexagon/hemulator/pull/593), [#600](https://github.com/Hexagon/hemulator/pull/600), [#648](https://github.com/Hexagon/hemulator/pull/648)
+* Master System: games start with the real Sega BIOS by @Hexagon and @Copilot in [#650](https://github.com/Hexagon/hemulator/pull/650), [#653](https://github.com/Hexagon/hemulator/pull/653)
+* ColecoVision: games start through the BIOS, with the right input, interrupts and MegaCart by @Hexagon and @Copilot in [#543](https://github.com/Hexagon/hemulator/pull/543), [#736](https://github.com/Hexagon/hemulator/pull/736)
+* SG-1000, ColecoVision and Master System: sprites, and blanking of the picture by @Copilot in [#512](https://github.com/Hexagon/hemulator/pull/512), [#514](https://github.com/Hexagon/hemulator/pull/514), [#516](https://github.com/Hexagon/hemulator/pull/516), [#518](https://github.com/Hexagon/hemulator/pull/518)
+* Atari 2600: joystick directions, and sprites that wrap around the edge by @Hexagon and @Copilot in [#587](https://github.com/Hexagon/hemulator/pull/587)
+* PC: your own BIOS and more kinds of disk images can be opened by @Hexagon and @Copilot in [#637](https://github.com/Hexagon/hemulator/pull/637)
+* PC: segment overrides no longer affect later instructions, which made TYPE in FreeDOS repeat itself by @Hexagon in [#722](https://github.com/Hexagon/hemulator/pull/722)
+* PlayStation: Symphony of the Night and Tetris Plus no longer hang, and PAL pictures show all lines by @Oliodh in [#801](https://github.com/Hexagon/hemulator/pull/801)
+* Every picture is shown, and the sound is smooth, when a system runs slower than real time by @Hexagon in [#763](https://github.com/Hexagon/hemulator/pull/763), [#787](https://github.com/Hexagon/hemulator/pull/787)
+* Breakpoints and the instruction log work in all systems, and use much less memory by @Hexagon and @Copilot in [#565](https://github.com/Hexagon/hemulator/pull/565), [#590](https://github.com/Hexagon/hemulator/pull/590)
 #### Documentation
-* Documentation site: new guides, corrected references and better search results by @Hexagon in https://github.com/Hexagon/hemulator/pull/802
-#### Other changes
-* docs: update PC/DOS and N64 status by @Hexagon in https://github.com/Hexagon/hemulator/pull/799
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39.19...v0.0.39
-
-## [v0.0.39-23](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-23) - 2026-12-23
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-23 -->
-
-### What's Changed
-#### Bug fixes
-* PS1: Symphony of the Night and Tetris Plus no longer hang, PAL frames show all lines by @Oliodh in https://github.com/Hexagon/hemulator/pull/801
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-22...v0.0.39-23
-
-## [v0.0.39-22](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-22) - 2026-12-22
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-22 -->
-
-### What's Changed
-#### New features
-* SG-1000: complete emulation, and the SC-3000 with keyboard and tape by @Hexagon in https://github.com/Hexagon/hemulator/pull/800
-#### Other changes
-* docs: update PC/DOS and N64 status by @Hexagon in https://github.com/Hexagon/hemulator/pull/799
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-21...v0.0.39-22
-
-## [v0.0.39-21](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-21) - 2026-12-22
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-21 -->
-
-### What's Changed
-#### New features
-* Atari 5200: cycle-accurate emulation, no BIOS needed by @Hexagon in https://github.com/Hexagon/hemulator/pull/796
-* Atari 5200: more games start, .bin files are recognized by @Hexagon in https://github.com/Hexagon/hemulator/pull/797
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-20...v0.0.39-21
-
-## [v0.0.39-20](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-20) - 2026-12-19
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-20 -->
-
-### What's Changed
-#### Bug fixes
-* Smooth audio when emulation runs slower than real time by @Hexagon in https://github.com/Hexagon/hemulator/pull/787
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-19...v0.0.39-20
-
-## [v0.0.39-19](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-19) - 2026-12-19
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-19 -->
-
-### What's Changed
-#### New features
-* Show how each system is emulated (LLE/HLE, interpreter/JIT) in the GUI by @Hexagon in https://github.com/Hexagon/hemulator/pull/786
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39.19...v0.0.39-19
-
-## [v0.0.39-18](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-18) - 2026-12-19
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-18 -->
-
-### What's Changed
-#### New features
-* PS1: PS-X EXE side-loading, debug TTY, CPU load delay fixes and test harness by @Hexagon in https://github.com/Hexagon/hemulator/pull/769
-* PS1: cycle timing for timers, video, CPU cache and memory; BIOS boots to the logo by @Hexagon in https://github.com/Hexagon/hemulator/pull/770
-* PS1: CD-ROM controller and CUE/BIN/ISO disc support by @Hexagon in https://github.com/Hexagon/hemulator/pull/771
-* PS1: controllers (digital pad, DualShock) and memory cards by @Hexagon in https://github.com/Hexagon/hemulator/pull/772
-#### Dependency updates
-* chore(deps): update actions/checkout action to v7 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/751
-#### Other changes
-* PS1: complete SPU and CD audio (CD-DA, XA-ADPCM) by @Hexagon in https://github.com/Hexagon/hemulator/pull/773
-* PS1: MDEC video decoder (FMV) with DMA by @Hexagon in https://github.com/Hexagon/hemulator/pull/774
-* PS1: hardware-exact GPU rasterizer (P7) by @Hexagon in https://github.com/Hexagon/hemulator/pull/775
-* PS1: save states (P8) by @Hexagon in https://github.com/Hexagon/hemulator/pull/776
-* PS1: DMA and GPU timing (P9) by @Hexagon in https://github.com/Hexagon/hemulator/pull/777
-* PS1: CPU write queue (P10) by @Hexagon in https://github.com/Hexagon/hemulator/pull/778
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-17...v0.0.39-18
-
-## [v0.0.39-17](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-17) - 2026-12-18
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-17 -->
-
-### What's Changed
-#### New features
-* SNES: complete Super FX (GSU) coprocessor by @Hexagon in https://github.com/Hexagon/hemulator/pull/764
-* Gamepad support (Xbox/PS/Switch) with button mapping for all systems; fix frozen N64 controller input by @Hexagon in https://github.com/Hexagon/hemulator/pull/765
-* N64: Controller Pak saves (fixes "no controller pack" in Doom 64) by @Hexagon in https://github.com/Hexagon/hemulator/pull/768
-#### Bug fixes
-* GUI: show every frame when a system emulates below real time (N64 showed ~1 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/763
-#### Other changes
-* PC: Windows 95 installs and boots to the desktop (386 fixes, 8254 PIT, BIOS vectors) by @Hexagon in https://github.com/Hexagon/hemulator/pull/761
-* NES: header-independent ROM database, fix Bee 52 mirroring by @Hexagon in https://github.com/Hexagon/hemulator/pull/766
-* docs: update status after gamepads, Super FX, Windows 95, PC disks and PIT by @Hexagon in https://github.com/Hexagon/hemulator/pull/767
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-16...v0.0.39-17
-
-## [v0.0.39-16](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-16) - 2026-12-18
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-16 -->
-
-### What's Changed
-#### New features
-* PC: virtual-8086 mode, TSS I/O permission bitmap (EMM386 runs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/755
-* PC: Windows 3.1 runs in 386 enhanced mode by @Hexagon in https://github.com/Hexagon/hemulator/pull/756
-* N64: threaded RDP (bit-identical output, Donkey Kong 64 intro 63 → 83 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/759
-* PC: keyboard layouts via KEYB (å/ä/ö), full key mapping, AT BIOS keyboard handler by @Hexagon in https://github.com/Hexagon/hemulator/pull/758
-#### Dependency updates
-* chore(deps): update actions/cache action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/750
-* fix(deps): update rust crate sdl2 to 0.39 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/749
-* fix(deps): update rust crate base64 to 0.23 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/719
-#### Other changes
-* fix(deps): migrate GUI to egui 0.38 / egui_dock 0.23 by @Hexagon in https://github.com/Hexagon/hemulator/pull/752
-* docs: update emulator status in README and docs site by @Hexagon in https://github.com/Hexagon/hemulator/pull/754
-* feat(pc): save disk writes back to image files, BIOS diskette change line by @Hexagon in https://github.com/Hexagon/hemulator/pull/753
-* feat(pc): ready-to-use disk images and CPU/memory changes from the GUI by @Hexagon in https://github.com/Hexagon/hemulator/pull/757
-* ci(release): generate sdl2 bindings with bindgen on i686 by @Hexagon in https://github.com/Hexagon/hemulator/pull/760
-* ci(release): install 32-bit X11 headers for i686 Linux bindgen by @Hexagon in https://github.com/Hexagon/hemulator/pull/762
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-13...v0.0.39-16
-
-## [v0.0.39-13](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-13) - 2026-12-18
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-13 -->
-
-### What's Changed
-#### New features
-* Faster inspector viewers and GUI fixes (inspector tabs after CLI load, FPS counter, no-audio exit) by @Hexagon in https://github.com/Hexagon/hemulator/pull/728
-* SNES: clock-accurate S-DSP, fix APU speed (4x too fast), stereo audio by @Hexagon in https://github.com/Hexagon/hemulator/pull/730
-* PC: planar VGA chip and VGA BIOS modes 00h-13h (Win 3.1 M2) by @Hexagon in https://github.com/Hexagon/hemulator/pull/733
-* PC: 16550A serial ports (COM1/COM2) with Microsoft serial mouse (Win 3.1 M3) by @Hexagon in https://github.com/Hexagon/hemulator/pull/734
-* PC: capture the host mouse in the GUI (click to capture, Ctrl+F10 to release) by @Hexagon in https://github.com/Hexagon/hemulator/pull/735
-* PC: MS-DOS 6.22 installs and boots from hard disk by @Hexagon in https://github.com/Hexagon/hemulator/pull/739
-* CPU: 80386 32-bit operand/address-size forms and 0F instructions by @Hexagon in https://github.com/Hexagon/hemulator/pull/740
-* PC: Windows 3.1 runs in standard mode (INT 1Ah via RTC, MOV r/m,FS/GS) by @Hexagon in https://github.com/Hexagon/hemulator/pull/742
-* CPU: 386 paging, 32-bit segments and hardware task switching (Linux 2.0 kernel boots) by @Hexagon in https://github.com/Hexagon/hemulator/pull/744
-* PC: 82077 floppy controller and 8237 DMA; Small Linux boots to a shell by @Hexagon in https://github.com/Hexagon/hemulator/pull/745
-* N64 M3: low-level software RDP + PIF joybus fix (DK64 intro runs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/746
-* N64: hardware-accurate Audio Interface (sound in Donkey Kong 64) by @Hexagon in https://github.com/Hexagon/hemulator/pull/747
-* N64: idle-loop skip, batched RCP sync, RSP decode cache (DK64 27→47 fps) by @Hexagon in https://github.com/Hexagon/hemulator/pull/748
-#### Dependency updates
-* chore(deps): update dependency deno to v2.9.9 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/700
-* fix(deps): update rust crate rodio to 0.23 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/738
-* fix(deps): update rust crate rfd to 0.18 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/737
-* fix(deps): update rust crate lz4_flex to 0.14 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/732
-#### Other changes
-* NES: NMI hijacking and OAM DMA alignment (84/92 test ROMs) by @Hexagon in https://github.com/Hexagon/hemulator/pull/726
-* PC: 8259/8042/CMOS chipset, hookable BIOS, 286/386 protected mode (Win 3.1 M0+M1) by @Hexagon in https://github.com/Hexagon/hemulator/pull/729
-* ColecoVision: NMI, I/O decoding, keypad, MegaCart + TMS9918A accuracy by @Hexagon in https://github.com/Hexagon/hemulator/pull/736
-* N64 M1: VR4300 core, RDRAM/RI, PI, FlashRAM, VI scanout by @Hexagon in https://github.com/Hexagon/hemulator/pull/741
-* N64 M2: RSP low-level emulation (scalar + vector unit, SP DMA, DPC interface) by @Hexagon in https://github.com/Hexagon/hemulator/pull/743
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-12...v0.0.39-13
-
-## [v0.0.39-12](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-12) - 2026-12-17
-
-<!-- Release notes generated using configuration in .github/release.yml at v0.0.39-12 -->
-
-### What's Changed
-#### Other changes
-* Consolidate TODO tracking: remove completed items, add ignored tests and code stubs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/528
-* Optimize SNES emulator hot paths: caching, logging, DMA, and inlining by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/505
-* Fix SMS VDP Mode 4 rendering and add sprite priority/16×16 support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/530
-* Add unified --bios command-line argument for systems with BIOS support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/529
-* Review and document Atari 2600 NTSC/PAL implementation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/534
-* Add ColecoVision test ROM and smoke tests by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/533
-* Complete debugger architecture review and standardization by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/532
-* Implement SMS VDP 224/240-line modes and TMS9918A compatibility modes 0-3 by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/531
-* N64: Align documentation with implementation reality by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/536
-* SNES hardware accuracy review and H/V Timer IRQ implementation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/535
-* Enable audio output for SG-1000 and ColecoVision systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/537
-* Implement PC Speaker audio and SNES H/V counter reading by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/538
-* Fix CI failures: clippy warnings and security vulnerability by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/539
-* Complete TODO items: About tab hyperlinks, enhanced debug state, SG-1000 I/O tests by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/540
-* Clean up TODO.md and update dependencies by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/541
-* Implement DSP-1 missing commands and SETINI register tracking by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/542
-* Fix ColecoVision ROM execution through BIOS by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/543
-* Replace N64 test ROMs with n64-systemtest suite by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/547
-* Implement hardware-accurate DMA CPU halt and Gaussian audio interpolation for SNES by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/546
-* Resolve critical SNES DSP audio TODOs: ADSR envelope and GAIN modes by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/548
-* Implement N64 RSP/RDP rendering configuration commands by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/549
-* Fix MIPS R4300i delay slot execution causing incorrect PC behavior by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/550
-* N64: Implement YUV textures, RSP semaphore/signals, RDP perf counters by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/552
-* Fix SMS VDP display enable logging and document initialization issue by @Oliodh with @Copilot in https://github.com/Hexagon/hemulator/pull/551
-* SNES audio: Enable hardware-accurate SPC700 and fix output interpolation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/553
-* [WIP] Fix all listed SMS bullets in todo.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/554
-* Fix SNES sprite overflow test ROM VRAM upload and cleanup TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/555
-* Review PC implementation and document findings in TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/559
-* Document NES implementation review findings in TODO.md by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/558
-* Complete SG-1000 implementation: test ROM infrastructure and controller API by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/557
-* Complete N64 low-priority TODO items: alignment validation, audio microcode stub, EEPROM support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/556
-* Document Game Boy hardware accuracy limitations and optimization opportunities by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/561
-* NES: Hardware-accurate APU mixing and tile viewer optimization by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/560
-* Audit and sync TODO.md with codebase stubs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/563
-* Address Medium priority TODO items: code quality and performance optimizations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/562
-* Implement MMC3A mapper variant and validate first-frame PPU protection by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/564
-* Fix debugger/tracing memory usage and standardize system implementations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/565
-* Add CLI and GUI breakpoint management for memory access debugging by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/566
-* Wire up SNES audio and remove dead PPU code by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/567
-* Update TODO.md: Mark NES APU features as completed by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/568
-* Fix SNES APU upload protocol - add missing zero write before data indices by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/569
-* Fix GBA affine background rendering and document CPU/PPU completeness by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/571
-* Implement CHIP-8 audio beep based on issue analysis findings by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/572
-* Implement ARM7TDMI exception handlers, Huffman decompression, and GBA save states by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/573
-* Implement GBA inspector tabs and debugger execution history by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/574
-* Repository cleanup: remove temp files, consolidate review docs, document test failures by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/575
-* Documentation and performance improvements for PC system and NES PPU by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/576
-* Fix MMC2/MMC4 CHR latch timing: per-scanline updates instead of per-frame by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/583
-* Fix Atari 2600 SWCHA joystick bit mapping and sprite screen wrapping by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/587
-* Fix silent instruction tracer and broken breakpoints across all emulation systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/590
-* Olio changes by @Oliodh in https://github.com/Hexagon/hemulator/pull/592
-* Add PS1 to README, AGENTS system listings, and add PS1 system README by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/595
-* docs: remove duplicate system status, fix broken links, complete system lists by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/596
-* Integrate gilyon/snes-tests CPU test ROMs + fix stale SNES status docs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/594
-* Fix SMS: display enable polarity, mapper banking, frame interrupt ISR delivery by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/593
-* Add --no-gui mode for lightweight single-window emulation by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/597
-* Fix 65C816 JMP/JSR (abs,X) bank-wrap and (dp,X) emulation-mode page-wrap by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/598
-* De-duplicate SN76489 PSG wrappers via shared `Sn76489Adapter` in core by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/599
-* Implement PS1 GTE (COP2) — all 22 commands by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/601
-* SMS VDP: fix retroactive frame interrupt and hardware-accurate V-counter mapping by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/600
-* N64: implement cartridge save system (EEPROM/SRAM/FlashRAM) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/602
-* Fix all failing tests; clean up clippy and formatting by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/603
-* Configure Renovate by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/605
-* Update Rust crate chrono to v0.4.44 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/606
-* Update Rust crate png to v0.18.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/607
-* Update dependency deno to v2.7.3 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/609
-* Update Rust crate criterion to 0.8 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/610
-* Update Rust crate rfd to 0.17 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/614
-* Update Rust crate open to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/622
-* Update actions/upload-pages-artifact action to v4 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/621
-* Update actions/upload-artifact action to v7 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/620
-* Update actions/configure-pages action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/619
-* Update actions/checkout action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/618
-* Update actions/cache action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/617
-* Fix broken build: remove Cargo.lock merge conflict artifact by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/624
-* Update Rust crate env_logger to 0.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/611
-* Update Rust crate glow to 0.16 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/612
-* Update Rust crate rand to 0.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/613
-* Update Rust crate rodio to 0.22 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/615
-* Update Rust crate sdl2 to 0.38 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/616
-* Fix N64 OpenGL renderer build errors from glow v0.16.0 API changes by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/625
-* Fix formatting violations blocking CI by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/626
-* Spc analysis by @Hexagon in https://github.com/Hexagon/hemulator/pull/630
-* Fix high-pitch-only audio on GBA and SMS by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/627
-* 65C816: Fix BCD arithmetic, emulation-mode stack/addressing, and interrupt handling by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/631
-* chore(deps): update rust crate rodio to v0.22.2 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/634
-* chore(deps): update dependency deno to v2.7.4 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/635
-* chore: repo cleanup — remove stale files, fix broken doc links, sync outdated status by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/638
-* PS1: Implement SPU ADPCM/ADSR audio, GPU VRAM→CPU transfer, semi-transparency, polylines, 24-bit display by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/640
-* N64: FlashRAM protocol, Controller Pak, and RSP audio (ABI1) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/641
-* fix(deps): update rust crate lz4_flex to 0.12 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/642
-* fix: resolve CI formatting failures in N64 system files by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/645
-* PS1: wire instruction tracing and add structured logging by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/644
-* fix(deps): update rust crate bzip2 to 0.6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/647
-* Fix GTE FLAG register corruption and disassembler COP2 register field by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/646
-* PS1 GPU: systematic spec-accurate improvements by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/649
-* Review and fix SMS Z80 CPU, memory bus, and disassembler by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/648
-* Fix SMS custom BIOS: extend BIOS overlay to full ROM size by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/650
-* Copilot/investigate custom bios issue by @Hexagon in https://github.com/Hexagon/hemulator/pull/667
-* TODO.md: add NES PPU items from PR #632, remove completed N64 items by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/655
-* chore(deps): update rust crate image to v0.25.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/656
-* fix(deps): update rust crate lz4_flex to 0.13 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/659
-* Fix PC custom BIOS loading, disk/floppy mounting, remove INT 13h call limit, and extend PC disk image support by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/637
-* fix(sms): real Sega BIOS always boots Snail Maze instead of mounted cartridge by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/653
-* chore(deps): update actions/configure-pages action to v6 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/666
-* docs: update SMS status to fully working by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/670
-* Update GBA status to Functional — most games working by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/671
-* Fix CI failure: format import in megadrive/system.rs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/672
-* docs: list all 15 systems in README, ARCHITECTURE, AGENTS, and docs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/673
-* Update TODO.md with critical limitations for all systems by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/674
-* Fix CI: apply cargo fmt to 7 files by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/676
-* fix(deps): update rust crate egui to 0.34 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/663
-* chore(deps): update dependency deno to v2.7.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/657
-* chore(deps): update actions/deploy-pages action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/662
-* Remove stale cputest TODO items (MIN_PASSING already at max) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/677
-* chore(deps): update rust crate env_logger to v0.11.10 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/660
-* NES: fix odd-frame NTSC guard, sprite-0 hit timing, and ROM DB test by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/675
-* fix(deps): update rust crate sha2 to 0.11 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/661
-* N64 commercial game support: lighting, audio decode, texture mapping, culling, PI DMA by @Hexagon in https://github.com/Hexagon/hemulator/pull/679
-* Update Rust crate miniz_oxide to 0.9 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/680
-* N64: CPU overflow traps, alignment exceptions, save DB expansion, RSP HLE improvements by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/681
-* Add Commodore 64 emulator system by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/682
-* N64: fix Z-buffer depth ordering, add MODULATE colour-combiner, add alpha blending by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/683
-* Update dependency deno to v2.7.12 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/684
-* NES: Configurable sprite 0 hit detection + inspector debugger tab by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/685
-* N64: enable full 172-test suite via software renderer; fix 9 test bugs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/687
-* Update Rust crate rand to v0.10.1 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/688
-* feat(c64): Debugger trait, smooth scrolling, sprite collision/priority, SID filter by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/686
-* feat(n64): complete MIPS disassembler, 64-bit debugger registers, VI/RDP inspector tabs by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/689
-* Olio new by @Hexagon in https://github.com/Hexagon/hemulator/pull/694
-* Complete PS1 debugger, instruction tracing, and breakpoints by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/692
-* perf(n64): fix major performance bottlenecks and accuracy issues against reference implementations by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/695
-* Update actions/upload-pages-artifact action to v5 by @renovate[bot] in https://github.com/Hexagon/hemulator/pull/696
-* feat(c64): wire C64 debugger, disassembler, and inspector tabs into the GUI by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/690
-* feat(n64): TMEM dirty tracking, GL state cache, bilinear texture filter, bus fast paths by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/697
-* Complete inspector tab, debugger, and tracing for Sega emulators (SG-1000, Mega Drive) by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/691
-* fix(n64): correct colour-combiner bit extraction; add PRIMITIVE/ENV modes; defer SI DMA interrupt by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/698
-* ci: automate build, release and CHANGELOG by @Hexagon in https://github.com/Hexagon/hemulator/pull/716
-* chore(deps): cargo update (supersedes Renovate bumps) and drop unused deps by @Hexagon in https://github.com/Hexagon/hemulator/pull/717
-* Consolidate duplicate audio filter code into shared DcBlockFilter/LowPassFilter by @Hexagon with @Copilot in https://github.com/Hexagon/hemulator/pull/636
-* fix(pc): stop segment override prefixes leaking (FreeDOS TYPE loop, #169) by @Hexagon in https://github.com/Hexagon/hemulator/pull/722
-* NES: cycle-accurate CPU/PPU/APU timing, fixes Bee 52 and Battletoads by @Hexagon in https://github.com/Hexagon/hemulator/pull/723
-* ci(release): fix i686 Linux link failure by @Hexagon in https://github.com/Hexagon/hemulator/pull/727
+* Documentation site: new guides, corrected references and better search results by @Hexagon in [#802](https://github.com/Hexagon/hemulator/pull/802)
 
 ### New Contributors
 * @Oliodh made their first contribution in https://github.com/Hexagon/hemulator/pull/592
-* @renovate[bot] made their first contribution in https://github.com/Hexagon/hemulator/pull/605
 
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-10...v0.0.39-12
-
-## [v0.0.39-10](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-10) - 2026-01-20
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-9...v0.0.39-10
-
-## [v0.0.39-9](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-9) - 2026-01-19
-
-### What's Changed
-
-* Game Boy: STAT interrupt blocking, boot ROM integration, and cycle-accurate rendering evaluation by @Copilot in https://github.com/Hexagon/hemulator/pull/525
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-8...v0.0.39-9
-
-## [v0.0.39-8](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-8) - 2026-01-19
-
-### What's Changed
-
-* Implement SNES mosaic effect and verify hardware multiply/divide by @Copilot in https://github.com/Hexagon/hemulator/pull/523
-* Expose paddle controller API and document exotic banking scheme support by @Copilot in https://github.com/Hexagon/hemulator/pull/524
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-7...v0.0.39-8
-
-## [v0.0.39-7](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-7) - 2026-01-19
-
-### What's Changed
-* Investigation: SNES SimCity rendering issue - no code changes required by @Copilot in https://github.com/Hexagon/hemulator/pull/522
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-6...v0.0.39-7
-
-## [v0.0.39-6](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-6) - 2026-01-19
-
-### What's Changed
-* Fix SNES 16x16 tile rendering and 65C816 CPU instruction bugs by @Copilot in https://github.com/Hexagon/hemulator/pull/520
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.039-5...v0.0.39-6
-
-## [v0.0.39-4](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-4) - 2026-01-19
-
-### What's Changed
-* Fix TMS9918A display blank bit - tiles rendered when display blanked by @Copilot in https://github.com/Hexagon/hemulator/pull/516
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-3...v0.0.39-4
-
-## [v0.039-5](https://github.com/Hexagon/hemulator/releases/tag/v0.039-5) - 2026-01-19
-
-### What's Changed
-* Fix TMS9918A and SMS VDP display blank bit semantics by @Copilot in https://github.com/Hexagon/hemulator/pull/518
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-4...v0.039-5
-
-## [v0.0.39.1](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39.1) - 2026-01-18
-
-### What's Changed
-* Update system status: Mark SMS and ColecoVision as "In Development", SG-1000 as "Experimental" by @Copilot in https://github.com/Hexagon/hemulator/pull/510
-* Fix TMS9918A sprite rendering and frame buffer population by @Copilot in https://github.com/Hexagon/hemulator/pull/512
-* Add ColecoVision controller mappings for Player 1 and Player 2 by @Copilot in https://github.com/Hexagon/hemulator/pull/513
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.38...v0.0.39.1
-
-## [v0.0.39-3](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-3) - 2026-01-18
-
-### What's Changed
-
-* Add optional BIOS mount point for SMS system by @Copilot in https://github.com/Hexagon/hemulator/pull/515
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39-2...v0.0.39-3
-
-## [v0.0.39-2](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-2) - 2026-01-18
-
-### What's Changed
-* Fix ColecoVision Player 2 keypad conflicts and TMS9918A sprite transparency by @Copilot in https://github.com/Hexagon/hemulator/pull/514
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.39.1...v0.0.39-2
-
-## [v0.0.39-0](https://github.com/Hexagon/hemulator/releases/tag/v0.0.39-0) - 2026-01-18
-
-### What's Changed
-* Update system status: Mark SMS and ColecoVision as "In Development", SG-1000 as "Experimental" by @Copilot in https://github.com/Hexagon/hemulator/pull/510
-* Fix TMS9918A sprite rendering and frame buffer population by @Copilot in https://github.com/Hexagon/hemulator/pull/512
-
-**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.38...v0.0.39-0
+**Full Changelog**: https://github.com/Hexagon/hemulator/compare/v0.0.38...v0.0.39
 
 ## [v0.0.38](https://github.com/Hexagon/hemulator/releases/tag/v0.0.38) - 2026-01-18
 
