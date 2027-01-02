@@ -20,7 +20,34 @@ const canvas = {
 };
 const picture = new Picture(canvas);
 
+// Each tile of an image comes to its place once, in as few pieces as possible
+function pieces(tiles, columns) {
+  const drawn = [];
+  const picture = new Picture(canvas);
+  picture.columns = columns;
+  picture.context.drawImage = (image, ...numbers) => drawn.push(numbers);
+  const [width, height] = [columns * 32, Math.ceil(tiles.length / columns) * 32];
+  picture.draw(tiles, { width, height, close() {} });
+  const found = new Map();
+  for (const [left, top, width, height, x, y] of drawn) {
+    for (let down = 0; down < height; down += 32) {
+      for (let right = 0; right < width; right += 32) {
+        const from = (top + down) / 32 * columns + (left + right) / 32;
+        if (found.has(from)) throw new Error(`Tile ${from} is drawn twice`);
+        found.set(from, (y + down) / 32 * columns + (x + right) / 32);
+      }
+    }
+  }
+  if (found.size !== tiles.length) throw new Error('Tiles are missing');
+  tiles.forEach((tile, i) => { if (found.get(i) !== tile) throw new Error(`Tile ${tile} is in the wrong place`); });
+  return drawn.length;
+}
+
 async function main() {
+  const all = Array.from({ length: 40 }, (_, i) => i);
+  if (pieces(all, 8) !== 1) throw new Error('A whole picture is one piece');
+  pieces(all.filter((i) => i % 7), 8);
+  pieces(all.slice(3, 30), 8);
   const data = fs.readFileSync(0);
   let at = 0;
   let count = 0;

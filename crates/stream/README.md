@@ -14,6 +14,7 @@ No video codec: the picture is sent as the machine made it, in its own resolutio
 
 - Only what has changed is sent, in tiles of 32 x 32 pixels. Areas that moved are found again and not sent, so scrolling and windows cost little. This is exact, to the last bit.
 - When that is more than the connection carries in time, the heaviest tiles are sent as JPEG, with a quality that follows the connection. They are sent once more, exactly, when they stand still.
+- Rows that are doubled, as many consoles do, are sent once.
 - The client tells which pictures it has ready. `pace.rs` measures the speed with that, and leaves pictures out rather than let them wait in a queue. Pings measure the way to the client and back, so that a long way is filled and not taken for a slow one.
 
 ## Uneven networks

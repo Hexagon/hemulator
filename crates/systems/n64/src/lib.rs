@@ -191,6 +191,12 @@ impl N64System {
         self.cpu.bus_mut().set_controller4(state);
     }
 
+    /// Whether the picture may have the noise of the VI, which is another one in
+    /// each field. It is on from the start, as on the console.
+    pub fn set_noise(&mut self, on: bool) {
+        self.cpu.bus_mut().vi_mut().noise = on;
+    }
+
     /// Plug a controller into (or remove it from) port `port` (0-3).
     /// Only port 1 has a controller by default; empty ports do not answer
     /// joybus commands, so games see how many players are connected.
