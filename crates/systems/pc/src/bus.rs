@@ -664,6 +664,9 @@ pub struct PcBus {
     management_request: bool,
     /// Ports B2h and B3h, which programs use to talk to the BIOS
     management: [u8; 2],
+    /// INT 10h for a program that interprets the video ROM
+    #[serde(default)]
+    pub(crate) video_call: Option<crate::video_call::VideoCall>,
     /// Sub-nanosecond remainder when converting CPU cycles to RTC time
     rtc_ns_remainder: u64,
     /// Emulated time since power-on in nanoseconds (drives the port 61h
@@ -863,6 +866,7 @@ impl PcBus {
             is_off: false,
             management_request: false,
             management: [0; 2],
+            video_call: None,
             rtc_ns_remainder: 0,
             elapsed_ns: 0,
             waiting_ns: 0,
@@ -2917,7 +2921,11 @@ impl PcBus {
                 self.dma[0].read(port as u8)
             }
             0x61 if !self.hardware.at_chips => self.port61,
-            0xB2 | 0xB3 if self.hardware.modern_bios => self.management[port as usize & 1],
+            0xB2 | 0xB3 if self.hardware.modern_bios => {
+                let call = self.video_call.as_mut().filter(|_| port == 0xB3);
+                let byte = call.and_then(|call| call.read());
+                byte.unwrap_or(self.management[port as usize & 1])
+            }
             0x62 if !self.hardware.at_chips => self.xt_port_62(),
             // DMA controllers and page registers
             0x00..=0x0F => self.dma[0].read(port as u8),
@@ -3109,6 +3117,9 @@ impl PcBus {
             0xB2 | 0xB3 if self.hardware.modern_bios => {
                 self.management[port as usize & 1] = val;
                 self.management_request |= port == 0xB2;
+                if let Some(call) = self.video_call.as_mut().filter(|_| port == 0xB3) {
+                    call.write(val);
+                }
             }
             // An input of the 8255
             0x60 if !self.hardware.at_chips => {}

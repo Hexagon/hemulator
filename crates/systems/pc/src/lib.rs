@@ -55,6 +55,7 @@ mod usb; // USB controller with the USB mouse
 mod vbe; // INT 10h: VESA and the functions of the SVGA adapter
 mod vga_bios; // VGA BIOS mode tables and mode set
 mod vga_int10; // INT 10h video services
+mod video_call; // INT 10h for programs that interpret the video ROM
 #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 mod vm; // The processor of the host runs the programs
 mod voodoo3_bios; // Modes of the BIOS of the Voodoo3
@@ -265,7 +266,7 @@ impl PcSystem {
         // The newer machines have it with any adapter.
         if hardware.modern_bios || video_adapter.has_rom() {
             // From C0000h: the video ROM, nothing, and the BIOS in the last 64 KB
-            let mut rom = bios_tables::video_rom(video_adapter);
+            let mut rom = bios_tables::video_rom(video_adapter, hardware.modern_bios);
             rom.resize(0x4_0000 - bios.len(), 0xFF);
             rom.append(&mut bios);
             return rom;

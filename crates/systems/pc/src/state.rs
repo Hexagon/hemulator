@@ -241,13 +241,20 @@ impl PcSystem {
 
     /// The BIOS that states of this machine can have from the time when only
     /// the newest machines had the ROM of the video adapter. They go on with
-    /// INT 10h in the BIOS of the motherboard, which is still there.
+    /// INT 10h in the BIOS of the motherboard, which is still there. Later the ROM of
+    /// the newest machines got [an entry for interpreters](crate::video_call), at the
+    /// same address.
     fn older_bios(&self) -> Option<u64> {
         let bus = self.cpu.bus();
-        let changed = !bus.hardware().modern_bios && self.custom_bios.is_none();
-        (changed && bus.has_video_rom()).then(|| {
+        (bus.has_video_rom() && self.custom_bios.is_none()).then(|| {
             let mut rom = bus.rom.clone();
-            rom[..crate::bios_tables::VIDEO_ROM_SIZE].fill(0xFF);
+            let video = &mut rom[..crate::bios_tables::VIDEO_ROM_SIZE];
+            if bus.hardware().modern_bios {
+                let adapter = bus.video_adapter_type();
+                video.copy_from_slice(&crate::bios_tables::video_rom(adapter, false));
+            } else {
+                video.fill(0xFF);
+            }
             content_hash(&rom)
         })
     }

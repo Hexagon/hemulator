@@ -47,16 +47,23 @@ pub const VIDEO_ROM_SIZE: usize = 0x8000;
 pub const VIDEO_ENTRY: u16 = 0x0100;
 
 /// The ROM of the video adapter. The BIOS ROM has the functions; this jumps there.
-pub fn video_rom(video: crate::VideoAdapterType) -> Vec<u8> {
+/// With `for_interpreters`, programs can also interpret it, see [`crate::video_call`].
+pub fn video_rom(video: crate::VideoAdapterType, for_interpreters: bool) -> Vec<u8> {
     let mut rom = vec![0; VIDEO_ROM_SIZE];
     // The signature, the size in units of 512 bytes, and the entry for the
     // self-test: a far return
     rom[..4].copy_from_slice(&[0x55, 0xAA, (VIDEO_ROM_SIZE / 512) as u8, 0xCB]);
     // Programs look for "IBM" here to tell a VGA from other adapters.
     rom[0x1E..0x30].copy_from_slice(b"IBM VGA Compatible");
-    let service = crate::bios::service_stub(0x10).to_le_bytes();
+    let service = crate::bios::service_stub(0x10);
+    let code = if for_interpreters {
+        crate::video_call::entry(service)
+    } else {
+        let [low, high] = service.to_le_bytes();
+        vec![0xEA, low, high, 0x00, 0xF0]
+    };
     let entry = VIDEO_ENTRY as usize;
-    rom[entry..entry + 5].copy_from_slice(&[0xEA, service[0], service[1], 0x00, 0xF0]);
+    rom[entry..entry + code.len()].copy_from_slice(&code);
     if video == crate::VideoAdapterType::GeForce3 {
         crate::external_bios::write_pci_data(&mut rom, video);
         crate::geforce_bios::write_driver_tables(&mut rom);
@@ -298,7 +305,12 @@ impl PcCpu {
             Some(APM_ENTRY) => {
                 self.apm_bios();
             }
-            _ => self.cpu.memory.acpi_command(),
+            _ => {
+                let command = self.cpu.memory.io_read(0xB2);
+                if !self.video_rom_command(command) {
+                    self.cpu.memory.acpi_command();
+                }
+            }
         }
     }
 
