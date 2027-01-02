@@ -103,8 +103,6 @@ pub enum Needs {
     Machine,
     /// An emulated PC, running or paused
     Pc,
-    /// A PC with a power button that a system can answer
-    PowerButton,
     /// A machine whose game or disks can have save states
     SaveStates,
     /// A game that can be taken out
@@ -251,7 +249,7 @@ pub static COMMANDS: [Entry; 42] = [
     ),
     entry(
         Command::PowerButton,
-        Needs::PowerButton,
+        Needs::Pc,
         "Press Power Button",
         "Ask the operating system of the PC to shut down",
     ),

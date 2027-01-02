@@ -92,9 +92,11 @@ pub fn choose(session: &mut Session, folder: &Path, chosen: &str) -> Result<Stri
             Ok(String::new())
         }
         Action::PowerButton => {
-            if let EmulatorSystem::PC(pc) = &mut session.sys {
-                pc.press_power_button();
-            }
+            match &mut session.sys {
+                EmulatorSystem::PC(pc) => pc.press_power_button(),
+                EmulatorSystem::PC64(pc) => pc.press_power_button(),
+                _ => false,
+            };
             Ok(String::new())
         }
         Action::Restart => {
@@ -153,11 +155,14 @@ fn items(session: &Session, folder: &Path) -> Vec<Item> {
     if let EmulatorSystem::PC(_) | EmulatorSystem::PC64(_) = session.sys {
         items.push(act("Ctrl+Alt+Delete", "", Action::CtrlAltDelete));
     }
-    if let EmulatorSystem::PC(pc) = &session.sys {
-        if pc.hears_power_button() {
-            let note = "Asks the system to shut down";
-            items.push(act("Power button", note, Action::PowerButton));
-        }
+    let hears_power_button = match &session.sys {
+        EmulatorSystem::PC(pc) => pc.hears_power_button(),
+        EmulatorSystem::PC64(pc) => pc.hears_power_button(),
+        _ => false,
+    };
+    if hears_power_button {
+        let note = "Asks the system to shut down";
+        items.push(act("Power button", note, Action::PowerButton));
     }
     items.push(act("Restart", "What is not saved is lost", Action::Restart));
     items.push(streams(session));

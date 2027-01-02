@@ -120,6 +120,17 @@ impl Computer {
         self.shared.reset.store(true, Ordering::SeqCst);
     }
 
+    /// Press the power button for a moment, which asks the system to shut down. Returns false,
+    /// and does nothing, if it does not listen.
+    pub fn press_power_button(&self) -> bool {
+        lock(&self.shared.board).press_power_button()
+    }
+
+    /// Whether the system wants to know of the power button
+    pub fn hears_power_button(&self) -> bool {
+        lock(&self.shared.board).hears_power_button()
+    }
+
     /// Let it run on. It stands still when nobody has called this for half a second, so it
     /// needs nothing of the host while Hemulator is paused.
     pub fn keep_running(&self) {

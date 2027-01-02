@@ -64,7 +64,7 @@ A plain screen of up to 1024x768 without acceleration. It is made for installing
 
 ## Pausing and Turning Off
 
-The system stands still while Hemulator is paused. Shut it down from within, as a real PC: closing Hemulator is like pulling the plug. **Emulation → Reset** turns it on.
+The system stands still while Hemulator is paused. Shut it down from within, or with **Emulation → Press Power Button**, which asks the system to do so: closing Hemulator is like pulling the plug. The button does nothing until a system listens to it. **Emulation → Reset** turns it on.
 
 ## Known Limitations
 
