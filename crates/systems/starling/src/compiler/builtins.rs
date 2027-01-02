@@ -162,6 +162,19 @@ builtins! {
     apu_ram(need("address", Int), need("value", Int)) -> Bool;
     sample(need("voice", Int), need("source", Int), need("pitch", Int), or("volume", Int, 80)) -> Nothing;
     sample_stop(need("voice", Int)) -> Nothing;
+    triangle(need("x1", Int), need("y1", Int), need("x2", Int), need("y2", Int),
+        need("x3", Int), need("y3", Int), or("color", Int, 7)) -> Nothing;
+    rotate(need("x", Fixed), need("y", Fixed), need("angle", Fixed),
+        or("component", Int, 0)) -> Fixed;
+    rotate_x(need("x", Fixed), need("y", Fixed), need("angle", Fixed)) -> Fixed;
+    rotate_y(need("x", Fixed), need("y", Fixed), need("angle", Fixed)) -> Fixed;
+    gsu_clear(or("width", Int, 256), or("height", Int, 192)) -> Bool;
+    gsu_triangle(need("x1", Int), need("y1", Int), need("x2", Int), need("y2", Int),
+        need("x3", Int), need("y3", Int), or("color", Int, 7)) -> Bool;
+    gsu_present(need("x", Int), need("y", Int), need("width", Int), need("height", Int),
+        or("row", Int, 0)) -> Bool;
+    irq_count(need("level", Int)) -> Int;
+    irq_native(need("level", Int), need("address", Int)) -> Bool;
 }
 
 pub fn find(name: &str) -> Option<&'static Builtin> {

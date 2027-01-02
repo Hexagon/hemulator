@@ -593,3 +593,119 @@ function gsu_tile(offset, x, y, row)
   __choose(chip, 2)
   __video(tile, chip + 2, 16)
 end
+
+-- Filled integer triangles, including flat and degenerate cases. The same clipped scan
+-- converter feeds the ordinary drawings or the GSU's private 256 x 192 planar canvas.
+-- Limit inputs before multiplying differences, to stay in signed 32-bit arithmetic.
+function triangle(x1, y1, x2, y2, x3, y3, color)
+  __triangle(x1, y1, x2, y2, x3, y3, color, 0)
+end
+
+function __coordinate(n)
+  return n >= -4096 and n <= 4095
+end
+
+function __triangle(x1, y1, x2, y2, x3, y3, color, accelerated)
+  if not __coordinate(x1) or not __coordinate(y1) or not __coordinate(x2) or not __coordinate(y2) or not __coordinate(x3) or not __coordinate(y3) then return end
+  if y1 > y2 then x1, x2, y1, y2 = x2, x1, y2, y1 end
+  if y2 > y3 then x2, x3, y2, y3 = x3, x2, y3, y2 end
+  if y1 > y2 then x1, x2, y1, y2 = x2, x1, y2, y1 end
+  local bottom = 223
+  if accelerated ~= 0 then bottom = 191 end
+  if y1 == y3 then
+    if y1 >= 0 and y1 <= bottom then
+      __triangle_span(min(x1, min(x2, x3)), max(x1, max(x2, x3)), y1, color, accelerated)
+    end
+    return
+  end
+  for y = max(0, y1), min(bottom, y3) do
+    local a = x1 + (x3 - x1) * (y - y1) // (y3 - y1)
+    local b = x2
+    if y < y2 then
+      b = x1 + (x2 - x1) * (y - y1) // (y2 - y1)
+    elseif y2 ~= y3 then
+      b = x2 + (x3 - x2) * (y - y2) // (y3 - y2)
+    end
+    __triangle_span(min(a, b), max(a, b), y, color, accelerated)
+  end
+end
+
+-- Reserve private RAM $0000-$5FFF for planar pixels, $8000 onward for generated
+-- native code. These helpers own the GSU until they return; use raw GSU functions
+-- separately. The color nibble is independent of the VDC palette row.
+local gsu_pc = 0x8000
+
+function __gsu_emit(byte)
+  gsu_ram_write(gsu_pc, byte)
+  gsu_pc += 1
+end
+
+function __gsu_iwt(reg, word)
+  __gsu_emit(0xF0 + reg)
+  __gsu_emit(band(word, 255))
+  __gsu_emit(shr(word, 8))
+end
+
+function __triangle_span(left, right, y, color, accelerated)
+  left, right = max(0, left), min(255, right)
+  if left > right then return end
+  if accelerated == 0 then
+    __span(left, right, y, color)
+    return
+  end
+  __gsu_emit(0xA1) __gsu_emit(left) -- IBT R1, x
+  __gsu_emit(0xA2) __gsu_emit(y) -- IBT R2, y
+  __gsu_iwt(12, right - left + 1)
+  __gsu_iwt(13, gsu_pc + 3) -- R13: address of PLOT after this IWT
+  __gsu_emit(0x4C) -- PLOT, increments R1
+  __gsu_emit(0x3C) -- LOOP, decrements R12 and jumps to R13 until zero
+  __gsu_emit(1) -- delay slot NOP
+end
+
+function __gsu_idle()
+  return chip(1) and band(gsu_read(0x30), 0x20) == 0
+end
+
+function gsu_clear(width, height)
+  if not __gsu_idle() or width < 0 or height < 0 or width > 256 or height > 192 then return false end
+  -- Clear complete tiles, even if width or height is not a multiple of eight.
+  for col = 0, (width + 7) // 8 - 1 do
+    local at = 0x610000 + col * 768
+    for i = 0, (height + 7) // 8 * 8 - 1 do poke32(at + i * 4, 0) end
+  end
+  return true
+end
+
+function gsu_triangle(x1, y1, x2, y2, x3, y3, color)
+  if not __gsu_idle() or color < 0 or color > 15 then return false end
+  if not __coordinate(x1) or not __coordinate(y1) or not __coordinate(x2) or not __coordinate(y2) or not __coordinate(x3) or not __coordinate(y3) then return false end
+  gsu_pc = 0x8000
+  __gsu_emit(0xA0) __gsu_emit(1) __gsu_emit(0x3D) __gsu_emit(0x4E) -- CMODE: plot color zero too
+  __gsu_emit(0xA0) __gsu_emit(color) __gsu_emit(0x4E) -- COLOR
+  __triangle(x1, y1, x2, y2, x3, y3, color, 1)
+  __gsu_emit(0x3D) __gsu_emit(0x4C) -- RPIX: flush pixel cache
+  __gsu_emit(0) __gsu_emit(1) -- STOP; NOP
+  gsu_write(0x34, 0x70) -- private RAM program bank
+  gsu_write(0x37, 0) -- unmask completion IRQ
+  gsu_write(0x38, 0) -- screen base
+  gsu_write(0x39, 1) -- fast clock
+  gsu_write(0x3A, 0x39) -- RAM enabled, 192-pixel height, 4bpp
+  gsu_write(0x1E, 0)
+  gsu_write(0x1F, 0x80)
+  -- A bounded wait avoids hanging even if the native program cannot finish.
+  for i = 1, 200000 do
+    if __gsu_idle() then return true end
+  end
+  return false
+end
+
+function gsu_present(x, y, width, height, row)
+  if not __gsu_idle() or width < 0 or height < 0 or width > 256 or height > 192 then return false end
+  if band(x, 7) ~= 0 or band(y, 7) ~= 0 or band(width, 7) ~= 0 or band(height, 7) ~= 0 then return false end
+  for col = 0, width // 8 - 1 do
+    for tile = 0, height // 8 - 1 do
+      gsu_tile((col * 24 + tile) * 32, x + col * 8, y + tile * 8, row)
+    end
+  end
+  return true
+end

@@ -34,7 +34,7 @@ const STACK_LIMIT: u32 = layout::GLOBALS_END + 0x400;
 pub const MAGIC: &[u8; 8] = b"STARLING";
 pub const MAGIC_AT: usize = 0x100;
 /// Bytes of the head of a game, see `library/system.s16`
-const HEAD: u32 = 52;
+const HEAD: u32 = 60;
 const TITLE_AT: usize = 0x110;
 const TITLE_SIZE: usize = 32;
 
@@ -229,6 +229,7 @@ fn vectors(symbols: &HashMap<String, u32>) -> Vec<u8> {
     vectors[2] = symbols["__bus_error"];
     vectors[3] = symbols["__address_error"];
     vectors[5] = symbols["__zero_exception"];
+    vectors[26] = symbols["__expansion_irq"];
     vectors[27] = symbols["__gsu_irq"];
     vectors[28] = symbols["__video2"];
     vectors[30] = symbols["__vblank"];
@@ -271,14 +272,15 @@ pub fn compile(text: &str) -> Result<Vec<u8>, CompileError> {
 
     // The head, see `library/system.s16`
     asm.bytes(b"GAME");
-    let mut head = [None; 12];
+    let mut head = [None; 14];
     for slot in &mut head {
         let label = asm.label();
         asm.long_label(label);
         *slot = Some(label);
     }
     let head = head.map(|label| label.expect("all were set"));
-    let [init, update, draw, pictures, colors, map, lines, main, heap, roots, waves, end] = head;
+    let [init, update, draw, pictures, colors, map, lines, main, heap, roots, waves, end, irq2, irq3] =
+        head;
 
     let input = Input {
         program: &program,
@@ -298,7 +300,13 @@ pub fn compile(text: &str) -> Result<Vec<u8>, CompileError> {
         let n = all.skip(1).position(|function| &*function.name == name);
         n.map(|n| functions[n + 1])
     };
-    for (label, name) in [(init, "init"), (update, "update"), (draw, "draw")] {
+    for (label, name) in [
+        (init, "init"),
+        (update, "update"),
+        (draw, "draw"),
+        (irq2, "irq2"),
+        (irq3, "irq3"),
+    ] {
         let address = find(name).and_then(|function| asm.address(function));
         asm.bind_to(label, address.unwrap_or(0));
     }

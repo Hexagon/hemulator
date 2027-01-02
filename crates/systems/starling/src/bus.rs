@@ -15,7 +15,7 @@
 //! | `$800200`-`$8002FF` | Data of the second HuC6270 |
 //! | `$400000`–`$5FFFFF` | Reserved cartridge expansion (open bus) |
 //! | `$600000`–`$6003FF` | GSU registers and instruction cache |
-//! | `$600400`–`$60040E` | Capabilities, mouse, SPC700 I/O |
+//! | `$600400`–`$600416` | Capabilities, mouse, SPC700 I/O |
 //! | `$610000`–`$61FFFF` | GSU private RAM |
 //! | `$F80000`–`$FFFFFF` | 512 KiB RAM |
 //!

@@ -61,6 +61,9 @@ pub const NEXT_STRIP: u32 = 0xFF_A5A8;
 pub const CHOSEN: u32 = 0xFF_A5AC;
 /// Behind the last strip for the next picture
 pub const STRIPS_END: u32 = 0xFF_A5B0;
+/// Wrapping event counters and optional native RTS callbacks for the cartridge and GSU IRQs.
+pub const IRQ_COUNTS: u32 = 0xFF_A5B4;
+pub const IRQ_NATIVE: u32 = 0xFF_A5B8;
 /// The layers whose pictures are on the chip: eight times an address and the place there
 const LAYERS: u32 = 0xFF_A5C0;
 pub const LIBRARY_GLOBALS: u32 = 0xFF_A600;
@@ -125,6 +128,8 @@ pub fn names() -> String {
         ("STRIPS_2", STRIPS_2),
         ("STRIPS", STRIPS),
         ("STRIPS_END", STRIPS_END),
+        ("IRQ_COUNTS", IRQ_COUNTS),
+        ("IRQ_NATIVE", IRQ_NATIVE),
         ("NEW_STRIPS", NEW_STRIPS),
         ("SPRITE_TABLE", SPRITE_TABLE as u32),
         ("EMPTY_TILE", EMPTY_TILE as u32),

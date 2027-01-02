@@ -11,11 +11,13 @@ local INIT, UPDATE, DRAW = GAME + 4, GAME + 8, GAME + 12
 local PICTURES, COLORS, FIRST_MAP = GAME + 16, GAME + 20, GAME + 24
 local LINES, MAIN, HEAP = GAME + 28, GAME + 32, GAME + 36
 local ROOTS, OWN_WAVES, CODE_END = GAME + 40, GAME + 44, GAME + 48
+local IRQ2, IRQ3 = GAME + 52, GAME + 56
 
 local frames = 0
 local running = 0
 local last_field = 0
 local stopped = 0
+local last_irq2, last_irq3 = 0, 0
 
 function __vdc(chip, register, value)
   poke16(chip, register)
@@ -99,6 +101,16 @@ function __run()
   while true do
     __read_pads()
     frames += 1
+    -- User callbacks may allocate or draw because they run in the game thread.
+    local count2, count3 = irq_count(2), irq_count(3)
+    if count2 ~= last_irq2 then
+      last_irq2 = count2
+      if peek32(IRQ2) ~= 0 then call(peek32(IRQ2)) end
+    end
+    if count3 ~= last_irq3 then
+      last_irq3 = count3
+      if peek32(IRQ3) ~= 0 then call(peek32(IRQ3)) end
+    end
     if peek32(UPDATE) ~= 0 then call(peek32(UPDATE)) end
     if peek32(DRAW) ~= 0 then call(peek32(DRAW)) end
     __end_frame()
@@ -419,4 +431,19 @@ end
 
 function apu_write(port, value)
   if port >= 0 and port <= 3 then poke8(0x600411 + port * 2, value) end
+end
+
+
+-- The counts wrap at 65536. Reading does not clear an interrupt or race the ISR.
+function irq_count(level)
+  if level < 2 or level > 3 then return 0 end
+  return peek16(IRQ_COUNTS + (level - 2) * 2)
+end
+
+-- Advanced native callback, called with all CPU registers preserved by the trampoline.
+-- Zero removes the callback. Lua games normally use the named irq2/irq3 functions.
+function irq_native(level, address)
+  if level < 2 or level > 3 or address < 0 or address >= 0x1000000 or band(address, 1) ~= 0 then return false end
+  poke32(IRQ_NATIVE + (level - 2) * 4, address)
+  return true
 end

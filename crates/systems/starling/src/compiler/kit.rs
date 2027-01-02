@@ -79,6 +79,9 @@ fn header() -> String {
 }
 
 fn prototype(builtin: &Builtin) -> String {
+    if builtin.name == "irq_native" {
+        return "int irq_native(int level, void (*handler)(void));\n".into();
+    }
     let gives = match builtin.gives {
         Gives::Nothing => "void ",
         Gives::Int | Gives::Bool => "int ",
