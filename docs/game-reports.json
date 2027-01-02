@@ -219,6 +219,15 @@
   },
   {
     "system": "SNES",
+    "title": "Rock n' Roll Racing",
+    "speed": "Full speed",
+    "version": "77cd16c",
+    "reports": [
+      1555
+    ]
+  },
+  {
+    "system": "SNES",
     "title": "Rooftop Run",
     "speed": "Full speed",
     "version": "0.0.43",
