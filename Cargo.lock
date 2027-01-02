@@ -1274,6 +1274,7 @@ name = "emu_nds"
 version = "0.1.0"
 dependencies = [
  "emu_core",
+ "serde",
  "serde_json",
  "thiserror 1.0.69",
 ]

@@ -32,6 +32,11 @@ impl ImaAdpcm {
         }
     }
 
+    /// Current step-table index, for an exact snapshot of the decoder.
+    pub fn step_index(&self) -> u8 {
+        self.step
+    }
+
     /// Decode the low four bits of `value` to the next sample
     pub fn decode(&mut self, value: u8) -> i16 {
         let step = STEPS[usize::from(self.step)];

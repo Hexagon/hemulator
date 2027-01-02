@@ -21,14 +21,16 @@ pub struct Sources<'a> {
 }
 
 /// An engine, with what it remembers from line to line
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Engine2d {
     /// Engine B
     b: bool,
     /// The layers before master brightness, in 15-bit color, for the capture: also while the
     /// screen shows VRAM. Only up to date while that capture is on
+    #[serde(with = "emu_core::serde_state::blob")]
     pub picture: Vec<u16>,
     /// As it goes to the screen
+    #[serde(with = "emu_core::serde_state::blob")]
     pub screen: Vec<u32>,
     /// Where the affine backgrounds 2 and 3 begin on this line, X and Y
     points: [[i32; 2]; 2],
@@ -86,6 +88,10 @@ impl Engine2d {
             window_rows: [false; 2],
             window_columns: [false; 2],
         }
+    }
+
+    pub(crate) fn is_valid(&self, b: bool) -> bool {
+        self.b == b && self.picture.len() == WIDTH * HEIGHT && self.screen.len() == WIDTH * HEIGHT
     }
 
     /// The program has written where affine background 2 or 3 (`bg` 0 or 1) begins, or a

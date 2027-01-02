@@ -9,8 +9,8 @@ other; the lower one is a touch screen.
 Mario Kart DS can be played, and New Super Mario Bros. shows its intro. `emu_nds` draws both screens in a
 frame with a hinge between them. Both CPUs run on the GBA's CPU core
 (`emu_core::cpu_arm7tdmi`): the ARM7TDMI as it is, and the ARM946E-S with the
-core's ARMv5TE instructions turned on. Not there yet: sound
-capture, save states.
+core's ARMv5TE instructions turned on. Save states are supported. Not there yet: sound
+capture.
 
 | Part | Where | Done |
 |------|-------|------|
@@ -22,6 +22,7 @@ capture, save states.
 | Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
 | 3D engine | `gpu3d.rs` | Matrices and their stacks, lights, clipping, all kinds of polygons, texture formats and coordinates, depth by Z or W, alpha test, blending, toon and highlight shading, shadows, wireframes, edge marking, fog and the rear plane as a picture. No anti-aliasing |
 | Display capture | `gpu.rs` | The picture of engine A or the 3D engine, mixed with one in VRAM |
+| Save states | `save_state.rs` | Versioned machine snapshot, ROM fingerprint, compressed memories, both CPUs and all emulated devices; validated before replacement |
 | Save chip | `backup.rs` | EEPROM, FRAM and FLASH on AUXSPI, saved to a file |
 | 2D engines | `gpu2d.rs` | A line at a time, with the registers as they are at its HBlank. Display off, graphics and VRAM display; text, affine and extended backgrounds (tiles and bitmaps), the large bitmap; sprites (tiles and bitmaps, affine); extended palettes; windows; blending and brightness, also by sprites and the alpha of the 3D picture; mosaic; master brightness. No display from main memory |
 
@@ -93,6 +94,28 @@ The save chip is not named in the header. A save file tells its kind by its
 size; without one the chip reads blank until the game's first write, whose
 length tells how many address bytes the chip takes (1: 512-byte EEPROM, 2:
 8 or 64 KB EEPROM or FRAM, 3: FLASH).
+
+### Save states
+
+The version 1 JSON snapshot stores both CPUs (including the ARMv5TE status
+flags, fetched instructions and frame position), RAM and TCM, the two 2D
+engines, geometry and rendered 3D picture, both sets of I/O, cartridge
+transfer, backup chip, SPI, RTC and audio mixer including ADPCM decoder
+and queued samples. The ROM and generated BIOS are not included. The
+cartridge fingerprint and a checksum detect a different game or damaged
+snapshot. Memory lengths and device invariants are checked before the
+running machine changes. The worker drawing the 3D picture is joined when
+saving, with its result left for normal display timing; on a successful
+load any old worker is joined before replacement. VRAM mappings and TCM
+regions are rebuilt from their registers. Debugger settings and the
+mounted save file's last-written contents stay with the running machine;
+restoring different chip contents makes that file dirty.
+
+DMA copies run synchronously in this implementation: snapshots can be
+taken between HBlank transfers, with the repeating channel's advanced
+addresses and pending interrupts, not inside a single synchronous copy.
+The RTC retains its serial state; new clock reads follow host time as
+before.
 
 ## ARM9 (ARM946E-S, 67.03 MHz)
 

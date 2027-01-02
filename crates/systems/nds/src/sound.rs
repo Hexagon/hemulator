@@ -89,7 +89,7 @@ fn level(val: u32) -> f32 {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 struct Channel {
     is_on: bool,
     /// Ticks since the timer's last overflow
@@ -98,8 +98,10 @@ struct Channel {
     position: u32,
     /// The value that is heard
     value: i16,
+    #[serde(with = "adpcm_state")]
     adpcm: ImaAdpcm,
     /// The decoder where the loop starts
+    #[serde(with = "adpcm_state")]
     adpcm_loop: ImaAdpcm,
     noise: u16,
 }
@@ -188,21 +190,52 @@ impl Channel {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Sound {
     channels: [Channel; CHANNELS],
     /// ARM7 cycles not yet turned into a sample
     cycles: u64,
     /// The mixer's last two samples, left and right
+    #[serde(with = "emu_core::serde_state::f32_bits2")]
     last: [[f32; 2]; 2],
     /// Where the host's next sample is between them, 0 to 1
+    #[serde(with = "emu_core::serde_state::f64_bit")]
     host_position: f64,
     samples: VecDeque<[i16; 2]>,
     /// The last sample that the host took
     taken: [i16; 2],
 }
 
+mod adpcm_state {
+    use super::ImaAdpcm;
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(decoder: &ImaAdpcm, s: S) -> Result<S::Ok, S::Error> {
+        (decoder.sample, decoder.step_index()).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<ImaAdpcm, D::Error> {
+        let (sample, step) = <(i16, u8)>::deserialize(d)?;
+        if step > 88 {
+            return Err(D::Error::custom("invalid ADPCM step"));
+        }
+        Ok(ImaAdpcm::new(sample, step))
+    }
+}
+
 impl Sound {
+    pub(crate) fn is_valid(&self) -> bool {
+        self.cycles < CYCLES_PER_SAMPLE
+            && self.host_position.is_finite()
+            && (0.0..1.0).contains(&self.host_position)
+            && self.last.iter().flatten().all(|x| x.is_finite())
+            && self.samples.len() <= MAX_BUFFERED
+            // A channel that ends partway through a mixer tick can retain more
+            // than one timer period (for example just after a timer write).
+            // Restarting it resets that remainder.
+            && self.channels.iter().all(|ch| !ch.is_on || ch.ticks < 0x10000)
+    }
+
     /// Channel `ch`'s start bit went from 0 to 1
     pub fn start(&mut self, ch: usize) {
         self.channels[ch].start();
@@ -364,6 +397,24 @@ mod tests {
             sound.channels[ch].value
         });
         (values.collect(), end)
+    }
+
+    #[test]
+    fn stopped_channel_with_large_timer_remainder_can_be_saved() {
+        let mut sound = Sound::default();
+        sound.start(0);
+        // The channel was waiting for a long-period timer; the guest has
+        // shortened the period and now the non-looping sample ends.
+        sound.channels[0].ticks = 0xFFFF;
+        let regs = registers(0, ONCE, 0xFFFF, 0, 0);
+        assert_eq!(sound.run(CYCLES_PER_SAMPLE, &regs, |_| 0), 1);
+        assert!(!sound.channels[0].is_on);
+        assert!(sound.channels[0].ticks > 0x10000);
+        assert!(sound.is_valid());
+        let state = serde_json::to_value(&sound).unwrap();
+        let restored: Sound = serde_json::from_value(state.clone()).unwrap();
+        assert!(restored.is_valid());
+        assert_eq!(serde_json::to_value(restored).unwrap(), state);
     }
 
     #[test]

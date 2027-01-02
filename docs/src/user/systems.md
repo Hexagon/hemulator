@@ -11,7 +11,7 @@ has_children: true
 
 Each system has its own page, with the files you can open, settings and known limitations. Games that players have tried are in the [compatibility list](../compatibility/index.md). Please [report how yours runs](https://github.com/Hexagon/hemulator/issues/new?template=game_report.yml), also when it runs well.
 
-*Status last reviewed: January 1, 2027.*
+*Status last reviewed: January 2, 2027.*
 
 ✅ **Fully Working**: most games run correctly. ✅ **Functional**: playable, with known gaps. 🚧 **In Development**: runs some software. 🚧 **Preview**: can still change, so what you make for it may stop working.
 
@@ -25,7 +25,7 @@ Each system has its own page, with the files you can open, settings and known li
 | <a id="game-boy-game-boy-color"></a><a id="game-boy--game-boy-color"></a>**[Game Boy](systems/game-boy.md)** | ✅ Fully Working | Optional | Link cable, Super Game Boy |
 | **[Game Boy Color](systems/game-boy.md)** | ✅ Functional | Optional | Link cable, infrared port |
 | <a id="gba-game-boy-advance"></a>**[Game Boy Advance](systems/gba.md)** | ✅ Functional | No | Link cable |
-| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | Some 3D effects, save states |
+| **[Nintendo DS](systems/nintendo-ds.md)** | 🚧 In Development | No | Some 3D effects, sound capture |
 | <a id="game-watch"></a><a id="game--watch"></a>**[Game & Watch](systems/game-and-watch.md)** | ✅ Functional | No | Case artwork, colors of panorama and tabletop games |
 
 ## Sega

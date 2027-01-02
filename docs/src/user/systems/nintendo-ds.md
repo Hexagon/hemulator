@@ -24,6 +24,7 @@ Simple games can be played, and some commercial games start and can be played to
 - Sound: samples, square waves and noise
 - The buttons and the touch screen
 - The save chip of the cartridge. A save file (`.sav`, `.srm`) can be mounted
+- [Save states](../save-states.md): save and resume the whole machine, including the game’s save chip
 
 ## Known Limitations
 
@@ -31,7 +32,6 @@ Simple games can be played, and some commercial games start and can be played to
 - 3D games may be slower than the real console
 - No sound capture, which some games use for echo and surround effects
 - The console's settings (language, name) cannot be changed
-- No save states
 
 ## Controls
 

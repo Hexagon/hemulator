@@ -94,12 +94,38 @@ fn mapping(bank: usize, control: u8) -> Option<(Region, u32)> {
 }
 
 /// The nine VRAM banks and their VRAMCNT registers
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Vram {
+    #[serde(with = "bank_state")]
     banks: Vec<Vec<u8>>,
     control: [u8; 9],
     /// For each region and 16 KB page of it: the bank there and where in it
+    #[serde(skip)]
     pages: Vec<Vec<Option<(u8, u32)>>>,
+}
+
+// Each bank is a separate compressed blob.
+mod bank_state {
+    use emu_core::serde_state::{blob, Blob};
+    use serde::{ser::SerializeSeq, Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize)]
+    struct Bank<'a>(#[serde(with = "blob")] &'a [u8]);
+
+    pub fn serialize<S: Serializer>(banks: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
+        let mut seq = s.serialize_seq(Some(banks.len()))?;
+        for bank in banks {
+            seq.serialize_element(&Bank(bank))?;
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
+        Ok(Vec::<Blob<u8>>::deserialize(d)?
+            .into_iter()
+            .map(|b| b.0)
+            .collect())
+    }
 }
 
 impl Default for Vram {
@@ -113,6 +139,21 @@ impl Default for Vram {
 }
 
 impl Vram {
+    pub(crate) fn prepare_state(&mut self) -> bool {
+        if self.banks.len() != BANK_SIZES.len()
+            || self
+                .banks
+                .iter()
+                .zip(BANK_SIZES)
+                .any(|(bank, size)| bank.len() != size)
+        {
+            return false;
+        }
+        self.pages = REGION_PAGES.iter().map(|&n| vec![None; n]).collect();
+        self.set_control(0, self.control[0]);
+        true
+    }
+
     /// VRAMCNT of a bank (A = 0)
     pub fn set_control(&mut self, bank: usize, val: u8) {
         self.control[bank] = val;

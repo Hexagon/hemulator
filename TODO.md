@@ -54,7 +54,6 @@
 ### Medium
 - [ ] **Smooth edges** of the 3D picture (anti-aliasing). — `crates/systems/nds/src/gpu3d.rs`
 - [ ] **Sound capture**: the mixer's output written to memory, for echo and surround. — `crates/systems/nds/src/sound.rs`
-- [ ] **Save states**. — `crates/systems/nds/src/lib.rs`
 
 ### Low
 - [ ] **Save chip kind**: without a save file it is guessed from the game's first write. — `crates/systems/nds/src/backup.rs`

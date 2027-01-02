@@ -9,8 +9,7 @@
 //!
 //! Without a BIOS, the cartridge starts as the BIOS would leave it: the ARM9
 //! and ARM7 programs named by the header are copied to their RAM addresses
-//! and run from their entry points. Not there yet: 3D, the clock and
-//! save states.
+//! and run from their entry points. The 3D engine, sound and clock have their own modules.
 //!
 //! [`debugger`] has the breakpoints and the view of one CPU at a time.
 
@@ -23,6 +22,7 @@ pub mod gpu;
 pub mod gpu2d;
 pub mod gpu3d;
 pub mod io;
+mod save_state;
 pub mod sound;
 pub mod spi;
 
@@ -126,7 +126,7 @@ fn header_word(rom: &[u8], offset: usize) -> u32 {
 }
 
 /// How far a frame has come that a breakpoint has stopped
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Stop {
     line: u16,
     /// ARM7 cycles left of the line, with the whole slice that was stopped
@@ -657,11 +657,22 @@ impl System for NdsSystem {
     }
 
     fn save_state(&self) -> Value {
-        Value::Null
+        save_state::save(self).unwrap_or_else(|e| {
+            emu_core::logging::log(
+                emu_core::logging::LogCategory::Bus,
+                emu_core::logging::LogLevel::Error,
+                || format!("Nintendo DS save state: {e}"),
+            );
+            Value::Null
+        })
     }
 
-    fn load_state(&mut self, _v: &Value) -> Result<(), serde_json::Error> {
-        Ok(())
+    fn load_state(&mut self, v: &Value) -> Result<(), serde_json::Error> {
+        save_state::load(self, v)
+    }
+
+    fn supports_save_states(&self) -> bool {
+        true
     }
 
     fn mount_points(&self) -> Vec<MountPointInfo> {
@@ -765,7 +776,7 @@ mod tests {
     }
 
     /// A cartridge with these ARM9 and ARM7 programs
-    fn cartridge(arm9: &[u32], arm7: &[u32]) -> Vec<u8> {
+    pub(super) fn cartridge(arm9: &[u32], arm7: &[u32]) -> Vec<u8> {
         let mut rom = vec![0u8; 0x1000];
         for (program, at, offset, address) in [
             (arm9, 0x20, 0x400, 0x0200_4000u32),

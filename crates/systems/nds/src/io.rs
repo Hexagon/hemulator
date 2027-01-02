@@ -67,7 +67,7 @@ pub const VISIBLE_LINES: u16 = 192;
 const FIFO_DEPTH: usize = 16;
 
 /// The registers between the CPUs: IPCSYNC and the two FIFOs
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ipc {
     /// IPCSYNC output bits (8-11) of each CPU
     sync_out: [u8; 2],
@@ -187,9 +187,10 @@ impl Ipc {
 
 /// What both CPUs use. It goes with the CPU that runs: the other one's is
 /// empty in the meantime.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Shared {
     /// 4 MB main RAM
+    #[serde(with = "emu_core::serde_state::blob")]
     pub main_ram: Vec<u8>,
     /// Line being drawn
     pub vcount: u16,
@@ -202,6 +203,7 @@ pub struct Shared {
     /// X (bit 0) and Y (bit 1), 0 = pressed
     pub ext_keys: u8,
     /// 32 KB shared work RAM, split between the CPUs by WRAMCNT
+    #[serde(with = "emu_core::serde_state::blob")]
     pub wram: Vec<u8>,
     /// WRAMCNT: 0 all the ARM9's, 1 first half the ARM7's, 2 second half the
     /// ARM7's, 3 all the ARM7's
@@ -224,6 +226,22 @@ impl Shared {
             wram: vec![0; SHARED_WRAM_SIZE],
             ..Self::default()
         }
+    }
+
+    pub(crate) fn prepare_state(&mut self) -> bool {
+        self.main_ram.len() == crate::MAIN_RAM_SIZE
+            && self.wram.len() == SHARED_WRAM_SIZE
+            && self.vcount < crate::LINES
+            && self.wramcnt <= 3
+            && self
+                .ipc
+                .fifo
+                .borrow()
+                .iter()
+                .all(|fifo| fifo.len() <= FIFO_DEPTH)
+            && self.vram.prepare_state()
+            && self.backup.is_valid()
+            && self.spi.is_valid()
     }
 
     /// The part of shared work RAM that a CPU has: its start and size
@@ -273,10 +291,11 @@ pub fn write_ram<const N: usize>(ram: &mut [u8], addr: u32, bytes: [u8; N]) {
 const SHARED_WRAM_SIZE: usize = 32 * 1024;
 
 /// I/O registers of one CPU
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Io {
     cpu: usize,
     /// Written values of the plain registers, from $04000000
+    #[serde(with = "emu_core::serde_state::blob")]
     pub regs: Vec<u8>,
     /// IF: interrupts waiting
     pub iflags: u32,
@@ -296,7 +315,7 @@ pub struct Io {
 /// or 1024, or count the overflows of the timer before (count-up), and
 /// start again from their reload value when they overflow. The reload
 /// values and controls are in the register array.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Timers {
     counter: [u16; 4],
     /// Cycles not yet counted, below one tick of the prescaler
@@ -327,6 +346,15 @@ impl Io {
             dma_running: 0,
             dma_started: 0,
         }
+    }
+
+    pub(crate) fn is_valid(&self, cpu: usize, size: usize) -> bool {
+        self.cpu == cpu
+            && self.regs.len() == size
+            && self.timers.remainder.iter().all(|&r| r < 1024)
+            && self.dma_running == 0
+            && self.dma_started <= 0xF
+            && self.sound.is_valid()
     }
 
     /// Run the timers for `cycles` of 33.51 MHz

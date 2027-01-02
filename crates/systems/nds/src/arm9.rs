@@ -26,7 +26,7 @@ mod control {
 /// and shared work RAM at $03000000 (both mirrored), I/O at $04000000,
 /// palettes at $05000000, VRAM from $06000000, OAM at $07000000, and at
 /// $FFFF0000 a BIOS that only has the exception vectors.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Arm9Bus {
     /// Main RAM and the IPC registers while the ARM9 runs; the ARM7
     /// borrows them in between
@@ -35,10 +35,15 @@ pub struct Arm9Bus {
     /// Engine A and B
     pub(crate) gpu2d: [Engine2d; 2],
     pub(crate) gpu3d: Gpu3d,
+    #[serde(with = "emu_core::serde_state::blob")]
     pub(crate) palette: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     pub(crate) oam: Vec<u8>,
+    #[serde(skip)]
     bios: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     itcm: Vec<u8>,
+    #[serde(with = "emu_core::serde_state::blob")]
     dtcm: Vec<u8>,
     control: u32,
     /// CP15 register 9,1,0: DTCM base and size
@@ -46,9 +51,13 @@ pub struct Arm9Bus {
     /// CP15 register 9,1,1: ITCM size (its base is always 0)
     itcm_region: u32,
     /// Where the TCMs are now, worked out from the registers above
+    #[serde(skip)]
     tcm: Tcm,
     pub(crate) halt_request: bool,
-    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`]
+    /// The program has written to something else than RAM, see [`MemoryArm7::take_changed`].
+    /// The CPU consumes this optimization flag on entry to every run_until;
+    /// it is not a hardware latch and may differ when single-stepping.
+    #[serde(skip)]
     changed: bool,
 }
 
@@ -85,6 +94,21 @@ impl Arm9Bus {
             halt_request: false,
             changed: false,
         }
+    }
+
+    /// Rebuild the BIOS and derived TCM address mapping after decoding.
+    pub(crate) fn prepare_state(&mut self) -> bool {
+        self.bios = io::bios_stub(true);
+        self.place_tcm();
+        self.palette.len() == PALETTE_SIZE
+            && self.oam.len() == OAM_SIZE
+            && self.itcm.len() == ITCM_SIZE
+            && self.dtcm.len() == DTCM_SIZE
+            && self.io.is_valid(ARM9, IO_SIZE)
+            && self.shared.prepare_state()
+            && self.gpu2d[0].is_valid(false)
+            && self.gpu2d[1].is_valid(true)
+            && self.gpu3d.is_valid()
     }
 
     /// The state the BIOS leaves: high vectors, ITCM at 0 (32 MB mirrored),

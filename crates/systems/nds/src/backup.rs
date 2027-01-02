@@ -19,13 +19,15 @@ pub mod control {
 /// Status register bits
 const WRITE_ENABLE: u8 = 1 << 1;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Backup {
     /// The chip's contents; empty while its size is not known (blank)
+    #[serde(with = "emu_core::serde_state::blob")]
     data: Vec<u8>,
     /// Address bytes after a command: 1, 2 or 3; 0 while not known
     address_bytes: usize,
     /// What was last saved to the save file, if there is one
+    #[serde(skip)]
     saved: Option<Vec<u8>>,
     status: u8,
     /// The command of the transfer going on, and its bytes so far
@@ -33,12 +35,25 @@ pub struct Backup {
     count: usize,
     address: u32,
     /// Bytes of the first write while the chip's kind is not known
+    #[serde(with = "emu_core::serde_state::blob")]
     pending: Vec<u8>,
     /// The answer to the last byte, read from $040001A2
     pub output: u8,
 }
 
 impl Backup {
+    /// The mounted file belongs to the running machine, not the snapshot.
+    /// Restored chip contents must be compared against that file on the next flush.
+    pub(crate) fn keep_save_file(&mut self, current: &mut Self) {
+        self.saved = current.saved.take();
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        self.address_bytes <= 3
+            && self.count < usize::MAX
+            && (self.address_bytes != 0 || self.data.is_empty())
+    }
+
     /// Take a save file's contents; none for a new one
     pub fn attach(&mut self, file: &[u8]) {
         self.address_bytes = match file.len() {
