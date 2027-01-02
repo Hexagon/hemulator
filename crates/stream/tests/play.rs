@@ -148,9 +148,12 @@ fn a_client_comes_plays_and_leaves() {
     let server = Server::start(options, arcade).unwrap();
     let address = server.address();
 
-    // Only the name is for everyone
-    let name = r#"{"name":"Attic"}"#;
-    assert_eq!(ask(address, "GET", "server", "", ""), (200, name.into()));
+    // Only the name and the id are for everyone
+    let (status, about) = ask(address, "GET", "server", "", "");
+    let about: serde_json::Value = serde_json::from_str(&about).unwrap();
+    assert_eq!((status, &about["name"]), (200, &"Attic".into()));
+    assert_eq!(about["id"].as_str().unwrap().len(), 32);
+    assert_eq!(about.as_object().unwrap().len(), 2);
     assert_eq!(ask(address, "GET", "apps", "", "").0, 401);
     assert_eq!(ask(address, "POST", "start", "", r#"{"app":1}"#).0, 401);
     let mut stranger = Socket::open(address, "play", "");
