@@ -19,6 +19,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Hypervisor",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
+    "Win32_System_SystemInformation",
 ] }
 
 [lints]

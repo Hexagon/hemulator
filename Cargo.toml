@@ -16,6 +16,7 @@ members = [
   "crates/systems/atari800",
   "crates/systems/atari7800",
   "crates/systems/pc",
+  "crates/systems/pc64",
   "crates/systems/pcengine",
   "crates/systems/snes",
   "crates/systems/msx",

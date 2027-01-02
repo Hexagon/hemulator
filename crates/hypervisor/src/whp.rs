@@ -4,7 +4,8 @@
 //! Each processor has its local APIC in the hypervisor. A second library of Windows executes
 //! the instructions that reach the memory of a device, with the callbacks at the end.
 //!
-//! Reference: "Windows Hypervisor Platform API", Microsoft Learn.
+//! References: "Windows Hypervisor Platform API", Microsoft Learn; for the bits of
+//! [`ENLIGHTENMENTS`], OpenVMM (MIT), vm/whp/src/abi.rs.
 
 use crate::memory::Memory;
 use crate::{cpuid, Devices, Message, Stop, LINES, MAX_PROCESSORS};
@@ -125,6 +126,18 @@ fn libraries() -> Result<(&'static Platform, &'static Emulation), String> {
     })
 }
 
+/// The memory of this computer in bytes, if that is known
+pub fn installed_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the structure is writable and says its size.
+    let is_known = unsafe { GlobalMemoryStatusEx(&mut status) } != 0;
+    is_known.then_some(status.ullTotalPhys)
+}
+
 /// Whether this computer can run machines, and what the user can do if not
 pub fn available() -> Result<(), String> {
     libraries().map(|_| ())
@@ -142,6 +155,38 @@ const FUNCTIONS: [u32; 9] = [
     0x8000_001D,
     0x8000_001E,
 ];
+
+/// What guests that know Hyper-V may use of it, for their clocks: bits of
+/// `WHV_SYNTHETIC_PROCESSOR_FEATURES`. Without the speed of the processor, which only Windows
+/// knows, Linux does not trust its clock, and asks for the time at a port at each use.
+const ENLIGHTENMENTS: u64 = {
+    const HYPERVISOR: u64 = 1;
+    const INTERFACE: u64 = 1 << 1;
+    const COUNTER: u64 = 1 << 3;
+    const HYPERCALLS: u64 = 1 << 7;
+    const PROCESSOR_NUMBER: u64 = 1 << 8;
+    const CLOCK_PAGE: u64 = 1 << 9;
+    const SPEEDS: u64 = 1 << 11;
+    HYPERVISOR | INTERFACE | COUNTER | HYPERCALLS | PROCESSOR_NUMBER | CLOCK_PAGE | SPEEDS
+};
+
+/// Those that this Windows has. Older ones have none, and guests do without.
+fn enlightenments(platform: &Platform) -> Option<WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS> {
+    let mut features = WHV_SYNTHETIC_PROCESSOR_FEATURES_BANKS {
+        BanksCount: 1,
+        ..Default::default()
+    };
+    let (place, size) = ((&raw mut features).cast(), size_of_val(&features) as u32);
+    let code = WHvCapabilityCodeSyntheticProcessorFeaturesBanks;
+    // SAFETY: this capability has that type, and all its bits are numbers.
+    let has_all = unsafe {
+        (platform.capability)(code, place, size, null_mut()) >= 0
+            && features.Anonymous.AsUINT64[0] & ENLIGHTENMENTS == ENLIGHTENMENTS
+    };
+    features.BanksCount = 1;
+    features.Anonymous.AsUINT64 = [ENLIGHTENMENTS];
+    has_all.then_some(features)
+}
 
 /// The machine in Windows
 struct Inner {
@@ -217,6 +262,13 @@ impl Machine {
                 &WHvX64LocalApicEmulationModeX2Apic,
                 "local APIC",
             )?;
+            if let Some(features) = enlightenments(platform) {
+                inner.set(
+                    WHvPartitionPropertyCodeSyntheticProcessorFeaturesBanks,
+                    &features,
+                    "clocks",
+                )?;
+            }
         }
         check(unsafe { (platform.setup)(partition) }, "machine")?;
         for piece in inner.memory.pieces() {
@@ -235,9 +287,12 @@ impl Machine {
             check(status, "memory")?;
         }
         let machine = Self(Arc::new(inner));
-        let processors = (0..processors)
+        let mut processors = (0..processors)
             .map(|id| Processor::new(&machine, id, processors, emulation))
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        // The segment of a processor after a reset is at the end of the first 4 GB. Windows
+        // puts it at the end of the first megabyte.
+        processors[0].start(0xF000, 0xFFFF_0000, 0xFFF0)?;
         Ok((machine, processors))
     }
 
@@ -393,6 +448,11 @@ impl Processor {
     /// another one starts. Without it, the first one starts at the end of the first 4 GB,
     /// where the firmware of a PC is.
     pub fn start_at(&mut self, page: u8) -> Result<(), String> {
+        self.start((page as u16) << 8, (page as u64) << 12, 0)
+    }
+
+    /// Real mode, at a place in a segment
+    fn start(&mut self, selector: u16, base: u64, ip: u64) -> Result<(), String> {
         let (get, partition) = (self.machine.platform.registers, self.machine.partition);
         let mut code = Registers([value(0)]);
         let (name, place) = (WHvX64RegisterCs, code.0.as_mut_ptr());
@@ -400,8 +460,8 @@ impl Processor {
         let status = unsafe { get(partition, self.id, &name, 1, place) };
         check(status, "registers")?;
         let mut code = code.0[0];
-        code.Segment.Selector = (page as u16) << 8;
-        code.Segment.Base = (page as u64) << 12;
+        code.Segment.Selector = selector;
+        code.Segment.Base = base;
         let names = [
             WHvX64RegisterCs,
             WHvX64RegisterRip,
@@ -412,8 +472,8 @@ impl Processor {
             WHvX64RegisterRdx,
         ];
         // Bit 1 of the flags is always set.
-        let [zero, flags] = [0, 2].map(value);
-        self.set(names, [code, zero, flags, zero, zero, zero, zero])
+        let [zero, ip, flags] = [0, ip, 2].map(value);
+        self.set(names, [code, ip, flags, zero, zero, zero, zero])
     }
 
     /// Run the programs until there is a reason to stop. A processor that waits for an

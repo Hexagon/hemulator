@@ -34,6 +34,16 @@ fn open() -> Result<Kvm, String> {
     })
 }
 
+/// The memory of this computer in bytes, if that is known
+pub fn installed_memory() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let total = text
+        .lines()
+        .find_map(|line| line.strip_prefix("MemTotal:"))?;
+    let kilobytes: u64 = total.split_whitespace().next()?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
 /// Whether this computer can run machines, and what the user can do if not
 pub fn available() -> Result<(), String> {
     open().map(|_| ())
@@ -117,10 +127,10 @@ impl Machine {
                 .into(),
             _ => format!("new machine: {error}"),
         })?;
-        // Older processors from Intel need memory for real mode. This is right below the
-        // BIOS, where no PC has anything. Others do not have this.
-        let _ = machine.set_identity_map_address(0xFFFB_C000);
-        let _ = machine.set_tss_address(0xFFFB_D000);
+        // Older processors from Intel need memory for real mode. This is between
+        // the local APICs and the firmware, where no PC has anything. Others do not have this.
+        let _ = machine.set_identity_map_address(0xFEFF_C000);
+        let _ = machine.set_tss_address(0xFEFF_D000);
         // The local APICs are in the kernel, and the rest is ours.
         let mut split = kvm_enable_cap {
             cap: KVM_CAP_SPLIT_IRQCHIP,
