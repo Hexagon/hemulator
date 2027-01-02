@@ -264,6 +264,12 @@ impl Nvme {
         function
     }
 
+    /// The machine starts over, with a new [`function`](Self::function). The disk stays.
+    pub fn reset(&mut self) {
+        let disk = std::mem::replace(&mut self.disk, Box::new(Vec::new()));
+        *self = Self::new(self.vendor, &self.serial, disk);
+    }
+
     /// What is on the disk
     pub fn disk(&self) -> &(dyn DiskStorage + Send) {
         &*self.disk
