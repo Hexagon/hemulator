@@ -19,6 +19,7 @@ import org.json.JSONObject;
 
 public final class MainActivity extends Activity {
     private WebView webView;
+    private WebViewAssetLoader assetLoader;
 
     @Override
     protected void onCreate(Bundle state) {
