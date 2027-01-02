@@ -25,6 +25,7 @@ What is emulated, and what is missing, is on the page [about the emulation](../u
 | Mega Man X | Full speed | 0.0.50 | [#1309](https://github.com/Hexagon/hemulator/issues/1309) |
 | Mode 7 Racing | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Pink Wall | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
+| Rock n' Roll Racing | Full speed | 77cd16c | [#1555](https://github.com/Hexagon/hemulator/issues/1555) |
 | Rooftop Run | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | SimCity | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
 | Star Fox | Full speed | 0.0.43 | [#1007](https://github.com/Hexagon/hemulator/issues/1007) |
