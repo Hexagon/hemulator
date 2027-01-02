@@ -1,9 +1,47 @@
 //! The memory of a machine. The host gives it a page when the program first uses it.
 
 use std::io;
-use std::ptr::{null_mut, NonNull};
+use std::ptr::NonNull;
 
 const PAGE: u64 = 4096;
+
+/// Pages of the host, which are zero and take no memory until they are used
+#[cfg(target_os = "linux")]
+mod pages {
+    use std::ptr::{null_mut, NonNull};
+
+    pub fn new(length: usize) -> Option<NonNull<u8>> {
+        let access = libc::PROT_READ | libc::PROT_WRITE;
+        let kind = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        // SAFETY: new memory, wherever the host has room
+        let start = unsafe { libc::mmap(null_mut(), length, access, kind, -1, 0) };
+        (start != libc::MAP_FAILED).then(|| NonNull::new(start.cast()))?
+    }
+
+    /// # Safety
+    /// It is from [`new`] with this length, and nothing uses it any more.
+    pub unsafe fn free(start: NonNull<u8>, length: usize) {
+        libc::munmap(start.as_ptr().cast(), length);
+    }
+}
+
+#[cfg(windows)]
+mod pages {
+    use std::ptr::{null, NonNull};
+    use windows_sys::Win32::System::Memory::*;
+
+    pub fn new(length: usize) -> Option<NonNull<u8>> {
+        let kind = MEM_RESERVE | MEM_COMMIT;
+        // SAFETY: new memory, wherever the host has room
+        NonNull::new(unsafe { VirtualAlloc(null(), length, kind, PAGE_READWRITE) }.cast())
+    }
+
+    /// # Safety
+    /// It is from [`new`], and nothing uses it any more.
+    pub unsafe fn free(start: NonNull<u8>, _length: usize) {
+        VirtualFree(start.as_ptr().cast(), 0, MEM_RELEASE);
+    }
+}
 
 /// A piece of memory of the host at an address of the machine
 pub(crate) struct Piece {
@@ -39,17 +77,10 @@ impl Memory {
         }
         let mut memory = Self { pieces: Vec::new() };
         for &(address, length) in pieces {
-            let (access, kind) = (
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-            );
-            // SAFETY: new memory, wherever the host has room
-            let start = unsafe { libc::mmap(null_mut(), length as usize, access, kind, -1, 0) };
-            if start == libc::MAP_FAILED {
+            let start = pages::new(length as usize).ok_or_else(|| {
                 let error = io::Error::last_os_error();
-                return Err(format!("{} MB of memory: {error}", length >> 20));
-            }
-            let start = NonNull::new(start.cast()).ok_or("no memory")?;
+                format!("{} MB of memory: {error}", length >> 20)
+            })?;
             memory.pieces.push(Piece {
                 address,
                 length,
@@ -105,8 +136,8 @@ impl Memory {
 impl Drop for Memory {
     fn drop(&mut self) {
         for piece in &self.pieces {
-            // SAFETY: it is from mmap, with this length, and nothing uses it any more.
-            unsafe { libc::munmap(piece.start.as_ptr().cast(), piece.length as usize) };
+            // SAFETY: it is from there, with this length, and nothing uses it any more.
+            unsafe { pages::free(piece.start, piece.length as usize) };
         }
     }
 }
@@ -118,16 +149,19 @@ mod tests {
     #[test]
     fn only_what_is_there() {
         const GB: u64 = 1 << 30;
-        // More than most hosts have: nothing is used until it is written.
-        let memory = Memory::new(&[(0, 3 * GB), (4 * GB, 64 * GB)]).unwrap();
+        // Nothing is used until it is written. Linux does not mind that it is more than the
+        // host has, and Windows does.
+        let high = if cfg!(windows) { GB } else { 64 * GB };
+        let end = 4 * GB + high;
+        let memory = Memory::new(&[(0, 3 * GB), (4 * GB, high)]).unwrap();
         let mut data = [1; 4];
         assert!(memory.read(3 * GB - 4, &mut data));
         assert_eq!(data, [0; 4]);
-        assert!(memory.write(68 * GB - 4, &[1, 2, 3, 4]));
-        assert!(memory.read(68 * GB - 3, &mut data[..3]));
+        assert!(memory.write(end - 4, &[1, 2, 3, 4]));
+        assert!(memory.read(end - 3, &mut data[..3]));
         assert_eq!(data, [2, 3, 4, 0]);
         assert!(!memory.read(3 * GB - 3, &mut data), "goes over the end");
-        assert!(!memory.write(68 * GB - 3, &data));
+        assert!(!memory.write(end - 3, &data));
         assert!(!memory.read(u64::MAX, &mut data));
         assert!(!memory.write(3 * GB, &data), "between the pieces");
     }

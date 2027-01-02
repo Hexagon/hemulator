@@ -4,10 +4,7 @@ use crate::{Devices, Message, Stop};
 use std::convert::Infallible;
 
 pub fn available() -> Result<(), String> {
-    Err(
-        "This machine needs Linux on a 64-bit PC (x86-64). Other computers cannot run it yet."
-            .into(),
-    )
+    Err("This machine needs a 64-bit PC (x86-64) with Windows or Linux.".into())
 }
 
 pub struct Machine(Infallible);

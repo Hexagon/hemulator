@@ -117,7 +117,8 @@ The PC can also run its programs on the processor of the host, in a virtual mach
 - `Machine` has the memory and takes interrupts as messages (MSI). The local APICs belong to the hypervisor, so the processors start and interrupt each other without a stop
 - Each `Processor` runs in a thread of its own, calls `Devices` for ports and the memory of devices, and is stopped with a `Stopper`
 - CPUID is that of the host, as one package with a core for each processor (`cpuid.rs`)
-- It has a module for each host, and today only for Linux (`kvm.rs`). The tests are small programs, left out where there is no KVM. GitHub's computers have it
+- It has a module for each host: KVM on Linux (`kvm.rs`) and the Windows Hypervisor Platform (`whp.rs`). There a second library of Windows executes the instructions that reach the memory of a device. Windows lets a program have one machine at a time
+- The tests are small programs, the same for both hosts, and left out where there are no virtual machines. GitHub's computers have them
 
 The reference pages say how complete each core is and how it was checked.
 
