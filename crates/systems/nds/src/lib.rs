@@ -182,6 +182,23 @@ impl NdsSystem {
         }
     }
 
+    /// Whether a program turned the console off. A reset turns it on.
+    pub fn is_off(&self) -> bool {
+        self.arm9.memory.shared.spi.is_off()
+    }
+
+    /// The console is off: dark screens, no sound, and nothing left of the frame
+    fn go_dark(&mut self) {
+        self.stop = None;
+        for debug in &mut self.debug {
+            debug.breakpoints.forget_stop();
+        }
+        for screen in &mut self.screens {
+            screen.fill(SCREEN_OFF);
+        }
+        self.arm7.memory.io.sound.silence();
+    }
+
     /// Buttons held, 1 = pressed: A, B, Select, Start, Right, Left, Up,
     /// Down, R, L from bit 0 (as on the GBA), and X and Y
     pub fn set_buttons(&mut self, buttons: u16, x: bool, y: bool) {
@@ -435,7 +452,7 @@ impl NdsSystem {
     }
 
     /// Run one frame, a line at a time, or the rest of one. A breakpoint stops
-    /// it on the way.
+    /// it on the way, and so does a program that turns the console off.
     fn run_frame(&mut self) {
         let per_line = ARM7_CYCLES_PER_FRAME / u64::from(LINES);
         let mut stop = self.stop.take();
@@ -460,6 +477,9 @@ impl NdsSystem {
                         cpu,
                         end,
                     });
+                    return;
+                }
+                if self.is_off() {
                     return;
                 }
                 left -= slice;
@@ -540,6 +560,11 @@ impl NdsSystem {
         });
         let mut frame = Frame::new(FRAME_WIDTH, FRAME_HEIGHT);
         frame.pixels.copy_from_slice(&SHELL);
+        if self.is_off() {
+            for pixel in frame.pixels.iter_mut().filter(|pixel| **pixel == POWER_LED) {
+                *pixel = crate::SHELL;
+            }
+        }
         for (screen, top) in self.screens.iter().zip([TOP_SCREEN, BOTTOM_SCREEN]) {
             for (row, line) in screen.as_chunks::<{ gpu::WIDTH }>().0.iter().enumerate() {
                 let start = ((top + row as u32) * FRAME_WIDTH + SIDE) as usize;
@@ -642,8 +667,11 @@ impl System for NdsSystem {
     }
 
     fn step_frame(&mut self) -> Result<Frame, Self::Error> {
-        if self.cartridge.is_some() {
+        if self.cartridge.is_some() && !self.is_off() {
             self.run_frame();
+        }
+        if self.is_off() {
+            self.go_dark();
         }
         Ok(self.draw())
     }
@@ -905,6 +933,105 @@ mod tests {
         // Eight steps of $1000 ticks at half the ARM7's clock
         let hz = ARM7_CLOCK_HZ / 2.0 / 4096.0 / 8.0;
         emu_core::sound_check::assert_tone(&samples, 2, 44_100, hz);
+    }
+
+    /// A console with a white picture and a tone. The ARM9 counts in main RAM, and the
+    /// ARM7 turns the console off in the third frame.
+    fn turns_itself_off() -> NdsSystem {
+        let arm9 = [
+            0xE3A0_2402, // mov r2, #0x02000000
+            0xE592_1000, // loop: ldr r1, [r2]
+            0xE281_1001, // add r1, r1, #1
+            0xE582_1000, // str r1, [r2]
+            0xEAFF_FFFB, // b loop
+        ];
+        let arm7 = [
+            0xE3A0_0301, // mov r0, #0x04000000
+            0xE280_2C05, // add r2, r0, #0x500: SOUNDCNT
+            0xE59F_1050, // ldr r1, [pc, #80]: sound on, loudest
+            0xE1C2_10B0, // strh r1, [r2]
+            0xE59F_104C, // ldr r1, [pc, #76]: channel 8, a square wave
+            0xE580_1480, // str r1, [r0, #0x480]
+            0xE3A0_4003, // mov r4, #3
+            0xE1D0_10B6, // frame: ldrh r1, [r0, #6]: VCOUNT
+            0xE351_0064, // cmp r1, #100
+            0x1AFF_FFFC, // bne frame
+            0xE1D0_10B6, // same: ldrh r1, [r0, #6]
+            0xE351_0064, // cmp r1, #100
+            0x0AFF_FFFC, // beq same
+            0xE254_4001, // subs r4, r4, #1
+            0x1AFF_FFF7, // bne frame
+            0xE280_0D07, // add r0, r0, #0x1C0: SPICNT
+            0xE3A0_1B22, // mov r1, #0x8800: on, power chip, hold
+            0xE1C0_10B0, // strh r1, [r0]
+            0xE3A0_1000, // mov r1, #0: register 0
+            0xE1C0_10B2, // strh r1, [r0, #2]
+            0xE3A0_1040, // mov r1, #0x40: off
+            0xE1C0_10B2, // strh r1, [r0, #2]
+            0xEAFF_FFFE, // b .
+            0xE1A0_0000, // nop
+            0x0000_807F,
+            0xE340_007F,
+        ];
+        let mut sys = NdsSystem::new();
+        sys.mount(CARTRIDGE, &cartridge(&arm9, &arm7)).unwrap();
+        sys
+    }
+
+    #[test]
+    fn a_program_turns_the_console_off() {
+        let mut sys = turns_itself_off();
+        sys.mount(SAVE_RAM, &[0xFF; 512]).unwrap();
+        let count = |sys: &NdsSystem| sys.main_ram()[..4].to_vec();
+        for round in ["first", "after a reset"] {
+            for _ in 0..2 {
+                let frame = sys.step_frame().unwrap();
+                assert!(!sys.is_off(), "{round}");
+                assert!(frame.pixels.contains(&POWER_LED));
+                assert_eq!(color(&frame, SIDE, TOP_SCREEN), 0xFFFF_FFFF);
+            }
+            assert!(sys.get_audio_samples(700).iter().any(|&s| s != 0));
+            // What the game has just saved, and not yet in the file
+            let backup = &mut sys.arm9.memory.shared.backup;
+            for (byte, control) in [(6, 0xA000), (2, 0xA040), (0, 0xA040), (0x42, 0xA000)] {
+                backup.transfer(byte, control);
+            }
+
+            let frame = sys.step_frame().unwrap();
+            assert!(sys.is_off(), "{round}");
+            let (cycles, counted) = (sys.get_total_cycles(), count(&sys));
+            // Also the frame that it happens in is dark and silent
+            for frame in [frame, sys.step_frame().unwrap()] {
+                for top in [TOP_SCREEN, BOTTOM_SCREEN] {
+                    assert_eq!(color(&frame, SIDE + 128, top + 96), SCREEN_OFF);
+                }
+                assert!(!frame.pixels.contains(&POWER_LED));
+                assert!(sys.get_audio_samples(735).iter().all(|&s| s == 0));
+            }
+            assert_eq!((sys.get_total_cycles(), count(&sys)), (cycles, counted));
+            assert_eq!(sys.modified_media(SAVE_RAM).unwrap()[0], 0x42);
+
+            // The state keeps it, and a machine that runs turns off with it
+            let state = sys.save_state();
+            let mut other = turns_itself_off();
+            other.step_frame().unwrap();
+            other.load_state(&state).unwrap();
+            assert!(other.is_off());
+            sys.reset();
+            assert!(!sys.is_off());
+            assert_eq!(sys.modified_media(SAVE_RAM).unwrap()[0], 0x42);
+        }
+        // A state from before runs again
+        let mut running = turns_itself_off();
+        running.step_frame().unwrap();
+        let state = running.save_state();
+        for _ in 0..3 {
+            running.step_frame().unwrap();
+        }
+        assert!(running.is_off());
+        running.load_state(&state).unwrap();
+        running.step_frame().unwrap();
+        assert!(!running.is_off());
     }
 
     /// Both CPUs count in main RAM, and tell each other through IPCSYNC. The

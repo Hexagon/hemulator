@@ -1933,8 +1933,9 @@ fn main() {
             }
             Some(Stop::Error(message)) => show_stop(message, &mut egui_app),
             None if news.frames > 0 && session.sys.is_off() => {
-                let message = "The computer is off. Reset starts it";
-                egui_app.status_bar.set_message(message.to_string());
+                let name = session.sys.display_name();
+                let message = format!("The {name} is off. Reset starts it");
+                egui_app.status_bar.set_message(message);
             }
             None => {}
         }

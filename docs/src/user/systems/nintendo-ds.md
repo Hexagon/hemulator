@@ -24,6 +24,7 @@ Simple games can be played, and some commercial games start and can be played to
 - Sound: samples, square waves and noise
 - The buttons and the touch screen
 - The save chip of the cartridge. A save file (`.sav`, `.srm`) can be mounted
+- Games that turn the console off, as some do after a change of the Wi-Fi settings. The screens go dark and the status bar says so; **Reset** turns it on again
 - [Save states](../save-states.md): save and resume the whole machine, including the game’s save chip
 
 ## Known Limitations

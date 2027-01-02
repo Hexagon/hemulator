@@ -17,7 +17,7 @@ capture.
 | ARM9 | `arm9.rs` | Memory map, CP15 (TCMs, high vectors, wait for interrupt), divider and square root, VRAM banks |
 | ARM7 | `arm7.rs` | Memory map, shared work RAM as WRAMCNT gives it, HALTCNT |
 | Both | `io.rs` | IME/IE/IF, DISPSTAT and VCOUNT with their interrupts, IPCSYNC and the IPC FIFOs, timers (prescalers, cascade), DMA (at once, VBlank, HBlank, cartridge), keys, a small BIOS |
-| SPI bus | `spi.rs` | Touch screen, the firmware's flash memory (user and Wi-Fi settings, writes last until the console is switched off), power management registers |
+| SPI bus | `spi.rs` | Touch screen, the firmware's flash memory (user and Wi-Fi settings, writes last until the console is switched off), power management registers. The bit that turns the console off stops both CPUs in the same turn: dark screens, no sound and no power light until a reset |
 | Sound | `sound.rs` | 16 channels (PCM, ADPCM, square waves, noise) and the mixer at 32768 Hz; no sound capture |
 | Cartridge | `card.rs` | ROMCTRL and the data port: data read ($B7) and chip ID ($B8); its DMA and interrupt |
 | 3D engine | `gpu3d.rs` | Matrices and their stacks, lights, clipping, all kinds of polygons, texture formats and coordinates, depth by Z or W, alpha test, blending, toon and highlight shading, shadows, wireframes, edge marking, fog and the rear plane as a picture. No anti-aliasing |
