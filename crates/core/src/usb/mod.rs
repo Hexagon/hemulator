@@ -5,11 +5,15 @@
 //! asks again later, so nothing here makes the machine wait.
 //!
 //! [`Peripheral`] is a device that is emulated. It has the pipe that every device is set
-//! up through, and gives the rest to a [`Class`], such as the [`mouse`].
+//! up through, and gives the rest to a [`Class`]: the [`mouse`], the [`keyboard`] and the
+//! [`tablet`], which tells where the pointer is instead of how it moves.
 //!
 //! References: Universal Serial Bus Specification, revision 1.1, chapters 8 and 9.
 
+mod hid;
+pub mod keyboard;
 pub mod mouse;
+pub mod tablet;
 pub mod uhci;
 pub mod xhci;
 
@@ -60,7 +64,7 @@ enum Control {
     /// The host reads what is left of this. An empty packet ends it if the data is
     /// shorter than what was asked for and fills the last packet.
     Reading { data: Vec<u8>, sent: usize },
-    /// The host has sent a request without data and asks if it is done.
+    /// The host has sent a request, maybe with data, and asks if it is done.
     Confirming,
     /// The request is not one that the device knows.
     Refused,
@@ -103,6 +107,9 @@ pub trait Class: Send {
     /// Data for a request that is not one of those that all devices have. `None` if
     /// the device does not know it. Empty for a request without data.
     fn request(&mut self, request: Request) -> Option<Vec<u8>>;
+    /// Data that the host sends with a request that [`request`](Self::request) took.
+    /// A packet can come twice, if the host did not hear that it was received.
+    fn received(&mut self, _data: &[u8]) {}
     /// Data for the host at endpoint 1, `None` if there is nothing new
     fn interrupt(&mut self) -> Option<Vec<u8>>;
 }
@@ -325,8 +332,11 @@ impl<T: Class> UsbDevice for Peripheral<T> {
                 self.control = Control::Idle;
                 Answer::Data(vec![])
             }
-            // Data for a request. None of those that are known uses it.
-            (Control::Confirming, 0) if !data.is_empty() => Answer::Data(vec![]),
+            // Data for a request. Only the class has requests with data.
+            (Control::Confirming, 0) if !data.is_empty() => {
+                self.class.received(data);
+                Answer::Data(vec![])
+            }
             (Control::Idle, 0) => Answer::Data(vec![]),
             _ => Answer::Stall,
         }
@@ -365,6 +375,18 @@ pub(crate) mod tests {
         }
         assert_eq!(device.output(0, &[], true), Answer::Data(vec![]));
         Some(data)
+    }
+
+    /// What endpoint 1 has for the host, which gets it
+    pub fn next(device: &mut dyn UsbDevice) -> Option<Vec<u8>> {
+        match device.input(1, 8).0 {
+            Answer::Data(data) => {
+                device.input_done(1);
+                Some(data)
+            }
+            Answer::Nak => None,
+            Answer::Stall => panic!(),
+        }
     }
 
     #[test]
