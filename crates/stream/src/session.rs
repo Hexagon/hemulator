@@ -306,6 +306,9 @@ impl Screen {
     pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
         let (budget, every) = {
             let pace = lock(&self.session.pace);
+            if pace.is_client_slow() && self.encoder.quality() > 0 {
+                self.encoder.use_few_colors();
+            }
             (pace.budget(), pace.every())
         };
         let time = self.session.start.elapsed().as_millis() as u32;
@@ -338,7 +341,8 @@ impl Screen {
                 message = self.exact(pixels, size, pixel_aspect, budget, false);
                 let bytes = message.as_ref().map_or(0, |(_, message)| message.len());
                 if bytes > 0 {
-                    self.video.sent_exactly(bytes, every);
+                    self.video
+                        .sent_exactly(bytes, self.encoder.quality() > 0, every);
                 }
             }
             Step::Settle => {

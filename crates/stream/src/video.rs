@@ -118,10 +118,10 @@ impl Video {
         self.encoder = None;
     }
 
-    /// An exact picture took so many bytes. `every` is how many 60ths of a second lie between
-    /// two pictures.
-    pub fn sent_exactly(&mut self, bytes: usize, every: f64) {
-        if bytes as f64 > HEAVY * every {
+    /// A picture took so many bytes without video, or would have taken more if it `is_rough`.
+    /// `every` is how many 60ths of a second lie between two pictures.
+    pub fn sent_exactly(&mut self, bytes: usize, is_rough: bool, every: f64) {
+        if is_rough || bytes as f64 > HEAVY * every {
             self.heavy = (self.heavy + 1).min(ENOUGH);
         } else {
             self.heavy = self.heavy.saturating_sub(1);
@@ -306,15 +306,19 @@ mod tests {
         for number in 0..20 {
             assert_eq!(video.next(&picture(number), SIZE, true), Step::Exact);
             // A large one now and then is nothing
-            video.sent_exactly(if number % 2 == 0 { 50_000 } else { 9_000 }, 1.0);
+            video.sent_exactly(if number % 2 == 0 { 50_000 } else { 9_000 }, false, 1.0);
         }
         // As much as at 60 a second is not heavy when there are 30
         for number in 20..40 {
             assert_eq!(video.next(&picture(number), SIZE, true), Step::Exact);
-            video.sent_exactly(20_000, 2.0);
+            video.sent_exactly(20_000, false, 2.0);
         }
         let mut steps = (40..60).map(|number| {
-            video.sent_exactly(50_000, 1.0);
+            video.sent_exactly(
+                if number % 2 == 0 { 50_000 } else { 9_000 },
+                number % 2 == 1,
+                1.0,
+            );
             video.next(&picture(number), SIZE, true)
         });
         assert!(steps.any(|step| step == Step::Video));

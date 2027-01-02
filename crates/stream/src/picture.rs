@@ -95,6 +95,8 @@ pub struct Encoder {
     /// JPEG has a color for each pixel, and not for each four. Those are also mixed with the ones
     /// of the tile beside it in the image, which shows as thin lines between tiles.
     has_all_colors: bool,
+    /// The client is too slow for a color for each pixel
+    has_few_colors: bool,
     number: u32,
 }
 
@@ -248,6 +250,12 @@ impl Encoder {
         Some((number, message))
     }
 
+    /// JPEG has one color for four pixels from now on, which is half as much to unpack
+    pub fn use_few_colors(&mut self) {
+        self.has_few_colors = true;
+        self.has_all_colors = false;
+    }
+
     /// Choose the quality for the next picture
     fn adapt(&mut self, rough_bytes: usize, budget: usize) {
         if rough_bytes > budget * 6 / 5 {
@@ -257,7 +265,7 @@ impl Encoder {
         }
         if self.quality < WORSE_COLORS {
             self.has_all_colors = false;
-        } else if self.quality > ALL_COLORS {
+        } else if self.quality > ALL_COLORS && !self.has_few_colors {
             self.has_all_colors = true;
         }
     }

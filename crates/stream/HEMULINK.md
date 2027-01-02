@@ -141,7 +141,7 @@ A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highes
 
 When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (20 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. While there are such tiles, the server tries every 15 pictures whether all fits exactly again, with a quarter to spare.
 
-From quality 55 to 75 on, the image has a color for each pixel (4:4:4), and below that one for four (4:2:0). Tiles that are not neighbours on the screen lie beside each other in the image, and a decoder mixes the colors of neighbours when it makes them larger. So with 4:2:0 thin lines of a wrong color show between tiles, which were seen on a TV.
+From quality 55 to 75 on, the image has a color for each pixel (4:4:4), and below that one for four (4:2:0). Tiles that are not neighbours on the screen lie beside each other in the image, and a decoder mixes the colors of neighbours when it makes them larger. So with 4:2:0 thin lines of a wrong color show between tiles, which were seen on a TV. But 4:4:4 is twice as much to unpack: the same TV needed 14 to 20 ms in a game, and 6 before with 4:2:0 and lower quality. *Not proven*: how much of that is the colors. So a client that needs more than 11 ms to unpack and draw gets 4:2:0 for the rest of the session.
 
 The server does not refer to rough tiles in later pictures with an offset.
 
@@ -235,7 +235,7 @@ There is no encoder in Hemulator, and none comes with it. The server uses the on
 
 | Way | |
 | --- | --- |
-| Automatic | Exact pictures, until most are larger than 16 KB at 60 a second (8 Mbit/s). Then video |
+| Automatic | Exact pictures, until most are larger than 16 KB at 60 a second (8 Mbit/s), or need JPEG. Then video |
 | Video | Video for all that moves |
 | Exact | Never video |
 
