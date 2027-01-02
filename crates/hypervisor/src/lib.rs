@@ -40,6 +40,9 @@ pub use host::{available, Machine, Processor, Stopper};
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 pub use memory::Memory;
 
+/// Number of lines of an I/O APIC
+pub const LINES: usize = 24;
+
 /// The most processors that a machine can have
 pub const MAX_PROCESSORS: u32 = 64;
 
@@ -58,6 +61,10 @@ pub trait Devices: Sync {
     }
 
     fn write_memory(&self, _address: u64, _data: &[u8]) {}
+
+    /// A processor is done with a level triggered interrupt. Only those that are in
+    /// [`Machine::set_lines`] are reported for sure.
+    fn interrupt_done(&self, _vector: u8) {}
 }
 
 /// An interrupt as a message: what a device writes, and where. The address says which

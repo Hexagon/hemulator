@@ -7,7 +7,7 @@
 //! Reference: "Windows Hypervisor Platform API", Microsoft Learn.
 
 use crate::memory::Memory;
-use crate::{cpuid, Devices, Message, Stop, MAX_PROCESSORS};
+use crate::{cpuid, Devices, Message, Stop, LINES, MAX_PROCESSORS};
 use std::ffi::{c_void, CStr};
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -262,6 +262,13 @@ impl Machine {
         let status = unsafe { (self.0.platform.interrupt)(self.0.partition, &control, size) };
         check(status, "interrupt")
     }
+
+    /// The messages that the lines of an I/O APIC send. The end of those that are level
+    /// triggered is reported with [`Devices::interrupt_done`]. Windows reports it for all
+    /// that are, so there is nothing to do.
+    pub fn set_lines(&self, _messages: &[Option<Message>; LINES]) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Ends [`Processor::run`], from any thread
@@ -425,7 +432,12 @@ impl Processor {
             #[allow(non_upper_case_globals)] // the names of Windows
             match exit.ExitReason {
                 // When nobody has asked, it is left from a run that ended by itself.
-                WHvRunVpExitReasonCanceled | WHvRunVpExitReasonX64ApicEoi => {}
+                WHvRunVpExitReasonCanceled => {}
+                WHvRunVpExitReasonX64ApicEoi => {
+                    // SAFETY: the reason says that this is there.
+                    let vector = unsafe { exit.Anonymous.ApicEoi.InterruptVector };
+                    devices.interrupt_done(vector as u8);
+                }
                 WHvRunVpExitReasonMemoryAccess | WHvRunVpExitReasonX64IoPortAccess => {
                     self.emulate(&exit, devices)?
                 }

@@ -1,6 +1,6 @@
 //! Hosts without a module of their own: nothing can be made.
 
-use crate::{Devices, Message, Stop};
+use crate::{Devices, Message, Stop, LINES};
 use std::convert::Infallible;
 
 pub fn available() -> Result<(), String> {
@@ -18,6 +18,10 @@ impl Machine {
     }
 
     pub fn interrupt(&self, _message: Message) -> Result<(), String> {
+        match self.0 {}
+    }
+
+    pub fn set_lines(&self, _messages: &[Option<Message>; LINES]) -> Result<(), String> {
         match self.0 {}
     }
 }

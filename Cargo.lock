@@ -1216,6 +1216,7 @@ dependencies = [
 name = "emu_hypervisor"
 version = "0.1.0"
 dependencies = [
+ "emu_core",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",

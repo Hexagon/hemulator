@@ -119,6 +119,7 @@ The PC can also run its programs on the processor of the host, in a virtual mach
 - CPUID is that of the host, as one package with a core for each processor (`cpuid.rs`)
 - It has a module for each host: KVM on Linux (`kvm.rs`) and the Windows Hypervisor Platform (`whp.rs`). There a second library of Windows executes the instructions that reach the memory of a device. Windows lets a program have one machine at a time
 - The tests are small programs, the same for both hosts, and left out where there are no virtual machines. GitHub's computers have them
+- `tests/linux.rs` starts a Linux kernel with two processors, as far as a first program that runs on each of them. It has the least of a PC that Linux wants: a serial port, the I/O APIC (`emu_core::io_apic`), timers and ACPI tables. The kernel is given with `HEMU_TEST_KERNEL`, and CI uses that of its Linux computer
 
 The reference pages say how complete each core is and how it was checked.
 

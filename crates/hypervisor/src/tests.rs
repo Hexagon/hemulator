@@ -48,6 +48,7 @@ macro_rules! program {
 enum Event {
     Port(u16, Vec<u8>),
     Memory(u64, Vec<u8>),
+    Done(u8),
 }
 
 /// Notes what the programs write. Reading gives the lowest bits of the address, and what
@@ -96,6 +97,10 @@ impl Devices for Recorder {
         let event = Event::Memory(address, data.to_vec());
         self.events.lock().unwrap().push(event);
     }
+
+    fn interrupt_done(&self, vector: u8) {
+        self.events.lock().unwrap().push(Event::Done(vector));
+    }
 }
 
 /// Windows lets a program have one machine at a time.
@@ -135,8 +140,12 @@ fn run(program: &[u8], processors: u32, work: impl FnOnce(&Machine, &Recorder)) 
 
 /// Wait until programs have given the signal `count` times.
 fn wait_for(recorder: &Recorder, count: usize) {
+    wait_until(recorder, || recorder.signals() >= count);
+}
+
+fn wait_until(recorder: &Recorder, is_done: impl Fn() -> bool) {
     let start = Instant::now();
-    while recorder.signals() < count {
+    while !is_done() {
         let waited = start.elapsed();
         assert!(waited < Duration::from_secs(20), "{:X?}", recorder.events());
         thread::sleep(Duration::from_millis(1));
@@ -303,13 +312,25 @@ fn messages_become_interrupts() {
                 data: 0x40,
             };
             machine.interrupt(message).unwrap();
-            let start = Instant::now();
-            while recorder.events().len() < 3 + i {
-                assert!(start.elapsed() < Duration::from_secs(20), "message {i}");
-                thread::sleep(Duration::from_millis(1));
-            }
+            wait_until(recorder, || recorder.events().len() >= 3 + i);
             let last = recorder.events().pop();
             assert_eq!(last, Some(Event::Port(0x91, vec![processor as u8])));
+        }
+
+        // Level triggered, as an I/O APIC sends it: its end is reported. An edge is not.
+        let message = Message {
+            address: 0xFEE0_1000,
+            data: 0xC040,
+        };
+        let mut lines = [None; LINES];
+        lines[10] = Some(message);
+        machine.set_lines(&lines).unwrap();
+        for _ in 0..2 {
+            let before = recorder.events().len();
+            machine.interrupt(message).unwrap();
+            wait_until(recorder, || recorder.events().len() >= before + 2);
+            let expected = [Event::Port(0x91, vec![1]), Event::Done(0x40)];
+            assert_eq!(recorder.events()[before..], expected);
         }
     });
 }

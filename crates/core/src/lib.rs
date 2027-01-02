@@ -63,6 +63,7 @@ pub mod huc6260;
 pub mod huc6270;
 pub mod instruction_tracer;
 pub mod interrupts_6502;
+pub mod io_apic;
 pub mod kbc_8042;
 pub mod key_matrix;
 pub mod logging;
