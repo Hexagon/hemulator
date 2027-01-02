@@ -5,6 +5,7 @@
 //! always are. How video is encoded is not known here: a [`crate::Host`] brings that along.
 
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 
 /// How the picture is sent
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -58,6 +59,9 @@ const CHANGE: f64 = 1.2;
 const HEAVY: f64 = 16_000.0;
 /// So many more heavy ones than others, and video takes over
 const ENOUGH: u32 = 6;
+/// Milliseconds to encode a picture that are too long, as the next one comes soon
+const LONG: f64 = 14.0;
+const REST: Duration = Duration::from_secs(30);
 /// How many times the same picture comes until it is sent exactly
 const STILL: u32 = 12;
 /// Encoders of chips do not take less, and nobody has more
@@ -87,6 +91,9 @@ pub struct Video {
     bit_rate: u32,
     /// It did not work, so do without
     has_failed: bool,
+    /// Milliseconds to encode a picture, and until when to do without as that is too long
+    work: f64,
+    rests_until: Option<Instant>,
     /// The last picture went as video
     pub is_on: bool,
     last: Vec<u32>,
@@ -102,6 +109,7 @@ impl Video {
         self.open = open;
         self.heavy = 0;
         self.has_failed = false;
+        self.rests_until = None;
     }
 
     /// Whether the last picture should be shown again, as the client does not have it exactly
@@ -128,10 +136,28 @@ impl Video {
         }
     }
 
+    /// A picture was encoded in `time` milliseconds. Another program can need the graphics chip,
+    /// such as a game on the same computer.
+    pub fn took(&mut self, time: f64, now: Instant) {
+        self.work += (time.min(LONG * 3.0) - self.work) * 0.1;
+        if self.way == Way::Automatic && self.work > LONG {
+            log::info!("The graphics chip is busy, so there is no video for a while");
+            self.work = 0.0;
+            self.heavy = 0;
+            self.rests_until = Some(now + REST);
+        }
+    }
+
     /// What to do with this picture. `can_show` is whether the client knows video.
     pub fn next(&mut self, pixels: &[u32], size: (usize, usize), can_show: bool) -> Step {
         if !can_show || self.open.is_none() || self.has_failed || self.way == Way::Exact {
             return self.leave();
+        }
+        if let Some(until) = self.rests_until {
+            if Instant::now() < until {
+                return self.leave();
+            }
+            self.rests_until = None;
         }
         let pixels = &pixels[..size.0 * size.1];
         let is_same = size == self.last_size && pixels == self.last;
@@ -323,6 +349,34 @@ mod tests {
         });
         assert!(steps.any(|step| step == Step::Video));
         assert!(steps.all(|step| step == Step::Video));
+    }
+
+    #[test]
+    fn a_busy_chip_gets_a_rest() {
+        for (way, step) in [(Way::Automatic, Step::Exact), (Way::Video, Step::Video)] {
+            let mut video = video(way);
+            for number in 0..10 {
+                video.sent_exactly(50_000, false, 1.0);
+                video.next(&picture(number), SIZE, true);
+            }
+            assert!(video.is_on);
+            for _ in 0..30 {
+                video.took(6.0, Instant::now());
+            }
+            // One that takes long is nothing
+            video.took(100.0, Instant::now());
+            assert_eq!(video.next(&picture(10), SIZE, true), Step::Video);
+            for _ in 0..15 {
+                video.took(25.0, Instant::now());
+            }
+            for number in 11..30 {
+                video.sent_exactly(50_000, false, 1.0);
+                assert_eq!(video.next(&picture(number), SIZE, true), step);
+            }
+            video.rests_until = video.rests_until.map(|_| Instant::now());
+            video.sent_exactly(50_000, false, 1.0);
+            assert_eq!(video.next(&picture(30), SIZE, true), Step::Video);
+        }
     }
 
     #[test]

@@ -656,7 +656,7 @@ setInterval(() => {
     `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
     `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
     ...(jpeg.length ? [`Unpacking ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
-    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, ${facts.video ? 'H.264' : facts.quality ? `JPEG ${facts.quality}` : 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}`] : []),
+    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, ${facts.video ? 'H.264' : facts.quality ? `JPEG ${facts.quality}` : 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}${facts.speed === undefined ? '' : `, game at ${facts.speed} %`}`] : []),
     `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,

@@ -39,6 +39,7 @@ The server found no `.hemupack` files in the folder. It opens packages only, not
 Choose **Show numbers** in the menu, and try the same game in Hemulator on the server itself.
 
 - **It is slow there too**: the computer is too slow for that game. Lower the resolution for the N64, or choose a lower CPU speed for [a PC](../user/systems/pc.md) in Hemulator and make its package again.
+- **Game at** less than 97 %: the server is too slow for the game, or runs something else that needs the processor or the graphics card. Then the sound has gaps too. End other programs there.
 - **It is only slow on the device**: it is most likely the network. Use a cable for the server, and 5 GHz Wi-Fi close to the router for the device.
 - **Skipped** pictures were held up by the network. Pictures that are **the same** as the one before are not sent, so a game that stands still has few pictures per second, and nothing is wrong.
 - **Rough** pictures have parts with less detail and slightly wrong colors, as there was too little room in the network. They get sharp when the picture stands still.

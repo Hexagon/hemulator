@@ -223,7 +223,7 @@ A picture can also go as H.264. It is a message of its own, in place of a pictur
 
 The colors are BT.709 with limited range. Each picture needs the one before it only, and none wait for a later one. A client answers them like the others, with the time to unpack in `unpacked`.
 
-The client forgets its exact picture when it gets video, and the next exact one has all tiles. After an exact picture, video starts again with a whole one.
+The client forgets its exact picture when it gets video, and the next exact one has all tiles. After exact pictures, video goes on from the last one that was video, so the client keeps its decoder. Another size begins with a whole picture.
 
 The server sends video only to a client that says `"video": true` in its first message. One whose decoder fails later sends `{"video": false}`, and gets exact pictures from then on. The same happens if the encoder of the server fails, so the game goes on in both cases.
 
@@ -240,6 +240,8 @@ There is no encoder in Hemulator, and none comes with it. The server uses the on
 | Exact | Never video |
 
 Video is never exact. When the same picture has come 12 times, it is sent exactly and stays so until something moves. H.264 has one color for four pixels, so a picture that is at most 400 wide is doubled first. 640 x 480 gets 10 Mbit/s, and less when the network takes less.
+
+Another program on the server can need the graphics chip. When a picture takes more than 14 ms to encode for a while, Automatic does without video for 30 seconds.
 
 *Measured*, in the middle:
 
@@ -285,7 +287,7 @@ From the server:
 | Message | Meaning |
 | --- | --- |
 | `{"kind": "rumble", "pad", "slow", "fast"}` | The two motors, 0 to 65535 |
-| `{"kind": "facts", "skipped", "same", "rough", "trip", "pack", "send", "quality", "budget", "pause", "video"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms. Then how many ms the server took to pack and to send a picture, the JPEG quality or 0 without JPEG, how many bytes a picture may have, and the longest time in ms between two parts of sound from the machine, and how many pictures went as video. Older servers have the first ones only |
+| `{"kind": "facts", "skipped", "same", "rough", "trip", "pack", "send", "quality", "budget", "pause", "video", "speed"}` | Each second: how many pictures were skipped, unchanged and rough, and the way there and back in ms. Then how many ms the server took to pack and to send a picture, the JPEG quality or 0 without JPEG, how many bytes a picture may have, and the longest time in ms between two parts of sound from the machine, how many pictures went as video, and how fast the machine ran, in percent. Older servers have the first ones only |
 | `{"kind": "end", "reason"}` | It ends, with text for the player |
 
 A client should ignore kinds that it does not know. The vocabulary follows what the web page needs, and has no version.
@@ -344,6 +346,7 @@ In the last one the slowest pictures take longer, 145 ms instead of 108 in the w
 | Gaps | The sound ran out |
 | Server | How long it took to pack a picture, JPEG included, and to hand it to the network. Then the JPEG quality, "H.264" or "exact", and how much a picture may have |
 | Longest pause of the server | Between two parts of the sound from the machine. Much more than 17 ms means that the computer is too slow for the game |
+| Game at | How fast the machine runs. Less than about 97 % means that the computer is too slow for the game, or does something else, and then the sound has gaps too |
 
 ## Current transport choice
 

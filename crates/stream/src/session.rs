@@ -9,7 +9,7 @@ use crate::{lock, web_socket, Shared};
 use serde::Deserialize;
 use std::io::{BufReader, Write};
 use std::net::{IpAddr, Shutdown, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -101,6 +101,8 @@ pub struct Session {
     counts: Counts,
     /// The client can show video
     has_video: AtomicBool,
+    /// Of the sound, a second
+    rate: u32,
     /// For the times in what is sent
     start: Instant,
 }
@@ -117,6 +119,8 @@ struct Counts {
     rough: AtomicU32,
     /// Sent as video
     video: AtomicU32,
+    /// Samples that the machine made, for how fast it runs
+    samples: AtomicU64,
     /// Parts of sound that had no room
     sound: AtomicU32,
     /// How often the client had no sound in time, and the most milliseconds that waited there
@@ -160,7 +164,9 @@ impl Session {
             unpacked,
             packed,
             sound_pause,
+            samples,
         } = &self.counts;
+        let speed = self.speed(samples.load(Ordering::Relaxed), self.start.elapsed());
         let [sent, skipped, same, rough, video, sound, gaps, most_wait] =
             [sent, skipped, same, rough, video, sound, gaps, most_wait]
                 .map(|count| count.load(Ordering::Relaxed));
@@ -182,11 +188,17 @@ impl Session {
         format!(
             "In {} s: {sent} pictures ({video} of them video and {rough} rough), {skipped} skipped, {same} unchanged, {sound} parts of \
              sound left out. The sound had {gaps} gaps, and at most {most_wait} ms of it waited. \
-             The longest wait was {} ms for a picture and {} ms for an answer from the network. The machine stopped for at most {pause} ms.{packed}{unpacked}",
+             The longest wait was {} ms for a picture and {} ms for an answer from the network. The machine ran at {speed} % of its speed, and stopped for at most {pause} ms.{packed}{unpacked}",
             self.start.elapsed().as_secs(),
             longest.as_millis(),
             trip.as_millis(),
         )
+    }
+
+    /// How fast the machine ran to make so many samples, in percent
+    fn speed(&self, samples: u64, time: Duration) -> u32 {
+        let wanted = f64::from(self.rate) * time.as_secs_f64();
+        (samples as f64 / wanted.max(1.0) * 100.0).round() as u32
     }
 
     pub fn close(&self) {
@@ -212,6 +224,7 @@ pub struct Screen {
     has_begun: bool,
     /// Skipped, the same, rough and video, at that time
     before: [u32; 4],
+    samples_before: u64,
     /// Of the pictures since then: how many, and the milliseconds to pack and to send them
     work: [f64; 3],
 }
@@ -228,6 +241,7 @@ impl Screen {
             told: now,
             has_begun: false,
             before: [0; 4],
+            samples_before: 0,
             work: [0.0; 3],
         }
     }
@@ -266,8 +280,12 @@ impl Screen {
             // The one who reads notices if this fails
             let _ = web_socket::ping(&mut *lock(&session.socket.stream), &time.to_le_bytes());
         }
-        if now - self.told >= TELL {
+        let time = now - self.told;
+        if time >= TELL {
             self.told = now;
+            let samples = session.counts.samples.load(Ordering::Relaxed);
+            let speed = session.speed(samples - self.samples_before, time);
+            self.samples_before = samples;
             let counts = &session.counts;
             let counts = [&counts.skipped, &counts.same, &counts.rough, &counts.video];
             let counts = counts.map(|count| count.load(Ordering::Relaxed));
@@ -282,7 +300,7 @@ impl Screen {
             let usual = |time: f64| (time / count.max(1.0) * 10.0).round() / 10.0;
             session.socket.tell(&serde_json::json!({
                 "kind": "facts", "skipped": skipped, "same": same, "rough": rough,
-                "video": video,
+                "video": video, "speed": speed,
                 "pause": std::mem::take(&mut lock(&session.counts.sound_pause).1),
                 "trip": trip.round(), "pack": usual(pack), "send": usual(send),
                 "quality": self.encoder.quality(), "budget": budget,
@@ -324,6 +342,8 @@ impl Screen {
             match self.video.encode(budget, every) {
                 Ok((data, is_whole)) => {
                     self.has_begun = true;
+                    self.video
+                        .took(start.elapsed().as_secs_f64() * 1000.0, start);
                     message = Some(self.video_message(&data, is_whole, pixel_aspect));
                 }
                 Err(error) => {
@@ -429,6 +449,10 @@ pub struct Speaker(Arc<Session>);
 impl Speaker {
     /// Play stereo samples with the rate from [`crate::Options`]. It never waits.
     pub fn play(&self, samples: &[i16]) {
+        let counts = &self.0.counts;
+        counts
+            .samples
+            .fetch_add(samples.len() as u64 / 2, Ordering::Relaxed);
         if let Some(sound) = &*lock(&self.0.sound) {
             {
                 let now = Instant::now();
@@ -564,6 +588,7 @@ pub fn play(
         closed: AtomicBool::new(false),
         counts: Counts::default(),
         has_video: AtomicBool::new(hello.video),
+        rate: shared.options.sound_rate,
         start: Instant::now(),
     });
     shared.set_session(Some(session.clone()));
