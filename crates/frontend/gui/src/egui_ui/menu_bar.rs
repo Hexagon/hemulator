@@ -37,7 +37,6 @@ pub struct MenuBar {
     pub system_loaded: bool,       // Whether a system is currently loaded
     /// Whether the active machine is a PC
     pub is_pc: bool,
-    pub has_power_button: bool,
     pub rom_loaded: bool,   // Whether a ROM is mounted
     pub current_speed: i32, // Current emulation speed percentage
     pub volume: u8,         // In percent
@@ -72,7 +71,6 @@ impl MenuBar {
             recent_files: Vec::new(),
             system_loaded: false,
             is_pc: false,
-            has_power_button: false,
             rom_loaded: false,
             current_speed: 100,
             volume: 100,
@@ -119,7 +117,6 @@ impl MenuBar {
             Needs::Nothing => true,
             Needs::Machine => self.system_loaded,
             Needs::Pc => self.system_loaded && self.is_pc,
-            Needs::PowerButton => self.system_loaded && self.has_power_button,
             Needs::SaveStates => self.save_slots.is_some(),
             Needs::Cartridge => self.rom_loaded && self.single_mount_system,
         }
@@ -335,8 +332,6 @@ impl MenuBar {
                     self.entry_named(ui, "Reset", Command::Reset);
                     if self.is_pc {
                         self.entry(ui, Command::SendCtrlAltDelete);
-                    }
-                    if self.has_power_button {
                         self.entry(ui, Command::PowerButton);
                     }
                     self.entry_named(ui, "Pause", Command::Pause);
@@ -528,18 +523,6 @@ impl Default for MenuBar {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn not_every_pc_has_a_power_button() {
-        let mut menu = MenuBar::new();
-        menu.set_system_loaded(true);
-        menu.is_pc = true;
-        menu.run(Command::PowerButton);
-        assert_eq!(menu.take_action(), None);
-        menu.has_power_button = true;
-        menu.run(Command::PowerButton);
-        assert_eq!(menu.take_action(), Some(Command::PowerButton));
-    }
 
     #[test]
     fn ctrl_alt_delete_is_only_available_for_a_loaded_pc() {

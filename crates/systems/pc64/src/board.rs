@@ -308,6 +308,20 @@ impl Board {
         self.start = now.checked_sub(before).unwrap_or(now);
     }
 
+    /// Press the power button for a moment. Returns false, and does nothing, if no system
+    /// has asked for it: a real PC would go off at once then, and lose what is not saved.
+    pub fn press_power_button(&mut self) -> bool {
+        let is_heard = self.hears_power_button();
+        if is_heard {
+            self.power.press_power_button();
+        }
+        is_heard
+    }
+
+    pub fn hears_power_button(&self) -> bool {
+        self.power.hears_power_button()
+    }
+
     pub fn is_off(&self) -> bool {
         self.power.is_off()
     }

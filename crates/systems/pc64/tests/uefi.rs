@@ -95,6 +95,38 @@ fn program() -> Vec<u8> {
         0x66, 0xEF,                               //    out dx, ax
         0xEB, 0xFE,                               // 5: jmp 5
     ];
+    file(&code)
+}
+
+/// It writes the greeting, and waits for the power button to turn the computer off.
+fn program_with_button() -> Vec<u8> {
+    #[rustfmt::skip]
+    let code = [
+        0xFC,                                     //    cld
+        0x66, 0xBA, 0x02, 0x06,                   //    mov dx, 602h
+        0x66, 0xB8, 0x00, 0x01,                   //    mov ax, 100h (the power button)
+        0x66, 0xEF,                               //    out dx, ax
+        0x48, 0x8D, 0x35, 0x23, 0, 0, 0,          //    lea rsi, [text]
+        0x66, 0xBA, 0xF8, 0x03,                   //    mov dx, 3F8h
+        0xAC,                                     // 1: lodsb
+        0x84, 0xC0,                               //    test al, al
+        0x74, 0x03,                               //    jz 2
+        0xEE,                                     //    out dx, al
+        0xEB, 0xF8,                               //    jmp 1
+        0x66, 0xBA, 0x00, 0x06,                   // 2: mov dx, 600h
+        0x66, 0xED,                               // 3: in ax, dx
+        0xF6, 0xC4, 0x01,                         //    test ah, 1
+        0x74, 0xF9,                               //    jz 3
+        0x66, 0xBA, 0x04, 0x06,                   //    mov dx, 604h
+        0x66, 0xB8, 0x00, 0x20,                   //    mov ax, 2000h (sleep type 0: off)
+        0x66, 0xEF,                               //    out dx, ax
+        0xEB, 0xFE,                               // 4: jmp 4
+    ];
+    file(&code)
+}
+
+/// A program for UEFI with this code, and the greeting after it
+fn file(code: &[u8]) -> Vec<u8> {
     // PE32+ with one section, at 1000h in the memory and at 200h in the file
     let mut file = vec![0; 0x400];
     let mut put = |at: usize, data: &[u8]| file[at..][..data.len()].copy_from_slice(data);
@@ -127,13 +159,17 @@ fn program() -> Vec<u8> {
     ] {
         put(0x148 + at, &value.to_le_bytes());
     }
-    put(0x200, &code);
+    put(0x200, code);
     put(0x200 + code.len(), GREETING.as_bytes());
     file
 }
 
-/// A disk with the program where the firmware looks for one
+/// A disk with a program where the firmware looks for one
 fn disk() -> Vec<u8> {
+    disk_with(program())
+}
+
+fn disk_with(program: Vec<u8>) -> Vec<u8> {
     let volume = Bpb {
         sectors_per_cluster: 4,
         root_entries: 512,
@@ -149,7 +185,6 @@ fn disk() -> Vec<u8> {
     };
     let mut disk = vec![0; 32768 * 512];
     format_fat(&mut disk, &volume, 16);
-    let program = program();
     let mut put = |at: usize, data: &[u8]| disk[at..][..data.len()].copy_from_slice(data);
     for copy in [1, 33] {
         // Clusters 2 to 4 are the last ones of their files.
@@ -241,6 +276,30 @@ fn hemulator_runs_it_as_a_system() {
     pc.reset();
     pc.step_frame().unwrap();
     assert!(!pc.is_off());
+}
+
+#[test]
+fn the_power_button_reaches_the_program() {
+    let Some(_one) = virtual_machine() else {
+        return;
+    };
+    let parts = Parts {
+        disk: Some(Box::new(disk_with(program_with_button()))),
+        ..Parts::default()
+    };
+    let mut guest = Guest::start(parts);
+    // The firmware does not listen.
+    assert!(!guest.computer.press_power_button());
+    guest.wait_for(GREETING, 1);
+    assert_eq!(guest.computer.state(), State::On);
+    assert!(guest.computer.press_power_button());
+    let start = Instant::now();
+    while guest.computer.state() == State::On {
+        assert!(start.elapsed() < Duration::from_secs(30), "it stays on");
+        guest.listen();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(guest.computer.state(), State::Off);
 }
 
 #[test]

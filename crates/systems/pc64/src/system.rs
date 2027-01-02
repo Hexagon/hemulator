@@ -299,6 +299,19 @@ impl Pc64System {
             .for_each(|key| self.key_event(key, false));
     }
 
+    /// Whether the operating system does something when the power button is pressed
+    pub fn hears_power_button(&self) -> bool {
+        let computer = self.computer.as_ref().filter(|_| !self.is_off);
+        computer.is_some_and(Computer::hears_power_button)
+    }
+
+    /// Press the power button for a moment, which asks the operating system to shut down.
+    /// Returns false, and does nothing, if it does not listen.
+    pub fn press_power_button(&mut self) -> bool {
+        let computer = self.computer.as_ref().filter(|_| !self.is_off);
+        computer.is_some_and(Computer::press_power_button)
+    }
+
     pub fn release_all_keys(&mut self) {
         let keys = std::mem::take(&mut self.keys);
         if let Some(computer) = &self.computer {

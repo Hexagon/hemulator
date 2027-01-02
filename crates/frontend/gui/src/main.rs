@@ -2187,7 +2187,6 @@ fn main() {
             EmulatorSystem::PC(_) | EmulatorSystem::PC64(_)
         );
         egui_app.menu_bar.is_pc = session.loaded && is_pc;
-        egui_app.menu_bar.has_power_button = matches!(session.sys, EmulatorSystem::PC(_));
 
         // Render egui UI
         egui_app.set_square_pixels(settings.square_pixels);
@@ -2438,14 +2437,20 @@ fn main() {
                     }
                 }
                 Command::PowerButton => {
-                    if let (true, EmulatorSystem::PC(pc)) = (session.loaded, &mut session.sys) {
-                        let message = if pc.is_off() {
-                            "The PC is off. Reset starts it"
-                        } else if pc.press_power_button() {
-                            "The power button was pressed"
-                        } else {
+                    let button = match &mut session.sys {
+                        EmulatorSystem::PC(pc) => Some((pc.is_off(), pc.press_power_button())),
+                        EmulatorSystem::PC64(pc) => Some((pc.is_off(), pc.press_power_button())),
+                        _ => None,
+                    };
+                    let message = match button.filter(|_| session.loaded) {
+                        Some((true, _)) => "The PC is off. Reset starts it",
+                        Some((_, true)) => "The power button was pressed",
+                        Some(_) => {
                             "No system in the PC listens to the power button. Shut it down there"
-                        };
+                        }
+                        None => "",
+                    };
+                    if !message.is_empty() {
                         egui_app.status_bar.set_message(message.to_string());
                     }
                 }
