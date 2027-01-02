@@ -533,12 +533,18 @@ only its own controller allows.
 - PCI-to-PCI bridge 8086h:7191h as device 1, with the AGP slot on bus 1. Cards for it
   belong behind it with `PciBus::add_behind`.
 - PIIX4E as device 7: IDE with Ultra DMA/33, power management and the SMBus at 5000h,
-  where each memory module has its SPD (`memory_modules.rs`). There is no USB
-  controller.
+  where each memory module has its SPD (`memory_modules.rs`). The USB controller is
+  only there with the value `Usb` of `mouse`.
 - Up to four modules of 16 to 256 MB (`memory_modules.rs`), 1 GB together.
 - ACPI with a DSDT of its own, from the same source as that of the 430TX:
   `iasl -D BOARD_440BX -p acpi_dsdt_440bx acpi_dsdt.asl`.
 - There is no local APIC and no memory for the system management mode.
+
+Verified with Ubuntu 14.04 (Linux 3.13, i386 with PAE) on the emulated Pentium III with 1 GB:
+it installs from its CD over the network, starts from the hard disk and turns the PC off.
+It finds all of the memory, and a file of 800 MB in it reads back unchanged. Its drivers
+use the disks with UDMA/33 (`ata_piix`) and find the aperture (`agpgart-intel`), the bridge
+to bus 1 and the SMBus (`i2c_piix4`).
 
 Its BIOS is the built-in one, whose services are reached through invalid opcodes in
 ROM. It needs no file and knows this chipset, and running the processor in another way

@@ -33,6 +33,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 | **Windows XP** | – | – | – | – | – | ? | ✅ | ? | ✅ | ? |
 | **Small Linux 0.8.1** | – | – | ? | ? | ? | ? | ? | ? | ? | ✅ |
 | **Debian 8** | – | – | – | – | – | ? | ✅ | ? | ? | ? |
+| **Ubuntu 14.04** | – | – | – | – | – | – | – | ? | ✅ | ? |
 | **Tiny Core Linux 15** | – | – | – | ✅ | ✅ | ✅ | ✅ | ✅ | ? | ✅ |
 | **OpenBSD 7.8** | – | – | – | ? | 🟡 | 🟡 | 🟡 | ? | ? | 🟡 |
 | **KolibriOS** | – | – | ? | ? | ✅ | ✅ | ✅ | ? | ? | ✅ |
@@ -60,7 +61,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Not tested yet**: MS-DOS 3.3.
 
-**Needs a newer PC**: Windows 3.1 (a 286), Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
+**Needs a newer PC**: Windows 3.1 (a 286), Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Ubuntu 14.04 (a Pentium II), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 
 ## IBM AT (80286)
 
@@ -79,7 +80,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Not tested yet**: MS-DOS 3.3.
 
-**Needs a newer PC**: Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
+**Needs a newer PC**: Windows for Workgroups 3.11 (a 386), Windows 95 OSR2 (a 386), Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Small Linux 0.8.1 (a 386), Debian 8 (a Pentium), Ubuntu 14.04 (a Pentium II), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), KolibriOS (a 386), ReactOS 0.4.15 (a Pentium).
 
 ## 386 ISA
 
@@ -99,7 +100,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Not tested yet**: MS-DOS 3.3, Windows for Workgroups 3.11, Small Linux 0.8.1, KolibriOS.
 
-**Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
+**Needs a newer PC**: Windows 98 SE (a 486), Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Ubuntu 14.04 (a Pentium II), Tiny Core Linux 15 (a 486), OpenBSD 7.8 (a 486), ReactOS 0.4.15 (a Pentium).
 
 ## 420ZX (486)
 
@@ -120,7 +121,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Small Linux 0.8.1, OpenBSD 7.8, KolibriOS.
 
-**Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
+**Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Ubuntu 14.04 (a Pentium II), ReactOS 0.4.15 (a Pentium).
 
 ## 486 PCI
 
@@ -144,7 +145,7 @@ What runs depends on the [motherboard](../user/systems/pc.md#motherboard), which
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Small Linux 0.8.1.
 
-**Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), ReactOS 0.4.15 (a Pentium).
+**Needs a newer PC**: Windows 2000 (a Pentium), Windows XP (a Pentium), Debian 8 (a Pentium), Ubuntu 14.04 (a Pentium II), ReactOS 0.4.15 (a Pentium).
 
 ## 430VX (Pentium)
 
@@ -167,6 +168,8 @@ Pentium, Pentium MMX or AMD K6-2 and up to 128 MB of memory.
 </div>
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8.
+
+**Needs a newer PC**: Ubuntu 14.04 (a Pentium II).
 
 ## 430TX (Pentium, ACPI)
 
@@ -192,6 +195,8 @@ Pentium, Pentium MMX or AMD K6-2 and up to 256 MB of memory. The choice for the 
 
 **Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, Windows for Workgroups 3.11, Windows 2000, Small Linux 0.8.1.
 
+**Needs a newer PC**: Ubuntu 14.04 (a Pentium II).
+
 ## 440FX (external BIOS)
 
 Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice for SeaBIOS instead of the built-in BIOS.
@@ -207,7 +212,7 @@ Pentium, Pentium MMX or Pentium II, up to 256 MB of memory and SVGA. The choice 
 
 </div>
 
-**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
+**Not tested yet**: MS-DOS 3.3, MS-DOS 6.21, MS-DOS 6.22, Windows for Workgroups 3.11, Windows 98 SE, Windows 2000, Windows XP, Small Linux 0.8.1, Debian 8, Ubuntu 14.04, OpenBSD 7.8, KolibriOS, ReactOS 0.4.15.
 
 ## 440BX (Pentium II and III, AGP)
 
@@ -220,6 +225,7 @@ Pentium II or Pentium III and up to 1 GB of memory, as in most PCs from 1998 to 
 | FreeDOS 1.4 | ✅ Works | 0.0.50 | Starts from a floppy |
 | Windows 98 SE | ✅ Works | 0.0.53 | Installs from the CD with the Pentium II as Virtual CPU and the Voodoo3, and runs. Glide and Direct3D work with 3dfx's driver. Sound and games have not been tested |
 | Windows XP | ✅ Works | 0.0.53 | Professional SP3 installs from the CD with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and runs. Direct3D works. Sound and games have not been tested |
+| Ubuntu 14.04 | ✅ Works | f14bae3 | Installs from the network installer's CD over the RTL8139 network card, starts from the hard disk to a text login, uses 1 GB of memory and turns the PC off. Tried with the emulated Pentium III and SVGA. A desktop and sound have not been tested |
 
 </div>
 
@@ -249,6 +255,6 @@ Any processor with any parts. Projects from before there was a choice of motherb
 
 </div>
 
-**Not tested yet**: Windows 2000, Windows XP, Debian 8.
+**Not tested yet**: Windows 2000, Windows XP, Debian 8, Ubuntu 14.04.
 
 Settings and known limitations are on the page about [the PC](../user/systems/pc.md), and the guide shows how to [install Windows 95 and 3.1](../guides/windows-95-3.1-emulator.md).

@@ -1310,7 +1310,11 @@ mod tests {
     #[test]
     fn older_versions_are_told_of_a_machine_type() {
         let dir = test_dir("package-type");
-        for (value, requires) in [("Unrestricted", vec![]), ("Xt", vec![MACHINE_TYPE])] {
+        for (value, requires) in [
+            ("Unrestricted", vec![]),
+            ("Xt", vec![MACHINE_TYPE]),
+            ("Pentium440Bx", vec![MACHINE_TYPE]),
+        ] {
             let mut sys = create_system(SystemType::PC, &Settings::default());
             sys.set_machine_option("machine_type", value).unwrap();
             let package = export(&sys, &RuntimeState::new(), &[], &dir, value).unwrap();

@@ -21,7 +21,7 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 - **Windows 3.1** and **Windows for Workgroups 3.11**. Windows 3.1 runs in standard mode (`WIN /S`) and 386 enhanced mode (`WIN /3`), with the full-screen MS-DOS Prompt
 - **Windows 95 OSR2**: Setup from a copy of the WIN95 folder on the hard disk, and the desktop
 - **Windows 98 SE** on the 420ZX, 430VX and 440BX, and **Windows XP** on the 430TX and 440BX
-- **Linux**: Tiny Core Linux 15, Debian 8 on the 430TX, and Small Linux 0.8.1 to a shell
+- **Linux**: Tiny Core Linux 15, Debian 8 on the 430TX, Ubuntu 14.04 on the 440BX, and Small Linux 0.8.1 to a shell
 - `.com` and `.exe` programs can be opened without DOS, but have little access to files that way. Boot a real DOS for programs that need files
 
 ## Set Up a PC
