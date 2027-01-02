@@ -1316,6 +1316,7 @@ version = "0.1.0"
 dependencies = [
  "emu_core",
  "emu_hypervisor",
+ "emu_nat",
  "flate2",
  "serde",
  "serde_json",

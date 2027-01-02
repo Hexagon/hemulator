@@ -304,15 +304,14 @@ pub const PC_PRESETS: [PcPreset; 9] = [
 pub const PC64_PRESETS: [PcPreset; 1] = [PcPreset {
     name: "Modern Linux",
     kind: PcKind::Pc64,
-    hardware: "PC (64-bit): the processor of your own computer, 4 cores, 8 GB, UEFI, NVMe, USB. \
-               No network or sound yet",
+    hardware: "PC (64-bit): the processor of your own computer, 4 cores, 8 GB, UEFI, NVMe, USB, \
+               network. No sound yet",
     machine: &[("cores", "4"), ("memory_gb", "8")],
     virtual_cpu: true,
     filter: DisplayFilter::None,
     hard_disk_mb: 64 * 1024,
     has_cd_rom: true,
-    first_step: "Start from the .iso file of a 64-bit Linux. Choose one that can be installed \
-                 without the internet.",
+    first_step: "Start from the .iso file of a 64-bit Linux.",
 }];
 
 /// All of them, oldest system first

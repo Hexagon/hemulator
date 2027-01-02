@@ -63,6 +63,7 @@ pub mod gte;
 pub mod huc6202;
 pub mod huc6260;
 pub mod huc6270;
+pub mod i82574;
 pub mod instruction_tracer;
 pub mod interrupts_6502;
 pub mod io_apic;

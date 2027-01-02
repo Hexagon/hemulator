@@ -27,7 +27,9 @@ without them. With `HEMU_TEST_ISO`, it also starts a system from that disc and w
 
 ## Known limitations
 
-- No network, no sound and no Secure Boot or TPM (#1279)
+- No sound, and no Secure Boot or TPM (#1279)
+- The network reaches the internet through the address translation of `emu_nat`, and not the
+  other computers at home or this one. There is no setting for it
 - The picture has the size that the firmware has set, at most 1024x768 in OVMF, and no
   acceleration (#1283)
 - The DVD drive is on USB at full speed. Linux gets 40 to 70 MB a second from it all the

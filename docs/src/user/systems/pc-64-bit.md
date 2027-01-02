@@ -25,7 +25,7 @@ It does not run on Arm computers, and there is no emulated processor to use inst
 
 1. Choose **File → New PC...** and then **Modern Linux**
 2. Choose the size of the hard disk. Its file is small at first and grows with what you install
-3. Choose the `.iso` of the system as the **DVD or CD**. It has to be one that can be installed without the internet
+3. Choose the `.iso` of the system as the **DVD or CD**
 4. Press **Create and Start...**. The PC starts from the disc when nothing is on the hard disk
 5. When the system is installed, let it restart. If the disc starts again, eject it under **Mount Points** and choose **Emulation → Reset**
 
@@ -52,6 +52,10 @@ Only these two, under **View → Machine**. They restart the PC.
 
 A project can be opened on a smaller computer. The PC then gets as many cores as there are, and at most half of the memory, and the status bar says so.
 
+## Network
+
+The PC has a network card that reaches the internet through your computer, with nothing to set up. It does not reach your computer itself or the others at home, and they do not reach the PC.
+
 ## Picture
 
 A plain screen of up to 1024x768 without acceleration. It is made for installing and for the desktop, and **not for games or other 3D**.
@@ -62,7 +66,7 @@ The system stands still while Hemulator is paused. Shut it down from within, as 
 
 ## Known Limitations
 
-- No network, no sound and no 3D yet
+- No sound and no 3D yet
 - Windows 10 and 11 have not been tried. Windows 11 also needs Secure Boot and a TPM, which are missing
 - No save states
 - On Windows, one PC at a time can use the virtualization, also counting a PC with the [Virtual CPU](pc.md#virtual-cpu)
