@@ -1133,6 +1133,8 @@ impl Sharp {
 pub(crate) enum NoPicture {
     /// The card needs more time.
     Late,
+    /// The picture is identical to the one already shown.
+    Same,
     /// The RDP has not drawn what the television shows, or the card cannot.
     NotDrawn,
 }
