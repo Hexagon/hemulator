@@ -397,7 +397,8 @@ impl Sharp {
             false => 0,
             true => width * height * (1 + scale * scale),
         };
-        if self.used + size > IMAGE {            self.send();
+        if self.used + size > IMAGE {
+            self.send();
             self.forget();
         }
         let image = Image {
@@ -796,7 +797,8 @@ impl Sharp {
             prim.factors[1] as u32,
             prim.factors[2] as u32,
             prim.factors[3] as u32,
-            scissor.xlo as u32,            scissor.ylo as u32,
+            scissor.xlo as u32,
+            scissor.ylo as u32,
             scissor.xhi as u32,
             scissor.yhi as u32,
             format,
