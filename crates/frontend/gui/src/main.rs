@@ -2187,6 +2187,7 @@ fn main() {
             EmulatorSystem::PC(_) | EmulatorSystem::PC64(_)
         );
         egui_app.menu_bar.is_pc = session.loaded && is_pc;
+        egui_app.menu_bar.has_power_button = matches!(session.sys, EmulatorSystem::PC(_));
 
         // Render egui UI
         egui_app.set_square_pixels(settings.square_pixels);
