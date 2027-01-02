@@ -59,6 +59,18 @@ fn w7() {
             saved = Instant::now();
         }
         let s = start.elapsed().as_secs();
+        // Enter, for questions that the answer file leaves, and a move of the mouse
+        if s > 1100 && frames % 3600 == 0 {
+            pc.key_event(emu_pc::PcKey::Set1(0x1C), true);
+            pc.mouse_motion(15, 10);
+        }
+        if s > 1100 && frames % 3600 == 6 {
+            pc.key_event(emu_pc::PcKey::Set1(0x1C), false);
+        }
+        if pc.is_off() {
+            println!("OFF at {s} s");
+            break;
+        }
         if s >= next {
             next = s + if s < 120 { 5 } else { 20 };
             if frame.pixels != last {
