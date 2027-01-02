@@ -45,6 +45,7 @@ Choose **Show numbers** in the menu, and try the same game in Hemulator on the s
 - **Rough** pictures have parts with less detail and slightly wrong colors, as there was too little room in the network. They get sharp when the picture stands still.
 - **Another way to send the picture** can suit your network or TV better: try the choices for [Picture](playing.md#how-the-picture-is-sent) in the menu.
 - **Longest pause** is the longest time between two pictures in the last second. Much more than 30 ms, again and again, is a network that delivers unevenly. The page lets the picture and the sound wait a little to even that out. A phone that saves power can be the reason: charge it, or switch off its power saving.
+- **Short stops when the monitor of the server turns on**: some graphics cards stand still for a moment then. On Windows the server keeps the monitor on, and the computer awake, while somebody plays. If the monitor was off already, it stays off until something wakes it.
 - On a TV, choose its game mode if the controls feel late.
 
 ## There Is No Sound
