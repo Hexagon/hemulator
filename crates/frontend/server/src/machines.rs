@@ -49,6 +49,8 @@ impl Host for Machines {
                     .map(catalog::time_version)
                     .or_else(|| catalog::version(&self.catalog.last_picture(&entry)));
             }
+            let system = self.catalog.system(&entry);
+            entry.app.group = system.map(|system| system.name().into());
             entry.app
         };
         self.catalog.entries().into_iter().map(with_cover).collect()

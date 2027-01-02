@@ -5,7 +5,7 @@
 //! | `GET /` and its files | The client |
 //! | `GET /api/server` | `{"name", "id"}`, where the id stays the same, see [`crate::identity`] |
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
-//! | `GET /api/apps` | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": whether a client plays}` |
+//! | `GET /api/apps` | `{"apps": [{"id", "title", "cover", "group"}], "running": id or null, "playing": whether a client plays}` |
 //! | `GET /api/cover/ID` | The picture of an app that has a `cover`, which changes with it |
 //! | `POST /api/start` with `{"app"}` | Starts an app, or goes on with it if it runs |
 //! | `GET /api/controls` | What to show on a touch screen, see [`crate::Controls`] |
@@ -31,7 +31,7 @@ const LONGEST_HEAD: u64 = 16 * 1024;
 const LONGEST_BODY: usize = 4096;
 
 /// The client, which is part of the program
-const FILES: [(&str, &str, &[u8]); 12] = [
+const FILES: [(&str, &str, &[u8]); 13] = [
     ("/", "text/html", include_bytes!("../web/index.html")),
     ("/app.css", "text/css", include_bytes!("../web/app.css")),
     ("/app.js", SCRIPT, include_bytes!("../web/app.js")),
@@ -39,6 +39,7 @@ const FILES: [(&str, &str, &[u8]); 12] = [
     ("/delivery.js", SCRIPT, include_bytes!("../web/delivery.js")),
     ("/finder.js", SCRIPT, include_bytes!("../web/finder.js")),
     ("/keyboard.js", SCRIPT, include_bytes!("../web/keyboard.js")),
+    ("/library.js", SCRIPT, include_bytes!("../web/library.js")),
     ("/picture.js", SCRIPT, include_bytes!("../web/picture.js")),
     ("/pointer.js", SCRIPT, include_bytes!("../web/pointer.js")),
     ("/sound.js", SCRIPT, include_bytes!("../web/sound.js")),
@@ -155,6 +156,9 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
                     let mut about = json!({ "id": app.id, "title": app.title });
                     if let Some(cover) = app.cover {
                         about["cover"] = cover.into();
+                    }
+                    if let Some(group) = app.group {
+                        about["group"] = group.into();
                     }
                     about
                 })

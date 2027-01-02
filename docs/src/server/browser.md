@@ -19,6 +19,8 @@ There is nothing to install. The [server](start.md) has to be running, and the d
 
 The first time takes a little longer, as the server unpacks the package. On a phone [the buttons](playing.md#on-a-touch-screen) come up by themselves.
 
+With more than ten games, they are grouped by system. Press the name of a system above the list to go to its games, or left and right on a keyboard or a gamepad.
+
 On a phone the game fills the screen. To keep the rest of the browser, choose **Leave full screen** in the menu.
 
 Save the address as a bookmark. If it changes now and then, give the computer a fixed address in your router.
