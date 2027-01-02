@@ -17,7 +17,7 @@ use super::status_bar::StatusBarWidget;
 use super::tabs::{Tab, TabManager};
 use super::theme;
 use crate::commands::Command;
-use crate::settings::{Panels, ScalingMode, SidePanel};
+use crate::settings::{Panels, PictureFrame, ScalingMode, SidePanel};
 use egui::{
     Align2, Area, CentralPanel, Color32, Context, Frame, Id, Margin, Panel, Popup, RichText,
     Stroke, StrokeKind,
@@ -266,6 +266,12 @@ impl EguiApp {
     /// Bring back what was set for the machine that is active from now on.
     pub fn bring_inspector(&mut self) {
         self.put_inspector_away();
+    }
+
+    /// Show another frame around the picture
+    pub fn set_picture_frame(&mut self, frame: PictureFrame) {
+        self.menu_bar.picture_frame = frame;
+        self.tab_manager.picture_frame = frame;
     }
 
     pub fn set_square_pixels(&mut self, square: bool) {

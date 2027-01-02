@@ -11,6 +11,7 @@
 //! OpenGL context as the rest of the window.
 
 mod gpu;
+pub mod surround;
 
 use crate::display_filter::DisplayFilter;
 use egui_glow::glow;

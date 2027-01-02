@@ -7,7 +7,7 @@
 
 use crate::display_filter::DisplayFilter;
 use crate::pc_presets::PcKind;
-use crate::settings::{Panels, ScalingMode, SidePanel};
+use crate::settings::{Panels, PictureFrame, ScalingMode, SidePanel};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -64,6 +64,7 @@ pub enum Command {
 
     Screenshot,
     SetScaling(ScalingMode),
+    SetPictureFrame(PictureFrame),
     ToggleSquarePixels,
     ToggleGpu,
     Fullscreen,

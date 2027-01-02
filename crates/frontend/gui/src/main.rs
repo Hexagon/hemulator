@@ -1727,6 +1727,7 @@ fn main() {
     egui_app.show_panels(settings.panels);
     egui_app.choose_side_panel(settings.side_panel_at_start());
     egui_app.menu_bar.square_pixels = settings.square_pixels;
+    egui_app.set_picture_frame(settings.picture_frame);
     egui_app.menu_bar.reopen_machines = settings.reopen_machines;
     egui_app.menu_bar.use_gpu = settings.use_gpu;
     emu_gpu::allow(settings.use_gpu);
@@ -2699,6 +2700,16 @@ fn main() {
                     egui_app
                         .status_bar
                         .set_message(format!("Scaling: {}", mode.name()));
+                }
+                Command::SetPictureFrame(frame) => {
+                    settings.picture_frame = frame;
+                    egui_app.set_picture_frame(frame);
+                    if let Err(e) = settings.save() {
+                        eprintln!("Warning: Failed to save settings: {e}");
+                    }
+                    egui_app
+                        .status_bar
+                        .set_message(format!("Frame: {}", frame.name()));
                 }
                 Command::ToggleSquarePixels => {
                     settings.square_pixels = !settings.square_pixels;

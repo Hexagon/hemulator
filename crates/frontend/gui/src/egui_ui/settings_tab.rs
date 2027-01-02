@@ -5,13 +5,14 @@ use super::property_pane::PropertyPane;
 use super::theme;
 use crate::commands::Command;
 use crate::display_filter::DisplayFilter;
-use crate::settings::ScalingMode;
+use crate::settings::{PictureFrame, ScalingMode};
 use egui::{ComboBox, Frame, RichText, ScrollArea, Slider, TextEdit, Ui};
 
 #[derive(Clone, Copy)]
 enum Setting {
     Filter,
     Scaling,
+    PictureFrame,
     SquarePixels,
     Gpu,
     Volume,
@@ -26,7 +27,7 @@ enum Setting {
 }
 
 /// Group, name, description, and other words that find it
-const SETTINGS: [(Setting, &str, &str, &str, &str); 13] = [
+const SETTINGS: [(Setting, &str, &str, &str, &str); 14] = [
     (
         Setting::Filter,
         "Display",
@@ -40,6 +41,13 @@ const SETTINGS: [(Setting, &str, &str, &str, &str); 13] = [
         "Scaling",
         "How the picture fills its place in the window.",
         "size zoom stretch fit original aspect",
+    ),
+    (
+        Setting::PictureFrame,
+        "Display",
+        "Frame",
+        "What is drawn around the picture, such as the case of an old television.",
+        "border bezel tv monitor arcade handheld decoration",
     ),
     (
         Setting::SquarePixels,
@@ -209,6 +217,18 @@ fn control(
                     }
                 });
             (mode != scaling).then_some(Command::SetScaling(mode))
+        }
+        Setting::PictureFrame => {
+            let mut frame = menu.picture_frame;
+            ComboBox::from_id_salt("setting_picture_frame")
+                .width(WIDTH)
+                .selected_text(frame.name())
+                .show_ui(ui, |ui| {
+                    for choice in PictureFrame::ALL {
+                        ui.selectable_value(&mut frame, choice, choice.name());
+                    }
+                });
+            (frame != menu.picture_frame).then_some(Command::SetPictureFrame(frame))
         }
         Setting::SquarePixels => {
             let mut on = menu.square_pixels;

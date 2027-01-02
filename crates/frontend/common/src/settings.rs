@@ -32,6 +32,37 @@ impl ScalingMode {
     }
 }
 
+/// What is drawn around the picture
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum PictureFrame {
+    #[default]
+    None,
+    WoodTv,
+    Monitor,
+    Arcade,
+    Handheld,
+}
+
+impl PictureFrame {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::WoodTv,
+        Self::Monitor,
+        Self::Arcade,
+        Self::Handheld,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::WoodTv => "Wooden TV",
+            Self::Monitor => "Computer monitor",
+            Self::Arcade => "Arcade machine",
+            Self::Handheld => "Handheld console",
+        }
+    }
+}
+
 /// The panel to the left of the picture
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SidePanel {
@@ -378,6 +409,8 @@ pub struct Settings {
     #[serde(default)]
     pub scaling_mode: ScalingMode, // How to scale emulator display
     #[serde(default)]
+    pub picture_frame: PictureFrame,
+    #[serde(default)]
     pub panels: Panels,
     #[serde(default)]
     pub side_panel: SidePanel,
@@ -466,6 +499,7 @@ impl Default for Settings {
             volume: default_volume(),
             muted: false,
             scaling_mode: ScalingMode::default(),
+            picture_frame: PictureFrame::default(),
             panels: Panels::default(),
             side_panel: SidePanel::default(),
             library_folders: Vec::new(),
