@@ -397,8 +397,7 @@ impl Sharp {
             false => 0,
             true => width * height * (1 + scale * scale),
         };
-        if self.used + size > IMAGE {
-            self.send();
+        if self.used + size > IMAGE {            self.send();
             self.forget();
         }
         let image = Image {
@@ -797,8 +796,7 @@ impl Sharp {
             prim.factors[1] as u32,
             prim.factors[2] as u32,
             prim.factors[3] as u32,
-            scissor.xlo as u32,
-            scissor.ylo as u32,
+            scissor.xlo as u32,            scissor.ylo as u32,
             scissor.xhi as u32,
             scissor.yhi as u32,
             format,
@@ -1082,8 +1080,10 @@ impl Sharp {
             (copy.pixels.as_chunks_mut::<4>().0).split_at_mut((width * copy.there) as usize);
         let count = (natives.len() * size).min(rdram.len().saturating_sub(start));
         let (memory, hidden) = rdram.with_hidden(start, count);
+        let mut changed = false;
         let mut show = |at: usize, native: &mut [u8; 4], now: [u8; 4]| {
             if *native != now {
+                changed = true;
                 *native = now;
                 let scale = image.scale as usize;
                 let first = at / width as usize * scale * wide + at % width as usize * scale;
@@ -1104,6 +1104,9 @@ impl Sharp {
             }
         }
         self.times[2] += begin.elapsed();
+        if !changed {
+            return Err(NoPicture::Same);
+        }
         Ok(Picture {
             before,
             scale: image.scale,
