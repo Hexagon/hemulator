@@ -5,7 +5,7 @@ use super::theme::icons;
 use crate::commands::{Command, Needs, COMMANDS};
 use crate::display_filter::DisplayFilter;
 use crate::rom_detect::SystemType;
-use crate::settings::{Panels, ScalingMode, SidePanel};
+use crate::settings::{Panels, PictureFrame, ScalingMode, SidePanel};
 use crate::shortcuts;
 use egui::containers::menu::{MenuConfig, SubMenuButton};
 use egui::{PopupCloseBehavior, Ui};
@@ -43,6 +43,7 @@ pub struct MenuBar {
     pub muted: bool,
     pub current_filter: DisplayFilter, // Current display filter
     pub square_pixels: bool,
+    pub picture_frame: PictureFrame,
     pub panels: Panels,
     /// The one that is shown
     pub side_panel: SidePanel,
@@ -77,6 +78,7 @@ impl MenuBar {
             muted: false,
             current_filter: DisplayFilter::None,
             square_pixels: false,
+            picture_frame: PictureFrame::None,
             panels: Panels::default(),
             side_panel: SidePanel::default(),
             has_side_panel: false,
@@ -228,6 +230,10 @@ impl MenuBar {
         ] {
             let title = format!("Scaling: {}", mode.name());
             add(title, "", Command::SetScaling(mode));
+        }
+        for frame in PictureFrame::ALL {
+            let title = format!("Frame around the picture: {}", frame.name());
+            add(title, "", Command::SetPictureFrame(frame));
         }
         for speed in SPEEDS {
             add(format!("Speed: {speed}%"), "", Command::SetSpeed(speed));
@@ -423,6 +429,15 @@ impl MenuBar {
                     {
                         self.run(Command::ToggleSquarePixels);
                         ui.close();
+                    }
+                });
+
+                ui.menu_button("Frame", |ui| {
+                    for frame in PictureFrame::ALL {
+                        if choice(ui, self.picture_frame == frame, frame.name()).clicked() {
+                            self.run(Command::SetPictureFrame(frame));
+                            ui.close();
+                        }
                     }
                 });
 

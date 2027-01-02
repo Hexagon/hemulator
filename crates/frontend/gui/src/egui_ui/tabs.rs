@@ -5,8 +5,8 @@ use super::pixel_canvas::PixelCanvas;
 use super::start_page;
 use super::theme::{self, icons};
 use crate::commands::Command;
-use crate::screen::Screen;
-use crate::settings::ScalingMode;
+use crate::screen::{surround, Screen};
+use crate::settings::{PictureFrame, ScalingMode};
 use crate::snapshot::Snapshot;
 use crate::system_adapter::{EnhancedDebugState, SystemDebugInfo};
 use egui::{ScrollArea, Ui};
@@ -541,6 +541,8 @@ pub struct TabManager {
     /// The pointer on the emulated picture in this frame, for light guns and
     /// pens: its position from 0.0 to 1.0, and whether the first button is down
     pub emulator_pointer: Option<mouse::Pointer>,
+    /// What is drawn around the picture
+    pub picture_frame: PictureFrame,
     requested_tab: Option<Tab>,
     /// The one that gets the input
     pub active_machine: MachineId,
@@ -589,11 +591,14 @@ fn paint_picture(
     screen: &Screen,
     response: &egui::Response,
     size: egui::Vec2,
+    frame: PictureFrame,
 ) -> egui::Rect {
     let pixels_per_point = ui.pixels_per_point();
     let to_pixels = |v: egui::Vec2| (v * pixels_per_point).round() / pixels_per_point;
-    let corner = response.rect.center() - size / 2.0;
+    let center = response.rect.center() + surround::offset(frame, size);
+    let corner = center - size / 2.0;
     let picture = egui::Rect::from_min_size(to_pixels(corner.to_vec2()).to_pos2(), to_pixels(size));
+    surround::paint(frame, ui.painter(), picture);
     screen.paint(ui.painter(), picture);
     picture
 }
@@ -635,6 +640,7 @@ impl TabManager {
         Self {
             emulator_clicked: false,
             emulator_pointer: None,
+            picture_frame: PictureFrame::None,
             requested_tab: None,
             active_machine: 0,
             debug_info: None,
@@ -799,15 +805,14 @@ impl TabManager {
                 ScalingMode::Original => frame_size / pixels_per_point,
                 ScalingMode::Fit => {
                     // Fit to window with the proportions of the original screen
-                    let width = available_size.x.min(available_size.y * aspect_ratio);
-                    egui::vec2(width, width / aspect_ratio)
+                    surround::fit(self.picture_frame, available_size, aspect_ratio)
                 }
                 // Fill entire window, ignoring aspect ratio
-                ScalingMode::Stretch => available_size,
+                ScalingMode::Stretch => surround::stretch(self.picture_frame, available_size),
             };
 
             let response = ui.allocate_response(display_size, egui::Sense::click());
-            let picture = paint_picture(ui, screen, &response, display_size);
+            let picture = paint_picture(ui, screen, &response, display_size, self.picture_frame);
             // Only the active machine gets the input.
             if view.id != self.active_machine {
                 return;

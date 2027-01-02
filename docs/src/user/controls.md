@@ -379,6 +379,7 @@ The window has a menu bar at the top and a status bar at the bottom. [The Window
 
 **View Menu:**
 - Scaling - Original, Fit or Stretch. Fit gives the picture the proportions it had on a TV or monitor, unless **Square Pixels** in the same menu is on
+- Frame - Draws something around the picture: a wooden TV, a computer monitor, an arcade machine or a handheld console. The picture gets a little smaller to make room. Screenshots are without it
 - Filters - Look of an old screen (F11 for the next one)
 - Fullscreen, and Fullscreen with GUI - Without or with the menus. Without them only the picture is shown; press Ctrl+F11 to leave, or move the mouse to the top of the screen to reach the menus. If the emulated computer has the mouse, press Ctrl+F10 first
 - Command Palette... (Ctrl+Shift+P) - Search for a command, a system, a filter or a recent game, and press Enter
