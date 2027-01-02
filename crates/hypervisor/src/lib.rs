@@ -36,7 +36,9 @@ mod memory;
 #[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod tests;
 
-pub use host::{available, Machine, Processor, Stopper};
+#[cfg(not(all(target_arch = "x86_64", any(target_os = "linux", windows))))]
+pub use host::Memory;
+pub use host::{available, installed_memory, Machine, Processor, Stopper};
 #[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 pub use memory::Memory;
 

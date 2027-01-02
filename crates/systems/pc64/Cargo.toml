@@ -1,0 +1,14 @@
+[package]
+name = "emu_pc64"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+emu_core = { path = "../../core" }
+emu_hypervisor = { path = "../../hypervisor" }
+flate2 = "1"
+
+[lints]
+workspace = true

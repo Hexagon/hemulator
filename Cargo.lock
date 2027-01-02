@@ -1309,6 +1309,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu_pc64"
+version = "0.1.0"
+dependencies = [
+ "emu_core",
+ "emu_hypervisor",
+ "flate2",
+]
+
+[[package]]
 name = "emu_pcengine"
 version = "0.1.0"
 dependencies = [
