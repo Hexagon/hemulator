@@ -255,7 +255,7 @@ The PC speaker plays tones and digitized sound. Choose **Sound Blaster 16** unde
 SET BLASTER=A220 I5 D1 H5 P330 T6
 ```
 
-Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in.
+Music often sounds best with **General MIDI**. Choose that in the setup program of the game, with port 330h. The instruments are built in. If the game also offers **Roland Sound Canvas** (SC-55 or GS), choose that: the effects and changed sounds of such music are played too, but with the same built-in instruments.
 
 **Ensoniq AudioPCI (PCI)** is a card for the PCI bus, for the motherboards with PCI and in place of the Sound Blaster 16. Systems with Plug and Play find it by themselves and it moves the sound from the memory on its own. It is for Windows XP and Linux, which have a driver for it. Windows 98 finds it as **PCI Multimedia Audio Device** and has no driver of its own. Creative's driver for the **Sound Blaster PCI 128** works: music and sound effects play at the same time. Install it with the setup program of its CD-ROM. The driver alone, chosen in the Device Manager, starts with the sound turned off and has no volume control. The Sound Blaster 16 works there without all that. DOS programs do not know the card, so choose the Sound Blaster 16 for DOS too. Windows XP calls it **Creative Sound Blaster PCI** and sets it up at the first start, at a low volume. The card has no synthesizer of its own; Windows XP plays MIDI music with one in software.
 
