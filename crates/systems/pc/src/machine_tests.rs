@@ -4,6 +4,8 @@
 use super::*;
 use crate::freedos_regression::{boot_to_prompt_with, screen_text, type_text};
 use emu_core::options::OptionError;
+use emu_core::sound_check::assert_tone;
+use emu_core::state_check::check_save_state;
 
 /// Each type with a processor that belongs in it
 const MACHINES: [(MachineType, CpuModel, u32); 14] = [
@@ -1350,6 +1352,109 @@ fn the_audio_pci_plays_beside_a_network_card() {
     sys.set_machine_option("machine_type", "At").unwrap();
     // The nearest card that fits
     assert_eq!(sys.sound_card(), SoundCardType::SoundBlaster16);
+}
+
+/// A PC that plays two tones with the AudioPCI, see `audio_pci.asm`. The bits of
+/// `outputs` say which of them are on.
+fn audio_pci_program(machine: &str, cpu: &str, outputs: u8) -> PcSystem {
+    let mut sys = PcSystem::new();
+    for (id, value) in [
+        ("machine_type", machine),
+        ("cpu_model", cpu),
+        ("sound_card", "AudioPci"),
+    ] {
+        sys.set_machine_option(id, value).unwrap();
+    }
+    let program = include_bytes!("../../../../test_roms/pc/audio_pci/audio_pci.bin");
+    let mut floppy = vec![0; 1_474_560];
+    floppy[..512].copy_from_slice(program);
+    floppy[509] = outputs;
+    sys.mount("FloppyA", &floppy).unwrap();
+    sys.boot_delay_frames = 0;
+    sys
+}
+
+/// The processor sets up both outputs of the card with a rate and a format of their own
+/// and serves their interrupts. Each is heard with the right pitch and level, and
+/// together they are the sum.
+fn two_tones_at_once(machine: &str, cpu: &str) {
+    const FRAMES: usize = 30;
+    const SECONDS: f64 = FRAMES as f64 / 60.0;
+    let left = |samples: &[i16]| -> Vec<i16> { samples.iter().step_by(2).copied().collect() };
+    let right = |samples: &[i16]| left(&samples[1..]);
+    let level = |samples: &[i16]| {
+        let (low, high) = (samples.iter().min(), samples.iter().max());
+        (*low.unwrap(), *high.unwrap())
+    };
+    let play = |outputs: u8| {
+        let mut sys = audio_pci_program(machine, cpu, outputs);
+        for _ in 0..10 {
+            sys.step_frame().unwrap();
+            sys.get_audio_samples(735);
+        }
+        let counts = |sys: &PcSystem| {
+            [0x600, 0x602].map(|at| {
+                let bus = sys.cpu.bus();
+                u16::from_le_bytes([bus.read(at), bus.read(at + 1)])
+            })
+        };
+        let before = counts(&sys);
+        let mut samples = Vec::new();
+        for _ in 0..FRAMES {
+            sys.step_frame().unwrap();
+            samples.extend(sys.get_audio_samples(735));
+        }
+        let after = counts(&sys);
+        let interrupts = [after[0] - before[0], after[1] - before[1]];
+        (sys, samples, interrupts)
+    };
+    let assert_rate = |count: u16, hz: f64| {
+        let expected = hz * SECONDS;
+        assert!(
+            (count as f64 - expected).abs() <= 1.0,
+            "{count}, {expected}"
+        );
+    };
+
+    let (_, first, interrupts) = play(1 << 6);
+    assert_tone(&first, 2, 44_100, 441.0);
+    assert_eq!(level(&left(&first)), (-4096, 4096));
+    assert_eq!(left(&first), right(&first));
+    assert_rate(interrupts[0], 22_050.0 / 1103.0);
+    assert_eq!(interrupts[1], 0);
+
+    let (_, second, interrupts) = play(1 << 5);
+    assert_tone(&second, 2, 44_100, 1102.5);
+    assert_eq!(level(&left(&second)), (-6144, 6144));
+    assert_eq!(level(&right(&second)), (-3072, 3072));
+    assert_eq!(interrupts[0], 0);
+    assert_rate(interrupts[1], 100.0);
+
+    let (mut sys, both, interrupts) = play(1 << 6 | 1 << 5);
+    assert_rate(interrupts[0], 22_050.0 / 1103.0);
+    assert_rate(interrupts[1], 100.0);
+    for ((both, first), second) in both.iter().zip(&first).zip(&second) {
+        // Each is rounded by itself.
+        assert!(
+            (both - (first + second)).abs() <= 2,
+            "{both} {first} {second}"
+        );
+    }
+
+    // Both go on from a save state.
+    let mut other = audio_pci_program(machine, cpu, 1 << 6 | 1 << 5);
+    let sound = |sys: &mut PcSystem, _| sys.get_audio_samples(735);
+    check_save_state(&mut sys, &mut other, 10, sound).unwrap();
+}
+
+#[test]
+fn the_audio_pci_plays_two_tones_at_once_on_the_440bx() {
+    two_tones_at_once("Pentium440Bx", "IntelPentiumII");
+}
+
+#[test]
+fn the_audio_pci_plays_two_tones_at_once_on_the_430tx() {
+    two_tones_at_once("AcpiPentium", "IntelPentiumMMX");
 }
 
 /// The USB controller asks the mouse in the memory of the machine and has an interrupt
