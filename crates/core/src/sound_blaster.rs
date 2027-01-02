@@ -12,7 +12,7 @@
 //!   channels the card uses
 //! - The YMF262 at its own ports and at those of the first bank
 //! - ADPCM with 4, 2.6 and 2 bits
-//! - The MPU-401 in UART mode and the MIDI commands of the DSP, with a
+//! - The MPU-401 with only the UART mode and the MIDI commands of the DSP, with a
 //!   synthesizer on the connector of the card (Wave Blaster) if the system puts
 //!   one there
 //!
@@ -25,6 +25,7 @@
 use crate::apu::creative_adpcm::{Decoder, Format};
 use crate::apu::ymf262::{self, Ymf262};
 use crate::midi::{self, Synth};
+use crate::mpu401::Mpu401;
 use std::collections::VecDeque;
 
 /// Stereo frames per second of the output
@@ -618,46 +619,6 @@ impl Mixer {
     }
 }
 
-/// The MPU-401 without its intelligent mode
-#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-struct Mpu401 {
-    uart: bool,
-    input: VecDeque<u8>,
-    irq: bool,
-}
-
-impl Mpu401 {
-    fn command(&mut self, v: u8) {
-        // No answer to the reset that ends the UART mode
-        let answer = !self.uart;
-        match v {
-            0xFF => self.uart = false,
-            0x3F if !self.uart => self.uart = true,
-            _ if self.uart => return,
-            _ => {}
-        }
-        if answer {
-            self.input.push_back(0xFE);
-            self.irq = true;
-        }
-    }
-
-    fn read_data(&mut self) -> u8 {
-        let v = self.input.pop_front().unwrap_or(0xFF);
-        self.irq = !self.input.is_empty();
-        v
-    }
-
-    /// Bit 7 is 0 if there is data to read, bit 6 if a byte can be written
-    fn status(&self) -> u8 {
-        if self.input.is_empty() {
-            0xBF
-        } else {
-            0x3F
-        }
-    }
-}
-
 /// The card
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct SoundBlaster {
@@ -687,7 +648,7 @@ impl SoundBlaster {
             dsp: Dsp::new(),
             mixer: Mixer::new(),
             fm: Ymf262::new(),
-            mpu: Mpu401::default(),
+            mpu: Mpu401::uart_only(),
             synth: None,
             fm_frames: [[0; 2]; 2],
             fm_phase: 0.0,
@@ -723,8 +684,9 @@ impl SoundBlaster {
             port::FM_ADDRESS | port::FM_ADDRESS_MONO => self.fm.status(),
             port::MIXER_ADDRESS => self.mixer.index,
             port::MIXER_DATA => {
-                let interrupts =
-                    self.dsp.irq_8 as u8 | (self.dsp.irq_16 as u8) << 1 | (self.mpu.irq as u8) << 2;
+                let interrupts = self.dsp.irq_8 as u8
+                    | (self.dsp.irq_16 as u8) << 1
+                    | (self.mpu.irq() as u8) << 2;
                 self.mixer.read(interrupts)
             }
             port::READ_DATA => self.dsp.read_data(),
@@ -775,24 +737,21 @@ impl SoundBlaster {
 
     /// Read the data (0) or status (1) port of the MPU-401
     pub fn read_mpu(&mut self, offset: u8) -> u8 {
-        if offset & 1 == 0 {
-            self.mpu.read_data()
-        } else {
-            self.mpu.status()
-        }
+        self.mpu.read(offset)
     }
 
     pub fn write_mpu(&mut self, offset: u8, v: u8) {
-        if offset & 1 != 0 {
-            self.mpu.command(v);
-        } else if self.mpu.uart {
-            self.write_midi(v);
-        }
+        let synth = &mut self.synth;
+        self.mpu.write(offset, v, &mut |v| {
+            if let Some(synth) = synth {
+                synth.write(v);
+            }
+        });
     }
 
     /// The interrupt line that the card pulls now
     pub fn irq(&self) -> Option<u8> {
-        if self.dsp.irq_8 || self.dsp.irq_16 || self.mpu.irq {
+        if self.dsp.irq_8 || self.dsp.irq_16 || self.mpu.irq() {
             self.mixer.irq_line()
         } else {
             None
@@ -1175,6 +1134,24 @@ mod tests {
         assert_eq!(card.irq(), None);
         card.write_mpu(1, 0x3F);
         assert_eq!(card.read_mpu(0), 0xFE);
-        assert!(card.mpu.uart);
+        assert!(card.mpu.is_uart());
+        // There is no intelligent mode: the version is acknowledged, but not told.
+        card.write_mpu(1, 0xFF);
+        assert_eq!(card.read_mpu(1), 0xBF);
+        card.write_mpu(1, 0xAC);
+        assert_eq!([card.read_mpu(0), card.read_mpu(0)], [0xFE, 0xFF]);
+    }
+
+    /// The MPU-401 as states had it when it was a part of this card
+    #[test]
+    fn states_from_before_the_mpu_was_a_chip_of_its_own_load() {
+        let mut state = serde_json::to_value(card()).unwrap();
+        state["mpu"] = serde_json::json!({ "uart": true, "input": [0xFE], "irq": true });
+        let mut card: SoundBlaster = serde_json::from_value(state).unwrap();
+        assert!(card.mpu.is_uart());
+        assert_eq!(card.irq(), Some(5));
+        assert_eq!(card.read_mpu(1), 0x3F);
+        assert_eq!(card.read_mpu(0), 0xFE);
+        assert_eq!(card.irq(), None);
     }
 }
