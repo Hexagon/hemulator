@@ -64,6 +64,10 @@ impl Machine for N64System {
         }
     }
 
+    fn set_picture_noise(&mut self, on: bool) {
+        self.set_noise(on);
+    }
+
     fn rumble(&self, port: usize) -> [u16; 2] {
         [if self.is_rumbling(port) { 0xC000 } else { 0 }; 2]
     }

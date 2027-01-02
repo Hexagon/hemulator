@@ -9,6 +9,29 @@ const BLACK = 0xff000000 | 0;
 const MOST_DELAY = 50;
 // The share of the time in which that is enough
 const MOSTLY = 0.8;
+// More pieces of a video frame than this are drawn from a copy, as each may convert it anew
+const FEW_PIECES = 4;
+
+// Unpacks a JPEG image. ImageDecoder is the fastest on a TV, but not everywhere: a page from the
+// server itself is not secure, which it asks for.
+let has_decoder = typeof ImageDecoder !== 'undefined';
+async function unpack(data) {
+  const type = 'image/jpeg';
+  if (has_decoder) {
+    let decoder;
+    try {
+      decoder = new ImageDecoder({ data, type });
+      const { image } = await decoder.decode();
+      return image;
+    } catch (error) {
+      has_decoder = false;
+      console.warn(`ImageDecoder: ${error}`);
+    } finally {
+      if (decoder) decoder.close();
+    }
+  }
+  return createImageBitmap(new Blob([data], { type }));
+}
 
 class Picture {
   constructor(canvas, at_once = false) {
@@ -62,9 +85,9 @@ class Picture {
       for (let i = 0; i < count; ++i) tiles.push(view.getUint16(at + 2 + i * 2, true));
       at += 2 + count * 2;
       const length = view.getUint32(at, true);
-      const data = new Blob([new Uint8Array(message, at + 4, length)], { type: 'image/jpeg' });
+      const data = new Uint8Array(message, at + 4, length);
       at += 4 + length;
-      images.push(createImageBitmap(data).then((bitmap) => ({ tiles, bitmap })));
+      images.push(unpack(data).then((bitmap) => ({ tiles, bitmap })));
     }
     // Older servers do not say when it was made
     const wait = at + 4 <= message.byteLength ? this.even_out(view.getUint32(at, true)) : 0;
@@ -104,7 +127,11 @@ class Picture {
   }
 
   draw(tiles, bitmap) {
-    const columns = bitmap.width / SIZE;
+    // A video frame has its size under other names
+    const width = bitmap.displayWidth || bitmap.width;
+    const height = bitmap.displayHeight || bitmap.height;
+    const columns = width / SIZE;
+    const pieces = [];
     for (let i = 0; i < tiles.length;) {
       // Tiles beside each other at once
       const column = i % columns;
@@ -112,9 +139,24 @@ class Picture {
       while (column + count < columns && tiles[i + count] === tiles[i] + count
         && (tiles[i] % this.columns) + count < this.columns) ++count;
       const [x, y] = [(tiles[i] % this.columns) * SIZE, Math.floor(tiles[i] / this.columns) * SIZE];
-      const from = [column * SIZE, Math.floor(i / columns) * SIZE, count * SIZE, SIZE];
-      this.context.drawImage(bitmap, ...from, x, y, count * SIZE, SIZE);
+      const [left, top] = [column * SIZE, Math.floor(i / columns) * SIZE];
+      const before = pieces[pieces.length - 1];
+      // And rows of them below each other
+      if (before && before.x === x && before.left === left && before.width === count * SIZE
+        && before.y + before.height === y && before.top + before.height === top) before.height += SIZE;
+      else pieces.push({ left, top, x, y, width: count * SIZE, height: SIZE });
       i += count;
+    }
+    let from = bitmap;
+    if (bitmap.displayWidth && pieces.length > FEW_PIECES) {
+      if (!this.copy) this.copy = document.createElement('canvas').getContext('2d', { alpha: false });
+      from = this.copy.canvas;
+      if (from.width < width) from.width = width;
+      if (from.height < height) from.height = height;
+      this.copy.drawImage(bitmap, 0, 0);
+    }
+    for (const { left, top, x, y, width, height } of pieces) {
+      this.context.drawImage(from, left, top, width, height, x, y, width, height);
     }
     bitmap.close();
   }

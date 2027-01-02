@@ -39,8 +39,9 @@ pub(super) struct Look {
 
 impl Look {
     /// From `VI_STATUS`. Without `filters` only what belongs to the colours
-    /// is left. `None` if there is no picture.
-    pub fn new(status: u32, filters: bool) -> Option<Self> {
+    /// is left, and without `noise` a picture that stays the same looks the
+    /// same. `None` if there is no picture.
+    pub fn new(status: u32, filters: bool, noise: bool) -> Option<Self> {
         let bit = |n: u32| status >> n & 1 != 0;
         let mode = status >> 8 & 3;
         Some(Self {
@@ -54,7 +55,7 @@ impl Look {
             divot: filters && bit(4),
             smooth: filters && mode < 3,
             gamma: bit(3),
-            gamma_noise: filters && bit(2),
+            gamma_noise: filters && noise && bit(2),
         })
     }
 

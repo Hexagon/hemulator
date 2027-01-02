@@ -154,8 +154,8 @@ impl Encoder {
             let most = (budget / self.changed.max(1)).clamp(200, 512);
             self.exact(&new, budget, Some(most))
         })?;
-        let images = self.rough_images(&new, &exact.left);
-        let rough_bytes: usize = images.iter().map(|(_, data)| data.len()).sum();
+        let image = (!exact.left.is_empty()).then(|| self.rough_image(&new, &exact.left));
+        let rough_bytes = image.as_ref().map_or(0, Vec::len);
         self.adapt(&exact, rough_bytes, budget);
         self.changed = exact.changed;
         self.bytes = exact.data.len() - exact.better + rough_bytes;
@@ -164,7 +164,7 @@ impl Encoder {
             self.rough[usize::from(tile)] = 1;
         }
         self.new = std::mem::replace(&mut self.old, new);
-        if exact.data == [tile::END] && images.is_empty() && !is_new {
+        if exact.data == [tile::END] && image.is_none() && !is_new {
             return None;
         }
 
@@ -177,10 +177,10 @@ impl Encoder {
         message.extend(self.number.to_le_bytes());
         message.extend((exact.data.len() as u32).to_le_bytes());
         message.extend(exact.data);
-        message.push(images.len() as u8);
-        for (tiles, data) in images {
-            message.extend((tiles.len() as u16).to_le_bytes());
-            message.extend(tiles.iter().flat_map(|tile| tile.to_le_bytes()));
+        message.push(image.is_some().into());
+        if let Some(data) = image {
+            message.extend((exact.left.len() as u16).to_le_bytes());
+            message.extend(exact.left.iter().flat_map(|tile| tile.to_le_bytes()));
             message.extend((data.len() as u32).to_le_bytes());
             message.extend(data);
         }
@@ -456,34 +456,31 @@ impl Encoder {
         easy * 2 < pixels
     }
 
-    /// The tiles as JPEG, in a few images that are made at the same time
-    fn rough_images<'a>(&self, new: &[u32], tiles: &'a [u16]) -> Vec<(&'a [u16], Vec<u8>)> {
-        if tiles.is_empty() {
-            return Vec::new();
-        }
+    /// The tiles as one JPEG image, of which a few parts are made at the same time. A client
+    /// with a slow processor unpacks one image sooner than several.
+    fn rough_image(&self, new: &[u32], tiles: &[u16]) -> Vec<u8> {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
-        let columns = self.width.div_ceil(SIZE);
+        let columns = self.width.div_ceil(SIZE).min(tiles.len());
         // Whole rows, so that the tiles lie in the image as on the screen
-        let rows = tiles
-            .len()
-            .div_ceil(columns)
-            .div_ceil(threads.min(4))
-            .max(4);
-        let parts: Vec<_> = tiles.chunks(rows * columns).collect();
+        let rows = tiles.len().div_ceil(columns);
+        let rows_each = rows.div_ceil(threads.min(4)).max(4);
+        let parts: Vec<_> = tiles.chunks(rows_each * columns).collect();
         let (first, others) = parts.split_first().expect("there are tiles");
-        std::thread::scope(|scope| {
+        let parts = std::thread::scope(|scope| {
             let others: Vec<_> = others
                 .iter()
-                .map(|part| scope.spawn(|| (*part, self.rough_image(new, part))))
+                .map(|part| scope.spawn(move || self.rough_part(new, part, columns)))
                 .collect();
-            let mut images = vec![(*first, self.rough_image(new, first))];
-            images.extend(others.into_iter().filter_map(|image| image.join().ok()));
-            images
-        })
+            let mut parts = vec![self.rough_part(new, first, columns)];
+            parts.extend(others.into_iter().filter_map(|part| part.join().ok()));
+            parts
+        });
+        // Four blocks of 8 x 8 pixels are packed together
+        let interval = columns * rows_each * (SIZE / 16) * (SIZE / 16);
+        join_images(parts, (rows * SIZE) as u16, interval as u16)
     }
 
-    fn rough_image(&self, new: &[u32], tiles: &[u16]) -> Vec<u8> {
-        let columns = self.width.div_ceil(SIZE).min(tiles.len());
+    fn rough_part(&self, new: &[u32], tiles: &[u16], columns: usize) -> Vec<u8> {
         let (width, height) = (columns * SIZE, tiles.len().div_ceil(columns) * SIZE);
         let mut colors = vec![0; width * height * 3];
         for (place, &tile) in tiles.iter().enumerate() {
@@ -521,6 +518,49 @@ impl Area {
         let y = (self.y as i32 + offset.1) as usize;
         (y..y + self.height).map(move |y| y * width + x..y * width + x + self.width)
     }
+}
+
+/// Make one JPEG image of some that lie below each other. All but the last have `interval`
+/// groups of blocks. Each part begins anew, which JPEG has restart markers for.
+fn join_images(parts: Vec<Vec<u8>>, height: u16, interval: u16) -> Vec<u8> {
+    const START_OF_FRAME: u8 = 0xc0;
+    const START_OF_SCAN: u8 = 0xda;
+    const RESTART_INTERVAL: u8 = 0xdd;
+    const RESTART: u8 = 0xd0;
+    const END: [u8; 2] = [0xff, 0xd9];
+
+    let count = parts.len();
+    let mut joined = Vec::with_capacity(parts.iter().map(Vec::len).sum::<usize>() + 16);
+    for (number, mut part) in parts.into_iter().enumerate() {
+        // Each segment has 0xff, its kind and its length
+        let (mut at, mut frame) = (2, None);
+        while part.get(at + 1).is_some_and(|&kind| kind != START_OF_SCAN) {
+            if part[at + 1] == START_OF_FRAME {
+                frame = Some(at);
+            }
+            at += 2 + usize::from(u16::from_be_bytes([part[at + 2], part[at + 3]]));
+        }
+        let Some(frame) = frame.filter(|_| at + 3 < part.len()) else {
+            // It was not encoded, which is logged
+            return joined;
+        };
+        if count == 1 {
+            return part;
+        }
+        let pixels = at + 2 + usize::from(u16::from_be_bytes([part[at + 2], part[at + 3]]));
+        if number == 0 {
+            part[frame + 5..frame + 7].copy_from_slice(&height.to_be_bytes());
+            joined.extend(&part[..at]);
+            joined.extend([0xff, RESTART_INTERVAL, 0, 4]);
+            joined.extend(interval.to_be_bytes());
+            joined.extend(&part[at..part.len() - END.len()]);
+        } else {
+            joined.extend([0xff, RESTART + (number - 1) as u8 % 8]);
+            joined.extend(&part[pixels..part.len() - END.len()]);
+        }
+    }
+    joined.extend(END);
+    joined
 }
 
 /// How many pixels in a row are looked up
@@ -861,6 +901,36 @@ mod tests {
             assert!(client.shows(&scene));
             // Only the edge is new
             assert!(x == 0 || message.len() < 8000, "{}", message.len());
+        }
+    }
+
+    #[test]
+    fn joined_images_are_as_one() {
+        let (width, rows) = (96, 64);
+        let encode = |colors: &[u8], interval: u16| {
+            let mut data = Vec::new();
+            let mut encoder = jpeg_encoder::Encoder::new(&mut data, 70);
+            encoder.set_sampling_factor(SamplingFactor::F_2_2);
+            encoder.set_restart_interval(interval);
+            let height = (colors.len() / 3 / width) as u16;
+            let encoded = encoder.encode(colors, width as u16, height, ColorType::Rgb);
+            encoded.unwrap();
+            data
+        };
+        let interval = (width / 16 * rows / 16) as u16;
+        for height in [64, 128, 160, 224] {
+            let scene = scene(width, height, 5, 30);
+            let colors: Vec<u8> = scene
+                .iter()
+                .flat_map(|pixel| pixel.to_le_bytes().into_iter().take(3))
+                .collect();
+            let parts = colors.chunks(width * rows * 3);
+            let parts = parts.map(|part| encode(part, 0)).collect();
+            let whole = encode(&colors, if height > rows { interval } else { 0 });
+            assert!(
+                join_images(parts, height as u16, interval) == whole,
+                "{height}"
+            );
         }
     }
 

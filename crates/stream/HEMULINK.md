@@ -137,7 +137,26 @@ A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highes
 
 ### Rough tiles
 
-When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (40 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
+When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (40 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
+
+Several threads on the server make a part of the image each, and restart markers join them. One image is unpacked sooner than several on a TV. *Measured* on one Samsung TV from 2025, idle, 51 KB in 640 x 480, in ms as the mean, and the mean with three pictures at once:
+
+| Images | `createImageBitmap` | `ImageDecoder` |
+| --- | --- | --- |
+| 4 | 12.2, 10.4 | 10.7, 10.4 |
+| 1 | 14.9, 10.0 | 10.5, 6.0 |
+
+So the web page uses `ImageDecoder` where there is one. Browsers have it only on secure pages: the TV app and the installable web app, but not a page that the server itself sends over http. *Not proven*: how much more evenly a game runs on the TV with it.
+
+### Double rows
+
+Many consoles draw 240 rows, and what shows them doubles each. When every row has been there twice for 10 pictures, the server sends every other row only, with half the height and half the pixel aspect ratio. It sends all rows again with the first picture that needs them, and then waits twice as long before it tries again. Nothing is lost, but the client does the scaling, so the edges between rows are a little softer.
+
+*Measured* with three free N64 programs: two with 640 x 480 and one with 640 x 576 became half as high. A 3D game with interlaced 640 x 480 did not.
+
+### Noise
+
+The N64 adds noise to each picture when a game asks for it. Then every pixel is new in each picture, also when nothing moves or the game draws only 30 pictures a second. The server leaves the noise out. *Measured* with a free N64 program through a simulated network: 25.6 Mbit/s with every picture rough became less than 0.1 Mbit/s with every picture exact.
 
 ### Pacing
 

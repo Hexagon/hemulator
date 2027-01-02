@@ -3,6 +3,7 @@
 use crate::input::Input;
 use crate::pace::Pace;
 use crate::picture::Encoder;
+use crate::rows::Rows;
 use crate::{lock, web_socket, Shared};
 use serde::Deserialize;
 use std::io::{BufReader, Write};
@@ -178,6 +179,7 @@ impl Session {
 pub struct Screen {
     session: Arc<Session>,
     encoder: Encoder,
+    rows: Rows,
     asked: Instant,
     told: Instant,
     /// Skipped, the same and rough, at that time
@@ -190,6 +192,7 @@ impl Screen {
         Self {
             session,
             encoder: Encoder::new(),
+            rows: Rows::default(),
             asked: now,
             told: now,
             before: [0; 3],
@@ -255,7 +258,13 @@ impl Screen {
     pub fn show(&mut self, pixels: &[u32], size: (usize, usize), pixel_aspect: f64) {
         let budget = lock(&self.session.pace).budget();
         let time = self.session.start.elapsed().as_millis() as u32;
-        let message = self.encoder.encode(pixels, size, pixel_aspect, budget);
+        let message = match self.rows.halve(pixels, size) {
+            Some(half) => {
+                let size = (size.0, size.1 / 2);
+                self.encoder.encode(half, size, pixel_aspect / 2.0, budget)
+            }
+            None => self.encoder.encode(pixels, size, pixel_aspect, budget),
+        };
         let Some((number, mut message)) = message else {
             return add(&self.session.counts.same);
         };

@@ -17,6 +17,7 @@ mod neighbor;
 mod pace;
 mod pairing;
 mod picture;
+mod rows;
 mod session;
 mod touch;
 mod web_socket;
