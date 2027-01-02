@@ -53,6 +53,7 @@ use emu_core::pic_8259::DualPic8259;
 use emu_core::piix4_power::PowerManagement;
 use emu_core::piix4_smbus::{self, SmBus};
 use emu_core::printer::Printer;
+use emu_core::printer_port_sound::{Model as PortSoundModel, PrinterPortSound, WithPrinter};
 use emu_core::ps2_mouse::Ps2Mouse;
 use emu_core::rtc_mc146818::{Mc146818, RtcDateTime};
 use emu_core::rtl8139::Rtl8139;
@@ -404,6 +405,35 @@ impl ModemType {
     }
 }
 
+/// The sound device on LPT1, between the computer and the printer
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum PortSoundType {
+    #[default]
+    None,
+    /// Covox Speech Thing, and the many copies of it
+    Covox,
+    DisneySoundSource,
+}
+
+impl emu_core::options::OptionValue for PortSoundType {
+    fn choices() -> Vec<Self> {
+        vec![Self::None, Self::Covox, Self::DisneySoundSource]
+    }
+
+    fn label(self) -> String {
+        match self {
+            Self::None => "None",
+            Self::Covox => "Covox Speech Thing",
+            Self::DisneySoundSource => "Disney Sound Source",
+        }
+        .into()
+    }
+
+    fn value(self) -> String {
+        format!("{self:?}")
+    }
+}
+
 /// The 3D card beside the video adapter. It needs a machine with PCI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AcceleratorType {
@@ -568,6 +598,9 @@ pub struct PcBus {
     /// The printer on LPT1
     #[serde(default)]
     pub printer: Printer,
+    /// The sound device before the printer
+    #[serde(default)]
+    port_sound: Option<PrinterPortSound>,
     modem: ModemType,
     /// Settings of the internet provider that answers the modem
     #[serde(skip)]
@@ -825,6 +858,7 @@ impl PcBus {
             serial: [SerialPort::new(0x3F8, 4), SerialPort::new(0x2F8, 3)],
             parallel: ParallelPort::new(),
             printer: Printer::new(),
+            port_sound: None,
             modem: ModemType::None,
             internet: SharedSettings::default(),
             network: NetworkSettings::default(),
@@ -1519,7 +1553,8 @@ impl PcBus {
         for port in &mut self.serial {
             port.advance(ns);
         }
-        self.parallel.advance(ns, &mut self.printer);
+        let (port, mut devices) = self.parallel();
+        port.advance(ns, &mut devices);
         if self.fdc.busy() {
             let mut fdc = std::mem::take(&mut self.fdc);
             fdc.advance(ns, self);
@@ -1610,6 +1645,33 @@ impl PcBus {
         self.ultrasound = fitted.then(card);
         // The system has to keep its interrupt free of PCI devices.
         self.set_pci(self.pci.is_some());
+    }
+
+    pub fn port_sound(&self) -> PortSoundType {
+        match self.port_sound.as_ref().map(PrinterPortSound::model) {
+            None => PortSoundType::None,
+            Some(PortSoundModel::Covox) => PortSoundType::Covox,
+            Some(PortSoundModel::Disney) => PortSoundType::DisneySoundSource,
+        }
+    }
+
+    /// Put a sound device on LPT1, or take it away
+    pub fn set_port_sound(&mut self, device: PortSoundType) {
+        let model = match device {
+            PortSoundType::None => None,
+            PortSoundType::Covox => Some(PortSoundModel::Covox),
+            PortSoundType::DisneySoundSource => Some(PortSoundModel::Disney),
+        };
+        self.port_sound = model.map(PrinterPortSound::new);
+    }
+
+    /// The registers of LPT1, and what is connected to it
+    fn parallel(&mut self) -> (&mut ParallelPort, WithPrinter<'_>) {
+        let devices = WithPrinter {
+            sound: self.port_sound.as_mut(),
+            printer: &mut self.printer,
+        };
+        (&mut self.parallel, devices)
     }
 
     pub fn modem(&self) -> ModemType {
@@ -1836,7 +1898,9 @@ impl PcBus {
         for port in &mut self.serial {
             port.reset();
         }
-        self.parallel.reset(&mut self.printer);
+        self.set_port_sound(self.port_sound());
+        let (registers, mut devices) = self.parallel();
+        registers.reset(&mut devices);
         self.set_modem(self.modem);
         self.build_network_card();
         self.port92 = 0;
@@ -2135,6 +2199,8 @@ impl PcBus {
             && self.sound.is_some() == running.sound.is_some()
             && self.ultrasound.is_some() == running.ultrasound.is_some()
             && self.ultrasound.iter().all(|card| card.is_valid())
+            && self.port_sound() == running.port_sound()
+            && self.port_sound.iter().all(|device| device.is_valid())
             && self.pci_sound.is_some() == running.pci_sound.is_some()
             && self.pci_sound.iter().all(|card| card.is_valid())
             && self.usb.is_some() == running.usb.is_some()
@@ -2515,13 +2581,18 @@ impl PcBus {
             let ultrasound = self.ultrasound.as_mut();
             let ultrasound = ultrasound.map_or([0; 2], |card| card.output());
             let modem = self.serial[1].modem_mut().map_or(0, Modem::audio_sample);
-            let speakers = speaker.saturating_add(modem);
+            let port = self.port_sound.as_mut();
+            let port = port.map_or(0, PrinterPortSound::output);
+            let speakers = speaker.saturating_add(modem).saturating_add(port);
             for (v, other) in frame.into_iter().zip(ultrasound) {
                 samples.push(v.saturating_add(other).saturating_add(speakers));
             }
         }
         if let Some(card) = &mut self.ultrasound {
             card.limit_waiting(count * 2);
+        }
+        if let Some(device) = &mut self.port_sound {
+            device.limit_waiting(count * 2);
         }
         if let Some(sound) = &mut self.sound {
             sound.limit_waiting(count * 2);
@@ -2925,7 +2996,8 @@ impl PcBus {
             // The adapter does not look at the lowest address lines; programs use 201h
             0x200..=0x207 => self.game_port.read(),
             LPT1..=LPT1_END => {
-                let value = self.parallel.read((port - LPT1) as u8, &self.printer);
+                let (registers, devices) = self.parallel();
+                let value = registers.read((port - LPT1) as u8, &devices);
                 self.update_irq_lines();
                 value
             }
@@ -3064,7 +3136,8 @@ impl PcBus {
             0x200..=0x207 => self.game_port.write(),
             LPT1..=LPT1_END => {
                 let register = (port - LPT1) as u8;
-                self.parallel.write(register, val, &mut self.printer);
+                let (registers, mut devices) = self.parallel();
+                registers.write(register, val, &mut devices);
                 self.update_irq_lines();
             }
             0xC0..=0xDF => self.write_dma(1, ((port - 0xC0) >> 1) as u8, val),

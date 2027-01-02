@@ -258,6 +258,13 @@ Music often sounds best with **General MIDI**. Choose that in the setup program 
 
 **Ensoniq AudioPCI (PCI)** is a card for the PCI bus, for the motherboards with PCI and in place of the Sound Blaster 16. Systems with Plug and Play find it by themselves and it moves the sound from the memory on its own. It is for Windows XP and Linux, which have a driver for it. Windows 98 finds it as **PCI Multimedia Audio Device** and has no driver of its own. Creative's driver for the **Sound Blaster PCI 128** works: music and sound effects play at the same time. Install it with the setup program of its CD-ROM. The driver alone, chosen in the Device Manager, starts with the sound turned off and has no volume control. The Sound Blaster 16 works there without all that. DOS programs do not know the card, so choose the Sound Blaster 16 for DOS too. Windows XP calls it **Creative Sound Blaster PCI** and sets it up at the first start, at a low volume. The card has no synthesizer of its own; Windows XP plays MIDI music with one in software.
 
+**Sound on the printer port** is for DOS games from about 1988 to 1993 that know no sound card in your PC, or to hear what came before them. Choose one under **View → Machine**, and then in the setup of the game. Both are on LPT1, work with every motherboard, and the printer still prints:
+
+- **Covox Speech Thing**: a converter without a chip, which many people built themselves. Programs call it Covox, or a DAC on LPT1.
+- **Disney Sound Source**: plays 7,000 samples a second. Programs can find it by themselves.
+
+A game sends each sample itself, so choose a CPU that is fast enough for it. Both work best without the virtual CPU.
+
 **Gravis UltraSound** is a second sound card with 1 MB of memory for samples, which many demos and some games of the 1990s sound best with. Turn it on under **View → Machine**; it works beside the Sound Blaster and needs any motherboard but the XT. It is at port 240h with IRQ 11 and DMA channel 3. Programs find it with this line in `AUTOEXEC.BAT`:
 
 ```
@@ -460,6 +467,7 @@ Only `version` and `system` are required. An unknown value is replaced by the de
 | `accelerator` | `None` | `None`, `Voodoo`, `Voodoo2` |
 | `sound_card` | `None` | `None`, `SoundBlaster16`, `AudioPci` (motherboards with PCI) |
 | `ultrasound` | `off` | `on`, `off`. Not with the `Xt` |
+| `port_sound` | `None` | `None`, `Covox`, `DisneySoundSource` |
 | `modem` | `None` | `None`, `Sportster28800`, `Sportster56K` |
 | `network_card` | `None` | `None`, `Ne2000`, `Rtl8029`, `Rtl8139` (both for motherboards with PCI) |
 | `network` | `Nat` | `None`, `Nat`, `Bridge`. The bridge is only used after you have allowed it for the project, see [Bridge](#bridge). An unknown value, such as one of a later version, is `None`: the cable is not plugged in |

@@ -959,6 +959,10 @@ impl PcCpu {
         self.cpu.memory.init_cmos(self.cpu.has_fpu());
         self.cpu.memory.rtc.poke(0x0F, 0);
         self.init_bda();
+        // The printer is selected and not in its reset. This also turns a Disney Sound
+        // Source off.
+        let ready = CONTROL_NOT_INIT | CONTROL_SELECT_IN;
+        self.cpu.memory.io_write(crate::bus::LPT1 + 2, ready);
         self.set_hard_disk_tables();
         self.vga_set_mode(0x03);
         let ram = self.cpu.memory.memory_kb() * 1024;

@@ -1234,6 +1234,64 @@ fn the_ultrasound_is_beside_the_other_cards() {
     assert!(matches!(error, Err(OptionError::DoesNotFit { .. })));
 }
 
+/// The example of Disney's guide, which sends a tone of 500 Hz
+#[rustfmt::skip]
+const SOUND_SOURCE_PROGRAM: [u8; 46] = [
+    0xFA, // CLI
+    0xBA, 0x7A, 0x03, 0xB0, 0x04, 0xEE, // MOV DX,37Ah; MOV AL,4; OUT DX,AL: on
+    0x31, 0xDB, // XOR BX,BX: number of the sample
+    0xBA, 0x79, 0x03, // wait: MOV DX,379h
+    0xEC, 0xA8, 0x40, 0x75, 0xFB, // full: IN AL,DX; TEST AL,40h; JNZ full
+    0xB0, 0x40, // MOV AL,64
+    0x80, 0xFB, 0x07, 0x72, 0x02, // CMP BL,7; JB first
+    0xB0, 0xC0, // MOV AL,192
+    0x4A, 0xEE, // first: DEC DX; OUT DX,AL
+    0x42, 0x42, 0xB0, 0x0C, 0xEE, // INC DX; INC DX; MOV AL,0Ch; OUT DX,AL
+    0xB0, 0x04, 0xEE, // MOV AL,4; OUT DX,AL
+    0x43, 0x80, 0xFB, 0x0E, 0x72, 0xDF, // INC BX; CMP BL,14; JB wait
+    0x31, 0xDB, 0xEB, 0xDB, // XOR BX,BX; JMP wait
+];
+
+/// How often the sound crosses its middle upwards in half a second
+fn rising_edges(sys: &mut PcSystem) -> usize {
+    let mut samples = Vec::new();
+    for _ in 0..30 {
+        sys.step_frame().unwrap();
+        let sound = sys.get_audio_samples(735);
+        samples.extend(sound.iter().step_by(2).copied());
+    }
+    samples.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count()
+}
+
+#[test]
+fn a_program_plays_with_the_disney_sound_source() {
+    let mut sys = PcSystem::new();
+    sys.boot_delay_frames = 0;
+    for (id, device) in [("port_sound", "DisneySoundSource"), ("machine_type", "At")] {
+        sys.set_machine_option(id, device).unwrap();
+    }
+    assert_eq!(value(&sys, "port_sound").unwrap(), "DisneySoundSource");
+    sys.boot_delay_frames = 0;
+    sys.step_frame().unwrap();
+    assert_eq!(
+        sys.cpu.bus_mut().io_read(0x37A),
+        0xEC,
+        "the BIOS turns it off"
+    );
+    start(&mut sys, &SOUND_SOURCE_PROGRAM);
+    rising_edges(&mut sys);
+    let count = rising_edges(&mut sys);
+    assert!((248..=252).contains(&count), "{count}");
+
+    // Without the device the program waits for ever, and it is silent.
+    sys.set_machine_option("port_sound", "None").unwrap();
+    sys.boot_delay_frames = 0;
+    sys.step_frame().unwrap();
+    start(&mut sys, &SOUND_SOURCE_PROGRAM);
+    rising_edges(&mut sys);
+    assert_eq!(rising_edges(&mut sys), 0);
+}
+
 #[test]
 fn a_coprocessor_is_for_processors_without() {
     let mut sys = PcSystem::new();
