@@ -10,5 +10,13 @@ kvm-ioctls = "0.25"
 kvm-bindings = { version = "0.14", features = ["fam-wrappers"] }
 libc = "0.2"
 
+[target.'cfg(all(windows, target_arch = "x86_64"))'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_System_Hypervisor",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+] }
+
 [lints]
 workspace = true

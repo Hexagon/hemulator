@@ -1,7 +1,8 @@
-//! Small programs on the processors of the host. Without KVM they are left out, and say so.
+//! Small programs on the processors of the host. Where it has no virtual machines
+//! they are left out, and say so.
 
 use super::*;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -97,8 +98,14 @@ impl Devices for Recorder {
     }
 }
 
+/// Windows lets a program have one machine at a time.
+fn only_one() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    ONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// A machine with a program, and `work` beside it. Then all processors are stopped. None if
-/// this computer has no KVM.
+/// this computer has no virtual machines.
 fn run(program: &[u8], processors: u32, work: impl FnOnce(&Machine, &Recorder)) -> Option<Machine> {
     if let Err(problem) = available() {
         eprintln!("left out: {problem}");
@@ -106,6 +113,7 @@ fn run(program: &[u8], processors: u32, work: impl FnOnce(&Machine, &Recorder)) 
     }
     // Below the display memory, and a piece above 4 GB
     let memory = [(0, 0xA_0000), (1 << 32, 1 << 20)];
+    let _one = only_one();
     let (machine, mut all) = Machine::new(processors, &memory).unwrap();
     assert!(machine.memory().write((PAGE as u64) << 12, program));
     all[0].start_at(PAGE).unwrap();
@@ -330,6 +338,7 @@ fn giving_up_is_a_reset() {
         eprintln!("left out: {problem}");
         return;
     }
+    let _one = only_one();
     let (machine, mut all) = Machine::new(1, &[(0, 0x1_0000)]).unwrap();
     assert!(machine.memory().write((PAGE as u64) << 12, program));
     all[0].start_at(PAGE).unwrap();

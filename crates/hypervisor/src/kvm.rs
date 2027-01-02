@@ -63,6 +63,40 @@ fn signal() -> Result<i32, String> {
     signal.ok_or_else(|| "no signal is free".into())
 }
 
+/// What CPUID gives for processor `id` of `cores`
+fn answers(
+    host: &[kvm_cpuid_entry2],
+    id: u32,
+    cores: u32,
+    deadline: bool,
+) -> Vec<kvm_cpuid_entry2> {
+    const DEADLINE: u32 = 1 << 24;
+    let mut all: Vec<_> = (host.iter().copied())
+        .filter(|entry| !matches!(entry.function, 0xB | 0x1F))
+        .collect();
+    if host
+        .iter()
+        .any(|entry| entry.function == 0 && entry.eax >= 0xB)
+    {
+        all.extend((0..3).map(|index| kvm_cpuid_entry2 {
+            function: 0xB,
+            index,
+            flags: KVM_CPUID_FLAG_SIGNIFCANT_INDEX,
+            ..Default::default()
+        }));
+    }
+    for entry in &mut all {
+        let host = [entry.eax, entry.ebx, entry.ecx, entry.edx];
+        [entry.eax, entry.ebx, entry.ecx, entry.edx] =
+            cpuid::answer(entry.function, entry.index, host, id, cores);
+        // KVM does not say by itself that its local APIC has this.
+        if entry.function == 1 && deadline {
+            entry.ecx |= DEADLINE;
+        }
+    }
+    all
+}
+
 /// A machine: its memory, and the way for interrupts. The processors have a part in it each.
 #[derive(Clone)]
 pub struct Machine {
@@ -122,7 +156,7 @@ impl Machine {
         };
         let processors = (0..processors)
             .map(|id| {
-                let answers = cpuid::answers(host.as_slice(), id, processors, deadline);
+                let answers = answers(host.as_slice(), id, processors, deadline);
                 Processor::new(&all, id, &answers, signal)
             })
             .collect::<Result<_, _>>()?;

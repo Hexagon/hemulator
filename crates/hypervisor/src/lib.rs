@@ -9,8 +9,9 @@
 //! processor, with one core and no local APIC, and is in `emu_pc`.
 //!
 //! There is a module for each host:
-//! - [`kvm`]: Linux on x86-64
-//! - Others: not yet. [`available`] says so, and [`Machine::new`] fails.
+//! - `kvm.rs`: Linux on x86-64
+//! - `whp.rs`: 64-bit Windows on x86-64, with the Windows Hypervisor Platform
+//! - Others: none. [`available`] says so, and [`Machine::new`] fails.
 //!
 //! How a machine is used: make it, load a program into [`Machine::memory`], and give each
 //! [`Processor`] a thread that calls [`Processor::run`]. A [`Stopper`] ends that from any
@@ -19,21 +20,24 @@
 //! References: Intel 64 and IA-32 SDM volume 3, chapters 9 (several processors) and 11
 //! (APIC).
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod cpuid;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", target_os = "linux"))]
 #[path = "kvm.rs"]
 mod host;
-#[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+#[cfg(all(target_arch = "x86_64", windows))]
+#[path = "whp.rs"]
+mod host;
+#[cfg(not(all(target_arch = "x86_64", any(target_os = "linux", windows))))]
 #[path = "none.rs"]
 mod host;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod memory;
-#[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(test, target_arch = "x86_64", any(target_os = "linux", windows)))]
 mod tests;
 
 pub use host::{available, Machine, Processor, Stopper};
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 pub use memory::Memory;
 
 /// The most processors that a machine can have
