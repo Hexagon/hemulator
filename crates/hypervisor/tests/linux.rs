@@ -4,8 +4,9 @@
 //! a computer with Linux. Without it, the test is left out.
 //!
 //! The machine is the least that Linux wants: a serial port, the interrupt controller, the
-//! timers that it measures its clock with, a disk on PCI Express, and ACPI tables that say
-//! so. The program copies data on the disk with the help of each processor.
+//! timers that it measures its clock with, a disk and a mouse on PCI Express, and ACPI tables
+//! that say so. The program copies data on the disk with the help of each processor, and asks
+//! the mouse for its buttons.
 //!
 //! References: "The Linux/x86 Boot Protocol", docs.kernel.org; ACPI specification 6.5,
 //! chapters 5, 6.4 and 20; PCI Firmware Specification 3.0, section 4.1.2.
@@ -19,6 +20,8 @@ use emu_core::pci_device::{DeviceMemory, PciDevice, Windows};
 use emu_core::piix4_power::PowerManagement;
 use emu_core::pit_8254::Pit8254;
 use emu_core::uart_8250::{Uart8250, UartModel};
+use emu_core::usb::mouse::UsbMouse;
+use emu_core::usb::xhci::{self, Xhci};
 use emu_hypervisor::{available, Devices, Machine, Memory, Message, Processor, Stop, Stopper};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -48,6 +51,7 @@ const DEVICES_SIZE: u32 = 0x1000_0000;
 const MESSAGES: std::ops::Range<u64> = 0xFEE0_0000..0xFEF0_0000;
 
 const DISK: u8 = function_number(1, 0);
+const USB: u8 = function_number(2, 0);
 const DISK_SIZE: usize = 16 << 20;
 /// What each processor copies, and how far apart the copies are
 const COPY: usize = 1 << 20;
@@ -85,7 +89,7 @@ std::arch::global_asm!(
 );
 
 // The first program of Linux: with each processor, copy the first MB of the disk to the MB
-// after its number and say hello. Then turn the computer off.
+// after its number and say hello. Then ask the mouse, and turn the computer off.
 std::arch::global_asm!(
     ".pushsection .rodata",
     ".globl linux_init, linux_init_end",
@@ -176,6 +180,60 @@ std::arch::global_asm!(
     "inc ebx",
     "cmp ebx, 8",
     "jb 2b",
+    // Up to 100 times, 50 ms apart
+    "3: mov ebx, 100",
+    "2: push 50000000",
+    "push 0",
+    "mov rdi, rsp",
+    "xor esi, esi",
+    "mov eax, 35",
+    "syscall",
+    "add rsp, 16",
+    "dec ebx",
+    "jz 3f",
+    // open("/dev/bus/usb/001/002", read and write): the first device after the hub
+    "lea rdi, [rip + 10f]",
+    "mov esi, 2",
+    "xor edx, edx",
+    "mov eax, 2",
+    "syscall",
+    "test rax, rax",
+    "js 2b",
+    "mov r12, rax",
+    // ioctl(mouse, USBDEVFS_CLAIMINTERFACE, 0)
+    "push 0",
+    "mov rdi, r12",
+    "mov esi, 0x8004550F",
+    "mov rdx, rsp",
+    "mov eax, 16",
+    "syscall",
+    // ioctl(mouse, USBDEVFS_BULK, endpoint 81h, 8 bytes, 5 seconds, memory)
+    "push r13",
+    "push 5000",
+    "mov rax, 0x800000081",
+    "push rax",
+    "mov rdi, r12",
+    "mov esi, 0xC0185502",
+    "mov rdx, rsp",
+    "mov eax, 16",
+    "syscall",
+    // Linux may still be setting the device up.
+    "test rax, rax",
+    "js 2b",
+    // write(1, text with the first byte, 14)
+    "mov al, [r13]",
+    "add al, 48",
+    "mov rcx, [rip + 11f]",
+    "mov [r13], rcx",
+    "mov ecx, [rip + 11f + 8]",
+    "mov [r13 + 8], ecx",
+    "mov [r13 + 12], al",
+    "mov byte ptr [r13 + 13], 10",
+    "mov rsi, r13",
+    "mov edi, 1",
+    "mov edx, 14",
+    "mov eax, 1",
+    "syscall",
     // Give the text a second: nanosleep
     "3: push 0",
     "push 1",
@@ -195,6 +253,8 @@ std::arch::global_asm!(
     "7: .asciz \"/dev\"",
     "8: .asciz \"devtmpfs\"",
     "9: .asciz \"/dev/nvme0n1\"",
+    "10: .asciz \"/dev/bus/usb/001/002\"",
+    "11: .ascii \"buttons are \"",
     "linux_init_end:",
     ".popsection",
 );
@@ -425,14 +485,58 @@ struct Board {
     timer: Pit8254,
     power: PowerManagement,
     pci: PciBus,
-    windows: Windows<()>,
+    windows: Windows<u8>,
     disk: Nvme,
-    /// Interrupts from the disk
-    messages: usize,
+    usb: Usb,
+    /// Interrupts from the disk and from the USB controller
+    messages: [usize; 2],
     /// What the clocks have counted so far
     time: Duration,
     ticks: u64,
     text: String,
+}
+
+impl Board {
+    /// What is behind a function on the bus
+    fn device(&mut self, function: u8) -> (&mut dyn PciDevice, &mut usize) {
+        let [disk, usb] = &mut self.messages;
+        match function {
+            DISK => (&mut self.disk, disk),
+            _ => (&mut self.usb, usb),
+        }
+    }
+}
+
+/// The USB controller with a mouse in its first socket
+struct Usb {
+    controller: Xhci,
+    mouse: UsbMouse,
+}
+
+impl PciDevice for Usb {
+    fn configured(&mut self, function: &Function) {
+        self.controller.configured(function);
+    }
+
+    fn read_region(&self, _region: usize, offset: u32, data: &mut [u8]) {
+        self.controller.read(offset, data);
+    }
+
+    fn write_region(
+        &mut self,
+        _region: usize,
+        offset: u32,
+        data: &[u8],
+        memory: Option<&mut dyn DeviceMemory>,
+    ) {
+        let mut sockets = [Some(&mut self.mouse as _), None, None, None];
+        self.controller.write(offset, data, memory, &mut sockets);
+    }
+
+    fn advance(&mut self, ns: u64, memory: Option<&mut dyn DeviceMemory>) {
+        let mut sockets = [Some(&mut self.mouse as _), None, None, None];
+        self.controller.advance(ns, memory, &mut sockets);
+    }
 }
 
 struct Computer {
@@ -450,6 +554,9 @@ impl Computer {
         let passed = now - std::mem::replace(&mut board.time, now);
         board.serial.advance(passed.as_nanos() as u64);
         board.power.set_time(now.as_nanos() as u64);
+        self.with_device(board, USB, |usb, memory| {
+            usb.advance(passed.as_nanos() as u64, memory);
+        });
         let ticks = (now.as_nanos() * 1_193_182 / 1_000_000_000) as u64;
         let passed = ticks - std::mem::replace(&mut board.ticks, ticks);
         let [timer, ..] = board.timer.tick(passed as u32);
@@ -469,36 +576,44 @@ impl Computer {
         result
     }
 
-    /// Let the disk work, with the memory if it may use it.
-    fn with_disk<T>(
+    fn send(&self, message: io_apic::Message) {
+        self.machine.interrupt(convert(message)).unwrap();
+    }
+
+    /// Let a device work, with the memory if it may use it.
+    fn with_device<T>(
         &self,
         board: &mut Board,
-        work: impl FnOnce(&mut Nvme, Option<&mut dyn DeviceMemory>) -> T,
+        number: u8,
+        work: impl FnOnce(&mut dyn PciDevice, Option<&mut dyn DeviceMemory>) -> T,
     ) -> T {
-        let function = board.pci.function(DISK).unwrap();
-        let mut memory = DiskMemory(self, 0);
-        let is_master = function.is_bus_master();
-        let result = work(&mut board.disk, is_master.then_some(&mut memory));
-        board.messages += memory.1;
+        let is_master = board.pci.function(number).unwrap().is_bus_master();
+        let mut memory = BoardMemory(self, 0);
+        let (device, messages) = board.device(number);
+        let result = work(device, is_master.then_some(&mut memory));
+        *messages += memory.1;
         result
     }
 
     /// Software has written to the configuration of a device.
     fn configured(&self, board: &mut Board) {
-        board.windows = Windows::new(&board.pci, [(0, DISK, ())].into_iter());
-        board.disk.configured(board.pci.function(DISK).unwrap());
-        self.with_disk(board, |disk, memory| disk.advance(0, memory));
-    }
-
-    fn send(&self, message: io_apic::Message) {
-        self.machine.interrupt(convert(message)).unwrap();
+        let devices = [DISK, USB];
+        let names = devices.iter().map(|number| (0, *number, *number));
+        board.windows = Windows::new(&board.pci, names);
+        for number in devices {
+            let function = board.pci.function(number).unwrap().clone();
+            self.with_device(board, number, |device, memory| {
+                device.configured(&function);
+                device.advance(0, memory);
+            });
+        }
     }
 }
 
-/// The memory as the disk sees it, and how many messages it has sent
-struct DiskMemory<'a>(&'a Computer, usize);
+/// The memory as a device sees it, and how many messages it has sent
+struct BoardMemory<'a>(&'a Computer, usize);
 
-impl DeviceMemory for DiskMemory<'_> {
+impl DeviceMemory for BoardMemory<'_> {
     fn read_memory(&mut self, address: u64, data: &mut [u8]) {
         if !self.0.machine.memory().read(address, data) {
             data.fill(0xFF);
@@ -576,8 +691,10 @@ impl Devices for Computer {
         self.with(|board| {
             if let Some(offset) = express(address) {
                 board.pci.read_express(offset, data);
-            } else if let Some((_, region, offset)) = board.windows.at_memory(address, data.len()) {
-                board.disk.read_region(region, offset, data);
+            } else if let Some((number, region, offset)) =
+                board.windows.at_memory(address, data.len())
+            {
+                board.device(number).0.read_region(region, offset, data);
             }
         });
     }
@@ -605,9 +722,11 @@ impl Devices for Computer {
             if let Some(offset) = express(address) {
                 board.pci.write_express(offset, data);
                 self.configured(board);
-            } else if let Some((_, region, offset)) = board.windows.at_memory(address, data.len()) {
-                self.with_disk(board, |disk, memory| {
-                    disk.write_region(region, offset, data, memory);
+            } else if let Some((number, region, offset)) =
+                board.windows.at_memory(address, data.len())
+            {
+                self.with_device(board, number, |device, memory| {
+                    device.write_region(region, offset, data, memory);
                 });
             }
         });
@@ -628,7 +747,7 @@ fn express(address: u64) -> Option<u32> {
     (offset < EXPRESS_SIZE).then_some(offset as u32)
 }
 
-/// The bus, with what connects it to the processors and a disk
+/// The bus, with what connects it to the processors, a disk and the USB controller
 fn bus(disk: &Nvme) -> PciBus {
     let bridge = Identity {
         vendor: 0x1234,
@@ -636,7 +755,11 @@ fn bus(disk: &Nvme) -> PciBus {
         class: 0x06_0000,
         revision: 0,
     };
-    PciBus::new(vec![(0, Function::new(bridge)), (DISK, disk.function(2))])
+    PciBus::new(vec![
+        (0, Function::new(bridge)),
+        (DISK, disk.function(2)),
+        (USB, xhci::pci_function(0x1234, 3)),
+    ])
 }
 
 /// Put the kernel, its parameters and the first program in the memory.
@@ -720,6 +843,12 @@ fn linux_starts_with_two_processors() {
         .collect();
     let original = content[..COPY].to_vec();
     let disk = Nvme::new(0x1234, "TEST1", Box::new(content));
+    let mut mouse = UsbMouse::default();
+    mouse.class.buttons(true, false, true);
+    let usb = Usb {
+        controller: Xhci::new(),
+        mouse,
+    };
     let mut power = PowerManagement::default();
     power.set_enabled(true);
     let computer = Arc::new(Computer {
@@ -733,7 +862,8 @@ fn linux_starts_with_two_processors() {
             pci: bus(&disk),
             windows: Windows::default(),
             disk,
-            messages: 0,
+            usb,
+            messages: [0; 2],
             time: Duration::ZERO,
             ticks: 0,
             text: String::new(),
@@ -758,7 +888,10 @@ fn linux_starts_with_two_processors() {
         let board = computer.board.lock().unwrap();
         println!("{}", board.text);
         println!("{ends:?} after {:?}", computer.start.elapsed());
-        println!("{} interrupts from the disk", board.messages);
+        println!(
+            "Interrupts from the disk and the mouse: {:?}",
+            board.messages
+        );
         assert!(ends.iter().all(|end| *end == Ok(Stop::Asked)), "{ends:?}");
         for id in 0..PROCESSORS {
             let hello = format!("hello from {id}");
@@ -768,7 +901,10 @@ fn linux_starts_with_two_processors() {
             assert!(board.disk.disk().read_at(at as u64, &mut copy));
             assert!(copy == original, "processor {id} has not copied the data");
         }
-        assert!(board.messages > 0, "the disk sent no interrupt");
+        // The left and the middle button
+        assert!(board.text.contains("buttons are 5"), "no buttons");
+        let messages = board.messages;
+        assert!(!messages.contains(&0), "a device sent no interrupt");
         assert!(board.power.is_off(), "it did not turn itself off");
     });
 }
