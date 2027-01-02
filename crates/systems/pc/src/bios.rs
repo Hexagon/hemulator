@@ -42,6 +42,8 @@ pub const MOTOR_ON_STUB: u16 = 0x1864;
 pub const IRQ13_HANDLER: u16 = 0x1870;
 /// The end of the keyboard interrupt, for which there is no space above
 const IRQ1_REST: u16 = 0x1A00;
+/// IRQ 9 as IRQ 2, in the BIOS of a machine with a card that uses it
+pub const IRQ9_HANDLER: u16 = 0x1A40;
 /// Reset entry: checks the CMOS shutdown code before POST
 pub const SHUTDOWN_CHECK_ENTRY: u16 = 0x0FF0;
 
@@ -219,6 +221,24 @@ fn write_hle_code(bios: &mut [u8]) {
         0x00,
         0xF0, // JMP F000:0000
     ]);
+}
+
+/// The BIOS of an AT hands IRQ 9 on to the handler for IRQ 2, where programs have
+/// theirs: cards for the PC use that line. It is only there with such a
+/// card, as save states need the BIOS that they had.
+pub fn write_irq9_handler(bios: &mut [u8]) {
+    let code = [
+        0x50, // PUSH AX
+        0xB0, 0x20, // MOV AL,20h
+        0xE6, 0xA0, // OUT A0h,AL
+        0x58, // POP AX
+        0xCD, 0x0A, // INT 0Ah, which ends the interrupt of the first controller
+        0xCF, // IRET
+    ];
+    let at = IRQ9_HANDLER as usize;
+    let place = &mut bios[at..at + code.len()];
+    debug_assert!(place.iter().all(|&v| v == 0), "there is other code");
+    place.copy_from_slice(&code);
 }
 
 mod boot_priority {

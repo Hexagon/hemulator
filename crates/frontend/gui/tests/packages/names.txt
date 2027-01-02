@@ -64,6 +64,7 @@ default pc internet_simple_pages on
 default pc internet_small_pictures on
 default pc machine_type Unrestricted
 default pc memory_kb 640
+default pc midi_card None
 default pc modem None
 default pc monitor_color Green
 default pc mouse Serial
@@ -613,6 +614,8 @@ option pc memory_kb 524288
 option pc memory_kb 640
 option pc memory_kb 65536
 option pc memory_kb 8192
+option pc midi_card Mpu401
+option pc midi_card None
 option pc modem None
 option pc modem Sportster28800
 option pc modem Sportster56K
