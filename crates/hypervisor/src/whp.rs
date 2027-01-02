@@ -156,18 +156,23 @@ const FUNCTIONS: [u32; 9] = [
     0x8000_001E,
 ];
 
-/// What guests that know Hyper-V may use of it, for their clocks: bits of
-/// `WHV_SYNTHETIC_PROCESSOR_FEATURES`. Without the speed of the processor, which only Windows
-/// knows, Linux does not trust its clock, and asks for the time at a port at each use.
+/// What guests that know Hyper-V may use of it: bits of `WHV_SYNTHETIC_PROCESSOR_FEATURES`.
+/// Without the speed of the processor, which only Windows knows, Linux does not trust its
+/// clock, and asks for the time at a port at each use. Windows as a guest stops with an error
+/// when it may not rest, and without the timers it has a clock that interrupts often.
 const ENLIGHTENMENTS: u64 = {
     const HYPERVISOR: u64 = 1;
     const INTERFACE: u64 = 1 << 1;
     const COUNTER: u64 = 1 << 3;
+    const MESSAGES: u64 = 1 << 4;
+    const TIMERS: u64 = 1 << 5;
     const HYPERCALLS: u64 = 1 << 7;
     const PROCESSOR_NUMBER: u64 = 1 << 8;
     const CLOCK_PAGE: u64 = 1 << 9;
+    const REST: u64 = 1 << 10;
     const SPEEDS: u64 = 1 << 11;
-    HYPERVISOR | INTERFACE | COUNTER | HYPERCALLS | PROCESSOR_NUMBER | CLOCK_PAGE | SPEEDS
+    let clocks = COUNTER | MESSAGES | TIMERS | CLOCK_PAGE | SPEEDS;
+    HYPERVISOR | INTERFACE | HYPERCALLS | PROCESSOR_NUMBER | REST | clocks
 };
 
 /// Those that this Windows has. Older ones have none, and guests do without.
