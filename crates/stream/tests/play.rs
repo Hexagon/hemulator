@@ -184,7 +184,7 @@ fn a_client_comes_plays_and_leaves() {
     let picture = client.hear().unwrap();
     assert_eq!(picture[2..6], [64, 0, 48, 0]);
     let number = u32::from_le_bytes(picture[10..14].try_into().unwrap());
-    client.say(&format!(r#"{{"shown":{number}}}"#));
+    client.say(&format!(r#"{{"shown":{number},"unpacked":2.5}}"#));
     client.say("{}");
     client.say(r#"{"problem":"It hurts"}"#);
     client.say(r#"{"kind":"key","code":65,"down":true}"#);

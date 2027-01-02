@@ -23,6 +23,8 @@ class Picture {
     this.last = Promise.resolve();
     this.shown = 0;
     this.milliseconds = 0;
+    // Milliseconds for the JPEG images of each picture, for the numbers
+    this.unpacked = [];
     this.delivery = new Delivery();
     this.delay = 0;
     this.arrived = 0;
@@ -41,7 +43,8 @@ class Picture {
     return this.delay - late;
   }
 
-  // `ready` gets the number of the picture when it can be shown. `failed` is called if it cannot.
+  // `ready` gets the number of the picture when it can be shown, and how many milliseconds its
+  // JPEG images took. `failed` is called if it cannot.
   show(message, ready, failed) {
     const view = new DataView(message);
     const hasOffset = view.getUint8(1) === 1;
@@ -50,6 +53,7 @@ class Picture {
     const number = view.getUint32(10, true);
     const end = 18 + view.getUint32(14, true);
 
+    const came = performance.now();
     const images = [];
     let at = end + 1;
     for (let left = view.getUint8(end); left > 0; --left) {
@@ -65,7 +69,12 @@ class Picture {
     // Older servers do not say when it was made
     const wait = at + 4 <= message.byteLength ? this.even_out(view.getUint32(at, true)) : 0;
     const bitmaps = Promise.all(images);
-    bitmaps.then(() => ready(number), () => {});
+    bitmaps.then(() => {
+      if (!images.length) return ready(number);
+      const took = performance.now() - came;
+      this.unpacked.push(took);
+      return ready(number, Math.round(took * 10) / 10);
+    }, () => {});
     const time = wait >= 1 ? new Promise((done) => { setTimeout(done, wait); }) : null;
     this.last = Promise.all([this.last, bitmaps, time]).then(([, bitmaps]) => {
       const start = performance.now();

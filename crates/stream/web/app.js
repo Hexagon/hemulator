@@ -346,8 +346,8 @@ async function play(server, app, takes_over = false) {
       }
     }
     mine.bytes += data.byteLength;
-    picture.show(data, (shown) => {
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown }));
+    picture.show(data, (shown, unpacked) => {
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ shown, unpacked }));
     }, (problem) => {
       if (game !== mine) return;
       report(problem);
@@ -600,6 +600,7 @@ setInterval(() => {
   const { picture, bytes, facts } = game;
   const shown = Math.max(1, picture.shown);
   const ms = (time) => `${Math.round(time)} ms`;
+  const jpeg = picture.unpacked.splice(0);
   // A picture that is skipped was held up, and one that is the same is not sent
   const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same${facts.rough ? `, ${facts.rough} rough` : ''})` : '';
   $('facts').textContent = [
@@ -607,6 +608,7 @@ setInterval(() => {
     `${picture.shown} pictures/s${others}`,
     `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
     `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
+    ...(jpeg.length ? [`JPEG ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
     `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,
