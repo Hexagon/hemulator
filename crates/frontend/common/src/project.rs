@@ -88,6 +88,7 @@ pub fn build(
     let rom_hash = mount_files(&project, dir, &mut sys, &mut runtime_state, &mut problems);
     sys.update_post_screen();
     runtime_state.input_override = project.input;
+    runtime_state.stream = project.stream;
     runtime_state.display_filter = project.display.as_ref().map(|d| d.display_filter);
     runtime_state.current_project_path = path.map(Path::to_path_buf);
     Ok(Opened {
@@ -114,6 +115,7 @@ pub fn capture(
         display_filter: runtime_state.display_filter(settings),
     });
     project.input = runtime_state.input_override.clone();
+    project.stream = runtime_state.stream.clone();
     // Files that were missing stay in the project, unless something else is
     // in their place.
     let missing = runtime_state.missing_mounts.iter();

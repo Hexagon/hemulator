@@ -1357,6 +1357,7 @@ dependencies = [
  "emu_frontend",
  "emu_gpu",
  "emu_stream",
+ "emu_video",
  "log",
  "serde",
  "serde_json",
@@ -1417,6 +1418,13 @@ dependencies = [
  "serde_json",
  "sha1",
  "tempfile",
+]
+
+[[package]]
+name = "emu_video"
+version = "0.1.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

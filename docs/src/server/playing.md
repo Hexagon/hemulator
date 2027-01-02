@@ -85,9 +85,24 @@ The game goes on behind the menu. Use the pause of the game itself if it has one
 | The drives of a computer | Change to another disk in the same package |
 | Ctrl+Alt+Delete | For a PC |
 | Restart | Start the machine again. What is not saved is lost |
+| Picture | How the picture is sent, see [below](#how-the-picture-is-sent) |
 | Show numbers | Pictures per second, and how the network and the sound are doing. See [Troubleshooting](troubleshooting.md#the-picture-is-slow-or-the-sound-has-gaps) |
 | Leave | Back to the list. The game pauses until you come back |
 | End the game | Turn the machine off |
+
+## How the Picture Is Sent
+
+**Picture** in the menu is kept for each machine on the server:
+
+| | |
+|---|---|
+| Automatic | Simple pictures exactly, pixel for pixel, and heavy ones such as fast 3D as H.264. This is on from the start |
+| H.264 | Video for all that moves. It needs the same room in the network whatever happens in the game, but thin lines and strong colors are a little softer |
+| Exact | Never video. When the network is too slow, parts of the picture are sent as JPEG |
+
+With all of them, a picture that stands still gets exact after a moment.
+
+H.264 needs a server on Windows whose graphics chip can encode it, as almost all can, and the app on the TV or [the installed app](browser.md) on the other side. Without that, the picture is sent as with **Exact**. **Show numbers** tells which way is in use.
 
 ## Go On with the Game on Another Device
 

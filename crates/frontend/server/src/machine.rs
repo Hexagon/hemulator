@@ -3,11 +3,13 @@
 use crate::menu;
 use crate::player::Player;
 use crate::touch;
+use crate::video;
 use emu_core::types::Frame;
+use emu_frontend::hemu_project::stream;
 use emu_frontend::session::Stop;
 use emu_frontend::settings::Settings;
 use emu_frontend::{screenshot, storage, volume, Runner, Session};
-use emu_stream::{Choice, Controls, Speaker, Stream};
+use emu_stream::{Choice, Controls, Speaker, Stream, Way};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -179,10 +181,16 @@ impl Shared {
             });
             // The client has not seen the last one yet
             let mut waits = true;
+            let mut way = None;
             while connection.is_open() && self.goes_on() {
                 self.runner.wait_for_picture(LOOK);
                 let rumble = {
                     let mut session = self.runner.lock();
+                    let now = way_of(session.runtime.stream.as_deref());
+                    if way != Some(now) {
+                        way = Some(now);
+                        screen.set_way(now, video::opener());
+                    }
                     lock(&player).hold(&mut session, &self.settings)
                 };
                 for rumble in rumble {
@@ -270,6 +278,14 @@ impl Shared {
 
     fn goes_on(&self) -> bool {
         lock(&self.ended).is_none() && !self.quit.load(Ordering::Relaxed)
+    }
+}
+
+fn way_of(stream: Option<&str>) -> Way {
+    match stream {
+        Some(stream::H264) => Way::Video,
+        Some(stream::EXACT) => Way::Exact,
+        _ => Way::Automatic,
     }
 }
 

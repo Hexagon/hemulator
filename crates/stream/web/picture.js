@@ -37,9 +37,85 @@ async function unpack(data) {
   return createImageBitmap(new Blob([data], { type }));
 }
 
+// The first byte of a picture that is video
+const VIDEO = 2;
+
+// Whether this device unpacks H.264. Only a page with https and the TV app can.
+async function has_video() {
+  if (typeof VideoDecoder === 'undefined' || typeof EncodedVideoChunk === 'undefined') return false;
+  try {
+    const config = { codec: 'avc1.64002A', codedWidth: 1280, codedHeight: 960, optimizeForLatency: true };
+    return (await VideoDecoder.isConfigSupported(config)).supported === true;
+  } catch (error) {
+    return false;
+  }
+}
+
+// Unpacks H.264, where each picture needs the one before it
+class Video {
+  constructor() {
+    this.decoder = null;
+    this.codec = '';
+    // By the number of the picture
+    this.waiting = new Map();
+  }
+
+  // The name of the codec is in the part that says what comes: three bytes after 0 0 1 and 7
+  static codec_of(data) {
+    for (let i = 0; i + 6 < data.length; ++i) {
+      if (!data[i] && !data[i + 1] && data[i + 2] === 1 && (data[i + 3] & 31) === 7) {
+        return `avc1.${[4, 5, 6].map((at) => data[i + at].toString(16).padStart(2, '0')).join('')}`;
+      }
+    }
+    return '';
+  }
+
+  open(codec) {
+    this.close(new Error('There is a new video'));
+    this.codec = codec;
+    const fail = (error) => this.close(error);
+    this.decoder = new VideoDecoder({
+      output: (frame) => {
+        const waits = this.waiting.get(frame.timestamp);
+        this.waiting.delete(frame.timestamp);
+        if (waits) waits.resolve(frame);
+        else frame.close();
+      },
+      error: fail,
+    });
+    // Not all encoders say which colors these are, and a browser guesses by the size then
+    const colorSpace = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false };
+    this.decoder.configure({ codec, optimizeForLatency: true, colorSpace });
+  }
+
+  close(error) {
+    const { decoder, waiting } = this;
+    this.decoder = null;
+    this.codec = '';
+    this.waiting = new Map();
+    for (const { reject } of waiting.values()) reject(error);
+    if (decoder && decoder.state !== 'closed') decoder.close();
+  }
+
+  unpack(data, number, is_whole) {
+    return new Promise((resolve, reject) => {
+      if (is_whole) {
+        const codec = Video.codec_of(data) || this.codec;
+        if (!this.decoder || codec !== this.codec) this.open(codec);
+      }
+      if (!this.decoder) throw new Error('The video has no beginning');
+      this.waiting.set(number, { resolve, reject });
+      this.decoder.decode(new EncodedVideoChunk({ type: is_whole ? 'key' : 'delta', timestamp: number, data }));
+    });
+  }
+}
+
 class Picture {
-  constructor(canvas, at_once = false) {
+  // `lost` is called if this device cannot show video after all
+  constructor(canvas, at_once = false, lost = () => {}) {
     this.canvas = canvas;
+    this.lost = lost;
+    this.has_lost = false;
     // A phone would show pictures that are half drawn with `desynchronized`, but a TV answers
     // sooner with it
     this.context = canvas.getContext('2d', { alpha: false, desynchronized: at_once });
@@ -55,6 +131,7 @@ class Picture {
     this.unpacked = [];
     // And to draw the last picture, for the server
     this.drawn = 0;
+    this.video = new Video();
     this.delivery = new Delivery();
     this.delay = 0;
     this.arrived = 0;
@@ -94,19 +171,25 @@ class Picture {
     });
   }
 
+  // When the picture goes away
+  close() {
+    this.video.close(new Error('It is over'));
+  }
+
   // `ready` gets the number of the picture when it can be shown, how many milliseconds its JPEG
   // images took, and how many it took to draw the one before. `failed` is called if it cannot.
   show(message, ready, failed) {
     const view = new DataView(message);
+    if (view.getUint8(0) === VIDEO) {
+      this.show_video(view, ready, failed);
+      return;
+    }
     const hasOffset = view.getUint8(1) === 1;
     const [width, height] = [view.getUint16(2, true), view.getUint16(4, true)];
     const aspect = view.getFloat32(6, true);
     const number = view.getUint32(10, true);
     const end = 18 + view.getUint32(14, true);
 
-    const came = performance.now();
-    if (this.arrived) this.pause = Math.max(this.pause, came - this.arrived);
-    this.arrived = came;
     const images = [];
     let at = end + 1;
     for (let left = view.getUint8(end); left > 0; --left) {
@@ -121,22 +204,61 @@ class Picture {
     }
     // Older servers do not say when it was made
     const made = at + 4 <= message.byteLength ? view.getUint32(at, true) : null;
+    const draw = (bitmaps) => {
+      // Video may have left another size on the canvas
+      if (width !== this.width || height !== this.height) this.resize(width, height, aspect);
+      // Not before, as the next picture is made from this one
+      if (hasOffset) this.old.set(this.pixels);
+      const data = new Uint8Array(message, 18, end - 18);
+      for (const [x, y, w, h] of this.read(data, hasOffset ? this.old : this.pixels)) {
+        this.context.putImageData(this.image, 0, 0, x, y, w, h);
+      }
+      for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
+    };
+    this.queue(images, made, number, draw, ready, failed);
+  }
+
+  show_video(view, ready, failed) {
+    const [width, height] = [view.getUint16(2, true), view.getUint16(4, true)];
+    const aspect = view.getFloat32(6, true);
+    const number = view.getUint32(10, true);
+    const end = 18 + view.getUint32(14, true);
+    const data = new Uint8Array(view.buffer, 18, end - 18);
+    const draw = ([frame]) => {
+      // The next exact picture begins from nothing
+      this.width = this.height = 0;
+      if (!frame) return;
+      const { canvas } = this;
+      if (canvas.width !== width || canvas.height !== height) {
+        [canvas.width, canvas.height] = [width, height];
+      }
+      canvas.style.setProperty('--shape', (width * aspect) / height);
+      this.context.drawImage(frame, 0, 0, width, height);
+      frame.close();
+    };
+    const frame = this.video.unpack(data, number, view.getUint8(1) === 1).catch((problem) => {
+      // The server goes on without video, and what is on its way is not shown
+      if (!this.has_lost) this.lost(problem);
+      this.has_lost = true;
+      return null;
+    });
+    this.queue([frame], view.getUint32(end, true), number, draw, ready, failed);
+  }
+
+  // Draw a picture in its turn, when all that it needs is unpacked
+  queue(images, made, number, draw, ready, failed) {
+    const came = performance.now();
+    if (this.arrived) this.pause = Math.max(this.pause, came - this.arrived);
+    this.arrived = came;
     const turn = { due: Infinity, paint: null };
     this.waiting.push(turn);
-    Promise.all(images).then((bitmaps) => {
+    Promise.all(images).then((unpacked) => {
       const took = performance.now() - came;
       if (images.length) this.unpacked.push(took);
       turn.paint = () => {
         try {
           const start = performance.now();
-          if (width !== this.width || height !== this.height) this.resize(width, height, aspect);
-          // Not before, as the next picture is made from this one
-          if (hasOffset) this.old.set(this.pixels);
-          const data = new Uint8Array(message, 18, end - 18);
-          for (const [x, y, w, h] of this.read(data, hasOffset ? this.old : this.pixels)) {
-            this.context.putImageData(this.image, 0, 0, x, y, w, h);
-          }
-          for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
+          draw(unpacked);
           ++this.shown;
           this.drawn = performance.now() - start;
           this.milliseconds += this.drawn;

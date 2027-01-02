@@ -89,6 +89,11 @@ impl Pace {
         self.budget_at(Instant::now())
     }
 
+    /// How many 60ths of a second lie between two pictures
+    pub fn every(&self) -> f64 {
+        self.every / PICTURE
+    }
+
     fn budget_at(&self, now: Instant) -> usize {
         let mut speed = self.speed;
         // One that is long overdue says so before it is there

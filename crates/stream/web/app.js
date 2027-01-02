@@ -280,6 +280,7 @@ async function open_server(server, note = '', error = false) {
 // ---- A game -------------------------------------------------------------------------------
 
 let game = null;
+const can_show_video = has_video();
 const sound = new Sound();
 const controls = new Controls((input) => {
   if (game && game.socket.readyState === WebSocket.OPEN) game.socket.send(JSON.stringify(input));
@@ -326,18 +327,23 @@ async function play(server, app, takes_over = false) {
     if (shown()) open_server(server, problem.message, true);
     return;
   }
+  const video = await can_show_video;
   if (!shown()) return;
   const connect = (path) => {
     const socket = new WebSocket(`ws://${address_of(server)}/${path}`);
     socket.binaryType = 'arraybuffer';
-    socket.addEventListener('open', () => socket.send(JSON.stringify({ token: server.token })));
+    socket.addEventListener('open', () => socket.send(JSON.stringify({ token: server.token, video })));
     return socket;
   };
   // A new one each time, since a canvas keeps its picture
   const canvas = element('canvas', { id: 'screen', tabIndex: -1 });
   $('screen').replaceWith(canvas);
-  const picture = new Picture(canvas, IS_TV);
   const socket = connect('play');
+  const picture = new Picture(canvas, IS_TV, (problem) => {
+    if (game !== mine) return;
+    report(problem);
+    socket.send(JSON.stringify({ video: false }));
+  });
   // `has` is what the app takes besides buttons, and `steers` whether arrows are for its mouse
   const mine = { server, app, socket, picture, bytes: 0, size: 0, has: {}, steers: false };
   game = mine;
@@ -618,12 +624,13 @@ function say(text, time = 3000) {
 
 async function leave(problem = '', end = false) {
   if (!game) return;
-  const { server, socket, listener } = game;
+  const { server, socket, listener, picture } = game;
   let_go();
   touch.type(false);
   keyboard.close();
   game = null;
   socket.close();
+  picture.close();
   if (listener) listener.close();
   if (document.pointerLockElement) document.exitPointerLock();
   document.body.className = '';
@@ -642,14 +649,14 @@ setInterval(() => {
   const ms = (time) => `${Math.round(time)} ms`;
   const jpeg = picture.unpacked.splice(0);
   // A picture that is skipped was held up, and one that is the same is not sent
-  const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same${facts.rough ? `, ${facts.rough} rough` : ''})` : '';
+  const others = facts ? ` (${facts.skipped} skipped, ${facts.same} the same${facts.video ? `, ${facts.video} H.264` : ''}${facts.rough ? `, ${facts.rough} rough` : ''})` : '';
   $('facts').textContent = [
-    `${picture.width} x ${picture.height}`,
+    `${picture.canvas.width} x ${picture.canvas.height}`,
     `${picture.shown} pictures/s${others}`,
     `${(bytes * 8 / 1e6).toFixed(1)} Mbit/s`,
     `${(picture.milliseconds / shown).toFixed(1)} ms to show`,
-    ...(jpeg.length ? [`JPEG ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
-    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, quality ${facts.quality || 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}`] : []),
+    ...(jpeg.length ? [`Unpacking ${ms(jpeg.reduce((sum, time) => sum + time, 0) / jpeg.length)}, at most ${ms(Math.max(...jpeg))}`] : []),
+    ...(facts && facts.pack !== undefined ? [`Server ${facts.pack} ms, sending ${facts.send} ms, ${facts.video ? 'H.264' : facts.quality ? `JPEG ${facts.quality}` : 'exact'}, ${Math.round(facts.budget / 1000)} KB, longest pause of the server ${ms(facts.pause)}`] : []),
     `Network ${facts ? `${ms(facts.trip)}, ` : ''}longest pause ${ms(picture.pause)}`,
     `Picture waits ${ms(picture.delay)}`,
     `Sound waits ${ms(sound.wait * 1000)}, ${sound.gaps} gaps`,

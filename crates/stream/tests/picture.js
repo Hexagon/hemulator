@@ -12,8 +12,20 @@ class ImageData {
     this.data = new Uint8ClampedArray(width * height * 4);
   }
 }
-const Picture = vm.runInNewContext(`${code}; Picture`, {
-  ImageData, performance, requestAnimationFrame: (draw) => setTimeout(draw, 1),
+// Stands in for the decoder of a browser
+let fails = false;
+class EncodedVideoChunk { constructor(about) { Object.assign(this, about); } }
+class VideoDecoder {
+  constructor(on) { this.on = on; }
+  configure({ codec }) { this.codec = codec; }
+  decode({ timestamp }) {
+    if (fails) setTimeout(() => this.on.error(new Error('broken')), 1);
+    else setTimeout(() => this.on.output({ timestamp, close() {} }), 1);
+  }
+  close() { this.state = 'closed'; }
+}
+const { Picture, Video } = vm.runInNewContext(`${code}; ({ Picture, Video })`, {
+  ImageData, performance, VideoDecoder, EncodedVideoChunk, requestAnimationFrame: (draw) => setTimeout(draw, 1),
 });
 const areas = [];
 const canvas = {
@@ -72,8 +84,47 @@ function turns() {
   if (next() !== 'c,d' || next() !== 'e') throw new Error('Late pictures are not caught up with');
 }
 
+// Exact, then video, then exact again. The decoder is a stand-in.
+async function video() {
+  const text = [0, 0, 0, 1, 0x67, 0x64, 0, 0x2a, 9];
+  if (Video.codec_of(new Uint8Array(text)) !== 'avc1.64002a') throw new Error('Wrong codec');
+  if (Video.codec_of(new Uint8Array([0, 0, 1, 0x65, 1, 2, 3])) !== '') throw new Error('A codec from nothing');
+  const message = (number, is_whole) => {
+    const data = new Uint8Array(18 + text.length + 4);
+    const view = new DataView(data.buffer);
+    data.set([2, is_whole ? 1 : 0]);
+    view.setUint16(2, 640, true);
+    view.setUint16(4, 480, true);
+    view.setFloat32(6, 1, true);
+    view.setUint32(10, number, true);
+    view.setUint32(14, text.length, true);
+    data.set(text, 18);
+    return data.buffer;
+  };
+  let drawn = 0;
+  let lost = 0;
+  const canvas = {
+    style: { setProperty() {} },
+    getContext: () => ({ drawImage() { ++drawn; } }),
+  };
+  const shows = new Picture(canvas, false, () => { ++lost; });
+  const show = (number, is_whole) => new Promise((ready, failed) => { shows.show(message(number, is_whole), ready, failed); });
+  const settle = async () => { while (shows.waiting.length) await new Promise((done) => { setTimeout(done, 1); }); };
+  shows.width = 320;
+  if (await show(5, true) !== 5 || await show(6, false) !== 6) throw new Error('Wrong number of a video');
+  await settle();
+  if (drawn !== 2 || shows.width !== 0) throw new Error('The video was not drawn, or exact pictures go on from before');
+  // The server has to hear of it once, and gets its answers all the same
+  fails = true;
+  await show(7, false);
+  await show(8, false);
+  await settle();
+  if (drawn !== 2 || lost !== 1) throw new Error(`Lost ${lost} times, ${drawn} drawn`);
+}
+
 async function main() {
   turns();
+  await video();
   const all = Array.from({ length: 40 }, (_, i) => i);
   if (pieces(all, 8) !== 1) throw new Error('A whole picture is one piece');
   pieces(all.filter((i) => i % 7), 8);

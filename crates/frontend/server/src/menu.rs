@@ -1,6 +1,7 @@
 //! What a player can do with the machine that runs: save states, other disks, start again
 
 use emu_core::MountKind;
+use emu_frontend::hemu_project::{stream, HemuProject};
 use emu_frontend::save_state::SAVE_SLOTS;
 use emu_frontend::{media, slots, EmulatorSystem, Session};
 use emu_stream::Choice;
@@ -19,6 +20,8 @@ enum Action {
     Eject(String),
     CtrlAltDelete,
     Restart,
+    /// How the picture is sent from now on, one of [`stream::ALL`]
+    Stream(&'static str),
 }
 
 /// An entry of the menu. A client chooses by the [`id`] of the action, and the menu is made
@@ -88,7 +91,43 @@ pub fn choose(session: &mut Session, folder: &Path, chosen: &str) -> Result<Stri
             session.sys.reset();
             Ok(String::new())
         }
+        Action::Stream(way) => {
+            session.runtime.stream = Some(way.to_string());
+            keep_stream(session).map_err(|error| format!("It was not saved: {error}"))?;
+            Ok(format!("Picture: {}", stream_title(way)))
+        }
     }
+}
+
+/// Write how the picture is sent to the project, which the server has a copy of its own of
+fn keep_stream(session: &Session) -> Result<(), String> {
+    let Some(path) = &session.runtime.current_project_path else {
+        return Ok(());
+    };
+    let mut project = HemuProject::load(path).map_err(|error| error.to_string())?;
+    project.stream = session.runtime.stream.clone();
+    project.save(path).map_err(|error| error.to_string())
+}
+
+fn stream_title(way: &str) -> &'static str {
+    match way {
+        stream::H264 => "H.264",
+        stream::EXACT => "Exact",
+        _ => "Automatic",
+    }
+}
+
+fn streams(session: &Session) -> Item {
+    let now = session.runtime.stream.as_deref().unwrap_or_default();
+    let items = stream::ALL.map(|way| {
+        let note = match way {
+            stream::H264 => "Video for all that moves, if the server and this device can",
+            stream::EXACT => "Each pixel as it is, with JPEG on a slow network",
+            _ => "H.264 for pictures that need much, and the others exact",
+        };
+        act(stream_title(way), note, Action::Stream(way))
+    });
+    group("Picture", stream_title(now), items.into())
 }
 
 /// The same each time in one run of the program. It does not tell where the files are.
@@ -105,6 +144,7 @@ fn items(session: &Session, folder: &Path) -> Vec<Item> {
         items.push(act("Ctrl+Alt+Delete", "", Action::CtrlAltDelete));
     }
     items.push(act("Restart", "What is not saved is lost", Action::Restart));
+    items.push(streams(session));
     items
 }
 
@@ -203,6 +243,26 @@ mod tests {
     use super::*;
     use emu_frontend::rom_detect::SystemType;
     use emu_frontend::settings::Settings;
+
+    #[test]
+    fn the_way_of_the_picture_is_kept_in_the_project() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("nes.hemu");
+        HemuProject::new("nes").save(&path).unwrap();
+        let mut session = Session::new();
+        session.open_project(&path, &Settings::default()).unwrap();
+        let picture = |session: &Session| {
+            let mut menu = choices(session, folder.path()).into_iter();
+            menu.find(|choice| choice.title == "Picture").unwrap()
+        };
+        let menu = picture(&session);
+        assert_eq!(menu.note, "Automatic");
+        choose(&mut session, folder.path(), &menu.choices[1].id).unwrap();
+        assert_eq!(picture(&session).note, "H.264");
+        let project = HemuProject::load(&path).unwrap();
+        assert_eq!(project.stream.as_deref(), Some("h264"));
+        assert_eq!(project.system, "nes");
+    }
 
     #[test]
     fn disks_of_the_machine_can_be_changed() {

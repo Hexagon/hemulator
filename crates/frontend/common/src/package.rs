@@ -866,6 +866,7 @@ mod tests {
         let sys = create_system(SystemType::PC, &Settings::default());
         let mut state = RuntimeState::new();
         state.input_override = Some(Default::default());
+        state.stream = Some("from a newer version".to_string());
         fs::write(dir.join("a.img"), "a").unwrap();
         mount(&mut state, "FloppyA", &dir.join("a.img"));
         let before = project::capture(&sys, &state, &Settings::default(), (800, 600), &dir);
@@ -877,6 +878,7 @@ mod tests {
             mounts,
             display,
             input,
+            stream,
             machine,
             // Only in files of version 1, which are never written
             boot_priority: _,
@@ -889,6 +891,8 @@ mod tests {
         assert_eq!(mounts, before.mounts);
         assert_eq!(display, before.display);
         assert_eq!(machine, before.machine);
+        assert!(stream.is_some());
+        assert_eq!(stream, before.stream);
         let json = |input| serde_json::to_value(input).unwrap();
         assert_eq!(json(input), json(before.input));
         fs::remove_dir_all(dir).unwrap();

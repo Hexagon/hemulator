@@ -216,6 +216,7 @@ A-Z, 0-9, F1-F12, Up, Down, Left, Right, Space, Enter, Escape, Tab, Backspace, P
 - The machine: everything in **View → Machine**, such as the CPU, memory, video adapter and boot order of the PC
 - Window size and display filter. While a project is open, **View → Filters** changes the filter of the project and not the one in `config.json`
 - Input settings, if the project has its own
+- How [Hemulator Server](../server/playing.md#how-the-picture-is-sent) sends the picture: `"stream"` is `"automatic"`, `"h264"` or `"exact"`. The menu of the server sets it in its own copy, and the program itself keeps what is there
 
 Open a project with **File → Open Project**, from the recent files, or with `hemu game.hemu`. **File → Save Project** saves the running system; changes are not saved by themselves. Save states and battery saves belong to the game and are not in the project.
 
