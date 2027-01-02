@@ -1677,6 +1677,17 @@ impl PcBus {
         std::mem::take(&mut self.sound_accesses) * cycles
     }
 
+    fn count_sound_access(&mut self) {
+        self.sound_accesses += 1;
+        self.count_device_access();
+    }
+
+    /// How often ports of the sound card were used since the last call
+    #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+    pub(crate) fn take_sound_accesses(&mut self) -> u32 {
+        std::mem::take(&mut self.sound_accesses)
+    }
+
     /// Read a port of the sound card
     fn read_sound(&mut self, port: u16) -> Option<u8> {
         if let Some(card) = &mut self.ultrasound {
@@ -1686,7 +1697,7 @@ impl PcBus {
                 _ => None,
             };
             if v.is_some() {
-                self.sound_accesses += 1;
+                self.count_sound_access();
                 return v;
             }
         }
@@ -1697,7 +1708,7 @@ impl PcBus {
             0x330 | 0x331 => sound.read_mpu(port as u8),
             _ => return None,
         };
-        self.sound_accesses += 1;
+        self.count_sound_access();
         Some(v)
     }
 
@@ -1717,7 +1728,7 @@ impl PcBus {
                 _ => false,
             };
             if known {
-                self.sound_accesses += 1;
+                self.count_sound_access();
                 return true;
             }
         }
@@ -1730,7 +1741,7 @@ impl PcBus {
             0x330 | 0x331 => sound.write_mpu(port as u8, v),
             _ => return false,
         }
-        self.sound_accesses += 1;
+        self.count_sound_access();
         true
     }
 
@@ -3346,7 +3357,8 @@ impl PcBus {
         self.device_accesses.set(count.wrapping_add(1));
     }
 
-    /// A number that changes when the program uses memory that is not RAM
+    /// A number that changes when the program uses memory that is not RAM, or ports of the
+    /// sound card
     #[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
     pub(crate) fn device_accesses(&self) -> u32 {
         self.device_accesses.get()
