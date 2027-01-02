@@ -57,7 +57,7 @@ The section **Status in Hemulator** on each page says what works, how it was che
 | [MDA, Hercules, CGA, EGA and VGA](vga.md) | PC | Complete modes and memory. No light pen |
 | [3dfx Voodoo3](voodoo3.md) | PC | VGA, 2D, 3D and video overlay. AGP and the video filter are missing. Drawing takes no time |
 | [NVIDIA GeForce 3](geforce3.md) | PC | Display, 2D and 3D, PCI expansion ROM. Some texture shader operations are missing |
-| [TIA](tia.md) | Atari 2600 and 7800 | Video and sound |
+| [TIA](tia.md) | Atari 2600 and 7800 | Video, sound and controller inputs |
 | [TMS9918A](tms9918a.md) | SG-1000, ColecoVision, MSX | All modes, drawn line by line |
 | [V9938](v9938.md) | MSX2 | All modes and commands, with their timing |
 

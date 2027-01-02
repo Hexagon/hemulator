@@ -131,9 +131,9 @@ pub struct Cartridge {
     /// Epyx's Summer Games, Winter Games and Impossible Mission do.
     #[serde(default)]
     ram_if_written: bool,
-    /// What the header names for the left port
+    /// What the header names for both ports
     #[serde(skip)]
-    controller: ControllerKind,
+    controllers: [ControllerKind; 2],
     /// The game has written to a register that is not emulated
     #[serde(default)]
     uses_unsupported: bool,
@@ -165,7 +165,7 @@ impl Cartridge {
             Standard::Ntsc
         };
         let mut cart = Self::build(rom, kind, standard)?;
-        cart.controller = ControllerKind::from_header(header[55]);
+        cart.controllers = [header[55], header[56]].map(ControllerKind::from_header);
         Ok(cart)
     }
 
@@ -262,7 +262,7 @@ impl Cartridge {
             ram_bank: 0,
             ram: vec![0; ram],
             ram_if_written: false,
-            controller: ControllerKind::default(),
+            controllers: Default::default(),
             uses_unsupported: false,
         })
     }
@@ -285,7 +285,7 @@ impl Cartridge {
     /// Take over the ROM of the cartridge that is replaced by a saved state.
     pub fn restore_rom(&mut self, other: &mut Cartridge) {
         self.rom = std::mem::take(&mut other.rom);
-        self.controller = other.controller;
+        self.controllers = other.controllers;
     }
 
     /// Whether a saved cartridge can continue with this one's ROM
@@ -321,9 +321,9 @@ impl Cartridge {
         self.standard
     }
 
-    /// What the game wants in the left port
-    pub fn controller(&self) -> ControllerKind {
-        self.controller
+    /// What the game wants in a port
+    pub fn controller(&self, port: usize) -> ControllerKind {
+        self.controllers[port]
     }
 
     /// Address of the POKEY on the board

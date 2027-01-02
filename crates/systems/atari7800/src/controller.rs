@@ -3,11 +3,9 @@
 use emu_core::rolling_ball::{BallKind, RollingBall, BALL_WRAP};
 use serde::{Deserialize, Serialize};
 
-// TODO: paddles and keypad (see TODO.md)
-
 /// The 7800's joystick with two buttons (Pro-Line, or the European pad). Games
 /// for one button get both on the same line.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Controller {
     pub up: bool,
     pub down: bool,
@@ -15,6 +13,25 @@ pub struct Controller {
     pub right: bool,
     /// Left and right button. The left one is the main fire button.
     pub buttons: [bool; 2],
+    pub paddles: [f32; 2],
+    pub paddle_buttons: [bool; 2],
+    /// Row-major keypad bits, as in emu_core::atari_input::KEY_LAYOUT.
+    pub keys: u16,
+}
+
+impl Default for Controller {
+    fn default() -> Self {
+        Self {
+            up: false,
+            down: false,
+            left: false,
+            right: false,
+            buttons: [false; 2],
+            paddles: [0.5; 2],
+            paddle_buttons: [false; 2],
+            keys: 0,
+        }
+    }
 }
 
 impl Controller {
@@ -28,7 +45,7 @@ impl Controller {
     }
 }
 
-/// What is plugged into the left port
+/// What is plugged into a port
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ControllerKind {
     #[default]
@@ -43,15 +60,19 @@ pub enum ControllerKind {
     AtariMouse,
     /// Mouse of the Commodore Amiga
     AmigaMouse,
+    Paddles,
+    Keypad,
 }
 
 impl ControllerKind {
-    /// From the number in the header of a game
+    /// A78 Header Specification: https://7800.8bitdev.org/index.php/A78_Header_Specification
     pub fn from_header(number: u8) -> Self {
         match number {
             2 => Self::LightGun,
+            3 => Self::Paddles,
             4 => Self::TrakBall,
             6 => Self::Driving,
+            7 => Self::Keypad,
             8 => Self::AtariMouse,
             9 => Self::AmigaMouse,
             _ => Self::Joystick,
@@ -82,6 +103,8 @@ impl emu_core::options::OptionValue for ControllerKind {
             Self::Driving,
             Self::AtariMouse,
             Self::AmigaMouse,
+            Self::Paddles,
+            Self::Keypad,
         ]
     }
 
@@ -93,6 +116,8 @@ impl emu_core::options::OptionValue for ControllerKind {
             Self::Driving => "Driving controller",
             Self::AtariMouse => "Atari ST mouse",
             Self::AmigaMouse => "Amiga mouse",
+            Self::Paddles => "Paddles",
+            Self::Keypad => "Keypad",
         }
         .into()
     }

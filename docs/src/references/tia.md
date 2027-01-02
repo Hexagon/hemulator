@@ -9,7 +9,7 @@ parent: "CPU & Hardware References"
 
 > **Not a specification.** This page documents how Hemulator emulates the chip and how much of it is implemented. For the definition of the real chip, use the sources under [References](#references).
 
-The Television Interface Adapter (TIA) makes the picture and the sound of the Atari 2600. It has no video memory: it keeps the graphics for one line, and the program changes them while the television draws. The Atari 7800 uses the same chip for sound, and for 2600 games.
+The Television Interface Adapter (TIA) makes the picture and the sound of the Atari 2600. It has no video memory: it keeps the graphics for one line, and the program changes them while the television draws. The Atari 7800 uses the same chip for sound and controller inputs, and for 2600 games.
 
 ## Status in Hemulator
 
@@ -22,11 +22,11 @@ The video part is in [`crates/systems/atari2600/src/tia/`](https://github.com/He
 | Delay from a register write until it is seen | ✅ |
 | Resizing or resetting an object while it is drawn | ⚠️ Follows the circuit, but is not confirmed on a real console in every case |
 | Sound from the shift registers, with the two volumes mixed as in the console | ✅ |
-| Paddles, triggers and latches | ✅ |
+| Paddles, keypad columns, triggers and latches | ✅ Atari 2600; paddles and keypad in both Atari 7800 ports |
 | NTSC, PAL and SECAM colors | ✅ |
 | 2600 games on the Atari 7800 | ❌ Run them as Atari 2600 games instead |
 
-How the result has been verified is described in the [README of the system](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md).
+The capacitor and keypad input logic is shared in `emu_core::atari_input`. Verification is described in the [Atari 2600 README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari2600/README.md) and [Atari 7800 README](https://github.com/Hexagon/hemulator/blob/main/crates/systems/atari7800/README.md).
 
 ## Overview
 

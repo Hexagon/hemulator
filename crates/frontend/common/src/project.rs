@@ -68,6 +68,12 @@ pub fn build(
     let mut sys = create_system(system, &settings);
     machine::model_of_project(&project, &sys)?;
     let mut values = machine::of_project(&project);
+    // Released Atari 7800 projects always had a joystick in the right port.
+    if system == SystemType::Atari7800 && path.is_some() {
+        values
+            .entry("controllers2".into())
+            .or_insert_with(|| "Joystick".into());
+    }
     if let Some(path) = path {
         let closed = &mut runtime_state.closed_options;
         let is_allowed = |permission| settings.allows(permission, path);
@@ -221,6 +227,22 @@ mod tests {
     fn value(sys: &EmulatorSystem, id: &str) -> Option<String> {
         let options = sys.machine_options();
         options.into_iter().find(|o| o.id == id).map(|o| o.value)
+    }
+
+    #[test]
+    fn old_atari7800_project_keeps_right_joystick() {
+        let dir = test_dir("atari7800-old-controller");
+        let project = HemuProject::new("atari7800");
+        let file = dir.join("old.hemu");
+        project.save(&file).unwrap();
+        let opened = open(&file, &Settings::default()).unwrap();
+        assert_eq!(
+            value(&opened.sys, "controllers2").as_deref(),
+            Some("Joystick")
+        );
+        let fresh = create_system(SystemType::Atari7800, &Settings::default());
+        assert_eq!(value(&fresh, "controllers2").as_deref(), Some("Automatic"));
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

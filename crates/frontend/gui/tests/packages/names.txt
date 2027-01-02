@@ -737,3 +737,15 @@ system sg1000 sg1000
 system sms sms
 system snes snes
 system starling16 starling16
+default atari7800 controllers2 Automatic
+option atari7800 controllers1 Keypad
+option atari7800 controllers1 Paddles
+option atari7800 controllers2 AmigaMouse
+option atari7800 controllers2 AtariMouse
+option atari7800 controllers2 Automatic
+option atari7800 controllers2 Driving
+option atari7800 controllers2 Joystick
+option atari7800 controllers2 Keypad
+option atari7800 controllers2 LightGun
+option atari7800 controllers2 Paddles
+option atari7800 controllers2 TrakBall

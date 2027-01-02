@@ -20,6 +20,7 @@
 
 use emu_core::apu::tia::{Audio, LINE_CLOCKS as TIA_LINE_CLOCKS};
 use emu_core::apu::Pokey;
+use emu_core::atari_input::{keypad_columns, paddle_lines, paddle_pins, AnalogPin, InputPorts};
 use emu_core::cpu_6502::Memory6502;
 use emu_core::mos_6532::Mos6532;
 use emu_core::save_key::SaveKey;
@@ -121,13 +122,16 @@ pub struct Hardware {
     controllers: [Controller; 2],
     #[serde(skip)]
     switches: Switches,
-    /// In the left port, if the game wants it or the user chose it
     #[serde(skip)]
-    light_gun: LightGun,
+    light_gun: [LightGun; 2],
     #[serde(skip)]
-    roller: Roller,
+    roller: [Roller; 2],
     #[serde(skip)]
-    chosen_kind: Option<ControllerKind>,
+    chosen_kind: [Option<ControllerKind>; 2],
+    #[serde(default = "InputPorts::new")]
+    inputs: InputPorts,
+    #[serde(skip)]
+    analog_active: bool,
     /// In the right port, together with a joystick. Not in states of version 0.0.46
     /// and older.
     #[serde(default)]
@@ -198,9 +202,11 @@ impl Hardware {
             memory,
             controllers,
             switches,
-            light_gun: LightGun::default(),
-            roller: Roller::default(),
-            chosen_kind: None,
+            light_gun: Default::default(),
+            roller: Default::default(),
+            chosen_kind: [None; 2],
+            inputs: InputPorts::new(),
+            analog_active: false,
             save_key: SaveKey::default(),
             tia_clock: 0,
             slow_cycle: false,
@@ -233,65 +239,93 @@ impl Hardware {
         self.save_key = save_key;
         self.light_gun = light_gun;
         self.roller = roller;
-        self.set_left_controller(chosen_kind);
+        self.chosen_kind = chosen_kind;
+        self.update_inputs();
     }
 
     fn update_inputs(&mut self) {
-        let [mut left, right] = self.controllers.map(|c| c.directions());
-        match self.left_controller() {
-            ControllerKind::LightGun => left = self.light_gun.lines(),
-            kind if kind.rolls() => left = self.roller.lines(kind),
-            _ => {}
+        let driven = self.riot.port_a_output();
+        self.analog_active = false;
+        let mut lines = [0x0F; 2];
+        for port in 0..2 {
+            let c = self.controllers[port];
+            let kind = self.controller_kind(port);
+            let mut analog = [AnalogPin::Open; 2];
+            self.analog_active |= matches!(kind, ControllerKind::Paddles | ControllerKind::Keypad);
+            lines[port] = match kind {
+                ControllerKind::LightGun => self.light_gun[port].lines(),
+                ControllerKind::Paddles => {
+                    analog = paddle_pins(c.paddles);
+                    paddle_lines(c.paddle_buttons)
+                }
+                ControllerKind::Keypad => {
+                    let [a, b, digital] = keypad_columns(c.keys, driven >> ((1 - port) * 4));
+                    analog = [a, b].map(|high| {
+                        if high {
+                            AnalogPin::High
+                        } else {
+                            AnalogPin::Low
+                        }
+                    });
+                    self.inputs.set_digital(port, digital);
+                    0x0F
+                }
+                kind if kind.rolls() => self.roller[port].lines(kind),
+                _ => c.directions(),
+            };
+            for (pin, state) in analog.into_iter().enumerate() {
+                self.inputs.set_analog(port * 2 + pin, state);
+            }
         }
-        let right = self.save_key.lines(right);
-        self.riot.set_port_a(left << 4 | right);
+        if self.controller_kind(1) == ControllerKind::Joystick {
+            lines[1] = self.save_key.lines(lines[1]);
+        }
+        self.riot.set_port_a(lines[0] << 4 | lines[1]);
         self.riot.set_port_b(self.switches.lines());
     }
 
-    /// What the cartridge asks for in the left port
-    pub fn detected_controller(&self) -> ControllerKind {
-        match &self.memory.cartridge {
-            Some(cartridge) => cartridge.controller(),
-            None => ControllerKind::Joystick,
-        }
+    pub fn detected_controller(&self, port: usize) -> ControllerKind {
+        self.memory
+            .cartridge
+            .as_ref()
+            .map_or(ControllerKind::Joystick, |c| c.controller(port))
     }
 
-    pub fn chosen_controller(&self) -> Option<ControllerKind> {
-        self.chosen_kind
+    pub fn chosen_controller(&self, port: usize) -> Option<ControllerKind> {
+        self.chosen_kind[port]
     }
 
-    pub fn left_controller(&self) -> ControllerKind {
-        self.chosen_kind
-            .unwrap_or_else(|| self.detected_controller())
+    pub fn controller_kind(&self, port: usize) -> ControllerKind {
+        self.chosen_kind[port].unwrap_or_else(|| self.detected_controller(port))
     }
 
-    /// Choose what is in the left port, or let the cartridge decide.
-    pub fn set_left_controller(&mut self, kind: Option<ControllerKind>) {
-        self.chosen_kind = kind;
+    pub fn choose_controller(&mut self, port: usize, kind: Option<ControllerKind>) {
+        self.chosen_kind[port] = kind;
         self.update_inputs();
     }
 
-    pub fn set_light_gun(&mut self, light_gun: LightGun) {
-        self.light_gun = light_gun;
+    pub fn controller(&self, port: usize) -> Controller {
+        self.controllers[port]
+    }
+
+    pub fn set_light_gun(&mut self, port: usize, light_gun: LightGun) {
+        self.light_gun[port] = light_gun;
         self.update_inputs();
     }
 
-    /// Roll the ball or turn the dial in the left port during the next frame.
-    pub fn roll(&mut self, steps: [f32; 2], button: bool) {
-        self.roller.button = button;
-        self.roller
-            .roll(steps, self.maria.standard().lines().into());
+    pub fn roll(&mut self, port: usize, steps: [f32; 2], button: bool) {
+        self.roller[port].button = button;
+        self.roller[port].roll(steps, self.maria.standard().lines().into());
         self.update_inputs();
     }
 
-    /// The light gun's sensor pulls down the button line of the 2600's joystick.
-    fn sees_light(&self) -> bool {
+    fn sees_light(&self, port: usize) -> bool {
         let (line, clock) = self.maria.beam();
         let size = [
             LINE_WIDTH as f32 / 2.0,
             self.maria.standard().height() as f32,
         ];
-        self.light_gun.sees_beam(line, clock, size)
+        self.light_gun[port].sees_beam(line, clock, size)
     }
 
     pub fn set_controller(&mut self, port: usize, controller: Controller) {
@@ -318,32 +352,30 @@ impl Hardware {
 
     /// Button lines at the TIA's inputs INPT0-5
     fn read_tia(&self, addr: u16) -> u8 {
-        let level = |on: bool| if on { 0x80 } else { 0 };
-        let button = |port: usize, n: usize| level(self.controllers[port].buttons[n]);
-        // The joystick connects both buttons to the 2600's button line, unless
-        // the RIOT pulls down the resistors for two-button games.
-        let either = |port: usize, pin: u8| {
-            let one_button = self.riot.port_b_output() & pin != 0;
-            level(!(one_button && self.controllers[port].buttons.contains(&true)))
+        let input = match addr & 0x0F {
+            n @ 8..=13 => n as usize - 8,
+            _ => return 0,
         };
-        let has_gun = self.left_controller() == ControllerKind::LightGun;
-        let rolls = self.left_controller().rolls();
-        match addr & 0x0F {
-            0x08 | 0x09 if has_gun => 0,
-            0x0C if has_gun => level(!self.sees_light()),
-            // These controllers are of the Atari 2600, with one button
-            0x08 | 0x09 if rolls => 0,
-            0x0C if rolls => {
-                level(!(self.roller.button || self.controllers[0].buttons.contains(&true)))
+        let port = if input < 4 { input / 2 } else { input - 4 };
+        let kind = self.controller_kind(port);
+        let c = self.controllers[port];
+        let high = match kind {
+            ControllerKind::Paddles if input >= 4 => true,
+            ControllerKind::Paddles | ControllerKind::Keypad => self.inputs.read(input),
+            ControllerKind::LightGun => input >= 4 && !self.sees_light(port),
+            kind if kind.rolls() => {
+                input >= 4 && !(self.roller[port].button || c.buttons.contains(&true))
             }
-            0x08 => button(0, 1),
-            0x09 => button(0, 0),
-            0x0A => button(1, 1),
-            0x0B => button(1, 0),
-            0x0C => either(0, 0x04),
-            0x0D => either(1, 0x10),
-            // The collision registers stay clear
-            _ => 0,
+            _ if input < 4 => c.buttons[1 - input % 2],
+            _ => {
+                let one_button = self.riot.port_b_output() & [0x04, 0x10][port] != 0;
+                !(one_button && c.buttons.contains(&true))
+            }
+        };
+        if high {
+            0x80
+        } else {
+            0
         }
     }
 
@@ -386,6 +418,7 @@ impl Hardware {
                         self.memory.bios.is_some() && val & inptctrl::CARTRIDGE == 0;
                 }
                 match reg {
+                    0x01 => self.inputs.write_vblank(val),
                     0x15 | 0x16 => self.audio.write_control(reg as usize - 0x15, val),
                     0x17 | 0x18 => self.audio.write_frequency(reg as usize - 0x17, val),
                     0x19 | 0x1A => self.audio.write_volume(reg as usize - 0x19, val),
@@ -397,7 +430,9 @@ impl Hardware {
                 self.riot.write(addr as u8 & 0x1F, val);
                 if addr & 0x06 == 0 {
                     // Port A
-                    self.save_key.drive(self.riot.port_a_output());
+                    if self.controller_kind(1) == ControllerKind::Joystick {
+                        self.save_key.drive(self.riot.port_a_output());
+                    }
                     self.update_inputs();
                 }
             }
@@ -428,6 +463,9 @@ impl Hardware {
             }
         }
         let clocks = if slow { SLOW_CYCLE } else { FAST_CYCLE };
+        if self.analog_active {
+            self.inputs.advance((clocks / 2) as f32);
+        }
         for _ in 0..clocks / 2 {
             self.maria.step();
             // The TIA runs at half the speed, on its own line counter
@@ -435,7 +473,8 @@ impl Hardware {
             self.tia_clock += 1;
             if self.tia_clock == TIA_LINE_CLOCKS {
                 self.tia_clock = 0;
-                if self.roller.advance() && self.left_controller().rolls() {
+                let moved = [self.roller[0].advance(), self.roller[1].advance()];
+                if (0..2).any(|port| moved[port] && self.controller_kind(port).rolls()) {
                     self.update_inputs();
                 }
             }
@@ -689,6 +728,38 @@ mod tests {
         assert!((107..=109).contains(&cycles_in_line(&b, 100)));
     }
 
+    /// Reproduce the disputed timing in #1090. The expected read result
+    /// reflects Hemulator's current policy, not a confirmed hardware result.
+    #[test]
+    fn dma_delayed_register_read_probe() {
+        for addr in [0x0284, 0x28] {
+            let mut b = Atari7800Bus::new();
+            b.write(0x2C, 0x18);
+            b.write(0x3C, 0x40);
+            while !b.hardware().maria.dma_due(false) {
+                b.read(0x1800);
+            }
+            let h = b.hardware_mut();
+            h.riot.write(0x14, 200);
+            h.data_bus = 0xA5;
+            let start = h.cycles;
+            let before = h.peek(addr);
+            let actual = h.cpu_cycle(addr, None);
+            let elapsed = h.cycles - start;
+            assert!(elapsed > 2, "DMA must delay the read: {elapsed}");
+            assert_eq!(
+                actual,
+                if addr == 0x0284 {
+                    h.riot.peek(4)
+                } else {
+                    h.maria.read(0x28).unwrap() | 0x25
+                }
+            );
+            assert_ne!(actual, 0xA5);
+            println!("{addr:04X}: bus=A5 before={before:02X} after={actual:02X}, elapsed={elapsed} cycles");
+        }
+    }
+
     #[test]
     fn buttons() {
         let mut b = Atari7800Bus::new();
@@ -714,17 +785,17 @@ mod tests {
             aim: Some([0.5, 0.5]),
             trigger: true,
         };
-        b.hardware_mut().set_light_gun(gun);
+        b.hardware_mut().set_light_gun(0, gun);
         assert_eq!(b.read(0x0280), 0xFF, "not plugged in");
         b.hardware_mut()
-            .set_left_controller(Some(ControllerKind::LightGun));
+            .choose_controller(0, Some(ControllerKind::LightGun));
         assert_eq!(b.read(0x0280), 0xEF);
         // The beam position at which the light comes
         while b.read(0x0C) & 0x80 != 0 {}
         let (line, clock) = b.hardware().maria.beam();
         assert_eq!(line, 120.0);
         assert!((106.0..120.0).contains(&clock), "{clock}");
-        b.hardware_mut().set_light_gun(LightGun::default());
+        b.hardware_mut().set_light_gun(0, LightGun::default());
         for _ in 0..40_000 {
             assert!(b.read(0x0C) & 0x80 != 0);
         }
@@ -734,14 +805,73 @@ mod tests {
     fn trackball_rolls_during_the_frame() {
         let mut b = Atari7800Bus::new();
         b.hardware_mut()
-            .set_left_controller(Some(ControllerKind::TrakBall));
+            .choose_controller(0, Some(ControllerKind::TrakBall));
         assert_eq!(b.read(0x0C) & 0x80, 0x80);
-        b.hardware_mut().roll([10.0, 0.0], true);
+        b.hardware_mut().roll(0, [10.0, 0.0], true);
         let motion: Vec<u8> = (0..40_000).map(|_| b.read(0x0280) >> 5 & 1).collect();
         let steps = motion.windows(2).filter(|pair| pair[0] != pair[1]).count();
         assert_eq!(steps, 10);
         assert_eq!(b.read(0x0280) & 0x10, 0x10, "to the right");
         assert_eq!(b.read(0x0C) & 0x80, 0);
+    }
+
+    #[test]
+    fn both_ports_controller_lines() {
+        for port in 0..2 {
+            let mut b = Atari7800Bus::new();
+            let shift = (1 - port) * 4;
+            let digital = 12 + port as u16;
+            let h = b.hardware_mut();
+            h.set_controller(
+                port,
+                Controller {
+                    up: true,
+                    buttons: [true, false],
+                    paddle_buttons: [true, false],
+                    ..Default::default()
+                },
+            );
+            assert_eq!(b.peek(0x280) >> shift & 15, 14);
+            assert_eq!(b.peek(digital) & 0x80, 0);
+            b.hardware_mut()
+                .choose_controller(port, Some(ControllerKind::Paddles));
+            assert_eq!(b.peek(0x280) >> shift & 15, 7);
+            assert_eq!(b.peek(digital) & 0x80, 0x80);
+            for kind in [
+                ControllerKind::Driving,
+                ControllerKind::TrakBall,
+                ControllerKind::AtariMouse,
+                ControllerKind::AmigaMouse,
+            ] {
+                let h = b.hardware_mut();
+                h.choose_controller(port, Some(kind));
+                h.roll(port, [1.0, 0.0], true);
+                assert_eq!(b.peek(digital) & 0x80, 0);
+                assert_eq!(b.peek(8 + port as u16 * 2) & 0x80, 0);
+            }
+            let h = b.hardware_mut();
+            h.choose_controller(port, Some(ControllerKind::LightGun));
+            h.set_light_gun(
+                port,
+                LightGun {
+                    aim: None,
+                    trigger: true,
+                },
+            );
+            assert_eq!(b.peek(0x280) >> shift & 15, 14);
+            assert_eq!(b.peek(digital) & 0x80, 0x80);
+        }
+    }
+
+    #[test]
+    fn old_hardware_state_without_input_ports_still_loads() {
+        let old = Hardware::new();
+        let mut value = serde_json::to_value(&old).unwrap();
+        value.as_object_mut().unwrap().remove("inputs");
+        let mut restored: Hardware = serde_json::from_value(value).unwrap();
+        restored.restore_media(&mut old.clone());
+        assert_eq!(restored.peek(0x280), 0xFF);
+        assert_eq!(restored.read_tia(0x0C), 0x80);
     }
 
     #[test]

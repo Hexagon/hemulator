@@ -125,10 +125,10 @@ Test-ROM status (christopherpow/nes-test-roms, 176/181 text-reporting ROMs pass;
 ## Atari 7800
 
 ### Medium
-- [ ] **Controllers**: paddles, keypad, and other kinds than the joystick in the right port. The header (bytes 55 and 56) names them; the Atari 2600 crate has most of them. — `crates/systems/atari7800/src/controller.rs`
 - [ ] **Boards of recent homebrew**: Banksets and HALT-banked RAM are refused, the YM2151 is silent, and Souper only has its ROM banks and fixed RAM (no RAM banks, own banks for MARIA or sound). — `crates/systems/atari7800/src/cartridge.rs`
 
 ### Low
+- [ ] **DMA-delayed register reads and POKEY comparison**: run the diagnostic in #1090 against real hardware and a working MiSTer POKEY simulation; current emulator-side tests do not establish which bus value is correct. — `crates/systems/atari7800/src/bus.rs`
 - [ ] **Atari 2600 mode**: a real console also runs 2600 cartridges, when the BIOS finds no signature. — `crates/systems/atari7800/src/bus.rs`
 - [ ] **Inspector tabs**: palettes and display lists, as for the other systems. — `crates/frontend/gui/src/egui_ui/inspector_tabs.rs`
 

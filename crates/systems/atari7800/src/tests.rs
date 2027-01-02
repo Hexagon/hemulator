@@ -1,6 +1,7 @@
 use super::*;
 use emu_core::breakpoint_check::{check_breakpoint, check_data_breakpoint};
 use emu_core::breakpoints::Breakpoint;
+use emu_core::cpu_6502::Memory6502;
 use emu_core::debug::Debugger;
 use emu_core::state_check::check_save_state;
 
@@ -270,4 +271,174 @@ fn sound_goes_on_after_loading_a_state() {
     // Some samples are left for the next frame
     sys.get_audio_samples(7000);
     check_save_state(&mut sys, &mut boot_test_rom(), 10, listen).unwrap();
+}
+
+/// 6502 program discharges TIA inputs, then counts polling iterations
+/// until the selected capacitor reads high. X/Y are a 16-bit counter.
+#[test]
+fn paddle_positions_from_cpu() {
+    for pin in 0..4 {
+        let mut code = vec![
+            0xA2,
+            0,
+            0xA0,
+            0, // LDX #0; LDY #0
+            0xA9,
+            0x80,
+            0x85,
+            1, // discharge
+            0xA9,
+            0,
+            0x85,
+            1, // charge
+            0xE8,
+            0xD0,
+            1,
+            0xC8, // INX; BNE +1; INY
+            0x24,
+            8 + pin,
+            0x10,
+            0xFA, // BIT INPTn; BPL (INX, patched below)
+            0x86,
+            0x80,
+            0x84,
+            0x81, // store result
+            0xA9,
+            0xA5,
+            0x85,
+            0x82,
+        ];
+        code[19] = 0xF8; // back to INX
+        let end = 0x8000 + code.len() as u16;
+        code.extend([0x4C, end as u8, (end >> 8) as u8]);
+        for position in [0.0, 0.5, 1.0] {
+            let mut sys = boot(&code);
+            sys.set_machine_option(
+                if pin < 2 {
+                    "controllers1"
+                } else {
+                    "controllers2"
+                },
+                "Paddles",
+            )
+            .unwrap();
+            let mut c = Controller::default();
+            c.paddles[(pin % 2) as usize] = position;
+            sys.set_controller((pin / 2) as usize, c);
+            run(&mut sys, 3);
+            let bus = &sys.cpu.memory;
+            assert_eq!(bus.peek(0x82), 0xA5);
+            let count = u16::from_le_bytes([bus.peek(0x80), bus.peek(0x81)]);
+            // One polling iteration takes about 23 TIA clocks. The series
+            // resistor gives even the minimum position a nonzero delay.
+            let expected = 380.0 * 228.0 * (position + 0.0018) / 1.0018 / 23.0;
+            assert!(
+                (count as f32 - expected).abs() < 15.0,
+                "pin {pin}, {position}: {count} vs {expected}"
+            );
+        }
+    }
+}
+
+/// The CPU selects each row on SWCHA and reads the column pins. Check
+/// every key independently, including no phantom key in the other rows.
+#[test]
+fn scan_all_keypad_keys_from_cpu() {
+    for port in 0..2 {
+        let shift = (1 - port) * 4;
+        let mut code = vec![0xA9, 0x0F << shift, 0x8D, 0x81, 0x02];
+        for row in 0..4 {
+            code.extend([0xA9, !(1 << (row + shift)), 0x8D, 0x80, 0x02]);
+            for (col, pin) in [8 + port * 2, 9 + port * 2, 12 + port]
+                .into_iter()
+                .enumerate()
+            {
+                code.extend([0xA5, pin, 0x29, 0x80, 0x85, 0x80 + row * 3 + col as u8]);
+            }
+        }
+        let end = 0x8000 + code.len() as u16;
+        code.extend([0x4C, end as u8, (end >> 8) as u8]);
+        for key in 0..12 {
+            let mut sys = boot(&code);
+            sys.set_machine_option(
+                if port == 0 {
+                    "controllers1"
+                } else {
+                    "controllers2"
+                },
+                "Keypad",
+            )
+            .unwrap();
+            sys.set_controller(
+                port as usize,
+                Controller {
+                    keys: 1 << key,
+                    ..Default::default()
+                },
+            );
+            run(&mut sys, 1);
+            for k in 0..12 {
+                assert_eq!(
+                    sys.cpu.memory.peek(0x80 + k),
+                    if k == key { 0 } else { 0x80 },
+                    "port {port}, key {key}, column {k}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cartridge_names_both_controllers() {
+    let mut image = TEST_ROM.to_vec();
+    image[55] = 3;
+    image[56] = 7;
+    let mut sys = Atari7800System::new();
+    sys.mount("Cartridge", &image).unwrap();
+    assert_eq!(sys.controller_kind(0), controller::ControllerKind::Paddles);
+    assert_eq!(sys.controller_kind(1), controller::ControllerKind::Keypad);
+}
+
+/// Exercise the four POKEY cartridge addresses via the 6502, not by calling
+/// the POKEY implementation directly. This checks our side of issue #1090;
+/// it is not a comparison with the MiSTer core.
+#[test]
+fn pokey_cartridge_registers_and_tone() {
+    for (flag, base) in [
+        (1u16, 0x4000u16),
+        (1 << 6, 0x450),
+        (1 << 10, 0x440),
+        (1 << 15, 0x800),
+    ] {
+        let mut code = Vec::new();
+        for (reg, val) in [(0x0F, 3), (0, 72), (1, 0xAF)] {
+            let addr = base + reg;
+            code.extend([0xA9, val, 0x8D, addr as u8, (addr >> 8) as u8]);
+        }
+        let addr = base + 0xA;
+        code.extend([0xAD, addr as u8, (addr >> 8) as u8, 0x85, 0x80]);
+        code.extend([0xAD, addr as u8, (addr >> 8) as u8, 0x85, 0x81]);
+        let end = 0x8000 + code.len() as u16;
+        code.extend([0x4C, end as u8, (end >> 8) as u8]);
+        let mut image = vec![0; 128];
+        image[0] = 3;
+        image[1..10].copy_from_slice(b"ATARI7800");
+        image[49..53].copy_from_slice(&0x8000u32.to_be_bytes());
+        image[53..55].copy_from_slice(&flag.to_be_bytes());
+        image.extend(cartridge(&code));
+        let mut sys = Atari7800System::new();
+        sys.mount("Cartridge", &image).unwrap();
+        run(&mut sys, 4);
+        let _ = sys.get_audio_samples(2940);
+        assert!(sys.hardware_mut().pokey.is_some());
+        assert_ne!(
+            sys.cpu.memory.peek(0x80),
+            sys.cpu.memory.peek(0x81),
+            "RANDOM at {base:04x}"
+        );
+        run(&mut sys, 12);
+        let samples = sys.get_audio_samples(8820);
+        let expected = Standard::Ntsc.clock() / 4.0 / 28.0 / 73.0 / 2.0;
+        emu_core::sound_check::assert_tone(&samples, 1, 44_100, expected);
+    }
 }

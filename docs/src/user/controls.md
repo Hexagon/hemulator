@@ -117,7 +117,7 @@ PS1 uses a DualShock in port 1 (port 2 is connected when a gamepad is assigned t
 
 In the input configuration the face buttons use SNES names: B = Cross, A = Circle, Y = Square, X = Triangle, L/R = L1/R1.
 
-**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, the Atari 800 with paddles, the Atari 5200 with a trackball, the NES with an Arkanoid controller, the Atari 7800 with a trackball, a driving controller or a mouse, the ColecoVision with a steering wheel or a Roller Controller, and the Master System with a paddle; choose it under **View → Machine**). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" under **View → Controller Settings** (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement. The speed does not depend on the size of the window. In Windows and other systems on the PC, 1.0 is about right for a mouse with 800 counts to the inch (DPI): lower it for one with more, and raise it for one with less. Windows can also speed up fast movements by itself, which its Control Panel turns off.
+**Mouse Support**: Mouse input is available for systems that support it (PC, Atari 2600 games with paddles, a driving controller, a trackball or a mouse, the C64 with a mouse or paddles, the MSX and the PC Engine with a mouse, the Atari 800 with paddles, the Atari 5200 with a trackball, the NES with an Arkanoid controller, the Atari 7800 with paddles, a trackball, a driving controller or a mouse, the ColecoVision with a steering wheel or a Roller Controller, and the Master System with a paddle; choose it under **View → Machine**). Click the emulator screen to capture the mouse; the cursor is hidden and all movement goes to the emulated mouse. Press **Ctrl+F10** to release it (switching to another window also releases it). Mouse input can be turned off with "Mouse Input Enabled" under **View → Controller Settings** (`"mouse_enabled"` in `config.json`, on by default), and the sensitivity slider (`"mouse_sensitivity"`, default 1.0) scales the movement. The speed does not depend on the size of the window. In Windows and other systems on the PC, 1.0 is about right for a mouse with 800 counts to the inch (DPI): lower it for one with more, and raise it for one with less. Windows can also speed up fast movements by itself, which its Control Panel turns off.
 
 ### PC/DOS Keyboard Input
 
@@ -308,7 +308,7 @@ Up to four controllers are supported. The keypads of players 2-4 have no keyboar
 | Select | Left Shift | Back |
 | Pause | A | Y (top) |
 
-Two joysticks are supported. Reset, Select and Pause are on the console and belong to player 1.
+Choose either port's controller under **View → Machine**. Each pair of paddles counts as two players; turn with left/right and fire with the first button. Click the picture to turn the first paddle with the mouse (Ctrl+F10 releases it). For a keypad use the number row, with Minus for * and Equals for #; bind separate keys in Controller Settings for two keypads. Reset, Select and Pause are on the console and belong to player 1.
 
 ### PC Engine Controller Input
 
