@@ -137,7 +137,7 @@ A color from 0x40 to 0xBF or 0xFE is stored among the recent ones, at the highes
 
 ### Rough tiles
 
-When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (40 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
+When the exact tiles are more than the connection carries in time, the heaviest ones are sent as JPEG, all in one image. Clients take several, as older servers send up to four. The image has the tiles side by side, in rows of as many as the screen has columns, or as there are tiles if they are fewer. The server makes the quality follow the connection (20 to 90), and sends such a tile again exactly when it has stood still for a few pictures. Until then it has less detail and slightly wrong colors. The server does not refer to rough tiles in later pictures with an offset.
 
 Several threads on the server make a part of the image each, and restart markers join them. One image is unpacked sooner than several on a TV. *Measured* on one Samsung TV from 2025, idle, 51 KB in 640 x 480, in ms as the mean, and the mean with three pictures at once:
 
@@ -170,13 +170,13 @@ The client answers each picture with its number when it is unpacked and can be s
 
 The name `shown` is from before PR #1511, when it was sent after showing. The time that a picture waits to be shown evenly must not count, or the server takes the client for a slow one.
 
-The server measures the way there and back with a WebSocket ping about every 250 ms, when no picture is on its way, or else every second. What an uneven network adds to each picture has nothing to do with its size, so the server adds up many pictures, and takes off what the pings took. From both it estimates how much can be on its way: at most six pictures more than the distance needs, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
+The server measures the way there and back with a WebSocket ping about every 250 ms, when no picture is on its way, or else every second. What an uneven network adds to each picture has nothing to do with its size, so the server adds up many pictures, and takes off what the pings took. From both it estimates how much can be on its way: 18 ms more than the distance needs, at most six pictures more, and never more than 16. It skips a new picture when there is no room, rather than let it wait in a queue (`src/pace.rs`). Once a picture is sent, nothing drops it.
 
 Before this, an uneven network was taken for a slow one, and most pictures of a 3D game had the lowest quality. *Measured* with Chromium through a simulated network that adds 2 to 10 ms or more each way, an N64 game in 640 x 480. The budget is how many bytes a picture may have, in the middle:
 
 | Network | Budget that fits | Before | After |
 | --- | --- | --- | --- |
-| 30 Mbit/s | 34 KB | 24 KB, the least there is | 36 KB |
+| 30 Mbit/s | 34 KB | 24 KB, the least there was then | 36 KB |
 | 100 Mbit/s | 112 KB | 26 KB | 98 KB |
 | 300 Mbit/s | 337 KB | 24 KB | 82 KB |
 
@@ -236,7 +236,8 @@ Wi-Fi delivers in bunches. TCP keeps the order, so what is lost or late also hol
 
 The client evens it out (`web/delivery.js`). It compares when a part arrived with when it was made, and remembers the last 8 seconds:
 
-- Pictures wait as long as is enough for 80 % of that time, 50 ms at most. On an even network that is a few milliseconds.
+- Pictures wait as long as is enough for 80 % of that time, 50 ms at most. On an even network that is a few milliseconds. The time is taken when a picture is unpacked, so that an uneven decoder is evened out too.
+- Pictures are drawn when the screen is. If two are due at once, both are drawn, as the second is made from the first. One that is due within 4 ms is drawn already.
 - Sound waits as long as is enough for all of it and 20 ms more, from 45 to 200 ms.
 
 This is not synchronization: picture and sound are not held together.
@@ -249,6 +250,18 @@ This is not synchronization: picture and sound are not held together.
 | Also stops of 30 to 120 ms, about once a second | 49 → 55 | 2 → 1 at most |
 | Stops of 40 to 220 ms, twice a second | 35 → 43 | 15 → 1 |
 | Even, but 66 ms there and back | 25 → 59 | 0 → 0 |
+
+*Measured* in the same way with a moving 3D scene in 640 x 480 and 59 pictures a second, before and after pictures were drawn with the screen, more could be on its way, and JPEG could go down to quality 20 instead of 40. The delay is from when a picture is made until the page has it when the screen is drawn, in the middle:
+
+| Network | Pictures/s that are seen | Delay | Stood still for over 50 ms |
+| --- | --- | --- | --- |
+| Cable | 59 → 59 | 12 → 13 ms | 0 → 0 |
+| Uneven by 2 ms, and 6 to 17 ms to unpack as on a TV | 54 → 59 | 25 → 30 ms | 0 → 0 |
+| Uneven, with stops of 30 to 80 ms | 53 → 56 | 61 → 56 ms | 15 → 7 in 15 s |
+| 10 Mbit/s | 44 → 59 | 53 → 34 ms | 2 → 0 |
+| 100 Mbit/s, and 10 for every other 3 s | 47 → 54 | 58 → 49 ms | 8 → 8 in 18 s |
+
+In the last one the slowest pictures take longer, 145 ms instead of 108 in the worst hundredth. Gaps in the sound were the same, 0 to 2. *Not proven*: how much is seen on a real TV or phone.
 
 *Measured* on an Android phone over Wi-Fi, a NES game for 146 seconds: 7,917 pictures, 4 skipped, 863 unchanged, no sound left out. The longest wait was 120 ms for a picture and 63 ms for an answer to a ping. The player found picture, sound and controls smooth. *Not proven*: how much of that is from a better network, as the phone had another address than in the first trial.
 

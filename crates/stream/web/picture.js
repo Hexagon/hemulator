@@ -9,6 +9,10 @@ const BLACK = 0xff000000 | 0;
 const MOST_DELAY = 50;
 // The share of the time in which that is enough
 const MOSTLY = 0.8;
+// A picture that is due so soon after the screen is drawn is shown already
+const EARLY = 4;
+// More than this only wait when the page is hidden, as the screen is not drawn then
+const MOST_PICTURES = 20;
 // More pieces of a video frame than this are drawn from a copy, as each may convert it anew
 const FEW_PIECES = 4;
 
@@ -43,7 +47,8 @@ class Picture {
     this.height = 0;
     this.recent = new Int32Array(64);
     // JPEG images are made ready at the same time, but shown in order
-    this.last = Promise.resolve();
+    this.waiting = [];
+    this.is_asked = false;
     this.shown = 0;
     this.milliseconds = 0;
     // Milliseconds for the JPEG images of each picture, for the numbers
@@ -54,16 +59,37 @@ class Picture {
     this.pause = 0;
   }
 
-  // How long the picture should wait
+  // When a picture should be shown that is unpacked now. An uneven decoder is evened out just as
+  // an uneven network.
   even_out(made) {
     const now = performance.now();
-    if (this.arrived) this.pause = Math.max(this.pause, now - this.arrived);
-    this.arrived = now;
     const late = this.delivery.arrive(made, now);
     // Slowly, as a jump would be seen too
     const delay = Math.min(MOST_DELAY, this.delivery.enough(MOSTLY));
     this.delay += Math.max(-0.1, Math.min(1, delay - this.delay));
-    return this.delay - late;
+    return now + this.delay - late;
+  }
+
+  // The screen is drawn evenly, and pictures come unevenly. So now and then two are ready at
+  // once, and then none. Each gets its own turn, unless the next one is late too.
+  next() {
+    const { waiting } = this;
+    const now = performance.now();
+    let count = 0;
+    while (count < waiting.length && waiting[count].due <= now) ++count;
+    if (!count && waiting.length && waiting[0].due <= now + EARLY) count = 1;
+    // Each picture is made from the one before it, so none is left out
+    for (const { paint } of waiting.splice(0, count)) paint();
+    this.ask();
+  }
+
+  ask() {
+    if (this.is_asked || !this.waiting.length) return;
+    this.is_asked = true;
+    requestAnimationFrame(() => {
+      this.is_asked = false;
+      this.next();
+    });
   }
 
   // `ready` gets the number of the picture when it can be shown, and how many milliseconds its
@@ -77,6 +103,8 @@ class Picture {
     const end = 18 + view.getUint32(14, true);
 
     const came = performance.now();
+    if (this.arrived) this.pause = Math.max(this.pause, came - this.arrived);
+    this.arrived = came;
     const images = [];
     let at = end + 1;
     for (let left = view.getUint8(end); left > 0; --left) {
@@ -90,29 +118,35 @@ class Picture {
       images.push(unpack(data).then((bitmap) => ({ tiles, bitmap })));
     }
     // Older servers do not say when it was made
-    const wait = at + 4 <= message.byteLength ? this.even_out(view.getUint32(at, true)) : 0;
-    const bitmaps = Promise.all(images);
-    bitmaps.then(() => {
-      if (!images.length) return ready(number);
+    const made = at + 4 <= message.byteLength ? view.getUint32(at, true) : null;
+    const turn = { due: Infinity, paint: null };
+    this.waiting.push(turn);
+    Promise.all(images).then((bitmaps) => {
       const took = performance.now() - came;
-      this.unpacked.push(took);
-      return ready(number, Math.round(took * 10) / 10);
-    }, () => {});
-    const time = wait >= 1 ? new Promise((done) => { setTimeout(done, wait); }) : null;
-    this.last = Promise.all([this.last, bitmaps, time]).then(([, bitmaps]) => {
-      const start = performance.now();
-      if (width !== this.width || height !== this.height) this.resize(width, height, aspect);
-      // Not before, as the next picture is made from this one
-      if (hasOffset) this.old.set(this.pixels);
-      const data = new Uint8Array(message, 18, end - 18);
-      for (const [x, y, w, h] of this.read(data, hasOffset ? this.old : this.pixels)) {
-        this.context.putImageData(this.image, 0, 0, x, y, w, h);
-      }
-      for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
-      ++this.shown;
-      this.milliseconds += performance.now() - start;
-    });
-    this.last.catch(failed);
+      if (images.length) this.unpacked.push(took);
+      turn.paint = () => {
+        try {
+          const start = performance.now();
+          if (width !== this.width || height !== this.height) this.resize(width, height, aspect);
+          // Not before, as the next picture is made from this one
+          if (hasOffset) this.old.set(this.pixels);
+          const data = new Uint8Array(message, 18, end - 18);
+          for (const [x, y, w, h] of this.read(data, hasOffset ? this.old : this.pixels)) {
+            this.context.putImageData(this.image, 0, 0, x, y, w, h);
+          }
+          for (const { tiles, bitmap } of bitmaps) this.draw(tiles, bitmap);
+          ++this.shown;
+          this.milliseconds += performance.now() - start;
+        } catch (problem) {
+          failed(problem);
+        }
+      };
+      turn.due = made === null ? 0 : this.even_out(made);
+      if (images.length) ready(number, Math.round(took * 10) / 10);
+      else ready(number);
+      while (this.waiting.length > MOST_PICTURES && this.waiting[0].paint) this.waiting.shift().paint();
+      this.ask();
+    }).catch(failed);
   }
 
   resize(width, height, aspect) {

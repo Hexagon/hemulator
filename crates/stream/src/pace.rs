@@ -56,7 +56,7 @@ impl Pace {
 
     /// About how many bytes the next picture may have
     pub fn budget(&self) -> usize {
-        ((self.speed * MILLISECONDS) as usize).clamp(24_000, 600_000)
+        ((self.speed * MILLISECONDS) as usize).clamp(8_000, 600_000)
     }
 
     pub fn is_ready(&self) -> bool {
@@ -64,7 +64,9 @@ impl Pace {
         // What the way there and back holds does not wait for anything
         let trip = self.trip().as_secs_f64() * 1000.0;
         let most = (SPARE + (trip / PICTURE) as usize).min(MOST_WAITING);
-        let room = self.budget() + (self.speed * trip) as usize;
+        // Twice, as Wi-Fi stops for some pictures now and then. Those that were skipped then are
+        // seen as a longer stop.
+        let room = self.budget() * 2 + (self.speed * trip) as usize;
         self.waiting.len() < 2 || self.waiting.len() < most && bytes < room
     }
 
@@ -194,7 +196,7 @@ mod tests {
             Duration::from_millis(4 + u64::from(random >> 16) % 17)
         };
         // 20 and 200 Mbit/s, in bytes per millisecond
-        for (speed, budgets) in [(2_500, 24_000..30_000), (25_000, 150_000..400_000)] {
+        for (speed, budgets) in [(2_500, 18_000..34_000), (25_000, 150_000..400_000)] {
             let (mut pace, start) = (Pace::new(), Instant::now());
             let (mut free, mut last) = (start, start);
             let mut answers = VecDeque::new();
