@@ -426,6 +426,27 @@
     }
   },
   {
+    "name": "Ubuntu 14.04",
+    "needs": "a Pentium II",
+    "unfit": [
+      "IBM XT (8088)",
+      "IBM AT (80286)",
+      "386 ISA",
+      "420ZX (486)",
+      "486 PCI",
+      "430VX (Pentium)",
+      "430TX (Pentium, ACPI)"
+    ],
+    "types": {
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "f14bae3",
+        "note": "Installs from the network installer's CD over the RTL8139 network card, starts from the hard disk to a text login, uses 1 GB of memory and turns the PC off. Tried with the emulated Pentium III and SVGA. A desktop and sound have not been tested",
+        "reports": []
+      }
+    }
+  },
+  {
     "name": "Tiny Core Linux 15",
     "needs": "a 486",
     "unfit": [
