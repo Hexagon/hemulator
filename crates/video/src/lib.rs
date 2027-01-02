@@ -244,10 +244,14 @@ mod tests {
             bit_rate: 1,
         };
         let mut encoder = Encoder::open(format).unwrap();
-        while let Ok(None) = encoder.name() {
-            std::thread::yield_now();
-        }
-        assert!(encoder.name().is_err());
+        // Only the first error counts, as the thread may not have ended by then
+        let has_opened = loop {
+            match encoder.name() {
+                Ok(None) => std::thread::yield_now(),
+                result => break result.is_ok(),
+            }
+        };
+        assert!(!has_opened);
         assert!(encoder.encode(&[0; 6]).is_err());
     }
 
