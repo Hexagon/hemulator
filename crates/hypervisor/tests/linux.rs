@@ -4,14 +4,18 @@
 //! a computer with Linux. Without it, the test is left out.
 //!
 //! The machine is the least that Linux wants: a serial port, the interrupt controller, the
-//! timers that it measures its clock with, and ACPI tables that say so.
+//! timers that it measures its clock with, a disk on PCI Express, and ACPI tables that say
+//! so. The program copies data on the disk with the help of each processor.
 //!
 //! References: "The Linux/x86 Boot Protocol", docs.kernel.org; ACPI specification 6.5,
-//! chapters 5 and 20.
+//! chapters 5, 6.4 and 20; PCI Firmware Specification 3.0, section 4.1.2.
 
 #![cfg(all(target_arch = "x86_64", any(target_os = "linux", windows)))]
 
 use emu_core::io_apic::{self, IoApic};
+use emu_core::nvme::Nvme;
+use emu_core::pci::{self, function_number, Function, Identity, PciBus};
+use emu_core::pci_device::{DeviceMemory, PciDevice, Windows};
 use emu_core::piix4_power::PowerManagement;
 use emu_core::pit_8254::Pit8254;
 use emu_core::uart_8250::{Uart8250, UartModel};
@@ -35,6 +39,18 @@ const FILES: u64 = 256 << 20;
 const IO_APIC: u64 = 0xFEC0_0000;
 const POWER: u16 = 0x600;
 const POWER_INTERRUPT: u8 = 9;
+/// The configuration of PCI Express in the memory, of one bus, and where its devices go
+const EXPRESS: u64 = 0xE000_0000;
+const EXPRESS_SIZE: u64 = 1 << 20;
+const DEVICES: u32 = 0xC000_0000;
+const DEVICES_SIZE: u32 = 0x1000_0000;
+/// Messages to the processors
+const MESSAGES: std::ops::Range<u64> = 0xFEE0_0000..0xFEF0_0000;
+
+const DISK: u8 = function_number(1, 0);
+const DISK_SIZE: usize = 16 << 20;
+/// What each processor copies, and how far apart the copies are
+const COPY: usize = 1 << 20;
 
 // To protected mode, and into the kernel
 std::arch::global_asm!(
@@ -68,11 +84,37 @@ std::arch::global_asm!(
     options(att_syntax)
 );
 
-// The first program of Linux: say hello from each processor, and turn the computer off.
+// The first program of Linux: with each processor, copy the first MB of the disk to the MB
+// after its number and say hello. Then turn the computer off.
 std::arch::global_asm!(
     ".pushsection .rodata",
     ".globl linux_init, linux_init_end",
     "linux_init:",
+    // mount("none", "/dev", "devtmpfs", 0, 0)
+    "lea rdi, [rip + 6f]",
+    "lea rsi, [rip + 7f]",
+    "lea rdx, [rip + 8f]",
+    "xor r10d, r10d",
+    "xor r8d, r8d",
+    "mov eax, 165",
+    "syscall",
+    // open("/dev/nvme0n1", read and write, and not through the cache)
+    "lea rdi, [rip + 9f]",
+    "mov esi, 0x4002",
+    "xor edx, edx",
+    "mov eax, 2",
+    "syscall",
+    "mov r12, rax",
+    // mmap(0, 1 MB, read and write, private and anonymous, -1, 0)
+    "xor edi, edi",
+    "mov esi, 0x100000",
+    "mov edx, 3",
+    "mov r10d, 0x22",
+    "mov r8, -1",
+    "xor r9d, r9d",
+    "mov eax, 9",
+    "syscall",
+    "mov r13, rax",
     "xor ebx, ebx",
     "2:",
     // sched_setaffinity(0, 8, a set with this processor)
@@ -88,6 +130,25 @@ std::arch::global_asm!(
     "pop rcx",
     "test rax, rax",
     "js 3f",
+    // pread64(disk, memory, 1 MB, 0)
+    "mov rdi, r12",
+    "mov rsi, r13",
+    "mov edx, 0x100000",
+    "xor r10d, r10d",
+    "mov eax, 17",
+    "syscall",
+    // pwrite64(disk, memory, what was read, (processor + 1) MB)
+    "mov rdi, r12",
+    "mov rsi, r13",
+    "mov rdx, rax",
+    "lea r10, [rbx + 1]",
+    "shl r10, 20",
+    "mov eax, 18",
+    "syscall",
+    // fsync(disk)
+    "mov rdi, r12",
+    "mov eax, 74",
+    "syscall",
     // getcpu(where, 0, 0)
     "push 0",
     "mov rdi, rsp",
@@ -130,6 +191,10 @@ std::arch::global_asm!(
     "syscall",
     "5: jmp 5b",
     "4: .ascii \"hello from 0\"",
+    "6: .asciz \"none\"",
+    "7: .asciz \"/dev\"",
+    "8: .asciz \"devtmpfs\"",
+    "9: .asciz \"/dev/nvme0n1\"",
     "linux_init_end:",
     ".popsection",
 );
@@ -223,7 +288,43 @@ mod acpi {
         [start, &with_length(&content.concat())].concat()
     }
 
-    /// The serial port, and how to turn the machine off
+    /// The bus for PCI Express, and that nothing else uses the memory of its configuration
+    fn bus() -> Vec<u8> {
+        // Its number is 0, and this is the memory for devices.
+        let number = [0x88, 13, 0, 2, 0x0C, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0];
+        let last = DEVICES + DEVICES_SIZE - 1;
+        let memory = numbers([0, DEVICES, last, 0, DEVICES_SIZE]);
+        let resources = [&number[..], &[0x87, 23, 0, 0, 0x0C, 1], &memory, &[0x79, 0]].concat();
+        let buffer = block(&[0x11], &[&[0x0A, resources.len() as u8], &resources]);
+        let bus = block(
+            &[0x5B, 0x82],
+            &[
+                b"PCI0",
+                // PNP0A08, which is also PNP0A03
+                b"\x08_HID\x0C\x41\xD0\x0A\x08",
+                b"\x08_CID\x0C\x41\xD0\x0A\x03",
+                b"\x08_CRS",
+                &buffer,
+            ],
+        );
+        let fixed = numbers([EXPRESS as u32, EXPRESS_SIZE as u32]);
+        let resources = [&[0x86, 9, 0, 1][..], &fixed, &[0x79, 0]].concat();
+        let buffer = block(&[0x11], &[&[0x0A, resources.len() as u8], &resources]);
+        // PNP0C02
+        let id = b"\x08_HID\x0C\x41\xD0\x0C\x02";
+        let used = block(&[0x5B, 0x82], &[b"USED", id, b"\x08_CRS", &buffer]);
+        [bus, used].concat()
+    }
+
+    /// Where the configuration of PCI Express is
+    fn express() -> Vec<u8> {
+        let mut content = numbers([0, 0, EXPRESS as u32, 0]);
+        // Segment 0, and bus 0 as the first and the last one
+        content.extend([0; 8]);
+        table(b"MCFG", 1, &content)
+    }
+
+    /// The serial port, the bus, and how to turn the machine off
     fn devices() -> Vec<u8> {
         let ports = [0x47, 1, 0xF8, 3, 0xF8, 3, 1, 8];
         // An edge on line 4, for this device alone
@@ -241,7 +342,7 @@ mod acpi {
                 &buffer,
             ],
         );
-        let board = block(&[0x10], &[b"\\_SB_", &serial_port]);
+        let board = block(&[0x10], &[b"\\_SB_", &serial_port, &bus()]);
         let off = block(b"\x08_S5_\x12", &[&[4, 0, 0, 0, 0]]);
         [board, off].concat()
     }
@@ -306,7 +407,7 @@ mod acpi {
         let mut facs = b"FACS\x40".to_vec();
         facs.resize(64, 0);
         let (facs, dsdt) = (add(&facs), add(&table(b"DSDT", 2, &devices())));
-        let all = [add(&fixed(facs, dsdt)), add(&interrupts())];
+        let all = [add(&fixed(facs, dsdt)), add(&interrupts()), add(&express())];
         let list = add(&table(b"XSDT", 1, &all.map(u64::to_le_bytes).concat()));
         let mut first = b"RSD PTR \0HEMU  \x02\0\0\0\0\x24\0\0\0".to_vec();
         first.extend(list.to_le_bytes());
@@ -323,6 +424,11 @@ struct Board {
     io_apic: IoApic,
     timer: Pit8254,
     power: PowerManagement,
+    pci: PciBus,
+    windows: Windows<()>,
+    disk: Nvme,
+    /// Interrupts from the disk
+    messages: usize,
     /// What the clocks have counted so far
     time: Duration,
     ticks: u64,
@@ -363,8 +469,55 @@ impl Computer {
         result
     }
 
+    /// Let the disk work, with the memory if it may use it.
+    fn with_disk<T>(
+        &self,
+        board: &mut Board,
+        work: impl FnOnce(&mut Nvme, Option<&mut dyn DeviceMemory>) -> T,
+    ) -> T {
+        let function = board.pci.function(DISK).unwrap();
+        let mut memory = DiskMemory(self, 0);
+        let is_master = function.is_bus_master();
+        let result = work(&mut board.disk, is_master.then_some(&mut memory));
+        board.messages += memory.1;
+        result
+    }
+
+    /// Software has written to the configuration of a device.
+    fn configured(&self, board: &mut Board) {
+        board.windows = Windows::new(&board.pci, [(0, DISK, ())].into_iter());
+        board.disk.configured(board.pci.function(DISK).unwrap());
+        self.with_disk(board, |disk, memory| disk.advance(0, memory));
+    }
+
     fn send(&self, message: io_apic::Message) {
         self.machine.interrupt(convert(message)).unwrap();
+    }
+}
+
+/// The memory as the disk sees it, and how many messages it has sent
+struct DiskMemory<'a>(&'a Computer, usize);
+
+impl DeviceMemory for DiskMemory<'_> {
+    fn read_memory(&mut self, address: u64, data: &mut [u8]) {
+        if !self.0.machine.memory().read(address, data) {
+            data.fill(0xFF);
+        }
+    }
+
+    fn write_memory(&mut self, address: u64, data: &[u8]) {
+        match data.try_into() {
+            Ok(data) if MESSAGES.contains(&address) => {
+                let data = u32::from_le_bytes(data);
+                self.1 += 1;
+                let message = Message { address, data };
+                self.0.machine.interrupt(message).unwrap();
+            }
+            _ => {
+                // Where there is no memory, it is lost.
+                let _ = self.0.machine.memory().write(address, data);
+            }
+        }
     }
 }
 
@@ -376,11 +529,15 @@ fn convert(message: io_apic::Message) -> Message {
 impl Devices for Computer {
     fn read_port(&self, port: u16, data: &mut [u8]) {
         self.with(|board| {
+            if (port, data.len()) == (pci::CONFIG_ADDRESS, 4) {
+                return data.copy_from_slice(&board.pci.address().to_le_bytes());
+            }
             for (port, byte) in (port..).zip(data) {
                 *byte = match port {
                     0x40..0x44 => board.timer.read(port as u8 & 3),
                     0x61 => (board.timer.gate(2) as u8) | (board.timer.out(2) as u8) << 5,
                     0x3F8..0x400 => board.serial.read(port as u8 & 7),
+                    pci::CONFIG_DATA..0xD00 => board.pci.read_data(port),
                     POWER..0x640 => board.power.read(port - POWER, u32::MAX),
                     _ => 0xFF,
                 };
@@ -390,14 +547,21 @@ impl Devices for Computer {
 
     fn write_port(&self, port: u16, data: &[u8]) {
         self.with(|board| {
+            if let (pci::CONFIG_ADDRESS, Ok(address)) = (port, data.try_into()) {
+                return board.pci.set_address(u32::from_le_bytes(address));
+            }
             for (port, byte) in (port..).zip(data) {
                 match port {
                     0x40..0x44 => board.timer.write(port as u8 & 3, *byte),
                     0x61 => board.timer.set_gate(2, byte & 1 != 0),
                     0x3F8..0x400 => board.serial.write(port as u8 & 7, *byte),
                     POWER..0x640 => board.power.write(port - POWER, *byte),
+                    pci::CONFIG_DATA..0xD00 => board.pci.write_data(port, *byte),
                     _ => {}
                 }
+            }
+            if (pci::CONFIG_DATA..0xD00).contains(&port) {
+                self.configured(board);
             }
         });
     }
@@ -407,7 +571,15 @@ impl Devices for Computer {
         if let (IO_APIC..0xFEC0_1000, 4) = (address, data.len()) {
             let value = self.with(|board| board.io_apic.read((address - IO_APIC) as u32));
             data.copy_from_slice(&value.to_le_bytes());
+            return;
         }
+        self.with(|board| {
+            if let Some(offset) = express(address) {
+                board.pci.read_express(offset, data);
+            } else if let Some((_, region, offset)) = board.windows.at_memory(address, data.len()) {
+                board.disk.read_region(region, offset, data);
+            }
+        });
     }
 
     fn write_memory(&self, address: u64, data: &[u8]) {
@@ -427,7 +599,18 @@ impl Devices for Computer {
                 }
                 sent.into_iter().for_each(|message| self.send(message));
             });
+            return;
         }
+        self.with(|board| {
+            if let Some(offset) = express(address) {
+                board.pci.write_express(offset, data);
+                self.configured(board);
+            } else if let Some((_, region, offset)) = board.windows.at_memory(address, data.len()) {
+                self.with_disk(board, |disk, memory| {
+                    disk.write_region(region, offset, data, memory);
+                });
+            }
+        });
     }
 
     fn interrupt_done(&self, vector: u8) {
@@ -437,6 +620,23 @@ impl Devices for Computer {
                 .end_of_interrupt(vector, |message| self.send(message));
         });
     }
+}
+
+/// The offset in the configuration of PCI Express
+fn express(address: u64) -> Option<u32> {
+    let offset = address.checked_sub(EXPRESS)?;
+    (offset < EXPRESS_SIZE).then_some(offset as u32)
+}
+
+/// The bus, with what connects it to the processors and a disk
+fn bus(disk: &Nvme) -> PciBus {
+    let bridge = Identity {
+        vendor: 0x1234,
+        device: 1,
+        class: 0x06_0000,
+        revision: 0,
+    };
+    PciBus::new(vec![(0, Function::new(bridge)), (DISK, disk.function(2))])
 }
 
 /// Put the kernel, its parameters and the first program in the memory.
@@ -479,6 +679,18 @@ fn load(memory: &Memory, kernel: &[u8], command_line: &str) {
     write(PARAMETERS, &parameters);
 }
 
+/// How fast the time stamp counter of the host runs, which is also that of the machine. Linux
+/// measures it with the timers otherwise, and gives up if a stop of the processor sometimes
+/// takes much longer than usual, as on a busy Windows computer.
+fn time_stamp_khz() -> u64 {
+    // SAFETY: every 64-bit processor has this counter.
+    let count = || unsafe { std::arch::x86_64::_rdtsc() };
+    let (start, first) = (Instant::now(), count());
+    thread::sleep(Duration::from_millis(100));
+    let (last, passed) = (count(), start.elapsed());
+    (last - first) * 1000 / passed.as_micros() as u64
+}
+
 #[test]
 fn linux_starts_with_two_processors() {
     let Some(kernel) = std::env::var_os("HEMU_TEST_KERNEL") else {
@@ -491,14 +703,23 @@ fn linux_starts_with_two_processors() {
     }
     let kernel = std::fs::read(kernel).unwrap();
     let (machine, mut processors) = Machine::new(PROCESSORS, &[(0, MEMORY)]).unwrap();
-    let command_line = "console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200 panic=-1";
-    load(machine.memory(), &kernel, command_line);
+    let khz = time_stamp_khz();
+    let command_line = format!(
+        "console=ttyS0,115200 earlycon=uart8250,io,0x3f8,115200 panic=-1 tsc_early_khz={khz}"
+    );
+    load(machine.memory(), &kernel, &command_line);
     acpi::write(machine.memory());
     processors[0].start_at((START >> 12) as u8).unwrap();
 
     let mut timer = Pit8254::new();
     timer.set_gate(0, true);
     timer.set_gate(2, false);
+    // Each sector of the disk is different.
+    let content: Vec<u8> = (0..DISK_SIZE / 4)
+        .flat_map(|i| (i as u32).wrapping_mul(0x9E37_79B9).to_le_bytes())
+        .collect();
+    let original = content[..COPY].to_vec();
+    let disk = Nvme::new(0x1234, "TEST1", Box::new(content));
     let mut power = PowerManagement::default();
     power.set_enabled(true);
     let computer = Arc::new(Computer {
@@ -509,6 +730,10 @@ fn linux_starts_with_two_processors() {
             io_apic: IoApic::new(),
             timer,
             power,
+            pci: bus(&disk),
+            windows: Windows::default(),
+            disk,
+            messages: 0,
             time: Duration::ZERO,
             ticks: 0,
             text: String::new(),
@@ -533,11 +758,17 @@ fn linux_starts_with_two_processors() {
         let board = computer.board.lock().unwrap();
         println!("{}", board.text);
         println!("{ends:?} after {:?}", computer.start.elapsed());
+        println!("{} interrupts from the disk", board.messages);
         assert!(ends.iter().all(|end| *end == Ok(Stop::Asked)), "{ends:?}");
         for id in 0..PROCESSORS {
             let hello = format!("hello from {id}");
             assert!(board.text.contains(&hello), "no {hello}");
+            let mut copy = vec![0; COPY];
+            let at = (id as usize + 1) * COPY;
+            assert!(board.disk.disk().read_at(at as u64, &mut copy));
+            assert!(copy == original, "processor {id} has not copied the data");
         }
+        assert!(board.messages > 0, "the disk sent no interrupt");
         assert!(board.power.is_off(), "it did not turn itself off");
     });
 }
