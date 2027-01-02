@@ -16,7 +16,7 @@ aliases:
 
 > **The Starling-16 is not finished.** The machine and its language can still change, so games made now may need changes to run in later versions of Hemulator.
 
-A 16-bit console that never existed, made up for Hemulator from real chips of its time. It has a site of its own, **[starling.56k.guru](https://starling.56k.guru)**, with games, guides and all about the hardware.
+A 16-bit console that never existed, made up for Hemulator from real chips of its time. The Dream Machine revision adds a faster 68000, expanded RAM, Super FX and SPC700/S-DSP audio, four pads and an optional mouse. It has a site of its own, **[starling.56k.guru](https://starling.56k.guru)**, with games, guides and all about the hardware.
 
 ## Files
 

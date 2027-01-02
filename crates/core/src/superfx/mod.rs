@@ -17,7 +17,7 @@
 //!
 //! Time is counted in 21.47 MHz clocks (the SNES master clock): CLSR=0 runs
 //! the GSU at half that rate. The GSU runs in slices after every SNES CPU
-//! instruction ([`EnhancementChip::tick`]).
+//! instruction.
 //!
 //! ## SNES memory map
 //!
@@ -42,10 +42,8 @@ pub mod registers;
 #[cfg(test)]
 mod tests;
 
-use super::{ChipType, EnhancementChip};
 use registers::{sfr, Cfgr, PixelCache, Registers, Scmr};
 use serde::{Deserialize, Serialize};
-use serde_big_array::BigArray;
 use serde_json::Value;
 use std::cell::Cell;
 
@@ -70,7 +68,7 @@ enum Region {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SuperFx {
     regs: Registers,
-    #[serde(with = "BigArray")]
+    #[serde(with = "crate::serde_state::big_array")]
     cache: [u8; 512],
     cache_valid: [bool; 32],
     pixelcache: [PixelCache; 2],
@@ -80,10 +78,10 @@ pub struct SuperFx {
     #[serde(skip)]
     rom_mask: usize,
     /// Game pak RAM (frame buffer / work RAM, battery-backed on some games).
-    #[serde(with = "emu_core::serde_state::blob")]
+    #[serde(with = "crate::serde_state::blob")]
     ram: Vec<u8>,
     /// Backup RAM at $78-79 (empty when the board has none).
-    #[serde(with = "emu_core::serde_state::blob")]
+    #[serde(with = "crate::serde_state::blob")]
     bram: Vec<u8>,
     revision: GsuRevision,
     /// IRQ output to the SNES CPU (level, cleared by reading $3031).
@@ -126,6 +124,24 @@ impl SuperFx {
         } else {
             vec![0; size.next_power_of_two()]
         };
+    }
+
+    /// Read private GSU RAM from another host. While the GSU owns the RAM bus,
+    /// the host sees open bus. The SNES board retains its own existing behavior.
+    pub fn host_ram_read(&self, offset: usize) -> u8 {
+        if self.running() && self.regs.scmr.ran {
+            0xFF
+        } else {
+            self.ram_byte(offset)
+        }
+    }
+
+    /// The host cannot write private RAM while the GSU owns it.
+    pub fn host_ram_write(&mut self, offset: usize, value: u8) {
+        if !(self.running() && self.regs.scmr.ran) {
+            let index = offset & (self.ram.len() - 1);
+            self.ram[index] = value;
+        }
     }
 
     /// Game pak RAM contents (for battery saves and debugging).
@@ -259,8 +275,8 @@ impl SuperFx {
         }
     }
 
-    /// SNES CPU read of $3000-$34FF.
-    fn read_io(&mut self, addr: u16) -> u8 {
+    /// Host register read at the GSU register offset ($3000-$34FF).
+    pub fn read_io(&mut self, addr: u16) -> u8 {
         let addr = 0x3000 | (addr & 0x3FF);
         match addr {
             0x3100..=0x32FF => self.read_cache(addr - 0x3100),
@@ -282,8 +298,8 @@ impl SuperFx {
         }
     }
 
-    /// SNES CPU write of $3000-$34FF.
-    fn write_io(&mut self, addr: u16, data: u8) {
+    /// Host register write at the GSU register offset ($3000-$34FF).
+    pub fn write_io(&mut self, addr: u16, data: u8) {
         let addr = 0x3000 | (addr & 0x3FF);
         match addr {
             0x3100..=0x32FF => self.write_cache(addr - 0x3100, data),
@@ -332,16 +348,16 @@ const CPU_ROM_VECTORS: [u8; 16] = [
     0x00, 0x01, 0x00, 0x01, 0x04, 0x01, 0x00, 0x01, 0x00, 0x01, 0x08, 0x01, 0x00, 0x01, 0x0C, 0x01,
 ];
 
-impl EnhancementChip for SuperFx {
-    fn board_ram(&self) -> Option<&[u8]> {
+impl SuperFx {
+    pub fn board_ram(&self) -> Option<&[u8]> {
         Some(&self.ram)
     }
 
-    fn board_ram_mut(&mut self) -> Option<&mut [u8]> {
+    pub fn board_ram_mut(&mut self) -> Option<&mut [u8]> {
         Some(&mut self.ram)
     }
 
-    fn read(&mut self, addr: u32) -> u8 {
+    pub fn read(&mut self, addr: u32) -> u8 {
         let running = self.regs.flag(sfr::G);
         match self.decode(addr) {
             Some(Region::Io(offset)) => self.read_io(offset),
@@ -364,7 +380,7 @@ impl EnhancementChip for SuperFx {
         }
     }
 
-    fn write(&mut self, addr: u32, value: u8) {
+    pub fn write(&mut self, addr: u32, value: u8) {
         match self.decode(addr) {
             Some(Region::Io(offset)) => self.write_io(offset, value),
             Some(Region::Ram(offset)) => {
@@ -383,30 +399,28 @@ impl EnhancementChip for SuperFx {
         }
     }
 
-    fn maps_address(&self, addr: u32) -> bool {
+    pub fn maps_address(&self, addr: u32) -> bool {
         self.decode(addr).is_some()
     }
 
-    fn irq_line(&self) -> bool {
+    pub fn irq_line(&self) -> bool {
         self.irq_line
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.power();
     }
 
-    fn chip_type(&self) -> ChipType {
-        match self.revision {
-            GsuRevision::Gsu1 => ChipType::SuperFx,
-            GsuRevision::Gsu2 => ChipType::SuperFx2,
-        }
+    /// Physical chip revision.
+    pub fn revision(&self) -> GsuRevision {
+        self.revision
     }
 
-    fn save_state(&self) -> Result<Value, serde_json::Error> {
+    pub fn save_state(&self) -> Result<Value, serde_json::Error> {
         serde_json::to_value(self)
     }
 
-    fn load_state(&mut self, state: &Value) -> Result<(), String> {
+    pub fn load_state(&mut self, state: &Value) -> Result<(), String> {
         let mut loaded: SuperFx = SuperFx::deserialize(state)
             .map_err(|e| format!("Failed to deserialize SuperFX state: {}", e))?;
         if loaded.ram.len() != self.ram.len()
@@ -421,7 +435,7 @@ impl EnhancementChip for SuperFx {
         Ok(())
     }
 
-    fn tick(&mut self, cycles: u64) {
+    pub fn tick(&mut self, cycles: u64) {
         self.run(cycles);
     }
 }

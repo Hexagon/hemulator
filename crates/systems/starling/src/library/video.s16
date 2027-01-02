@@ -567,3 +567,29 @@ function __letter(x, y, letter, color)
   if letter < 32 or letter > 126 then letter = 63 end
   __glyph(shr(y, 3) * 32 + shr(x, 3), FONT + (letter - 32) * 8, color)
 end
+
+-- Copy a completed GSU 4bpp tile to the drawing layer. SNES planar bytes
+-- are in the opposite order to the 68000 library's VDC words.
+function gsu_tile(offset, x, y, row)
+  if offset < 0 or offset > 65504 or x < 0 or x >= 256 or y < 0 or y >= 224 then return end
+  if band(gsu_read(0x30), 0x20) ~= 0 then return end
+  local cell = (y // 8) * 32 + x // 8
+  local from = 0x610000 + offset
+  local tile = TILES + cell * 32
+  for i = 0, 15 do
+    local low, high = peek8(from + i * 2), peek8(from + i * 2 + 1)
+    poke16(tile + i * 2, high * 256 + low)
+  end
+  row = band(row, 15)
+  poke8(CELLS + cell, row + 0x80)
+  poke32(LETTERS + cell * 4, 0)
+  local chip = peek32(DRAW_CHIP)
+  __choose(chip, 0)
+  poke16(chip + 2, cell)
+  __choose(chip, 2)
+  poke16(chip + 2, row * 4096 + FIRST_TILE + cell)
+  __choose(chip, 0)
+  poke16(chip + 2, (FIRST_TILE + cell) * 16)
+  __choose(chip, 2)
+  __video(tile, chip + 2, 16)
+end

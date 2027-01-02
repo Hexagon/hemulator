@@ -105,6 +105,7 @@ pub mod serial_mouse;
 pub mod sound_blaster;
 pub mod sound_check;
 pub mod state_check;
+pub mod superfx;
 pub mod tms9918a;
 pub mod uart_8250;
 pub mod ultrasound;

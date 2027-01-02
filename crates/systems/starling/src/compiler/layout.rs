@@ -20,7 +20,7 @@ const STEPS: u32 = 0xE80;
 pub const LIBRARY: u32 = 0xF00;
 pub const GAME: u32 = 0x1_0000;
 
-pub const HEAP: u32 = 0xFC_0000;
+pub const HEAP: u32 = 0xF8_0000;
 const HEAP_END: u32 = 0xFE_F400;
 /// Two lists of strips of the drawing layer, one that is shown and one for the next
 /// picture. A strip has three words: the line that asks for it as the video chip counts

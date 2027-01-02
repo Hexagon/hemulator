@@ -1,6 +1,6 @@
 //! The console as a whole
 
-use crate::bus::{Hardware, CPU_CLOCKS, CPU_HZ, ROM_SIZE};
+use crate::bus::{Hardware, CPU_HZ, ROM_SIZE};
 use crate::compiler::{self, CompileError};
 use emu_core::apu::TimingMode;
 use emu_core::cpu_68000::{Cpu68000, Registers};
@@ -21,7 +21,7 @@ pub const SAVES: &str = "Saves";
 
 const START: &str = include_str!("start.s16");
 const STATE_SYSTEM: &str = "starling";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 #[derive(Debug, Error)]
 pub enum StarlingError {
@@ -31,6 +31,8 @@ pub enum StarlingError {
     NotAGame,
     #[error("a ROM has up to {} bytes, not {0}", ROM_SIZE)]
     TooBig(usize),
+    #[error("this ROM requires a different Dream Machine revision or unavailable hardware")]
+    UnsupportedHardware,
     #[error("the saves have {0} bytes, which is too many")]
     Saves(usize),
 }
@@ -117,11 +119,21 @@ impl StarlingSystem {
         self.has_save_file = false;
     }
 
-    /// Set the pressed buttons of the pad 0 or 1, see [`crate::buttons`].
+    /// Set the pressed buttons of the pad 0 through 3, see [`crate::buttons`].
     pub fn set_buttons(&mut self, n: usize, pressed: u16) {
         if let Some(held) = self.hardware_mut().held.get_mut(n) {
             *held = pressed;
         }
+    }
+
+    /// Whether a game requested the mouse.
+    pub fn uses_mouse(&self) -> bool {
+        self.hardware().uses_mouse()
+    }
+
+    pub fn mouse(&mut self, dx: i32, dy: i32, left: bool, right: bool) {
+        self.hardware_mut()
+            .mouse(dx, dy, left as u16 | ((right as u16) << 1));
     }
 
     /// The mistake in the text of the game. The console shows it too.
@@ -181,8 +193,9 @@ impl System for StarlingSystem {
             C::processor("CPU", "Motorola 68000", Interpreter)
                 .with_note("preview: games may need changes in later versions"),
             C::lle("Video", "Two HuC6270 + HuC6202 + HuC6260"),
-            C::lle("Audio", "HuC6280 PSG"),
-            C::lle("I/O", "Two pads and an EEPROM"),
+            C::processor("Graphics coprocessor", "Super FX GSU-1", Interpreter),
+            C::lle("Audio", "HuC6280 PSG + SPC700/S-DSP"),
+            C::lle("I/O", "Four pads, mouse and EEPROM"),
         ])
     }
 
@@ -266,6 +279,18 @@ impl System for StarlingSystem {
                     if data.len() > ROM_SIZE {
                         return Err(StarlingError::TooBig(data.len()));
                     }
+                    if data.get(0x108..0x10B) == Some(b"DRM") {
+                        let supported = data.get(0x108..0x110).is_some_and(|head| {
+                            head[3] == b'1'
+                                && u16::from_be_bytes([head[4], head[5]])
+                                    & !crate::bus::CAPABILITIES
+                                    == 0
+                                && head[6..8] == [0, 0]
+                        });
+                        if !supported {
+                            return Err(StarlingError::UnsupportedHardware);
+                        }
+                    }
                     data.to_vec()
                 } else {
                     let text = std::str::from_utf8(data).map_err(|_| StarlingError::NotAGame)?;
@@ -336,7 +361,7 @@ impl System for StarlingSystem {
     }
 
     fn get_total_cycles(&self) -> u64 {
-        self.hardware().clock / CPU_CLOCKS as u64
+        self.hardware().cpu_cycles
     }
 }
 

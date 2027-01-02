@@ -820,3 +820,116 @@ fn pictures_of_a_map_have_their_colors() {
         assert_eq!(dot(&frame, 100, 16) & 0xFF_FFFF, 0x00FF00);
     }
 }
+
+#[test]
+fn dream_bus_clock_ram_and_gsu_irq() {
+    use crate::bus::Hardware;
+    use emu_core::cpu_68000::Bus68000;
+    let mut bus = Hardware::new(std::sync::Arc::from([]));
+    bus.idle(1);
+    assert_eq!(bus.clock, 1);
+    bus.idle(1);
+    assert_eq!(bus.clock, 3);
+    bus.idle(998);
+    assert_eq!(bus.clock, 1500);
+    assert_eq!(bus.cpu_cycles, 1000);
+    bus.write_word(0xF80000, 0x1234, 0);
+    bus.write_word(0xFC0000, 0xABCD, 0);
+    assert_eq!(bus.read_word(0xF80000, 0), 0x1234);
+    assert_eq!(bus.read_word(0xFC0000, 0), 0xABCD);
+    assert_eq!(bus.read_word(0x400000, 0), 0xFFFF);
+    // Native RAM-only GSU program: IBT R0,#7; STOP; NOP.
+    for (i, byte) in [0xA0, 7, 0, 1].into_iter().enumerate() {
+        bus.write_byte(0x610000 + i as u32, byte, 0);
+    }
+    bus.write_byte(0x600034, 0x70, 0);
+    bus.write_byte(0x600039, 1, 0);
+    bus.write_byte(0x60003A, 0x18, 0);
+    bus.write_byte(0x60001E, 0, 0);
+    bus.write_byte(0x60001F, 0, 0);
+    bus.idle(1000);
+    assert_eq!(bus.read_byte(0x600000, 0), 7);
+    assert_eq!(bus.interrupt_level(), 3);
+    // Only the high SFR byte acknowledges the level-3 interrupt.
+    bus.read_byte(0x600030, 0);
+    assert_eq!(bus.interrupt_level(), 3);
+    bus.read_byte(0x600031, 0);
+    assert_eq!(bus.interrupt_level(), 0);
+}
+
+#[test]
+fn dream_tile_and_audio_driver() {
+    let source = r#"
+function init()
+  cls(0)
+  gsu_ram_write(0, 128)
+  gsu_ram_write(1, 0)
+  pal(1, 0xFF0000)
+  gsu_tile(0, 8, 8)
+  save(0, pget(8, 8))
+  local ok = apu_init()
+  if not ok then fail("APU INIT") end
+  -- One looping BRR block: sample directory at $0400, wave at $0500.
+  apu_ram(0x400, 0) apu_ram(0x401, 5)
+  apu_ram(0x402, 0) apu_ram(0x403, 5)
+  apu_ram(0x500, 0xC3)
+  for i = 1, 4 do apu_ram(0x500 + i, 0x77) end
+  for i = 5, 8 do apu_ram(0x500 + i, 0x99) end
+  sample(0, 0, 0x1000, 100)
+  save(1, 123)
+end
+"#;
+    let mut sys = run(source, 80);
+    let frame = step(&mut sys, 1);
+    assert_eq!(dot(&frame, 8, 8) & 0xFFFFFF, 0xFF0000);
+    assert_eq!(sys.cpu.bus.eeprom.data()[..4], 1i32.to_be_bytes());
+    assert_eq!(sys.cpu.bus.eeprom.data()[8..12], 123i32.to_be_bytes());
+    let samples = sys.get_audio_samples(735);
+    assert!(
+        samples.iter().any(|n| n.unsigned_abs() > 200),
+        "SPC sample must be audible"
+    );
+    let state = sys.save_state();
+    step(&mut sys, 4);
+    let expected = sys.get_audio_samples(2940);
+    sys.load_state(&state).unwrap();
+    step(&mut sys, 4);
+    assert_eq!(sys.get_audio_samples(2940), expected);
+}
+
+#[test]
+fn dream_mouse_and_four_pads() {
+    let source = r#"
+function init() mouse_enable() end
+function update()
+  if btnp("a", 3) then save(0, 3) end
+  if btnp("b", 4) then save(1, 4) end
+  if mouse(0) ~= 0 then save(2, mouse(0)) end
+  if mouse(1) ~= 0 then save(3, mouse(1)) end
+end
+"#;
+    let mut sys = run(source, 30);
+    assert!(sys.uses_mouse());
+    sys.set_buttons(2, buttons::A);
+    sys.set_buttons(3, buttons::B);
+    sys.mouse(-12, 8, true, false);
+    step(&mut sys, 30);
+    for (i, n) in [3i32, 4, -12, 8].into_iter().enumerate() {
+        assert_eq!(sys.cpu.bus.eeprom.data()[i * 8..i * 8 + 4], n.to_be_bytes());
+    }
+}
+
+#[test]
+fn dream_rom_header_rejects_unknown_requirements() {
+    let mut rom = compile("function draw() end").unwrap();
+    assert_eq!(&rom[0x108..0x10C], b"DRM1");
+    rom[0x10C] = 0x80;
+    let mut sys = StarlingSystem::new();
+    assert!(matches!(
+        sys.mount(CARTRIDGE, &rom),
+        Err(StarlingError::UnsupportedHardware)
+    ));
+    // A ROM without the Dream header, such as a prior Starling preview, is accepted.
+    rom[0x108..0x110].fill(0);
+    sys.mount(CARTRIDGE, &rom).unwrap();
+}

@@ -147,6 +147,21 @@ builtins! {
     time() -> Fixed;
     fail(need("text", Str)) -> Nothing;
     play(need("game", Int)) -> Nothing;
+    chip(need("mask", Int)) -> Bool;
+    mouse_enable(or("yes", Bool, 1)) -> Nothing;
+    mouse(need("axis", Int)) -> Int;
+    gsu_read(need("reg", Int)) -> Int;
+    gsu_write(need("reg", Int), need("value", Int)) -> Nothing;
+    gsu_ram_read(need("offset", Int)) -> Int;
+    gsu_ram_write(need("offset", Int), need("value", Int)) -> Nothing;
+    gsu_tile(need("offset", Int), need("x", Int), need("y", Int), or("row", Int, 0)) -> Nothing;
+    apu_read(need("port", Int)) -> Int;
+    apu_write(need("port", Int), need("value", Int)) -> Nothing;
+    apu_init() -> Bool;
+    apu_dsp(need("reg", Int), need("value", Int)) -> Bool;
+    apu_ram(need("address", Int), need("value", Int)) -> Bool;
+    sample(need("voice", Int), need("source", Int), need("pitch", Int), or("volume", Int, 80)) -> Nothing;
+    sample_stop(need("voice", Int)) -> Nothing;
 }
 
 pub fn find(name: &str) -> Option<&'static Builtin> {

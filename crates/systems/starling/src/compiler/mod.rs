@@ -198,6 +198,9 @@ fn compile_library() -> Result<Library, CompileError> {
     let mut rom = vectors(&addresses);
     rom.resize(MAGIC_AT, 0);
     rom.extend(MAGIC);
+    rom.extend(b"DRM1");
+    rom.extend(crate::bus::CAPABILITIES.to_be_bytes());
+    rom.extend([0, 0]);
     rom.resize(layout::TABLE as usize, 0);
     for builtin in BUILTINS {
         // JMP to the function
@@ -226,6 +229,7 @@ fn vectors(symbols: &HashMap<String, u32>) -> Vec<u8> {
     vectors[2] = symbols["__bus_error"];
     vectors[3] = symbols["__address_error"];
     vectors[5] = symbols["__zero_exception"];
+    vectors[27] = symbols["__gsu_irq"];
     vectors[28] = symbols["__video2"];
     vectors[30] = symbols["__vblank"];
     vectors.into_iter().flat_map(u32::to_be_bytes).collect()
@@ -318,7 +322,7 @@ pub fn compile(text: &str) -> Result<Vec<u8>, CompileError> {
         message: "the game is too big".into(),
     };
     asm.finish().ok_or(too_big.clone())?;
-    if asm.code.len() > crate::bus::PAGE_SIZE - GAME as usize {
+    if asm.code.len() > crate::bus::ROM_SIZE - GAME as usize {
         return Err(too_big);
     }
     let mut rom = library.rom.clone();

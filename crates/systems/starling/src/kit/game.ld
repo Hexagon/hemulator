@@ -2,9 +2,9 @@
 OUTPUT_ARCH(m68k)
 MEMORY
 {
-  rom (rx) : ORIGIN = 0x010000, LENGTH = 0x30000
+  rom (rx) : ORIGIN = 0x010000, LENGTH = 0x3F0000
   /* The library has the rest of the RAM. It keeps texts behind the variables. */
-  ram (rw) : ORIGIN = 0xFC0000, LENGTH = 0x2C000
+  ram (rw) : ORIGIN = 0xF80000, LENGTH = 0x6C000
 }
 INCLUDE library.ld
 SECTIONS

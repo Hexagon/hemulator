@@ -229,3 +229,146 @@ function __play_tunes(frames)
     end
   end
 end
+
+-- Original SPC700 driver assembled from the documented instruction set.
+-- It receives sequence, command, argument and data in ports 0-3. Commands:
+-- 0 = write DSP register, 1 = set RAM pointer, 2 = write RAM byte and increment.
+local apu_sequence, apu_running = 0, 0
+
+function __apu_wait(port, value)
+  for attempt = 1, 4096 do
+    if apu_read(port) == value then return true end
+  end
+  return false
+end
+
+function __apu_upload(index, value)
+  apu_write(1, value)
+  apu_write(0, index)
+  return __apu_wait(0, index)
+end
+
+function apu_init()
+  if apu_running ~= 0 then return true end
+  if not chip(2) then return false end
+  if not __apu_wait(0, 0xAA) or not __apu_wait(1, 0xBB) then return false end
+
+  apu_write(2, 0)
+  apu_write(3, 2)
+  apu_write(1, 1)
+  apu_write(0, 0xCC)
+  if not __apu_wait(0, 0xCC) then return false end
+  if not __apu_upload(0, 0xE4) then return false end
+  if not __apu_upload(1, 0xF4) then return false end
+  if not __apu_upload(2, 0xC4) then return false end
+  if not __apu_upload(3, 0x02) then return false end
+  if not __apu_upload(4, 0x8F) then return false end
+  if not __apu_upload(5, 0x53) then return false end
+  if not __apu_upload(6, 0xF5) then return false end
+  if not __apu_upload(7, 0xE4) then return false end
+  if not __apu_upload(8, 0xF4) then return false end
+  if not __apu_upload(9, 0x64) then return false end
+  if not __apu_upload(10, 0x02) then return false end
+  if not __apu_upload(11, 0xF0) then return false end
+  if not __apu_upload(12, 0xFA) then return false end
+  if not __apu_upload(13, 0xC4) then return false end
+  if not __apu_upload(14, 0x02) then return false end
+  if not __apu_upload(15, 0xE4) then return false end
+  if not __apu_upload(16, 0xF5) then return false end
+  if not __apu_upload(17, 0x68) then return false end
+  if not __apu_upload(18, 0x00) then return false end
+  if not __apu_upload(19, 0xD0) then return false end
+  if not __apu_upload(20, 0x0A) then return false end
+  if not __apu_upload(21, 0xE4) then return false end
+  if not __apu_upload(22, 0xF6) then return false end
+  if not __apu_upload(23, 0xC4) then return false end
+  if not __apu_upload(24, 0xF2) then return false end
+  if not __apu_upload(25, 0xE4) then return false end
+  if not __apu_upload(26, 0xF7) then return false end
+  if not __apu_upload(27, 0xC4) then return false end
+  if not __apu_upload(28, 0xF3) then return false end
+  if not __apu_upload(29, 0x2F) then return false end
+  if not __apu_upload(30, 0x18) then return false end
+  if not __apu_upload(31, 0x68) then return false end
+  if not __apu_upload(32, 0x01) then return false end
+  if not __apu_upload(33, 0xD0) then return false end
+  if not __apu_upload(34, 0x0A) then return false end
+  if not __apu_upload(35, 0xE4) then return false end
+  if not __apu_upload(36, 0xF6) then return false end
+  if not __apu_upload(37, 0xC4) then return false end
+  if not __apu_upload(38, 0x03) then return false end
+  if not __apu_upload(39, 0xE4) then return false end
+  if not __apu_upload(40, 0xF7) then return false end
+  if not __apu_upload(41, 0xC4) then return false end
+  if not __apu_upload(42, 0x04) then return false end
+  if not __apu_upload(43, 0x2F) then return false end
+  if not __apu_upload(44, 0x0A) then return false end
+  if not __apu_upload(45, 0x68) then return false end
+  if not __apu_upload(46, 0x02) then return false end
+  if not __apu_upload(47, 0xD0) then return false end
+  if not __apu_upload(48, 0x06) then return false end
+  if not __apu_upload(49, 0xE4) then return false end
+  if not __apu_upload(50, 0xF6) then return false end
+  if not __apu_upload(51, 0xC7) then return false end
+  if not __apu_upload(52, 0x03) then return false end
+  if not __apu_upload(53, 0x3A) then return false end
+  if not __apu_upload(54, 0x03) then return false end
+  if not __apu_upload(55, 0xE4) then return false end
+  if not __apu_upload(56, 0x02) then return false end
+  if not __apu_upload(57, 0xC4) then return false end
+  if not __apu_upload(58, 0xF4) then return false end
+  if not __apu_upload(59, 0x2F) then return false end
+  if not __apu_upload(60, 0xCA) then return false end
+  apu_write(2, 0)
+  apu_write(3, 2)
+  apu_write(1, 0)
+  apu_sequence = 62
+  apu_write(0, apu_sequence)
+  if not __apu_wait(0, apu_sequence) or not __apu_wait(1, 0x53) then return false end
+  apu_running = 1
+  apu_dsp(0x6C, 0x20) -- disable echo writes; unmute
+  apu_dsp(0x0C, 100)
+  apu_dsp(0x1C, 100)
+  apu_dsp(0x5D, 4) -- sample directory at $0400
+  return true
+end
+
+function __apu_command(command, arg, data)
+  if apu_running == 0 then return false end
+  apu_sequence = band(apu_sequence + 1, 255)
+  apu_write(1, command)
+  apu_write(2, arg)
+  apu_write(3, data)
+  apu_write(0, apu_sequence)
+  return __apu_wait(0, apu_sequence)
+end
+
+function apu_dsp(reg, value)
+  return __apu_command(0, band(reg, 127), band(value, 255))
+end
+
+function apu_ram(address, value)
+  if address < 0x400 or address >= 65536 then return false end
+  return __apu_command(1, band(address, 255), shr(address, 8)) and __apu_command(2, band(value, 255), 0)
+end
+
+-- Trigger one of the eight independent S-DSP voices. Source is a directory
+-- index; native pitch is $1000 at 32 kHz. BRR data must be uploaded first.
+function sample(voice, source, pitch, volume)
+  if apu_running == 0 or voice < 0 or voice > 7 then return end
+  local base = voice * 16
+  local key = shl(1, voice)
+  apu_dsp(base, mid(0, volume, 127))
+  apu_dsp(base + 1, mid(0, volume, 127))
+  apu_dsp(base + 2, band(pitch, 255))
+  apu_dsp(base + 3, band(shr(pitch, 8), 63))
+  apu_dsp(base + 4, band(source, 255))
+  apu_dsp(base + 5, 0)
+  apu_dsp(base + 7, 127)
+  apu_dsp(0x5C, 0)
+  apu_dsp(0x4C, key)
+end
+
+function sample_stop(voice)
+  if voice >= 0 and voice <= 7 then apu_dsp(0x5C, shl(1, voice)) end
+end

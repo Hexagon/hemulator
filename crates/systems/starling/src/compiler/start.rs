@@ -148,6 +148,14 @@ impl Start<'_> {
         self.write_strip();
         self.asm.rts();
 
+        // STOP may interrupt at level 3. Acknowledge it without clobbering registers.
+        // Games using the library can poll SFR.G, while raw ROMs can own the vector.
+        self.function("__gsu_irq");
+        self.asm.push_all(1);
+        self.asm.mov(B, Abs(0x600031), D(0));
+        self.asm.pop_all(1);
+        self.asm.rte();
+
         self.function("__video2");
         let done = self.asm.label();
         let a = &mut *self.asm;
