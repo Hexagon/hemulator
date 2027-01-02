@@ -11,6 +11,7 @@
 
 pub mod mouse;
 pub mod uhci;
+pub mod xhci;
 
 use serde::{Deserialize, Serialize};
 
