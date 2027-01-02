@@ -48,3 +48,9 @@ check('Stops that are too long', play(stands(0.3)), 21, 0.36);
 check('A slow server', play(() => 0.003, 0.9), 30, 0.25);
 // Once the network is fine again, the delay goes away
 check('A stop long ago', play((sent) => (sent < 5 ? stands(0.15)(sent) : 0.003)), 0, 0.075);
+// The machine itself stands still for a moment now and then, and does not make up for that. The
+// network is uneven as always.
+const uneven = (sent) => 0.003 + 0.012 * Math.abs(Math.sin(sent * 50));
+const lost = (time) => (sent) => uneven(sent) + Math.floor(sent / 4) * time;
+check('A machine that stops', play(lost(0.06)), 1, 0.12);
+check('A machine that is a little slow', play(uneven, 0.99), 0, 0.12);

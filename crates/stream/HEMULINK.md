@@ -308,6 +308,16 @@ The client evens it out (`web/delivery.js`). It compares when a part arrived wit
 - Pictures are drawn when the screen is. If two are due at once, both are drawn, as the second is made from the first. One that is due within 4 ms is drawn already.
 - Sound waits as long as is enough for all of it and 20 ms more, from 45 to 200 ms.
 
+A machine that stops for a moment, or runs at 99 % of its speed, makes less sound than the clock says. That looks like a network that gets slower and slower. So how late a part is, is compared with the last second only. *Measured* in a simulation of 20 s with the code of the page, gaps before and after that:
+
+| | Before | After |
+| --- | --- | --- |
+| The machine loses 60 ms every 4 s | 5 | 1 |
+| It runs at 99.5 % | 3 | 0 |
+| At 99 % | 8 | 0 |
+| At 98 % | 20 | 1 |
+| The network stops for 300 ms every second | 19 | 19 |
+
 This is not synchronization: picture and sound are not held together.
 
 *Measured* with Chromium through a simulated network, a SNES game where the whole picture turns, before and after PR #1511:
