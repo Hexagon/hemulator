@@ -528,6 +528,13 @@ fn create_disk_image(
             format!("harddisk-{}mb.img", size_mb),
             emu_pc::new_hard_disk(size_mb, filesystem, serial),
         ),
+        NewDiskKind::BlankDisk { size_gb } => (
+            format!("disk-{size_gb}gb.img"),
+            Ok(emu_pc::NewHardDisk {
+                start: Vec::new(),
+                size: u64::from(size_gb) << 30,
+            }),
+        ),
         NewDiskKind::Floppy(format) => (
             "floppy.img".to_string(),
             Ok(whole(emu_pc::create_floppy(format, filesystem, serial))),
@@ -1926,7 +1933,7 @@ fn main() {
             }
             Some(Stop::Error(message)) => show_stop(message, &mut egui_app),
             None if news.frames > 0 && session.sys.is_off() => {
-                let message = "The PC is off. Reset starts it";
+                let message = "The computer is off. Reset starts it";
                 egui_app.status_bar.set_message(message.to_string());
             }
             None => {}
@@ -2034,7 +2041,8 @@ fn main() {
             }
             egui_app.property_pane.paused = settings.emulation_speed == 0.0;
             egui_app.property_pane.speed = settings.emulation_speed as f32;
-            egui_app.property_pane.cpu_freq_target = Some(session.sys.cpu_mhz());
+            egui_app.property_pane.cpu_freq_target =
+                Some(session.sys.cpu_mhz()).filter(|mhz| *mhz > 0.0);
             egui_app.property_pane.emulation_speed_percent =
                 (settings.emulation_speed * 100.0) as i32;
 
@@ -2174,7 +2182,11 @@ fn main() {
         }
         // Update menu bar system loaded state before rendering UI
         egui_app.set_system_loaded(session.loaded, session.sys.display_name());
-        egui_app.menu_bar.is_pc = session.loaded && matches!(&session.sys, EmulatorSystem::PC(_));
+        let is_pc = matches!(
+            &session.sys,
+            EmulatorSystem::PC(_) | EmulatorSystem::PC64(_)
+        );
+        egui_app.menu_bar.is_pc = session.loaded && is_pc;
 
         // Render egui UI
         egui_app.set_square_pixels(settings.square_pixels);
@@ -2192,7 +2204,7 @@ fn main() {
         let is_configured = egui_app.side_panel() == SidePanel::Input;
         let global = session.runtime.input_override.is_none();
         let mut input = InputView {
-            system: (session.loaded && system_id != "pc").then_some(system_id),
+            system: (session.loaded && !["pc", "pc64"].contains(&system_id)).then_some(system_id),
             pads: &match is_configured {
                 true => egui_backend.gamepads(),
                 false => Vec::new(),
@@ -2357,6 +2369,7 @@ fn main() {
                 }
                 Command::NewMachine => egui_app.new_machine_dialog.open(),
                 Command::NewPc => egui_app.new_pc_dialog.open(),
+                Command::SetUpPc(kind) => egui_app.new_pc_dialog.open_at(kind),
                 Command::Library => {
                     egui_app.close_panel_beside();
                     add_tab = true;
@@ -2413,6 +2426,9 @@ fn main() {
                     }
                 }
                 Command::SendCtrlAltDelete => {
+                    if let (true, EmulatorSystem::PC64(pc)) = (session.loaded, &mut session.sys) {
+                        pc.send_ctrl_alt_delete();
+                    }
                     if let (true, EmulatorSystem::PC(pc)) = (session.loaded, &mut session.sys) {
                         pc.send_ctrl_alt_delete();
                         egui_app
@@ -3380,6 +3396,16 @@ fn main() {
                     apply_controller_input(&mut session.sys, &mut egui_backend, input_cfg);
                 }
             }
+            if let EmulatorSystem::PC64(sys) = &mut session.sys {
+                for &(scancode, pressed) in egui_backend.get_sdl2_key_events() {
+                    if !(pressed && egui_wants_input) {
+                        sys.key_event(scancode as u32, pressed);
+                    }
+                }
+                if egui_backend.take_keyboard_focus_lost() {
+                    sys.release_all_keys();
+                }
+            }
             if let EmulatorSystem::PC(pc_sys) = &mut session.sys {
                 // PC keys go to the emulated keyboard by physical position, in
                 // order. Presses only while egui does not want the keyboard;
@@ -3445,14 +3471,12 @@ fn main() {
             mouse::release(&mut session.sys);
         }
 
-        // Light guns and pens are where the pointer is, so the mouse stays free
+        // Light guns, pens and the mouse of a PC (64-bit) are where the pointer is, so the mouse stays free
         let pointer = egui_app
             .tab_manager
             .emulator_pointer
             .filter(|_| egui_app.property_pane.mouse_enabled);
-        let position = pointer.map(|(position, _)| position);
-        let pressed = pointer.is_some_and(|(_, button)| button);
-        mouse::aim(&mut session.sys, position, pressed);
+        mouse::aim(&mut session.sys, pointer.unwrap_or_default());
 
         // End egui frame and render
         drop(borrowed);

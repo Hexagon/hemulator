@@ -50,6 +50,7 @@ impl MediaFiles {
         let mut update = Update::default();
         sync_shared_card(sys, runtime_state, &mut update);
         sync_save_ram(sys, rom_hash, runtime_state, &mut update);
+        sync_uefi_settings(sys, runtime_state, &mut update);
         sync_n64_controller_paks(sys, rom_hash, runtime_state, &mut update);
         // After the files of a new game are attached
         update.errors.extend(claim_files(sys, runtime_state));
@@ -262,6 +263,54 @@ fn sync_save_ram(
     }
 }
 
+/// Keep the UEFI settings of a PC (64-bit) in a file next to its hard disk, with the same
+/// name, unless the user mounted another one. So a disk that is moved with its file still
+/// starts, as most systems store there how they start. The file is created when the
+/// firmware first writes.
+fn sync_uefi_settings(
+    sys: &mut EmulatorSystem,
+    runtime_state: &mut RuntimeState,
+    update: &mut Update,
+) {
+    use emu_pc64::{DISK_MOUNT, UEFI_MOUNT};
+    let EmulatorSystem::PC64(_) = sys else {
+        return;
+    };
+    if sys.is_mounted(UEFI_MOUNT) && runtime_state.get_mount(UEFI_MOUNT).is_some() {
+        return;
+    }
+    // Those of the last disk are gone with it.
+    runtime_state.current_mounts.remove(UEFI_MOUNT);
+    let Some(disk) = runtime_state.get_mount(DISK_MOUNT).map(PathBuf::from) else {
+        return;
+    };
+    // Its file could not be used.
+    if runtime_state.missing_mounts.contains_key(UEFI_MOUNT) {
+        return;
+    }
+    let Ok(path) = archive::save_path(&disk) else {
+        return;
+    };
+    let path = path.with_extension("nvram");
+    if !sys.is_mounted(UEFI_MOUNT) {
+        let Ok(data) = fs::read(&path) else {
+            return;
+        };
+        if let Err(e) = sys.mount(UEFI_MOUNT, &data) {
+            // The firmware starts with new settings, and the file stays as it is.
+            update.errors.push(format!("{}: {e}", path.display()));
+            let path = path.to_string_lossy().into_owned();
+            let missing = &mut runtime_state.missing_mounts;
+            missing.insert(UEFI_MOUNT.to_string(), path);
+            return;
+        }
+        let message = format!("UEFI settings: {}", path.display());
+        update.log.push(message);
+    }
+    let path = path.to_string_lossy().into_owned();
+    runtime_state.set_mount(UEFI_MOUNT.to_string(), path);
+}
+
 /// Whether a mount point also takes a folder
 pub fn takes_folder(mount_id: &str) -> bool {
     mount_id == emu_pc::FOLDER_MOUNT
@@ -336,7 +385,23 @@ pub fn insert(sys: &mut EmulatorSystem, mount_id: &str, path: &Path) -> Result<I
             messages: Vec::new(),
         });
     }
-    let data = archive::read(&path).map_err(|e| e.to_string())?;
+    if let (EmulatorSystem::PC64(pc), emu_pc64::DISK_MOUNT) = (&mut *sys, mount_id) {
+        // One in an archive is read into memory.
+        if path.is_file() {
+            let file = DiskFile::open(&path).map_err(|e| e.to_string())?;
+            pc.mount_disk_file(file).map_err(|e| e.to_string())?;
+            return Ok(Inserted {
+                path,
+                data: Vec::new(),
+                messages: Vec::new(),
+            });
+        }
+    }
+    let data = match &*sys {
+        // It can have more than 4 GB, and is read from its file.
+        EmulatorSystem::PC64(_) if mount_id == emu_pc64::DISC_MOUNT && path.is_file() => Vec::new(),
+        _ => archive::read(&path).map_err(|e| e.to_string())?,
+    };
     sys.mount_file(mount_id, &data, &path)
         .map_err(|e| e.to_string())?;
     Ok(Inserted {
@@ -359,7 +424,11 @@ pub fn is_large_disk(mount_id: &str, path: &Path) -> bool {
 
 /// Whether a disk that is used from its file has changes that are not in it
 pub fn has_unsaved_file(sys: &EmulatorSystem, mount_id: &str) -> bool {
-    matches!(sys, EmulatorSystem::PC(pc) if pc.is_disk_file_changed(mount_id))
+    match sys {
+        EmulatorSystem::PC(pc) => pc.is_disk_file_changed(mount_id),
+        EmulatorSystem::PC64(pc) => mount_id == emu_pc64::DISK_MOUNT && pc.is_disk_file_changed(),
+        _ => false,
+    }
 }
 
 /// Save what the PC has written to its folder. Without `now`, wait until it has
@@ -478,6 +547,11 @@ fn save_medium(
     let written = match sys {
         EmulatorSystem::PC(pc) if pc.is_disk_file_changed(&mount.id) => {
             pc.save_disk_file(&mount.id).map(|()| path.to_path_buf())
+        }
+        EmulatorSystem::PC64(pc)
+            if mount.id == emu_pc64::DISK_MOUNT && pc.is_disk_file_changed() =>
+        {
+            pc.save_disk_file().map(|()| path.to_path_buf())
         }
         _ => {
             let image = sys.modified_media(&mount.id)?;
@@ -945,6 +1019,41 @@ mod tests {
         assert_eq!(&fs::read(&path).unwrap()[512..517], b"SAVED");
         assert!(sys.modified_media("FloppyA").is_none());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The settings of the firmware are in a file next to the disk, and follow it.
+    #[test]
+    fn uefi_settings_are_next_to_the_disk() {
+        use emu_pc64::{DISK_MOUNT, UEFI_MOUNT};
+        let dir = storage::test_dir("uefi-settings");
+        let mut sys = EmulatorSystem::PC64(Box::default());
+        let mut state = RuntimeState::new();
+        let mut update = |name: &str, settings: &[u8]| {
+            let disk = dir.join(name);
+            fs::write(&disk, vec![0; 4096]).unwrap();
+            if !settings.is_empty() {
+                fs::write(disk.with_extension("nvram"), settings).unwrap();
+            }
+            insert(&mut sys, DISK_MOUNT, &disk).unwrap();
+            let path = disk.to_string_lossy().into_owned();
+            state.set_mount(DISK_MOUNT.into(), path);
+            let mut files = MediaFiles::new();
+            let errors = files.update(&mut sys, None, &mut state).errors;
+            // Only once
+            assert!(files.update(&mut sys, None, &mut state).errors.is_empty());
+            let file = state.get_mount(UEFI_MOUNT).cloned();
+            (sys.is_mounted(UEFI_MOUNT), file, errors.len())
+        };
+        let file = |name: &str| Some(dir.join(name).to_string_lossy().into_owned());
+        let settings = emu_pc64::new_settings();
+        assert_eq!(update("a.img", &settings), (true, file("a.nvram"), 0));
+        // A new disk has none yet.
+        assert_eq!(update("b.img", &[]), (false, None, 0));
+        assert_eq!(update("c.img", &settings), (true, file("c.nvram"), 0));
+        // Something else with that name is left alone.
+        assert_eq!(update("d.img", b"notes"), (false, None, 1));
+        assert_eq!(fs::read(dir.join("d.nvram")).unwrap(), b"notes");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -32,6 +32,7 @@ This document describes the overall architecture of the Hemulator multi-system c
 - **[PS1](https://github.com/Hexagon/hemulator/blob/main/crates/systems/ps1/README.md)**: Sony PlayStation 1 implementation
 - **[PC Engine](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pcengine/README.md)**: PC Engine / TurboGrafx-16 and SuperGrafx implementation
 - **[PC](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc/README.md)**: PC implementation, from the XT to the Pentium III
+- **[PC (64-bit)](https://github.com/Hexagon/hemulator/blob/main/crates/systems/pc64/README.md)**: A virtual machine for the systems of today
 
 
 ## Overview
@@ -117,11 +118,12 @@ The PC can also run its programs on the processor of the host, in a virtual mach
 - `Machine` has the memory and takes interrupts as messages (MSI). The local APICs belong to the hypervisor, so the processors start and interrupt each other without a stop
 - Each `Processor` runs in a thread of its own, calls `Devices` for ports and the memory of devices, and is stopped with a `Stopper`
 
-`emu_pc64` is that computer, for 64-bit systems that start with UEFI (#1280). It is not in Hemulator's list of systems yet. It differs from all other systems, because the guest runs by itself, in real time, between the frames:
+`emu_pc64` is that computer, for 64-bit systems that start with UEFI (#1280). It differs from all other systems, because the guest runs by itself, in real time, between the frames:
 
 - `Computer` has a thread for each processor and one that keeps the clocks going. Everything else asks it from outside: the picture, the keyboard, the discs and reset. It stands still when nobody has called `keep_running` for half a second, as when the frontend is paused. Each start makes a new `Machine`
 - `Board` has the chips, behind one lock. Almost all work is done without it: the processors, their timers and the memory belong to the hypervisor. The firmware and the system find the devices through PCI Express and ACPI (`tables.rs`), so the machine imitates no certain PC, but for two numbers of Intel's Q35 that the firmware looks for
 - The firmware is OVMF, built in (`assets/README.md`). The picture is one that the firmware puts in the memory (`etc/ramfb`)
+- `Pc64System` puts it among Hemulator's systems: a frame is only what is on the screen now, and the settings of the firmware are a file beside the disk
 - `tests/uefi.rs` starts a program from a disk, and with `HEMU_TEST_ISO` a system from a disc
 - CPUID is that of the host, as one package with a core for each processor (`cpuid.rs`)
 - It has a module for each host: KVM on Linux (`kvm.rs`) and the Windows Hypervisor Platform (`whp.rs`). There a second library of Windows executes the instructions that reach the memory of a device. Windows lets a program have one machine at a time

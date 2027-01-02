@@ -17,6 +17,7 @@ pub enum SystemType {
     GBA,
     Atari2600,
     PC,
+    PC64,
     SNES,
     N64,
     SMS,
@@ -63,7 +64,7 @@ impl Kind {
 }
 
 impl SystemType {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::NES,
         Self::GameBoy,
         Self::GBA,
@@ -73,6 +74,7 @@ impl SystemType {
         Self::Atari800,
         Self::Atari7800,
         Self::PC,
+        Self::PC64,
         Self::SNES,
         Self::N64,
         Self::SMS,
@@ -103,6 +105,7 @@ impl SystemType {
             Self::Atari800 => "Atari 8-bit",
             Self::Atari7800 => "Atari 7800",
             Self::PC => "PC",
+            Self::PC64 => "PC (64-bit)",
             Self::SNES => "SNES",
             Self::N64 => "N64",
             Self::SMS => "SMS",
@@ -151,6 +154,7 @@ impl SystemType {
             Self::N64 => "Nintendo 64",
             Self::PS1 => "Sony PlayStation",
             Self::PC => "IBM PC/XT Compatible",
+            Self::PC64 => "PC of today for 64-bit systems, in development",
             Self::NDS => "Nintendo DS",
             Self::Starling => {
                 "Preview of a made-up console. Its games may need changes in later versions"
@@ -164,6 +168,7 @@ impl SystemType {
                 Kind::Handheld
             }
             Self::PC
+            | Self::PC64
             | Self::C64
             | Self::Atari800
             | Self::SC3000
@@ -186,6 +191,7 @@ impl SystemType {
             Self::Atari800 => "atari800",
             Self::Atari7800 => "atari7800",
             Self::PC => "pc",
+            Self::PC64 => "pc64",
             Self::SNES => "snes",
             Self::N64 => "n64",
             Self::SMS => "sms",
@@ -224,6 +230,7 @@ impl SystemType {
             "atari8bit" | "atari400" | "atari800xl" | "atarixl" | "atari130xe" | "atarixe" => {
                 Self::Atari800
             }
+            "pc64bit" => Self::PC64,
             "gg" => Self::GameGear,
             "genesis" | "md" | "gen" => Self::MegaDrive,
             "pce" | "tg16" | "turbografx" | "turbografx16" | "sgx" | "supergrafx" => Self::PcEngine,

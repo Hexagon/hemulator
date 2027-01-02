@@ -214,6 +214,8 @@ pub fn buttons_for_system(system: &str) -> Vec<VirtualButton> {
     let dpad = [Up, Down, Left, Right];
     let mut v: Vec<VirtualButton> = dpad.to_vec();
     match system {
+        // It has no port for a controller.
+        "pc64" => v.clear(),
         "gameboy" => v.extend([A, B, Select, Start]),
         // The keypad is the 12 spots of the Power Pad, see `button_label`
         "nes" => v.extend([
@@ -718,6 +720,8 @@ pub fn builtin_system_bindings(system: &str, player: usize) -> PlayerBindings {
             .pad(X, vec![PadInput::button("y")]),
         // PC: a joystick on the game port, the d-pad moves it all the way. The
         // keyboard belongs to the PC, so no keys unless the user binds some.
+        // It has no port for a controller.
+        "pc64" => PlayerBindings::default(),
         "pc" => {
             let mut b = PlayerBindings::default()
                 .pad(Up, vec![PadInput::button("dpup")])

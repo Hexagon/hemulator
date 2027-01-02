@@ -141,10 +141,10 @@ pub fn release(sys: &mut EmulatorSystem) {
     }
 }
 
-/// Whether the machine has a light gun or a pen, which is where the pointer is
+/// Whether the machine has a light gun, a pen or a mouse that is where the pointer is
 pub fn aims(sys: &EmulatorSystem) -> bool {
     match sys {
-        EmulatorSystem::NDS(_) => true,
+        EmulatorSystem::NDS(_) | EmulatorSystem::PC64(_) => true,
         EmulatorSystem::SMS(s) => s.uses_light_phaser(),
         EmulatorSystem::NES(s) => s.uses_light_gun(),
         EmulatorSystem::SG1000(s) => s.uses_pen(),
@@ -155,12 +155,33 @@ pub fn aims(sys: &EmulatorSystem) -> bool {
     }
 }
 
-/// Point the light gun or the pen at a position in the picture, from 0 to 1, or beside it.
-/// For each frame after the controllers.
-pub fn aim(sys: &mut EmulatorSystem, position: Option<[f32; 2]>, pressed: bool) {
+/// The pointer of the host, where the machine [`aims`]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Pointer {
+    /// Its position in the picture, from 0 to 1, or beside it
+    pub position: Option<[f32; 2]>,
+    /// Left, right and middle
+    pub buttons: [bool; 3],
+    /// Steps since the last time, positive towards the user
+    pub wheel: i32,
+}
+
+/// Point the light gun, the pen or the mouse at a position in the picture. For each frame
+/// after the controllers.
+pub fn aim(sys: &mut EmulatorSystem, pointer: Pointer) {
+    let Pointer {
+        position,
+        buttons,
+        wheel,
+    } = pointer;
+    let [pressed, ..] = buttons;
     let pen = position.filter(|_| pressed);
     match sys {
         EmulatorSystem::NDS(sys) => sys.set_pen(pen),
+        EmulatorSystem::PC64(sys) => {
+            sys.point(position);
+            sys.mouse(buttons, wheel);
+        }
         EmulatorSystem::SMS(sys) => sys.set_light_phaser(position, pressed),
         EmulatorSystem::NES(sys) => sys.set_light_gun(position, pressed),
         // The surface of the graphic board stands for the picture

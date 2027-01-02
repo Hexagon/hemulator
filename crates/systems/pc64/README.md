@@ -1,6 +1,8 @@
 # PC (64-bit)
 
-A PC of today, for 64-bit systems that start with UEFI (#1280). It is not in Hemulator's list of systems yet.
+A PC of today, for 64-bit systems that start with UEFI (#1280), and one of Hemulator's systems
+(`src/system.rs`). How to use it is on its
+[page](../../../docs/src/user/systems/pc-64-bit.md).
 
 The processors are those of the host, through `crates/hypervisor`, so it runs only on
 x86-64 with Linux (KVM) or Windows (Windows Hypervisor Platform). All else is emulated:
@@ -28,8 +30,21 @@ without them. With `HEMU_TEST_ISO`, it also starts a system from that disc and w
 - No network, no sound and no Secure Boot or TPM (#1279)
 - The picture has the size that the firmware has set, at most 1024x768 in OVMF, and no
   acceleration (#1283)
-- The DVD drive is on USB at full speed, about 1 MB a second
+- The DVD drive is on USB at full speed. Linux gets 40 to 70 MB a second from it all the
+  same, since nothing waits as long as the real wires would take
 - Windows has not been tried as a guest
+
+## Measured
+
+Alpine Linux 3.25, installed to the disk and started from it, on GitHub's computers with
+four cores (2027-01-02). The host itself is 100 %.
+
+| | Linux host | Windows host |
+|---|---|---|
+| Processor, one core (`openssl speed sha256`) | 95-96 % | 94 % |
+| Processor, all cores | 92-96 % | not measured |
+| Writing 2 GB to the disk | 85 % or more | 59 % |
+| From power on to the login, from the disk | 6.5 s | 9.2 s |
 
 ## References
 

@@ -31,18 +31,19 @@ The [list of operating systems](../../compatibility/operating-systems.md) shows 
 | Preset | Motherboard | Hardware | Hard disk | Screen filter |
 |--------|-------------|----------|-----------|---------------|
 | **IBM XT** | IBM XT (8088) | 8088, 640 KB, CGA, PC speaker | 20 MB | Commodore 1702 |
+| **IBM AT** | IBM AT (80286) | 80286 with 8 MHz, 1 MB, EGA, PC speaker | 20 MB | Commodore 1702 |
+| **386 PC** | 386 ISA | 80386 with 33 MHz, math coprocessor, 8 MB, VGA, Sound Blaster 16 | 250 MB | VGA Monitor |
 | **DOS gaming** | 420ZX (486) | 486DX2, 16 MB, VGA, Sound Blaster 16 | 504 MB | VGA Monitor |
 | **Windows 3.1** | 420ZX (486) | 486DX2, 16 MB, VGA, Sound Blaster 16, modem | 250 MB | VGA Monitor |
 | **Windows 95** | 420ZX (486) | 486DX2, 32 MB, SVGA, Sound Blaster 16, modem | 504 MB | VGA Monitor |
 | **Windows 95 3D** | 430VX (Pentium) | Pentium MMX, 64 MB, Voodoo3, Sound Blaster 16, modem | 504 MB | VGA Monitor |
-| **IBM AT** | IBM AT (80286) | 80286 with 8 MHz, 1 MB, EGA, PC speaker | 20 MB | Commodore 1702 |
-| **386 PC** | 386 ISA | 80386 with 33 MHz, math coprocessor, 8 MB, VGA, Sound Blaster 16 | 250 MB | VGA Monitor |
 | **Windows 98** | 440BX (Pentium II and III, AGP) | Pentium II as [Virtual CPU](#virtual-cpu), 128 MB, Voodoo3, Sound Blaster 16, network card | 4 GB | VGA Monitor |
 | **Windows XP** | 440BX (Pentium II and III, AGP) | Pentium III as [Virtual CPU](#virtual-cpu), 512 MB, GeForce 3, Sound Blaster 16, network card | 16 GB | VGA Monitor |
+| **Modern Linux** | None to choose | A [PC (64-bit)](pc-64-bit.md): the processor of your own computer, 4 cores, 8 GB | 64 GB | None |
 
 On a computer without the Virtual CPU, the PCs for Windows 98 and XP get an emulated processor, and **New PC...** says what is missing. [Recommended PCs for Windows](../../guides/recommended-windows-pcs.md) has the steps after that, such as the driver for the Voodoo3.
 
-The presets are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
+All but the last are also at the top of **View → Machine**, for a PC that you already have. Its disks stay, but an installed Windows has to find the new hardware.
 
 An existing hard disk image is never replaced: the new one gets a number in its name.
 

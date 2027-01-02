@@ -95,6 +95,9 @@ pub fn load(request: Request, settings: &Settings) -> Result<Loaded, String> {
     if matches!(request.system, None | Some(SystemType::PC)) && is_large_pc_disk(&path) {
         return load_large_pc_disk(&path, settings).map_err(|e| failed(&e));
     }
+    if request.system == Some(SystemType::PC64) {
+        return load_pc64(&path, settings).map_err(|e| failed(&e));
+    }
     let data = archive::read(&path).map_err(|e| failed(&e))?;
     let system = match request.system {
         Some(system) => system,
@@ -283,6 +286,26 @@ fn load_pc(
         mounts,
         rom_hash: None,
         message: message.to_string(),
+    })
+}
+
+/// A disc, or a hard disk
+fn load_pc64(path: &Path, settings: &Settings) -> Result<Loaded, String> {
+    let mut sys = create_system(SystemType::PC64, settings);
+    let extension = path.extension().unwrap_or_default().to_ascii_lowercase();
+    let is_disc = ["iso", "cue", "chd"].iter().any(|disc| extension == *disc);
+    let point = match is_disc {
+        true => emu_pc64::DISC_MOUNT,
+        false => emu_pc64::DISK_MOUNT,
+    };
+    media::insert(&mut sys, point, path)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Loaded {
+        message: format!("{}: {name} loaded", SystemType::PC64.name()),
+        sys,
+        path: path.to_path_buf(),
+        mounts: vec![(point.to_string(), text(path))],
+        rom_hash: None,
     })
 }
 
@@ -694,6 +717,7 @@ mod tests {
                 "a.s16"
             }
             SystemType::GameAndWatch => unreachable!("needs a ROM set"),
+            SystemType::PC64 => unreachable!("has to be chosen"),
         };
         (name, data)
     }
@@ -702,7 +726,7 @@ mod tests {
     fn every_system_starts_from_a_file() {
         let dir = test_dir("loader-systems");
         for system in SystemType::ALL {
-            if system == SystemType::GameAndWatch {
+            if [SystemType::GameAndWatch, SystemType::PC64].contains(&system) {
                 continue;
             }
             let (name, data) = sample(system);
@@ -721,6 +745,28 @@ mod tests {
                 assert!(loaded.sys.is_mounted(id), "{system:?}: {id}");
                 assert_eq!(Path::new(file), absolute(&path));
             }
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A disk and a disc are for the older PC, unless the user chooses this one.
+    #[test]
+    fn a_pc_64_bit_starts_from_a_disk_or_a_disc() {
+        let dir = test_dir("loader-pc64");
+        for (name, size, mount) in [
+            ("disk.img", 1 << 20, emu_pc64::DISK_MOUNT),
+            ("disc.iso", 20 * 2048, emu_pc64::DISC_MOUNT),
+        ] {
+            let path = dir.join(name);
+            fs::write(&path, vec![0; size]).unwrap();
+            let loaded = open(Request {
+                system: Some(SystemType::PC64),
+                ..request(&path)
+            });
+            let loaded = loaded.unwrap();
+            assert_eq!(loaded.sys.system_type(), SystemType::PC64);
+            assert!(loaded.sys.is_mounted(mount), "{name}");
+            assert_eq!(file_of(&loaded, mount), Some(&*path));
         }
         fs::remove_dir_all(dir).unwrap();
     }

@@ -21,6 +21,7 @@ The name leads to the page for players, with status, files and known limitations
 | System | What it is | Code |
 |--------|------------|------|
 | **[PC](https://hemulator.56k.guru/user/systems/pc/)** | From the XT to the Pentium III, for DOS and Windows | [`pc`](crates/systems/pc/) |
+| **[PC (64-bit)](https://hemulator.56k.guru/user/systems/pc-64-bit/)** | **In development.** A virtual machine with UEFI, for 64-bit systems of today | [`pc64`](crates/systems/pc64/) |
 | **[Commodore 64](https://hemulator.56k.guru/user/systems/c64/)** | Home computer, with disk drive, tapes and cartridges | [`c64`](crates/systems/c64/) |
 | **[MSX and MSX2](https://hemulator.56k.guru/user/systems/msx/)** | Home computers built to a common standard | [`msx`](crates/systems/msx/) |
 | **[Atari 400/800, XL and XE](https://hemulator.56k.guru/user/systems/atari-800/)** | Atari's 8-bit home computers | [`atari800`](crates/systems/atari800/) |

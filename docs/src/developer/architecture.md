@@ -47,7 +47,7 @@ The systems do not depend on each other or on the frontend, so each can be built
 | `emu_atari2600`, `emu_atari5200`, `emu_atari7800`, `emu_atari800` | Atari 2600, 5200, 7800, 400/800 with XL and XE |
 | `emu_colecovision`, `emu_c64`, `emu_ps1`, `emu_pcengine` | ColecoVision, Commodore 64, PlayStation, PC Engine |
 | `emu_msx` | MSX and MSX2 |
-| `emu_pc`, `emu_chip8`, `emu_starling` | PC, CHIP-8, Starling-16 |
+| `emu_pc`, `emu_pc64`, `emu_chip8`, `emu_starling` | PC, PC (64-bit), CHIP-8, Starling-16 |
 
 Three more crates carry the network of emulated computers: `emu_nat` is a router with address translation, `emu_bridge` connects to a network of the host, and `emu_dialup` the internet provider that answers the modem. `emu_gpu` opens the graphics card of the host, which can draw for the 3dfx cards of the PC. `emu_hypervisor` makes virtual machines with several processors of the host, for a PC of today that is being built. No machine uses it yet. `emu_stream` shows pictures and plays sound in a browser on the network, and takes its input. It has the web page for that and a way of its own to pack the picture, and knows nothing about emulators. `emu_server` is the program that plays packaged machines through it.
 
