@@ -146,6 +146,21 @@ This test was written to diagnose a FreeDOS/MS-DOS boot freeze (since fixed) and
 3. Verifying memory operations
 4. Simulating the IO.SYS/MSDOS.SYS loading sequence
 
+### 5. AudioPCI Test (`audio_pci/`)
+
+**File:** `audio_pci.bin` (512 bytes)
+
+A boot sector that plays a tone on each of the two outputs of the Ensoniq AudioPCI at the same time: 441 Hz with 8 bits at 22,050 Hz on DAC1, and 1102.5 Hz with 16 bits in stereo at 44,100 Hz on DAC2, half as loud on the right. It finds the card with the PCI BIOS and counts the interrupts of each output in the memory. It needs a 386 or later and a motherboard with PCI.
+
+**Building:**
+```bash
+cd audio_pci
+./build.sh
+```
+
+**Testing:**
+`the_audio_pci_plays_two_tones_at_once_on_the_440bx` and `..._430tx` in `crates/systems/pc/src/machine_tests.rs` measure the pitch, the levels and the interrupts of each output alone and of both together. The byte at offset 509 says which outputs play.
+
 ## Boot Process
 
 The PC emulator boot process:

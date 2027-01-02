@@ -623,6 +623,7 @@ impl PciDevice for Es1371 {
 mod tests {
     use super::*;
     use crate::pci_device::DeviceMemory;
+    use crate::sound_check::assert_tone;
 
     struct Memory(Vec<u8>);
 
@@ -816,6 +817,80 @@ mod tests {
         assert_eq!(machine.chip.output([1000, -1000]), [0; 2]);
         machine.write(0x14, 0x0012_0808);
         assert_eq!(machine.chip.output([1000, -1000]), [1000, -1000]);
+    }
+
+    /// Two tones with a rate, a format and interrupts of their own. Together they are the
+    /// sum of what each is alone.
+    #[test]
+    fn both_outputs_play_their_own_tones() {
+        // Interrupts that came from each, when software clears only the one that it has
+        // served, and the sound
+        let play = |outputs: u32| {
+            let mut machine = Machine::new();
+            // 8 bits, one side, 22,050 Hz: 50 samples for each wave, 441 Hz
+            for (i, byte) in machine.memory.0[0x1000..0x1064].iter_mut().enumerate() {
+                *byte = if i % 50 < 25 { 0x90 } else { 0x70 };
+            }
+            // 16 bits, two sides, 44,100 Hz: 40 samples for each wave, 1102.5 Hz
+            for (i, sample) in machine.memory.0[0x2000..0x20A0].chunks_mut(2).enumerate() {
+                let value: i16 = if i < 40 { 6144 } else { -6144 };
+                sample.copy_from_slice(&value.to_le_bytes());
+            }
+            machine.set_rate(0, 22_050);
+            machine.set_rate(1, 44_100);
+            machine.convert(0x7F, 0x0800);
+            machine.set_buffer(0, 0x1000, 0x64);
+            machine.set_buffer(1, 0x2000, 0xA0);
+            machine.write(0x24, 1103 - 1);
+            machine.write(0x28, 441 - 1);
+            const SERIAL: u32 = 0x0C | 3 << 8;
+            machine.write(0x20, SERIAL);
+            machine.write(0x00, outputs);
+            let mut interrupts = [0; 2];
+            let mut samples = Vec::new();
+            for _ in 0..500 {
+                machine.pass(SECOND_NS / 1000);
+                samples.extend(machine.frames(machine.chip.queue.len()).concat());
+                for (channel, count) in interrupts.iter_mut().enumerate() {
+                    let waiting = machine.read(0x04) & 7;
+                    if waiting & 4 >> channel != 0 {
+                        *count += 1;
+                        machine.write(0x20, SERIAL & !(1 << (8 + channel)));
+                        machine.write(0x20, SERIAL);
+                        // The other one still waits.
+                        assert_eq!(machine.read(0x04) & 7, waiting & !(4 >> channel));
+                    }
+                }
+            }
+            (samples, interrupts)
+        };
+        let side = |samples: &[i16], side: usize| -> Vec<i16> {
+            samples.iter().skip(side).step_by(2).copied().collect()
+        };
+        let range = |samples: Vec<i16>| {
+            let (low, high) = (samples.iter().min(), samples.iter().max());
+            (*low.unwrap(), *high.unwrap())
+        };
+        let (first, interrupts) = play(1 << 6);
+        assert_tone(&first, 2, OUTPUT_RATE as u32, 441.0);
+        assert_eq!(range(first.clone()), (-4096, 4096));
+        // 22,050 / 1103 and 44,100 / 441 in a second, here in half of one
+        assert!((9..=10).contains(&interrupts[0]), "{interrupts:?}");
+        assert_eq!(interrupts[1], 0);
+        let (second, interrupts) = play(1 << 5);
+        assert_tone(&second, 2, OUTPUT_RATE as u32, 1102.5);
+        assert_eq!(range(side(&second, 0)), (-6144, 6144));
+        assert_eq!(range(side(&second, 1)), (-3072, 3072));
+        assert_eq!(interrupts[0], 0);
+        assert!((49..=50).contains(&interrupts[1]), "{interrupts:?}");
+        let (both, interrupts) = play(3 << 5);
+        assert!((9..=10).contains(&interrupts[0]), "{interrupts:?}");
+        assert!((49..=50).contains(&interrupts[1]), "{interrupts:?}");
+        assert_eq!(both.len(), first.len());
+        for ((both, first), second) in both.iter().zip(&first).zip(&second) {
+            // Each is rounded by itself.
+            assert!((both - (first + second)).abs() <= 2);
+        }
     }
 
     #[test]
