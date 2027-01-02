@@ -1213,6 +1213,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "emu_hypervisor"
+version = "0.1.0"
+dependencies = [
+ "kvm-bindings",
+ "kvm-ioctls",
+ "libc",
+]
+
+[[package]]
 name = "emu_megadrive"
 version = "0.1.0"
 dependencies = [

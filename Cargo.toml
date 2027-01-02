@@ -6,6 +6,7 @@ members = [
   "crates/nat",
   "crates/bridge",
   "crates/gpu",
+  "crates/hypervisor",
   "crates/stream",
   "crates/systems/nes",
   "crates/systems/gb",
