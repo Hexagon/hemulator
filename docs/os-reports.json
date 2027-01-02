@@ -41,6 +41,42 @@
           1413
         ]
       },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
+      "486 PCI": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
+      "430VX (Pentium)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
+      "430TX (Pentium, ACPI)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from its floppy, to the command prompt",
+        "reports": []
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
@@ -94,6 +130,18 @@
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from the hard disk and runs Windows 3.1",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from the hard disk",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from the hard disk",
         "reports": []
       },
       "Generic (no limits)": {
@@ -220,6 +268,12 @@
         "note": "With SeaBIOS. An installation from another motherboard starts to the Program Manager",
         "reports": []
       },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "386 enhanced mode, to the Program Manager. Installed on another motherboard",
+        "reports": []
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.39",
@@ -236,10 +290,46 @@
       "IBM AT (80286)"
     ],
     "types": {
+      "386 ISA": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Installs on MS-DOS 6.22 and runs in 386 enhanced mode, with VGA. The network has not been tested",
+        "reports": []
+      },
+      "420ZX (486)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from the 386 starts in 386 enhanced mode, to the Program Manager, with VGA",
+        "reports": []
+      },
       "486 PCI": {
         "status": "works",
         "version": "0.0.48-1",
         "note": "Installed on MS-DOS 6.22, with VGA. In 0.0.48-1 and earlier it stops with an error about the video if `CONFIG.SYS` loads `DISPLAY.SYS` (code pages): take that line out",
+        "reports": []
+      },
+      "430VX (Pentium)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from the 386 starts in 386 enhanced mode, to the Program Manager, with VGA",
+        "reports": []
+      },
+      "430TX (Pentium, ACPI)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from the 386 starts in 386 enhanced mode, to the Program Manager, with VGA",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from the 386 starts in 386 enhanced mode, to the Program Manager, with VGA",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from the 386 starts in 386 enhanced mode, to the Program Manager, with VGA",
         "reports": []
       },
       "Generic (no limits)": {
@@ -339,6 +429,12 @@
         "note": "An installed system from the 430VX runs, without ACPI, and both network cards work. Setup and ACPI have not been tested",
         "reports": []
       },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installation from another motherboard starts to the desktop, as a Virtual CPU, and asks for drivers from its CD. Setup, sound and programs have not been tested",
+        "reports": []
+      },
       "440BX (Pentium II and III, AGP)": {
         "status": "works",
         "version": "0.0.53",
@@ -387,6 +483,12 @@
         "version": "0.0.53",
         "note": "Professional SP3 installs from the CD with the Pentium III as Virtual CPU, 512 MB and the GeForce 3, and runs. Direct3D works. Sound and games have not been tested",
         "reports": []
+      },
+      "Generic (no limits)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "An installed Professional SP3 runs as a Virtual CPU, and its own driver for the Sound Blaster 16 plays sound. It does not start on another motherboard",
+        "reports": []
       }
     }
   },
@@ -417,10 +519,34 @@
       "486 PCI"
     ],
     "types": {
+      "430VX (Pentium)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD. An installation has not been tested",
+        "reports": []
+      },
       "430TX (Pentium, ACPI)": {
         "status": "works",
         "version": "0.0.46",
         "note": "Installs from the CD, starts from the hard disk and turns the PC off",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD. An installation has not been tested",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD. An installation has not been tested",
+        "reports": []
+      },
+      "Generic (no limits)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD. An installation has not been tested",
         "reports": []
       }
     }
@@ -485,6 +611,12 @@
         "note": "With the network card, also with SeaBIOS: desktop from the CD",
         "reports": []
       },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from the CD to the desktop",
+        "reports": []
+      },
       "Generic (no limits)": {
         "status": "works",
         "version": "0.0.50",
@@ -495,19 +627,15 @@
   },
   {
     "name": "OpenBSD 7.8",
-    "needs": "a 486",
+    "needs": "a Pentium",
     "unfit": [
       "IBM XT (8088)",
       "IBM AT (80286)",
-      "386 ISA"
+      "386 ISA",
+      "420ZX (486)",
+      "486 PCI"
     ],
     "types": {
-      "486 PCI": {
-        "status": "partly",
-        "version": "0.0.46",
-        "note": "The installer starts. An installation has not been tested",
-        "reports": []
-      },
       "430VX (Pentium)": {
         "status": "partly",
         "version": "0.0.46",
@@ -517,6 +645,18 @@
       "430TX (Pentium, ACPI)": {
         "status": "partly",
         "version": "0.0.46",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts. An installation has not been tested",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "partly",
+        "version": "0.0.53",
         "note": "The installer starts. An installation has not been tested",
         "reports": []
       },
@@ -530,18 +670,15 @@
   },
   {
     "name": "KolibriOS",
-    "needs": "a 386",
+    "needs": "a Pentium",
     "unfit": [
       "IBM XT (8088)",
-      "IBM AT (80286)"
+      "IBM AT (80286)",
+      "386 ISA",
+      "420ZX (486)",
+      "486 PCI"
     ],
     "types": {
-      "486 PCI": {
-        "status": "works",
-        "version": "0.0.46",
-        "note": "Starts from a floppy or the CD",
-        "reports": []
-      },
       "430VX (Pentium)": {
         "status": "works",
         "version": "0.0.46",
@@ -552,6 +689,18 @@
         "status": "works",
         "version": "0.0.46",
         "note": "Starts from a floppy or the CD",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from a floppy to the desktop",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "works",
+        "version": "0.0.53",
+        "note": "Starts from a floppy to the desktop",
         "reports": []
       },
       "Generic (no limits)": {
@@ -583,6 +732,18 @@
         "status": "partly",
         "version": "0.0.46",
         "note": "Installs from the CD, but the installer can stop at 91 %, which is a fault in ReactOS. An installed system starts, with SVGA",
+        "reports": []
+      },
+      "440FX (external BIOS)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD and stops at 92 % of the files, which is a fault in ReactOS",
+        "reports": []
+      },
+      "440BX (Pentium II and III, AGP)": {
+        "status": "partly",
+        "version": "0.0.53",
+        "note": "The installer starts from the CD and stops at 92 % of the files, which is a fault in ReactOS",
         "reports": []
       },
       "Generic (no limits)": {
