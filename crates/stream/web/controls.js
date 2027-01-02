@@ -23,7 +23,7 @@ for (let i = 0; i < 10; ++i) {
 for (let i = 0; i < 12; ++i) PLACES[`F${i + 1}`] = 0x70 + i;
 // The bit of each button of a standard gamepad. The triggers are sent as values.
 const PAD_BUTTONS = [0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0, 0, 0x20, 0x10, 0x40, 0x80, 1, 2, 4, 8, 0x400];
-const PAD = { up: 1, down: 2, start: 0x10, back: 0x20, a: 0x1000, b: 0x2000 };
+const PAD = { up: 1, down: 2, left: 4, right: 8, start: 0x10, back: 0x20, l1: 0x100, a: 0x1000, b: 0x2000, x: 0x4000, y: 0x8000 };
 
 // What a TV makes of a gamepad while it takes it for a remote control: the keys, with the
 // buttons and the direction of the left stick that they come from
@@ -53,6 +53,9 @@ class Controls {
     this.as_remote = {};
     this.sent = [];
     this.move = [0, 0];
+    // Where the light gun or the pen points, and whether it is pressed
+    this.aims = { at: null, down: false };
+    this.sent_aim = JSON.stringify(this.aims);
   }
 
   key(event, down) {
@@ -109,11 +112,27 @@ class Controls {
     this.send({ kind: 'mouseMove', x: limit(x), y: limit(y) });
   }
 
+  // `at` is from 0 to 1 in the picture, or null beside it
+  aim(at, down = this.aims.down) {
+    const changed = down !== this.aims.down;
+    this.aims = { at, down };
+    // The rest is sent with `look`, as a mouse moves more often than anybody needs
+    if (changed) this.send_aim();
+  }
+
+  send_aim() {
+    const text = JSON.stringify(this.aims);
+    if (text === this.sent_aim) return;
+    this.sent_aim = text;
+    this.send({ kind: 'aim', ...this.aims });
+  }
+
   let_go() {
     for (const code of this.held) this.send({ kind: 'key', code, down: false });
     this.held.clear();
     for (const number of [...this.buttons]) this.mouse_button(number, false);
     this.move = [0, 0];
+    this.aim(null, false);
     this.look(true);
   }
 
@@ -146,9 +165,11 @@ class Controls {
     return performance.now() - this.as_remote[event.keyCode] < AS_REMOTE_MS;
   }
 
-  // Send what has changed. Called often, as gamepads do not tell.
+  // Send what has changed. Called often, as gamepads do not tell. With `let_go` the game gets
+  // none of what the gamepads hold.
   look(let_go = false) {
     this.send_move();
+    this.send_aim();
     const pads = this.pads();
     const connected = pads.reduce((bits, pad, i) => bits | (pad ? 1 << i : 0), 0);
     pads.forEach((pad, index) => {

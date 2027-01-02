@@ -6,16 +6,18 @@ use crate::touch;
 use emu_core::types::Frame;
 use emu_frontend::session::Stop;
 use emu_frontend::settings::Settings;
-use emu_frontend::{volume, Runner, Session};
+use emu_frontend::{screenshot, storage, volume, Runner, Session};
 use emu_stream::{Choice, Controls, Speaker, Stream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 /// How often to look whether the client is still there
 const LOOK: Duration = Duration::from_millis(50);
+/// The height of the picture in the list of packages
+const SMALL: u32 = 240;
 
 /// A machine that stands still while nobody plays
 pub struct Machine {
@@ -26,13 +28,21 @@ pub struct Machine {
     player: Option<JoinHandle<()>>,
 }
 
+struct Picture {
+    frame: Frame,
+    aspect: f64,
+    since: SystemTime,
+}
+
 struct Shared {
     runner: Runner,
     settings: Settings,
     /// Where the sound goes while a client is there
     speaker: Arc<Mutex<Option<Speaker>>>,
     /// The last one, for a client that comes to a machine that shows nothing new
-    picture: Mutex<Option<(Frame, f64)>>,
+    picture: Mutex<Option<Picture>>,
+    /// The file that keeps a small one for the list of packages
+    last_picture: PathBuf,
     quit: AtomicBool,
     /// Why it cannot go on
     ended: Mutex<Option<String>>,
@@ -43,7 +53,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Machine {
-    pub fn open(app: u32, project: &Path, settings: &Settings) -> Result<Self, String> {
+    pub fn open(
+        app: u32,
+        project: &Path,
+        last_picture: PathBuf,
+        settings: &Settings,
+    ) -> Result<Self, String> {
         let mut session = Session::new();
         let opened = session.open_project(project, settings)?;
         for problem in opened.problems {
@@ -64,6 +79,7 @@ impl Machine {
             settings: settings.clone(),
             speaker,
             picture: Mutex::default(),
+            last_picture,
             quit: AtomicBool::new(false),
             ended: Mutex::default(),
         };
@@ -77,6 +93,22 @@ impl Machine {
 
     pub fn has_ended(&self) -> bool {
         lock(&self.shared.ended).is_some()
+    }
+
+    /// Since when the machine shows what it shows, if that is something
+    pub fn picture_time(&self) -> Option<SystemTime> {
+        if self.has_ended() {
+            return None;
+        }
+        let picture = lock(&self.shared.picture);
+        let picture = picture.as_ref()?;
+        screenshot::shows_something(&picture.frame).then_some(picture.since)
+    }
+
+    /// What the machine shows, as a small PNG
+    pub fn picture(&self) -> Option<Vec<u8>> {
+        self.picture_time()?;
+        self.shared.small_picture()
     }
 
     /// Let a client play. The one before it has to be cut off already.
@@ -161,7 +193,7 @@ impl Shared {
                 waits |= is_new;
                 // This also finds out whether the client still answers
                 if screen.is_ready() && (waits || screen.wants_more()) {
-                    if let Some((frame, aspect)) = &*lock(&self.picture) {
+                    if let Some(Picture { frame, aspect, .. }) = &*lock(&self.picture) {
                         let size = (frame.width as usize, frame.height as usize);
                         screen.show(&frame.pixels, size, *aspect);
                         waits = false;
@@ -182,7 +214,23 @@ impl Shared {
         player.leave(&mut session, &self.settings);
         session.rest();
         session.save_media();
+        drop(session);
         *lock(&self.speaker) = None;
+        // What a PC shows as it turns itself off says little
+        if lock(&self.ended).is_some() && self.last_picture.exists() {
+            return;
+        }
+        if let Some(picture) = self.small_picture() {
+            if let Err(error) = storage::write_atomic(&self.last_picture, &picture) {
+                log::warn!("{}: {error}", self.last_picture.display());
+            }
+        }
+    }
+
+    fn small_picture(&self) -> Option<Vec<u8>> {
+        let picture = lock(&self.picture);
+        let Picture { frame, aspect, .. } = picture.as_ref()?;
+        screenshot::thumbnail(frame, *aspect, SMALL)
     }
 
     /// Log what happened, and keep the picture. True if there is a new one.
@@ -209,7 +257,11 @@ impl Shared {
         }
         let new = news.picture.is_some();
         if new {
-            *lock(&self.picture) = news.picture;
+            *lock(&self.picture) = news.picture.map(|(frame, aspect)| Picture {
+                frame,
+                aspect,
+                since: SystemTime::now(),
+            });
         }
         new
     }

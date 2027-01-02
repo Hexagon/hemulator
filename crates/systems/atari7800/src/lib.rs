@@ -144,6 +144,11 @@ impl Atari7800System {
             .set_light_gun(controller::LightGun { aim, trigger });
     }
 
+    /// Whether the light gun is connected
+    pub fn uses_light_gun(&self) -> bool {
+        self.cpu.memory.hardware().left_controller() == controller::ControllerKind::LightGun
+    }
+
     /// Whether the left controller is one that the mouse turns or rolls
     pub fn uses_mouse(&self) -> bool {
         self.cpu.memory.hardware().left_controller().rolls()

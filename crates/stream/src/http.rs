@@ -5,7 +5,8 @@
 //! | `GET /` and its files | The client |
 //! | `GET /api/server` | `{"name"}` |
 //! | `POST /api/pair` with `{"code"}` | `{"token"}`, or 403 |
-//! | `GET /api/apps` | `{"apps": [{"id", "title"}], "running": id or null, "playing": whether a client plays}` |
+//! | `GET /api/apps` | `{"apps": [{"id", "title", "cover"}], "running": id or null, "playing": whether a client plays}` |
+//! | `GET /api/cover/ID` | The picture of an app that has a `cover`, which changes with it |
 //! | `POST /api/start` with `{"app"}` | Starts an app, or goes on with it if it runs |
 //! | `GET /api/controls` | What to show on a touch screen, see [`crate::Controls`] |
 //! | `GET /api/menu` | `{"choices": [...]}` of the app that runs, see [`crate::Choice`] |
@@ -30,13 +31,15 @@ const LONGEST_HEAD: u64 = 16 * 1024;
 const LONGEST_BODY: usize = 4096;
 
 /// The client, which is part of the program
-const FILES: [(&str, &str, &[u8]); 9] = [
+const FILES: [(&str, &str, &[u8]); 11] = [
     ("/", "text/html", include_bytes!("../web/index.html")),
     ("/app.css", "text/css", include_bytes!("../web/app.css")),
     ("/app.js", SCRIPT, include_bytes!("../web/app.js")),
     ("/controls.js", SCRIPT, include_bytes!("../web/controls.js")),
     ("/delivery.js", SCRIPT, include_bytes!("../web/delivery.js")),
+    ("/keyboard.js", SCRIPT, include_bytes!("../web/keyboard.js")),
     ("/picture.js", SCRIPT, include_bytes!("../web/picture.js")),
+    ("/pointer.js", SCRIPT, include_bytes!("../web/pointer.js")),
     ("/sound.js", SCRIPT, include_bytes!("../web/sound.js")),
     ("/touch.js", SCRIPT, include_bytes!("../web/touch.js")),
     ("/icon.png", "image/png", include_bytes!("../web/icon.png")),
@@ -141,7 +144,13 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
             let playing = shared.session().is_some_and(|session| session.is_open());
             let apps = host.apps().into_iter();
             let apps: Vec<_> = apps
-                .map(|app| json!({ "id": app.id, "title": app.title }))
+                .map(|app| {
+                    let mut about = json!({ "id": app.id, "title": app.title });
+                    if let Some(cover) = app.cover {
+                        about["cover"] = cover.into();
+                    }
+                    about
+                })
                 .collect();
             Answer::json(&json!({ "apps": apps, "running": host.running(), "playing": playing }))
         }
@@ -162,6 +171,18 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
             Answer::json(&json!({}))
         }
         ("GET", "/api/controls") => Answer::json(&json!(host.controls())),
+        ("GET", path) if path.starts_with("/api/cover/") => {
+            let app = path["/api/cover/".len()..].parse().ok();
+            let body = app.and_then(|app| host.cover(app));
+            match body.and_then(|body| Some((image_kind(&body)?, body))) {
+                Some((kind, body)) => Answer {
+                    status: "200 OK",
+                    kind,
+                    body,
+                },
+                None => not_found(),
+            }
+        }
         ("GET", "/api/menu") => Answer::json(&json!({ "choices": host.menu() })),
         ("POST", "/api/choose") => {
             #[derive(Deserialize)]
@@ -182,6 +203,16 @@ fn answer(request: &Request, client: IpAddr, comes_in: bool, shared: &Shared) ->
             Answer::json(&json!({}))
         }
         _ => not_found(),
+    }
+}
+
+/// Nothing else is given out as a cover
+fn image_kind(file: &[u8]) -> Option<&'static str> {
+    match file {
+        [0x89, b'P', b'N', b'G', ..] => Some("image/png"),
+        [0xff, 0xd8, 0xff, ..] => Some("image/jpeg"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("image/webp"),
+        _ => None,
     }
 }
 

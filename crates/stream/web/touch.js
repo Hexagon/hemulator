@@ -71,7 +71,7 @@ class Touch {
     this.pixel = 1;
     this.sticky = new Set();
     this.to_type = [];
-    this.show({ groups: [], pointer: false, keyboard: false });
+    this.show({ groups: [], pointer: false, aim: false, keyboard: false });
 
     const on = (name, act) => root.addEventListener(name, (event) => {
       if (event.target.closest('#bar, #typed')) return;
@@ -100,9 +100,10 @@ class Touch {
   }
 
   // What the server has for the app
-  show({ groups, pointer, keyboard }) {
+  show({ groups, pointer, aim, keyboard }) {
     this.let_go();
     this.pointer = pointer;
+    this.aims = aim;
     this.parts = [];
     for (const place of this.root.querySelectorAll('.place')) place.textContent = '';
     for (const { place, kind, rows } of groups) {
@@ -147,6 +148,7 @@ class Touch {
     const [part] = this.near(x, y);
     const finger = { part, x, y, start: [x, y], since: Date.now(), values: {}, moved: false };
     if (part && part.kind === 'key') this.press(finger);
+    else if (!part && this.aims) this.aim(finger);
     else if (!part && this.pointer) this.point(finger);
     this.fingers.set(pointerId, finger);
     this.follow(finger);
@@ -159,6 +161,7 @@ class Touch {
     const moved = [x - finger.x, y - finger.y];
     [finger.x, finger.y] = [x, y];
     if (finger.points) this.drag(finger, moved);
+    if (finger.aims) this.controls.aim(this.place(finger));
     this.follow(finger);
     this.tell();
   }
@@ -169,6 +172,7 @@ class Touch {
     this.fingers.delete(pointerId);
     if (finger.release) finger.release();
     if (finger.points) this.lift(finger, cancelled);
+    if (finger.aims) this.stop_aiming(finger, cancelled);
     this.tell();
   }
 
@@ -206,6 +210,26 @@ class Touch {
       if (kind === 'cross') [...element.children].forEach((child, i) => child.classList.toggle('held', ids[i] in values));
       if (kind === 'stick') element.lastChild.style.transform = `translate(${(right - left) * 60}%, ${(down - up) * 60}%)`;
     }
+  }
+
+  // ---- A light gun or a pen: the finger is on the place
+
+  place({ x, y }) {
+    return place_in(document.getElementById('screen').getBoundingClientRect(), x, y);
+  }
+
+  aim(finger) {
+    if ([...this.fingers.values()].some((other) => other.aims)) return;
+    finger.aims = true;
+    this.controls.aim(this.place(finger), true);
+  }
+
+  // It stays where it was, as a game looks at the place after the shot
+  stop_aiming(finger, cancelled) {
+    const stop = () => this.controls.aim(this.controls.aims.at, false);
+    const wait = KEY_TIME - Date.now() + finger.since;
+    if (cancelled || wait <= 0) stop();
+    else setTimeout(stop, wait);
   }
 
   // ---- The mouse: the rest of the screen is like the pad of a laptop

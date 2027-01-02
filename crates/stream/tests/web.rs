@@ -62,6 +62,11 @@ fn fingers_hold_buttons() {
 }
 
 #[test]
+fn arrows_and_sticks_are_a_mouse_and_a_keyboard() {
+    run("pointer.js", &[]);
+}
+
+#[test]
 fn sound_has_no_gaps_when_it_arrives_in_bunches() {
     run("sound.js", &[]);
 }

@@ -13,7 +13,9 @@ cargo run --release -p emu_server -- FOLDER
 | | |
 |---|---|
 | Menu | Ctrl+Alt+M, or Select and Start on a gamepad for a second |
-| Mouse | Click in the picture to give it to the machine. Esc takes it back. |
+| Mouse | Click in the picture to give it to the machine. Esc takes it back. For every system with a mouse, a paddle or a ball |
+| Light guns and pens | Where the mouse or a finger is. On a gamepad the right stick and trigger |
+| Remote or gamepad as mouse and keyboard | In the menu. On from the start for a PC on a TV |
 | Keys and gamepads | As in the window of Hemulator |
 | Touch screen | Buttons over the picture, laid out for each system |
 
@@ -37,21 +39,25 @@ The package is never changed. The first time somebody starts it, it is unpacked 
 
 One machine runs at a time. It pauses when the client leaves, and goes on when it comes back. "End the game" turns it off.
 
+## Covers
+
+The cover of a package is an image with the same name beside it (`.png`, `.jpg`, `.jpeg` or `.webp`, up to 4 MB). Without one it is what the machine showed when the last client left, kept as a small PNG in `server/covers` in the data folder. Nothing is fetched from the internet.
+
 ## Modules
 
 | File | What it does |
 |---|---|
 | `arguments.rs`, `main.rs` | Command line, address and code, and a clean end |
-| `catalog.rs` | The packages in the folder and their machines |
+| `catalog.rs` | The packages in the folder, their covers and their machines |
 | `machines.rs` | What [`emu_stream`](../../stream/README.md) asks for |
 | `machine.rs` | The machine that runs, and its picture and sound for a client |
 | `menu.rs` | States, disks and what else the menu has for the machine |
-| `player.rs` | Keys, mouse, gamepads and touch |
+| `player.rs` | Keys, mouse, light gun and pen, gamepads and touch |
 | `touch.rs` | The buttons on a touch screen for each system |
 
 ## What is missing
 
-- Covers, light guns and pens (#1484). The mouse only works for the PC.
+- Keys with the signs of other layouts than the US one, on the keyboard for remotes and gamepads.
 - An app for Android TV (#1485). The [app for Samsung TVs](../../../clients/tizen/README.md) has the same page, and runs on a TV from 2025 (#1482). No real gamepad has been tried.
 
 ## References

@@ -218,6 +218,12 @@ impl Ps1System {
         }
     }
 
+    /// Whether a light gun is in port 1
+    pub fn uses_light_gun(&self) -> bool {
+        self.pad(0)
+            .is_some_and(|pad| pad.kind == pad::PadKind::LightGun)
+    }
+
     fn video_hz(&self) -> f64 {
         match self.timing() {
             emu_core::apu::TimingMode::Pal => 53_203_425.0,

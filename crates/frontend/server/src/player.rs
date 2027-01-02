@@ -4,7 +4,7 @@ use crate::touch;
 use emu_frontend::controls::{self, InputDevices};
 use emu_frontend::input::PadState;
 use emu_frontend::keys::Key;
-use emu_frontend::mouse::{self, WholeCounts};
+use emu_frontend::mouse::{self, Movement, WholeCounts};
 use emu_frontend::settings::Settings;
 use emu_frontend::{c64, EmulatorSystem, Session};
 use emu_stream::{buttons, Input, Pad, Rumble};
@@ -18,9 +18,11 @@ pub struct Player {
     pads: BTreeMap<u16, Pad>,
     /// Buttons on the screen of the client
     touch: PadState,
-    /// Left, right and middle
-    mouse: [bool; 3],
+    /// What the mouse holds, and how far it went since the machine was told
+    mouse: Movement,
     counts: WholeCounts,
+    /// Where the light gun or the pen points, and whether it is pressed
+    aim: (Option<[f32; 2]>, bool),
     /// What the gamepads were last told
     rumble: BTreeMap<u16, [u16; 2]>,
 }
@@ -66,10 +68,7 @@ impl Player {
             }
             &Input::MouseMove { x, y } => {
                 let scale = settings.input.mouse_sensitivity * mouse::speed(sys.system_type());
-                let [x, y] = self.counts.take([x, y].map(|d| f32::from(d) * scale));
-                if let EmulatorSystem::PC(pc) = sys {
-                    pc.mouse_motion(x, y);
-                }
+                self.mouse.motion = [x, y].map(|d| f32::from(d) * scale);
             }
             &Input::MouseButton { button, down } => {
                 let place = match button {
@@ -78,24 +77,31 @@ impl Player {
                     3 => 1,
                     _ => return,
                 };
-                self.mouse[place] = down;
-                let [left, right, middle] = self.mouse;
-                if let EmulatorSystem::PC(pc) = sys {
-                    pc.mouse_buttons(left, right, middle);
-                }
+                self.mouse.buttons[place] = down;
             }
-            &Input::Wheel { steps } => {
-                if let EmulatorSystem::PC(pc) = sys {
-                    pc.mouse_wheel(steps.into());
-                }
+            &Input::Wheel { steps } => self.mouse.wheel = steps.into(),
+            &Input::Aim { at, down } => {
+                let is_inside = |at: &[f32; 2]| at.iter().all(|at| (0.0..1.0).contains(at));
+                self.aim = (at.filter(is_inside), down);
             }
         }
         self.hold(session, settings);
     }
 
-    /// Feed what is held down to the controllers. Returns the gamepads to shake
-    /// differently than before.
+    /// Feed what is held down to the machine. Returns the gamepads to shake differently
+    /// than before.
     pub fn hold(&mut self, session: &mut Session, settings: &Settings) -> Vec<Rumble> {
+        let changed = self.hold_controllers(session, settings);
+        // These add to the buttons of the controllers
+        let c64_input = session.runtime.c64_input;
+        mouse::apply(&mut session.sys, self.mouse, &mut self.counts, c64_input);
+        (self.mouse.motion, self.mouse.wheel) = ([0.0; 2], 0);
+        let (at, down) = self.aim;
+        mouse::aim(&mut session.sys, at, down);
+        changed
+    }
+
+    fn hold_controllers(&mut self, session: &mut Session, settings: &Settings) -> Vec<Rumble> {
         let input = session.runtime.input(settings).clone();
         if let EmulatorSystem::C64(sys) = &mut session.sys {
             let config = session.runtime.c64_input;
@@ -135,13 +141,8 @@ impl Player {
             let input = Input::Key { code, down: false };
             self.act(&input, session, settings);
         }
-        for button in 1..=3 {
-            let input = Input::MouseButton {
-                button,
-                down: false,
-            };
-            self.act(&input, session, settings);
-        }
+        self.mouse = Movement::default();
+        self.aim = (None, false);
         self.pads.clear();
         self.touch = PadState::default();
         self.hold(session, settings);
@@ -295,6 +296,7 @@ fn key(code: u8) -> Option<(u8, Option<Key>)> {
 mod tests {
     use super::*;
     use emu_frontend::input::VirtualButton;
+    use emu_frontend::rom_detect::SystemType;
 
     fn pad(index: u16, connected: u16, buttons: u32) -> Input {
         Input::Pad(Pad {
@@ -344,6 +346,33 @@ mod tests {
         player.act(&input(&[("A", 1.0)]), &mut session, &settings);
         let state = player.touch();
         assert!(state.pressed(VirtualButton::A) && !state.pressed(VirtualButton::Z));
+    }
+
+    #[test]
+    fn a_mouse_is_for_every_system_that_has_one() {
+        let (mut player, mut session) = (Player::default(), Session::new());
+        let settings = Settings::default();
+        session.sys = emu_frontend::create_system(SystemType::NDS, &settings);
+        assert!(mouse::aims(&session.sys) && !mouse::is_used(&session.sys));
+        let aim = |at, down| Input::Aim { at, down };
+        player.act(&aim(Some([0.5, 0.9]), true), &mut session, &settings);
+        assert_eq!(player.aim, (Some([0.5, 0.9]), true));
+        // Beside the picture
+        player.act(&aim(Some([0.5, 1.0]), true), &mut session, &settings);
+        assert_eq!(player.aim, (None, true));
+
+        // How far it went is for the machine only once, and the button stays
+        let (motion, button) = (
+            Input::MouseMove { x: 5, y: 0 },
+            Input::MouseButton {
+                button: 3,
+                down: true,
+            },
+        );
+        player.act(&button, &mut session, &settings);
+        player.act(&motion, &mut session, &settings);
+        assert_eq!(player.mouse.motion, [0.0; 2]);
+        assert_eq!(player.mouse.buttons, [false, true, false]);
     }
 
     #[test]

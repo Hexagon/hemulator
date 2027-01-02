@@ -1,9 +1,10 @@
 //! What the clients ask for: the list of packages, and the machine that runs
 
-use crate::catalog::{Catalog, Entry};
+use crate::catalog::{self, Catalog, Entry};
 use crate::machine::Machine;
 use emu_frontend::settings::Settings;
 use emu_stream::{App, Choice, Controls, Host, Stream};
+use std::fs;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 pub struct Machines {
@@ -28,14 +29,43 @@ impl Machines {
 
     fn open(&self, entry: &Entry) -> Result<Machine, String> {
         let project = self.catalog.machine(entry)?;
-        Machine::open(entry.app.id, &project, &self.settings)
+        let picture = self.catalog.last_picture(entry);
+        Machine::open(entry.app.id, &project, picture, &self.settings)
     }
 }
 
 impl Host for Machines {
     fn apps(&self) -> Vec<App> {
-        let entries = self.catalog.entries();
-        entries.into_iter().map(|entry| entry.app).collect()
+        let running = self.running();
+        let with_cover = |mut entry: Entry| {
+            let own = self.catalog.own_cover(&entry);
+            entry.app.cover = own.and_then(|file| catalog::version(&file));
+            if entry.app.cover.is_none() {
+                let machine = running
+                    .as_ref()
+                    .filter(|machine| machine.app == entry.app.id);
+                let time = machine.and_then(Machine::picture_time);
+                entry.app.cover = time
+                    .map(catalog::time_version)
+                    .or_else(|| catalog::version(&self.catalog.last_picture(&entry)));
+            }
+            entry.app
+        };
+        self.catalog.entries().into_iter().map(with_cover).collect()
+    }
+
+    fn cover(&self, app: u32) -> Option<Vec<u8>> {
+        let mut entries = self.catalog.entries().into_iter();
+        let entry = entries.find(|entry| entry.app.id == app)?;
+        if let Some(file) = self.catalog.own_cover(&entry) {
+            return fs::read(file).ok();
+        }
+        let now = {
+            let running = self.running();
+            let machine = running.as_ref().filter(|machine| machine.app == app);
+            machine.and_then(Machine::picture)
+        };
+        now.or_else(|| fs::read(self.catalog.last_picture(&entry)).ok())
     }
 
     fn running(&self) -> Option<u32> {

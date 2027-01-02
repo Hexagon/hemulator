@@ -1,7 +1,7 @@
 ---
 title: "Playing"
 seo_title: "Hemulator Server: Controls, Touch and Save States"
-description: "Hemulator Server: keyboard, gamepad, mouse and touch controls, the menu with save states and disks, and how to go on with a game on another device."
+description: "Hemulator Server: keyboard, gamepad, mouse, light gun and touch controls, save states and disks, and how to go on with a game on another device."
 parent: "Game Server"
 nav_order: 4
 ---
@@ -13,7 +13,9 @@ nav_order: 4
 | | |
 |---|---|
 | Keys and gamepads | The same as [in the window of Hemulator](../user/controls.md) |
-| Mouse, for a PC | Click in the picture to give it to the machine. Esc takes it back. |
+| Mouse, for a PC and other systems with a mouse, paddle or trackball | Click in the picture to give it to the machine. Esc takes it back. |
+| Light guns, and the pen of the Nintendo DS | Point with the mouse or a finger. The left button shoots or presses. |
+| Without a mouse or a keyboard | See [below](#without-a-mouse-or-a-keyboard) |
 | Remote of a TV | See [Samsung TV](samsung-tv.md#the-remote) |
 | Menu | **Ctrl+Alt+M** on a keyboard, **Select and Start** together for a second on a gamepad, **Menu** on a touch screen, **Back** on a TV |
 
@@ -32,12 +34,43 @@ The buttons of the system lie over the picture, or below it when you hold the ph
 - The analog stick starts where your finger comes down
 - The buttons go away when you use a gamepad
 
-For a PC the whole screen is like the pad of a laptop:
+For a light gun or the Nintendo DS, tap or draw right in the picture.
+
+For a PC, and other systems with a mouse, the whole screen is like the pad of a laptop:
 
 - Drag to move the mouse, and tap to click
 - Tap, and then drag at once, to drag something
 - Tap with two fingers for the right button, and drag with two fingers for the wheel
 - **Keyboard** opens the keyboard of the phone, with Esc, Ctrl, the arrows and F1 to F12 above it
+
+## Without a Mouse or a Keyboard
+
+A remote or a gamepad is enough to start Windows, use it and shut it down. On a TV this is on from the start for a PC. Elsewhere, choose **Steer the mouse without a mouse** in the menu. The server's page remembers it for each game.
+
+| | Remote | Gamepad |
+|---|---|---|
+| Move the mouse | Arrows. Hold for more speed | Left stick |
+| Click | OK | A |
+| Right button | Red | B |
+| Drag | Yellow holds the button, and releases it | Hold A |
+| Wheel | | Right stick |
+| Keyboard on the screen | Green | Y |
+| Arrow keys, Enter, Esc | On the keyboard | Cross, X, L1 |
+| Menu | Back | Select and Start for a second |
+
+A game that wants the arrow keys or the gamepad itself gets them back with **Stop steering the mouse** in the menu.
+
+![A desktop on the TV with a keyboard below it](/img/server-keyboard.png)
+
+The keyboard is also in the menu, for every system that has one. Walk over the keys with the arrows or the cross, and press with OK or A. Ctrl, Alt, Shift and Win stay down until the next key, so Ctrl, Alt and then Del works. For Win alone, press it twice. The line below the keys shows the shortcuts for delete, space and Enter. The signs are those of a US keyboard, so with another layout in the machine some keys give something else.
+
+**Light guns and the pen of the Nintendo DS:** the right stick of a gamepad aims, and the right trigger shoots or presses. With a remote, choose **Aim with the arrows** in the menu.
+
+## Covers
+
+The list shows each game as it was when you last left it. To choose a picture yourself, put an image with the same name beside the package on the server, such as `Racing.png` beside `Racing.hemupack`. PNG, JPEG and WebP work, up to 4 MB.
+
+Everybody who can open the server sees these pictures, also the last one of a desktop.
 
 ## The Menu
 

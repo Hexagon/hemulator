@@ -420,6 +420,11 @@ impl NesSystem {
         }
     }
 
+    /// Whether the game is for a light gun, which [`Self::set_light_gun`] points
+    pub fn uses_light_gun(&self) -> bool {
+        self.controllers() == Controllers::Zapper
+    }
+
     /// Whether the mouse turns a knob
     pub fn uses_mouse(&self) -> bool {
         self.controllers().has_paddle()

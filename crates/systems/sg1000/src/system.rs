@@ -186,6 +186,12 @@ impl Sg1000System {
         self.pause_pressed = false;
     }
 
+    /// Whether the cartridge has the Terebi Oekaki graphic board, for [`Self::set_pen`]
+    pub fn uses_pen(&self) -> bool {
+        let cartridge = self.cpu.memory.cartridge.as_ref();
+        cartridge.is_some_and(|cartridge| cartridge.kind() == CartridgeKind::GraphicBoard)
+    }
+
     /// Put the pen of the Terebi Oekaki graphic board on a position of the
     /// 256×192 surface, or lift it with `None`
     pub fn set_pen(&mut self, pen: Option<(u8, u8)>) {
