@@ -74,6 +74,7 @@ All fonts include complete CP437 (Code Page 437) character set with:
 - ✅ **Gravis UltraSound**: the `ultrasound` option adds a second sound card (`emu_core::ultrasound`) with the GF1 and 1 MB of memory: port 240h and 340h, IRQ 11, DMA 3. 14 to 32 voices with 8 or 16 bits, loops, volume ramps, timers and DMA in both directions. The latches start as `ULTRINIT` of the driver disk would set them. IRQ 11 is not given to PCI devices while the card is there. Not implemented: recording, and the registers and AdLib ports that SBOS and MegaEm need
 - ✅ **IDE**: two hard disks (primary channel, shared with INT 13h) and ATAPI CD-ROM drive with audio tracks (secondary master), on the 80286 and later. The machine types with PCI and a PIIX have its bus master at port F000h, with multiword DMA mode 2. The others, the 420ZX and `Unrestricted` too, only have PIO
 - ✅ **Parallel**: LPT1 (`emu_core::parallel_port`) at 378h with IRQ 7 and INT 17h, and a printer (`emu_core::printer`) whose documents the frontend saves as text or PostScript
+- ✅ **Sound on the parallel port**: the `port_sound` option puts a Covox Speech Thing or a Disney Sound Source (`emu_core::printer_port_sound`) between LPT1 and the printer. The Covox follows the data lines, with the filter of its patent. The Sound Source has its queue of 16 samples at 7 kHz, its power switch and its full signal on ACK
 - ✅ **Serial**: COM1/COM2 16550A UARTs with a Microsoft serial mouse on COM1, or a PS/2 mouse with a wheel
 - ✅ **USB**: the value `Usb` of `mouse` adds the USB controller of the PIIX3 or PIIX4 (`emu_core::usb::uhci`), function 2 of the chip with ports C800h and interrupt pin D, and a mouse in its first socket (`emu_core::usb::mouse`). The second socket is empty. Verified in Linux 3.16 and 5.15 on all four motherboards that have it. No BIOS functions and no other devices yet
 - ✅ **Modem**: the `modem` option puts a U.S. Robotics Sportster (`emu_core::modem`) on COM2, and an internet provider (`emu_dialup`) at the other end of the line. Verified with Dial-Up Networking in Windows 95 OSR2, and with Internet Explorer 5's dialer and Trumpet Winsock 3.0 in Windows for Workgroups 3.11
@@ -495,7 +496,6 @@ The 80386 model runs 32-bit software: 32-bit registers, operand/address-size pre
 
 **Medium Term**:
 - More complete DOS compatibility
-- Sound devices for the parallel port (Covox, Disney Sound Source)
 
 ## External BIOS
 

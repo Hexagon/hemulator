@@ -334,6 +334,28 @@ fn the_ultrasound_plays_from_its_memory_also_after_loading_a_state() {
 }
 
 #[test]
+fn states_tell_of_the_sound_on_the_printer_port_only_with_it() {
+    let mut pc = PcSystem::new();
+    let mut state = pc.save_state();
+    assert!(state["settings"].get("port_sound").is_none());
+    // As one from before there was this device
+    let bus = state["machine"]["bus"].as_object_mut().unwrap();
+    assert!(bus.remove("port_sound").is_some());
+    pc.load_state(&state).unwrap();
+
+    let mut other = PcSystem::new();
+    other.set_machine_option("port_sound", "Covox").unwrap();
+    let message = error(other.load_state(&state));
+    assert!(
+        message.contains("no Sound on the printer port"),
+        "{message}"
+    );
+    let state = other.save_state();
+    other.load_state(&state).unwrap();
+    assert!(pc.load_state(&state).is_err());
+}
+
+#[test]
 fn states_tell_of_the_ultrasound_only_with_the_card() {
     let mut pc = PcSystem::new();
     let mut state = pc.save_state();

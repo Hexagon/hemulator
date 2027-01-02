@@ -96,6 +96,7 @@ pub mod pixel_aspect;
 pub mod ppi_8255;
 pub mod ppu;
 pub mod printer;
+pub mod printer_port_sound;
 pub mod ps2_mouse;
 pub mod renderer;
 pub mod rolling_ball;

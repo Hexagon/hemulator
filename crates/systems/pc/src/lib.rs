@@ -81,7 +81,7 @@ use thiserror::Error;
 
 pub use bios::BootPriority; // Export boot priority
 pub use bus::VideoAdapterType; // Export video adapter type
-pub use bus::{AcceleratorType, ModemType, MouseType, SoundCardType};
+pub use bus::{AcceleratorType, ModemType, MouseType, PortSoundType, SoundCardType};
 pub use disk::{create_blank_hard_drive, HardDriveFormat}; // Export disk utilities for GUI
 pub use disk_image::{
     create_hard_disk, new_hard_disk, translated_geometry, DiskImageError, NewHardDisk,
@@ -515,6 +515,7 @@ impl PcSystem {
         next.set_ultrasound(self.has_ultrasound());
         next.set_accelerator(self.accelerator());
         next.set_internet(self.internet());
+        next.set_port_sound(self.port_sound());
         next.set_modem(self.modem());
         next.set_mouse_type(self.mouse_type());
         next.set_phosphor(self.phosphor());
@@ -750,6 +751,16 @@ impl PcSystem {
             let bios = self.own_bios();
             self.cpu.bus_mut().load_bios(&bios);
         }
+    }
+
+    /// The sound device on LPT1
+    pub fn port_sound(&self) -> PortSoundType {
+        self.cpu.bus().port_sound()
+    }
+
+    /// Put a sound device on LPT1, or take it away
+    pub fn set_port_sound(&mut self, device: PortSoundType) {
+        self.cpu.bus_mut().set_port_sound(device);
     }
 
     /// The modem on COM2
@@ -1624,6 +1635,9 @@ impl System for PcSystem {
                 .limited(MachineType::fits_ultrasound)
                 .restarts()
                 .per_game(),
+            MachineOption::new("port_sound", "Sound on the printer port", self.port_sound())
+                .restarts()
+                .per_game(),
             MachineOption::new("mouse", "Mouse", self.mouse_type())
                 .limited(MachineType::fits_mouse)
                 .restarts()
@@ -1739,6 +1753,7 @@ impl System for PcSystem {
         let mut accelerator = self.accelerator();
         let mut sound = self.sound_card();
         let mut ultrasound = self.has_ultrasound();
+        let mut port_sound = self.port_sound();
         let mut modem = self.modem();
         let mut network = self.cpu.bus().network().clone();
         let mut mouse = self.mouse_type();
@@ -1790,6 +1805,7 @@ impl System for PcSystem {
             "accelerator" => accelerator = parse(id, value)?,
             "sound_card" => sound = parse(id, value)?,
             "ultrasound" => ultrasound = parse(id, value)?,
+            "port_sound" => port_sound = parse(id, value)?,
             "modem" => modem = parse(id, value)?,
             "network_card" => network.card = parse(id, value)?,
             "network" => {
@@ -1861,6 +1877,7 @@ impl System for PcSystem {
             || accelerator != self.accelerator()
             || sound != self.sound_card()
             || ultrasound != self.has_ultrasound()
+            || port_sound != self.port_sound()
             || modem != self.modem()
             || network.card != self.network_card()
             || network.address != self.network_address()
@@ -1875,6 +1892,7 @@ impl System for PcSystem {
             self.set_accelerator(accelerator);
             self.set_sound_card(sound);
             self.set_ultrasound(ultrasound);
+            self.set_port_sound(port_sound);
             self.set_modem(modem);
             self.set_mouse_type(mouse);
             self.cpu.bus_mut().network = network;
@@ -4529,6 +4547,7 @@ mod freedos_regression {
             ("accelerator", "Voodoo2"),
             ("sound_card", "SoundBlaster16"),
             ("ultrasound", "on"),
+            ("port_sound", "Covox"),
             ("modem", "Sportster56K"),
             ("internet_safe_mode", "Off"),
             ("internet_local_network", "On"),
@@ -4556,6 +4575,7 @@ mod freedos_regression {
                 "Voodoo2",
                 "SoundBlaster16",
                 "on",
+                "Covox",
                 "Serial",
                 "HardDriveFirst",
                 "Sportster56K",
