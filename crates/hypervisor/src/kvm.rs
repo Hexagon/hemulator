@@ -70,12 +70,69 @@ fn signal() -> Result<i32, String> {
     signal.ok_or_else(|| "no signal is free".into())
 }
 
+/// Where the functions of CPUID about the hypervisor begin
+const HYPERVISOR: u32 = 0x4000_0000;
+
+/// Say that this is Hyper-V, and where KVM itself is. Windows knows only Hyper-V. Without it,
+/// it asks for the time at a port all the time, and has a clock that interrupts often. Linux
+/// finds both, and uses KVM.
+///
+/// Reference: "Hypervisor Top Level Functional Specification", learn.microsoft.com.
+fn add_hyper_v(all: &mut Vec<kvm_cpuid_entry2>) {
+    const KVM: u32 = 0x100;
+    for entry in all.iter_mut() {
+        if entry.function & !0xFF == HYPERVISOR {
+            if entry.function == HYPERVISOR {
+                // The last function
+                entry.eax = HYPERVISOR + KVM + 1;
+            }
+            entry.function += KVM;
+        }
+    }
+    let features = {
+        const COUNTER: u32 = 1 << 1;
+        const MESSAGES: u32 = 1 << 2;
+        const TIMERS: u32 = 1 << 3;
+        const HYPERCALLS: u32 = 1 << 5;
+        const PROCESSOR_NUMBER: u32 = 1 << 6;
+        const CLOCK_PAGE: u32 = 1 << 9;
+        const SPEEDS: u32 = 1 << 11;
+        COUNTER | MESSAGES | TIMERS | HYPERCALLS | PROCESSOR_NUMBER | CLOCK_PAGE | SPEEDS
+    };
+    const HAS_SPEEDS: u32 = 1 << 8;
+    // Do not expect interrupts to be on time, and say when they are done.
+    const ADVICE: u32 = 1 << 5 | 1 << 9;
+    let name = |text: &[u8; 4]| u32::from_le_bytes(*text);
+    let functions = [
+        [HYPERVISOR + 5, name(b"Micr"), name(b"osof"), name(b"t Hv")],
+        [name(b"Hv#1"), 0, 0, 0],
+        // The version of Windows 10 and Windows Server 2016
+        [14393, 10 << 16, 0, 0],
+        [features, 0, 0, HAS_SPEEDS],
+        // No limit for how long to wait for a lock
+        [ADVICE, u32::MAX, 0, 0],
+        [MAX_PROCESSORS, MAX_PROCESSORS, 0, 0],
+    ];
+    all.extend((HYPERVISOR..).zip(functions).map(|(function, answer)| {
+        let [eax, ebx, ecx, edx] = answer;
+        kvm_cpuid_entry2 {
+            function,
+            eax,
+            ebx,
+            ecx,
+            edx,
+            ..Default::default()
+        }
+    }));
+}
+
 /// What CPUID gives for processor `id` of `cores`
 fn answers(
     host: &[kvm_cpuid_entry2],
     id: u32,
     cores: u32,
     deadline: bool,
+    hyper_v: bool,
 ) -> Vec<kvm_cpuid_entry2> {
     const DEADLINE: u32 = 1 << 24;
     let mut all: Vec<_> = (host.iter().copied())
@@ -91,6 +148,9 @@ fn answers(
             flags: KVM_CPUID_FLAG_SIGNIFCANT_INDEX,
             ..Default::default()
         }));
+    }
+    if hyper_v {
+        add_hyper_v(&mut all);
     }
     for entry in &mut all {
         let host = [entry.eax, entry.ebx, entry.ecx, entry.edx];
@@ -157,14 +217,16 @@ impl Machine {
             .get_supported_cpuid(KVM_MAX_CPUID_ENTRIES)
             .map_err(failed("CPUID"))?;
         let deadline = kvm.check_extension(Cap::TscDeadlineTimer);
+        let hyper_v =
+            [Cap::HypervTime, Cap::HypervSynic2].map(|part| kvm.check_extension(part)) == [true; 2];
         let all = Self {
             machine: Arc::new(machine),
             memory,
         };
         let processors = (0..processors)
             .map(|id| {
-                let answers = answers(host.as_slice(), id, processors, deadline);
-                Processor::new(&all, id, &answers, signal)
+                let answers = answers(host.as_slice(), id, processors, deadline, hyper_v);
+                Processor::new(&all, id, &answers, hyper_v, signal)
             })
             .collect::<Result<_, _>>()?;
         Ok((all, processors))
@@ -280,12 +342,20 @@ impl Processor {
         machine: &Machine,
         id: u32,
         answers: &[kvm_cpuid_entry2],
+        hyper_v: bool,
         signal: i32,
     ) -> Result<Self, String> {
         let created = machine.machine.create_vcpu(id.into());
         let mut vcpu = created.map_err(failed("processor"))?;
         let answers = CpuId::from_entries(answers).map_err(|_| "CPUID: too long")?;
         vcpu.set_cpuid2(&answers).map_err(failed("CPUID"))?;
+        if hyper_v {
+            let messages = kvm_enable_cap {
+                cap: KVM_CAP_HYPERV_SYNIC2,
+                ..Default::default()
+            };
+            vcpu.enable_cap(&messages).map_err(failed("Hyper-V"))?;
+        }
         let flag = &raw mut vcpu.get_kvm_run().immediate_exit as usize;
         let control = Control {
             flag: Some(flag),
@@ -356,6 +426,8 @@ impl Processor {
                 devices.interrupt_done(vector);
                 return Ok(None);
             }
+            // The guest has set up where messages go. KVM keeps that by itself.
+            Ok(VcpuExit::Hyperv) => return Ok(None),
             Ok(VcpuExit::Intr) => return Ok(None),
             Ok(other) => return Err(format!("the processor stopped with {other:?}")),
             // EAGAIN: another processor has started this one
@@ -378,5 +450,33 @@ impl Processor {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_finds_hyper_v_and_linux_finds_kvm() {
+        let host = [(HYPERVISOR, HYPERVISOR + 1), (HYPERVISOR + 1, 0xFF)];
+        let host = host.map(|(function, eax)| kvm_cpuid_entry2 {
+            function,
+            eax,
+            ebx: u32::from_le_bytes(*b"KVMK"),
+            ..Default::default()
+        });
+        let all = answers(&host, 0, 1, false, true);
+        let get = |function| {
+            let mut found = all.iter().filter(|entry| entry.function == function);
+            let entry = found.next().unwrap();
+            assert!(found.next().is_none());
+            (entry.eax, entry.ebx.to_le_bytes())
+        };
+        assert_eq!(get(HYPERVISOR), (HYPERVISOR + 5, *b"Micr"));
+        assert_eq!(get(HYPERVISOR + 1).0.to_le_bytes(), *b"Hv#1");
+        assert_eq!(get(HYPERVISOR + 0x100), (HYPERVISOR + 0x101, *b"KVMK"));
+        assert_eq!(get(HYPERVISOR + 0x101).0, 0xFF);
+        assert_eq!(answers(&host, 0, 1, false, false).len(), 2);
     }
 }
