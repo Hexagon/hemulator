@@ -99,6 +99,26 @@ impl InputPorts {
     }
 }
 
+/// Paddle triggers pull the right and left direction pins low.
+pub fn paddle_lines(buttons: [bool; 2]) -> u8 {
+    0x0F & !((buttons[0] as u8) << 3 | (buttons[1] as u8) << 2)
+}
+
+/// Keys in row-major order, from the top left.
+pub const KEY_LAYOUT: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
+
+/// A selected (low) row pulls each pressed key's column low.
+pub fn keypad_columns(keys: u16, driven: u8) -> [bool; 3] {
+    std::array::from_fn(|column| {
+        !(0..4).any(|row| driven >> row & 1 == 0 && keys >> (row * 3 + column) & 1 != 0)
+    })
+}
+
+/// The TIA's analog pins for two paddles.
+pub fn paddle_pins(positions: [f32; 2]) -> [AnalogPin; 2] {
+    positions.map(|p| AnalogPin::Pot(p.clamp(0.0, 1.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,24 +171,4 @@ mod tests {
         ports.write_vblank(0);
         assert!(ports.read(4));
     }
-}
-
-/// Paddle triggers pull the right and left direction pins low.
-pub fn paddle_lines(buttons: [bool; 2]) -> u8 {
-    0x0F & !((buttons[0] as u8) << 3 | (buttons[1] as u8) << 2)
-}
-
-/// Keys in row-major order, from the top left.
-pub const KEY_LAYOUT: [char; 12] = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
-
-/// A selected (low) row pulls each pressed key's column low.
-pub fn keypad_columns(keys: u16, driven: u8) -> [bool; 3] {
-    std::array::from_fn(|column| {
-        !(0..4).any(|row| driven >> row & 1 == 0 && keys >> (row * 3 + column) & 1 != 0)
-    })
-}
-
-/// The TIA's analog pins for two paddles.
-pub fn paddle_pins(positions: [f32; 2]) -> [AnalogPin; 2] {
-    positions.map(|p| AnalogPin::Pot(p.clamp(0.0, 1.0)))
 }
