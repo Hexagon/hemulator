@@ -1,7 +1,7 @@
 ---
 title: "PC (64-bit)"
 seo_title: "64-bit PC with UEFI: a Virtual Machine in Hemulator"
-description: "The 64-bit PC in Hemulator runs Linux of today in a virtual machine with UEFI: what it needs, cores, memory, disk, discs and known limitations."
+description: "The 64-bit PC in Hemulator runs Windows 10 and Linux of today in a virtual machine with UEFI: what it needs, cores, memory, disk, discs and known limitations."
 parent: "Supported Systems"
 nav_order: 19
 ---
@@ -23,11 +23,13 @@ It does not run on Arm computers, and there is no emulated processor to use inst
 
 ## Install a System
 
-1. Choose **File → New PC...** and then **Modern Linux**
+1. Choose **File → New PC...** and then **Windows 10** or **Modern Linux**. They are the same PC
 2. Choose the size of the hard disk. Its file is small at first and grows with what you install
-3. Choose the `.iso` of the system as the **DVD or CD**. It has to be one that can be installed without the internet
-4. Press **Create and Start...**. The PC starts from the disc when nothing is on the hard disk
+3. Choose the `.iso` of the system as the **DVD or CD**
+4. Press **Create and Start...**. The PC starts from the disc when nothing is on the hard disk. The disc of Windows asks for a key first: **Press any key to boot from CD or DVD**. Press one within a few seconds, and only this first time
 5. When the system is installed, let it restart. If the disc starts again, eject it under **Mount Points** and choose **Emulation → Reset**
+
+Windows 10 has to be the 64-bit edition. It has drivers for all that is in this PC, so nothing else is needed.
 
 Take the ordinary edition of a Linux. Small ones for servers in a cloud can lack the driver for the screen, such as the "virt" edition of Alpine: they run, but the picture stands still.
 
@@ -52,6 +54,10 @@ Only these two, under **View → Machine**. They restart the PC.
 
 A project can be opened on a smaller computer. The PC then gets as many cores as there are, and at most half of the memory, and the status bar says so.
 
+## Network
+
+The PC has a network card that reaches the internet through your computer, with nothing to set up. It does not reach your computer itself or the others at home, and they do not reach the PC.
+
 ## Picture
 
 A plain screen of up to 1024x768 without acceleration. It is made for installing and for the desktop, and **not for games or other 3D**.
@@ -62,8 +68,8 @@ The system stands still while Hemulator is paused. Shut it down from within, as 
 
 ## Known Limitations
 
-- No network, no sound and no 3D yet
-- Windows 10 and 11 have not been tried. Windows 11 also needs Secure Boot and a TPM, which are missing
+- No sound and no 3D yet
+- Windows 11 refuses to install, as it needs Secure Boot and a TPM, which are missing
 - No save states
 - On Windows, one PC at a time can use the virtualization, also counting a PC with the [Virtual CPU](pc.md#virtual-cpu)
 - The speed of the processor cannot be changed

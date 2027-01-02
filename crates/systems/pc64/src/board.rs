@@ -19,7 +19,9 @@ use crate::tables;
 use emu_core::disk_storage::DiskStorage;
 use emu_core::flash_28f::Flash28f;
 use emu_core::fw_cfg::{self, FwCfg};
+use emu_core::i82574::I82574;
 use emu_core::io_apic::{self, IoApic};
+use emu_core::net::{MacAddress, NetworkLink};
 use emu_core::nvme::Nvme;
 use emu_core::optical::Disc;
 use emu_core::pci::{self, function_number, Function, Identity, PciBus};
@@ -45,6 +47,12 @@ pub const DEVICE_PORTS: u16 = 0x6000;
 pub const EXPRESS: u64 = 0xE000_0000;
 pub const EXPRESS_SIZE: u64 = 256 << 20;
 pub const IO_APIC: u64 = 0xFEC0_0000;
+/// The network card of each machine has the same address. They never meet, as each has a
+/// network of its own.
+const CARD_ADDRESS: MacAddress = MacAddress([0x02, 0x48, 0x45, 0x4D, 0x55, 0x01]);
+/// How often to look for frames in nanoseconds, as that asks the host
+const NETWORK_PACE: u64 = 100_000;
+
 /// Messages to the processors
 const MESSAGES: std::ops::Range<u64> = 0xFEE0_0000..0xFEF0_0000;
 const END_OF_FIRMWARE: u64 = 1 << 32;
@@ -61,6 +69,7 @@ pub const CENTURY: u8 = 0x32;
 const BRIDGE: u8 = function_number(0x1F, 0);
 const DISK: u8 = function_number(1, 0);
 const USB: u8 = function_number(2, 0);
+const NETWORK: u8 = function_number(3, 0);
 
 /// The blocks of the flash, as the firmware has been built for
 const FLASH_BLOCK: usize = 4096;
@@ -79,6 +88,8 @@ pub struct Parts {
     pub variables: Option<Vec<u8>>,
     pub disk: Option<Box<dyn DiskStorage + Send>>,
     pub disc: Option<Disc>,
+    /// What the network card is plugged into
+    pub network: Option<Box<dyn NetworkLink>>,
 }
 
 /// The USB controller and what is in its sockets
@@ -149,6 +160,9 @@ pub struct Board {
     windows: Windows<u8>,
     disk: Option<Nvme>,
     usb: Usb,
+    network: I82574,
+    /// What the cable has not been looked at for
+    network_ns: u64,
     /// When the machine was turned on, and what the clocks have counted since
     start: Instant,
     now_ns: u64,
@@ -169,7 +183,7 @@ fn function(vendor: u16, device: u16, class: u32) -> Function {
 
 /// The bus with the two parts of the chipset that the firmware knows the machine by. What it
 /// sets there is fixed here, so the registers only keep the values.
-fn bus(disk: Option<&Nvme>) -> PciBus {
+fn bus(disk: Option<&Nvme>, network: &I82574) -> PciBus {
     let mut host = function(0x8086, 0x29C0, 0x06_0000);
     // Where the configuration of PCI Express is
     host.set_writable(0x60, &[0xFF; 8]);
@@ -183,6 +197,7 @@ fn bus(disk: Option<&Nvme>) -> PciBus {
     let mut functions = vec![
         (0, host),
         (USB, xhci::pci_function(0x1234, 3)),
+        (NETWORK, network.function()),
         (BRIDGE, bridge),
     ];
     functions.extend(disk.map(|disk| (DISK, disk.function(2))));
@@ -219,6 +234,10 @@ impl Board {
         let disk = parts.disk.map(|disk| Nvme::new(maker, "HEMU0001", disk));
         let mut drive = UsbDrive::default();
         drive.drive().set_disc(parts.disc);
+        let mut network = I82574::new(CARD_ADDRESS);
+        if let Some(link) = parts.network {
+            network.connect(link);
+        }
         let mut board = Self {
             firmware_size,
             flash: Flash28f::new(flash, FLASH_BLOCK),
@@ -229,7 +248,7 @@ impl Board {
             timer: Pit8254::new(),
             clock: Mc146818::new(RtcDateTime::now()),
             power: PowerManagement::default(),
-            pci: bus(disk.as_ref()),
+            pci: bus(disk.as_ref(), &network),
             windows: Windows::default(),
             disk,
             usb: Usb {
@@ -238,6 +257,8 @@ impl Board {
                 tablet: UsbTablet::new(Tablet::default()),
                 drive: UsbCdrom::new(drive),
             },
+            network,
+            network_ns: 0,
             start: Instant::now(),
             now_ns: 0,
             ticks: 0,
@@ -266,7 +287,9 @@ impl Board {
         if let Some(disk) = &mut self.disk {
             disk.reset();
         }
-        self.pci = bus(self.disk.as_ref());
+        self.network.reset();
+        self.network_ns = 0;
+        self.pci = bus(self.disk.as_ref(), &self.network);
         self.windows = Windows::default();
         let (controller, sockets) = self.usb.split();
         *controller = Xhci::new();
@@ -341,6 +364,7 @@ impl Board {
         match number {
             USB => Some(&mut self.usb),
             DISK => Some(self.disk.as_mut()?),
+            NETWORK => Some(&mut self.network),
             _ => None,
         }
     }
@@ -362,7 +386,7 @@ impl Board {
 
     /// Software has written to the configuration of a device.
     fn configured(&mut self, machine: &Machine) {
-        let devices = [DISK, USB];
+        let devices = [DISK, USB, NETWORK];
         let names = devices.iter().map(|number| (0, *number, *number));
         self.windows = Windows::new(&self.pci, names);
         for number in devices {
@@ -384,6 +408,13 @@ impl Board {
         self.clock.advance(passed);
         self.power.set_time(now_ns);
         self.with_device(machine, USB, |usb, memory| usb.advance(passed, memory));
+        self.network_ns += passed;
+        if self.network_ns >= NETWORK_PACE {
+            let passed = std::mem::take(&mut self.network_ns);
+            self.with_device(machine, NETWORK, |card, memory| {
+                card.advance(passed, memory)
+            });
+        }
         let ticks = (u128::from(now_ns) * 1_193_182 / 1_000_000_000) as u64;
         let passed = ticks - std::mem::replace(&mut self.ticks, ticks);
         let [timer, ..] = self.timer.tick(passed as u32);

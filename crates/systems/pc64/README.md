@@ -12,6 +12,7 @@ x86-64 with Linux (KVM) or Windows (Windows Hypervisor Platform). All else is em
 | Disk | `emu_core::nvme` |
 | CD and DVD drive, keyboard, pointer | `emu_core::usb`, on the controller `usb::xhci` |
 | Interrupts, timer, clock, power | `io_apic`, `pit_8254`, `rtc_mc146818`, `piix4_power` of `emu_core` |
+| Network card | `emu_core::i82574`, an Intel 82574L |
 | Serial port | `emu_core::uart_8250` |
 | UEFI | OVMF, see [assets](assets/README.md), with its settings in `emu_core::flash_28f` |
 | Picture | a picture in the memory that OVMF sets up, 32 bits per pixel |
@@ -27,12 +28,13 @@ without them. With `HEMU_TEST_ISO`, it also starts a system from that disc and w
 
 ## Known limitations
 
-- No network, no sound and no Secure Boot or TPM (#1279)
+- No sound, and no Secure Boot or TPM (#1279)
+- The network reaches the internet through the address translation of `emu_nat`, and not the
+  other computers at home or this one. There is no setting for it
 - The picture has the size that the firmware has set, at most 1024x768 in OVMF, and no
   acceleration (#1283)
 - The DVD drive is on USB at full speed. Linux gets 40 to 70 MB a second from it all the
   same, since nothing waits as long as the real wires would take
-- Windows has not been tried as a guest
 
 ## Measured
 

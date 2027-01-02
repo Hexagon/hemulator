@@ -300,20 +300,33 @@ pub const PC_PRESETS: [PcPreset; 9] = [
     },
 ];
 
+/// The computer of today. It is the same for all systems.
+const fn pc64(name: &'static str, first_step: &'static str) -> PcPreset {
+    PcPreset {
+        name,
+        kind: PcKind::Pc64,
+        hardware: "PC (64-bit): the processor of your own computer, 4 cores, 8 GB, UEFI, NVMe, \
+                   USB, network. No sound yet",
+        machine: &[("cores", "4"), ("memory_gb", "8")],
+        virtual_cpu: true,
+        filter: DisplayFilter::None,
+        hard_disk_mb: 64 * 1024,
+        has_cd_rom: true,
+        first_step,
+    }
+}
+
 /// What the computer of today is for
-pub const PC64_PRESETS: [PcPreset; 1] = [PcPreset {
-    name: "Modern Linux",
-    kind: PcKind::Pc64,
-    hardware: "PC (64-bit): the processor of your own computer, 4 cores, 8 GB, UEFI, NVMe, USB. \
-               No network or sound yet",
-    machine: &[("cores", "4"), ("memory_gb", "8")],
-    virtual_cpu: true,
-    filter: DisplayFilter::None,
-    hard_disk_mb: 64 * 1024,
-    has_cd_rom: true,
-    first_step: "Start from the .iso file of a 64-bit Linux. Choose one that can be installed \
-                 without the internet.",
-}];
+pub const PC64_PRESETS: [PcPreset; 2] = [
+    pc64(
+        "Windows 10",
+        "Start from the .iso file of 64-bit Windows 10, and press a key when it asks for one.",
+    ),
+    pc64(
+        "Modern Linux",
+        "Start from the .iso file of a 64-bit Linux.",
+    ),
+];
 
 /// All of them, oldest system first
 pub fn all() -> impl Iterator<Item = &'static PcPreset> {

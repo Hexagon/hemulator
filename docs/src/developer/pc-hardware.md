@@ -33,7 +33,7 @@ To choose a PC to use today, see [Recommended PCs for Windows](../guides/recomme
 | **Windows XP, 2001–2003** | 440BX, Pentium III as Virtual CPU, 512 MB, GeForce 3, Sound Blaster 16. With the emulated processor: 430TX, Pentium MMX, 256 MB | The same | Voodoo3 for Glide |
 | **Windows XP, 2004–2007** | – | The same PC, with 1 GB and a GeForce 6800 | SSE2, if a program refuses to start without it |
 | **Windows Vista and 7** | – | No PC of its own. To be tried on the last Windows XP PC | More than one core, 64 bits or more memory, if a program needs it |
-| **Windows 10 and 11, Linux of today** | In development: [PC (64-bit)](../user/systems/pc-64-bit.md), for Linux without a desktop so far | The processor of your own computer, 4 cores, 8 GB, a virtual disk and a virtual graphics card | A real graphics card, on Linux |
+| **Windows 10 and 11, Linux of today** | In development: [PC (64-bit)](../user/systems/pc-64-bit.md), without sound and 3D so far | The processor of your own computer, 4 cores, 8 GB, a virtual disk and a virtual graphics card | A real graphics card, on Linux |
 
 Not planned: a Pentium 4 motherboard, other graphics cards of the same years, two graphics cards together, and cards for DirectX 10 and later.
 

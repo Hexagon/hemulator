@@ -102,12 +102,14 @@ fn table(name: &[u8; 4], revision: u8, content: &[u8]) -> Vec<u8> {
     table
 }
 
-/// Fixed hardware. The two addresses at its beginning are offsets that the firmware changes.
+/// Fixed hardware. The addresses of the other two tables are offsets that the firmware
+/// changes.
 fn fixed(facs: u32, dsdt: u32) -> Vec<u8> {
     let mut content = vec![0; 276 - HEADER];
     let mut put =
         |at: usize, data: &[u8]| content[at - HEADER..][..data.len()].copy_from_slice(data);
     put(36, &numbers([facs, dsdt]));
+    put(140, &numbers([dsdt, 0]));
     put(46, &[POWER_LINE, 0]);
     let port = |offset: u16| numbers([(POWER + offset).into()]);
     put(56, &port(0));
@@ -127,6 +129,15 @@ fn fixed(facs: u32, dsdt: u32) -> Vec<u8> {
     put(116, &[1, 8, 0, 1]);
     put(120, &u64::from(RESET).to_le_bytes());
     put(128, &[RESET_VALUE]);
+    // The same registers in the newer form, as Windows reads no other: where, its size in
+    // bits and how much to read at a time (2: 16 bits, 3: 32 bits)
+    let register = |offset: u16, bits: u8, access: u8| {
+        let address = u64::from(POWER + offset).to_le_bytes();
+        [&[1, bits, 0, access], &address[..]].concat()
+    };
+    put(148, &register(0, 32, 2));
+    put(172, &register(4, 16, 2));
+    put(208, &register(8, 32, 3));
     table(b"FACP", 5, &content)
 }
 
@@ -171,6 +182,7 @@ pub fn add_to(device: &mut FwCfg, processors: u32) {
     let fixed = add(&mut all, &fixed(facs, dsdt));
     loader.pointer(TABLES, fixed + 36, 4, TABLES);
     loader.pointer(TABLES, fixed + 40, 4, TABLES);
+    loader.pointer(TABLES, fixed + 140, 8, TABLES);
     let interrupts = add(&mut all, &interrupts(processors));
     let listed = [fixed, interrupts, add(&mut all, &express())];
     let content = listed.map(|at| u64::from(at).to_le_bytes()).concat();

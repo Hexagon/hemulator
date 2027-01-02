@@ -14,6 +14,7 @@ use emu_core::options::{parse, MachineOption, OptionError, OptionValue};
 use emu_core::types::{AudioSample, Frame};
 use emu_core::usb::tablet::EDGE;
 use emu_core::{MountKind, MountPointInfo, System};
+use emu_nat::{Router, SharedAccess};
 use serde_json::Value;
 use std::borrow::Cow;
 use std::fmt;
@@ -213,6 +214,8 @@ impl Pc64System {
             variables: self.variables.clone(),
             disk: self.disk.clone().map(|disk| Box::new(disk) as _),
             disc: self.disc.take(),
+            // Out to the internet, but not to the other computers at home
+            network: Some(Box::new(Router::new(SharedAccess::default()))),
         };
         let computer = Computer::start(self.options(), parts).map_err(Pc64Error)?;
         self.computer = Some(computer);
@@ -541,7 +544,8 @@ impl System for Pc64System {
             Component::lle("Disc drive, keyboard and pointer", "USB (xHCI)"),
             Component::hle("Video", "Picture in the memory"),
             Component::lle("Firmware", "UEFI (EDK2 OVMF)"),
-            Component::stub("Sound and network", "None yet"),
+            Component::lle("Network", "Intel 82574L"),
+            Component::stub("Sound", "None yet"),
         ]);
         let memory = (memory >> 30) as u32;
         if let Err(problem) = emu_hypervisor::available() {
